@@ -236,7 +236,7 @@ final class AudioAndVoiceTests: XCTestCase {
         XCTAssertFalse(cleaned.contains("https://"))
         XCTAssertTrue(cleaned.contains("请查看"))
         XCTAssertTrue(cleaned.contains("文档"))
-        XCTAssertTrue(cleaned.contains("代码片段"))
+        XCTAssertTrue(cleaned.contains(String(localized: "代码片段。")))
 
         let longText = "第一段结束。" + String(repeating: "a", count: 3800) + "第二段结束。" + String(repeating: "b", count: 500)
         let trimmed = CloudSpeechSynthesizer.prepareInputText(longText, maxCharacters: 4096)

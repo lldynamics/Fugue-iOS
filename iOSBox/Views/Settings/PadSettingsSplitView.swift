@@ -237,6 +237,13 @@ struct PadSettingsSplitView: View {
                 navRow(.newChatDefaults, title: "新对话默认设置", symbol: "bubble.left.and.text.bubble.right")
                 navRow(.appearance, title: "阅读与交互偏好", symbol: "textformat.size")
                 navRow(.voice, title: "语音转写与自然朗读", symbol: "waveform")
+                AppLanguageSettingsButton(font: .subheadline)
+                    .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
+                    .listRowBackground(
+                        RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
+                            .fill(DS.Surface.card)
+                            .padding(.vertical, 1)
+                    )
             } header: {
                 Text("对话与显示").foregroundStyle(DS.Surface.inkSecondary)
             }

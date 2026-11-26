@@ -21,11 +21,11 @@ enum DocumentOCRFormatter {
 
     static func ocrFileName(from originalFileName: String?, pageCount: Int = 1) -> String {
         if pageCount > 1 {
-            return "扫描文档-OCR-\(pageCount)页.txt"
+            return String(localized: "扫描文档-OCR-\(pageCount)页.txt")
         }
         let raw = (originalFileName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let base = URL(fileURLWithPath: raw).deletingPathExtension().lastPathComponent
-        let cleanBase = base.isEmpty ? "图片" : base
+        let cleanBase = base.isEmpty ? String(localized: "图片") : base
         return "\(cleanBase)-OCR.txt"
     }
 
@@ -70,7 +70,7 @@ enum DocumentOCRService {
             let request = VNRecognizeTextRequest()
             request.recognitionLevel = .accurate
             request.usesLanguageCorrection = true
-            request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
+            request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US", "ja-JP"]
 
             let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
             do {

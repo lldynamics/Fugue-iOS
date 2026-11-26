@@ -78,7 +78,9 @@ struct SemanticShelfView: View {
                         defer { task = nil }
                         do {
                             let state = try await model.requestAssets()
-                            notice = state == .available ? "语义模型已就绪" : "当前只能使用全文和内置同义词检索"
+                            notice = state == .available
+                                ? String(localized: "语义模型已就绪")
+                                : String(localized: "当前只能使用全文和内置同义词检索")
                         } catch { notice = error.localizedDescription }
                     }
                 }.disabled(task != nil)
@@ -92,7 +94,7 @@ struct SemanticShelfView: View {
                     defer { task = nil }
                     do {
                         hits = try await ProjectKnowledgeSearch.shared.retrieve(from: snapshots, query: query, maxPassages: 12, semantic: true).passages
-                        if hits.isEmpty { notice = "未找到相关原文" }
+                        if hits.isEmpty { notice = String(localized: "未找到相关原文") }
                     } catch { if !Task.isCancelled { notice = error.localizedDescription } }
                 }
             }.disabled(selection.isEmpty || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -208,7 +210,7 @@ struct ClaimCheckSheet: View {
                                 try Task.checkCancellation()
                                 guard query == claim else { return }
                                 extra = hits.passages.map(ReadingCitation.init)
-                                problem = extra.isEmpty ? "未找到相关原文" : nil
+                                problem = extra.isEmpty ? String(localized: "未找到相关原文") : nil
                             } catch { if !Task.isCancelled { problem = error.localizedDescription } }
                         }
                     }.disabled(scope.isEmpty || claim.isEmpty || task != nil)
@@ -255,7 +257,7 @@ extension TaskModel {
 struct TaskModelPicker: View {
     let providers: [ProviderConfig]
     @Binding var choice: String
-    var title = "模型"
+    var title: LocalizedStringKey = "模型"
     var body: some View {
         let options = TaskModel.options(providers)
         Picker(title, selection: $choice) {

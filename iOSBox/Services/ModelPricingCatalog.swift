@@ -12,7 +12,8 @@ enum ModelPricingCatalog {
         let cacheWritePerMillion: Double?
     }
 
-    static let presets: [Preset] = [
+    static var presets: [Preset] {
+        [
         Preset(
             id: "gpt-4.1",
             label: "OpenAI GPT-4.1 ($2 / $8)",
@@ -128,7 +129,7 @@ enum ModelPricingCatalog {
         ),
         Preset(
             id: "deepseek-reasoner",
-            label: "DeepSeek-R1 官方 (CNY ¥4 / ¥16)",
+            label: String(localized: "DeepSeek-R1 官方 (CNY ¥4 / ¥16)"),
             matchPrefixes: ["deepseek-reasoner", "deepseek-r1"],
             currency: "CNY",
             inputPerMillion: 4.0,
@@ -138,7 +139,7 @@ enum ModelPricingCatalog {
         ),
         Preset(
             id: "deepseek-chat",
-            label: "DeepSeek-V3 官方 (CNY ¥2 / ¥8)",
+            label: String(localized: "DeepSeek-V3 官方 (CNY ¥2 / ¥8)"),
             matchPrefixes: ["deepseek-chat", "deepseek-v3"],
             currency: "CNY",
             inputPerMillion: 2.0,
@@ -176,7 +177,8 @@ enum ModelPricingCatalog {
             cacheReadPerMillion: 0.075,
             cacheWritePerMillion: nil
         )
-    ]
+        ]
+    }
 
     private static let usdDeepSeekReasoner = Preset(
         id: "deepseek-reasoner",

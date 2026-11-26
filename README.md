@@ -96,8 +96,8 @@ xcodebuild test-without-building \
 
 ---
 
-## 多语言（中文 / English）
+## 多语言（简体中文 / 繁體中文 / English / English (US) / 日本語）
 
-- 代码中的文案以简体中文书写（String Catalog 源语言 `zh-Hans`），英文翻译位于 `iOSBox/Localizable.xcstrings`，权限说明位于 `iOSBox/InfoPlist.xcstrings`。
-- 系统语言为中文时显示中文，为英文时显示英文，其他语言回退到英文（开发区域为 `en`）。
-- 新增或修改文案后，编译工程生成 `.stringsdata`，更新 `scripts/generate_string_catalogs.py` 中的 `EN` 映射后重新生成 String Catalog。
+- 代码中的文案以简体中文书写（String Catalog 源语言 `zh-Hans`），各目标语言翻译拆分保存在 `scripts/l10n/`（`zh-Hans.json`、`en.json`、`en-US.json`、`zh-Hant.json`、`ja.json`），统一生成 `iOSBox/Localizable.xcstrings`、`iOSBox/InfoPlist.xcstrings` 与 `iOSBox/AppShortcuts.xcstrings`（主应用、分享扩展与小组件共享）。
+- 系统语言匹配简体中文（`zh-Hans`）、繁体中文（`zh-Hant`）、美式英语（`en-US`）、英语（`en`）或日语（`ja`）时自动切换，其他语言回退到英文（开发区域为 `en`）。
+- 新增或修改文案后，编译工程生成 `.stringsdata`，更新 `scripts/l10n/<lang>.json` 并运行 `python3 scripts/generate_string_catalogs.py --extract-from <DerivedData/Build/Intermediates.noindex>` 校验并重新生成 String Catalog。

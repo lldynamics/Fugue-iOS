@@ -10,7 +10,7 @@ enum ModelTaskError: LocalizedError {
 }
 
 struct ModelTaskOutput {
-    var cost = "费用未知"
+    var cost = String(localized: "费用未知")
     var text = ""
     var calls: [LLMToolCall] = []
     var images: [MessageAttachment] = []

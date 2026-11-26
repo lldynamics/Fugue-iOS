@@ -530,7 +530,7 @@ enum ClipboardProviderParser {
                 apiKey: key.value,
                 baseURL: useURL,
                 protocolType: .openAICompatible,
-                providerName: isRelay ? hostDisplayName(for: useURL, fallback: "OpenAI 中转") : "OpenAI",
+                providerName: isRelay ? hostDisplayName(for: useURL, fallback: String(localized: "OpenAI 中转")) : "OpenAI",
                 templateID: isRelay ? "custom_openai" : "openai",
                 accentHex: tpl?.accentHex ?? "#10A37F",
                 iconSymbol: tpl?.iconSymbol ?? "circle.hexagongrid.fill",

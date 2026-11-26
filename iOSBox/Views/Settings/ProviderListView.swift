@@ -103,6 +103,7 @@ struct ProviderListView: View {
                     }
                     NavigationLink { AppearanceSettingsView() } label: { Label("阅读与交互偏好", systemImage: "textformat.size") }
                     NavigationLink { VoiceSettingsView() } label: { Label("语音转写与自然朗读", systemImage: "waveform") }
+                    AppLanguageSettingsButton()
                 }
 
                 Section("模型工具") {

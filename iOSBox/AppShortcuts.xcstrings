@@ -13,11 +13,37 @@
             ]
           }
         },
+        "en-US": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "Analyze an image with ${applicationName}",
+              "Analyze a photo in ${applicationName}"
+            ]
+          }
+        },
+        "ja": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "${applicationName}で画像を解析",
+              "${applicationName}で写真を解析"
+            ]
+          }
+        },
         "zh-Hans": {
           "stringSet": {
             "state": "translated",
             "values": [
               "用 ${applicationName} 分析图片"
+            ]
+          }
+        },
+        "zh-Hant": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "用 ${applicationName} 分析圖片"
             ]
           }
         }
@@ -35,12 +61,39 @@
             ]
           }
         },
+        "en-US": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "Record a voice note in ${applicationName}",
+              "Start recording in ${applicationName}"
+            ]
+          }
+        },
+        "ja": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "${applicationName}で音声メモを録音",
+              "${applicationName}で録音を開始"
+            ]
+          }
+        },
         "zh-Hans": {
           "stringSet": {
             "state": "translated",
             "values": [
               "用 ${applicationName} 录音纪要",
               "用 ${applicationName} 开始录音"
+            ]
+          }
+        },
+        "zh-Hant": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "用 ${applicationName} 錄音紀要",
+              "用 ${applicationName} 開始錄音"
             ]
           }
         }
@@ -58,11 +111,37 @@
             ]
           }
         },
+        "en-US": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "Open bookmarks in ${applicationName}",
+              "Show saved bookmarks in ${applicationName}"
+            ]
+          }
+        },
+        "ja": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "${applicationName}でブックマークを開く",
+              "${applicationName}の保存済みブックマークを表示"
+            ]
+          }
+        },
         "zh-Hans": {
           "stringSet": {
             "state": "translated",
             "values": [
               "用 ${applicationName} 打开收藏夹"
+            ]
+          }
+        },
+        "zh-Hant": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "用 ${applicationName} 開啟收藏夾"
             ]
           }
         }
@@ -80,12 +159,39 @@
             ]
           }
         },
+        "en-US": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "Scan a document with ${applicationName}",
+              "Scan text with ${applicationName}"
+            ]
+          }
+        },
+        "ja": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "${applicationName}で書類をスキャン",
+              "${applicationName}で文字をスキャン"
+            ]
+          }
+        },
         "zh-Hans": {
           "stringSet": {
             "state": "translated",
             "values": [
               "用 ${applicationName} 扫描文档",
               "用 ${applicationName} 扫文档转文字"
+            ]
+          }
+        },
+        "zh-Hant": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "用 ${applicationName} 掃描文件",
+              "用 ${applicationName} 掃描文件轉文字"
             ]
           }
         }
@@ -103,11 +209,37 @@
             ]
           }
         },
+        "en-US": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "Ask ${applicationName}",
+              "Ask a question in ${applicationName}"
+            ]
+          }
+        },
+        "ja": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "${applicationName}に質問",
+              "${applicationName}で質問する"
+            ]
+          }
+        },
         "zh-Hans": {
           "stringSet": {
             "state": "translated",
             "values": [
               "用 ${applicationName} 提问"
+            ]
+          }
+        },
+        "zh-Hant": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "用 ${applicationName} 提問"
             ]
           }
         }
@@ -125,11 +257,37 @@
             ]
           }
         },
+        "en-US": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "Start a new chat in ${applicationName}",
+              "New chat in ${applicationName}"
+            ]
+          }
+        },
+        "ja": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "${applicationName}で新しいチャットを開始",
+              "${applicationName}で新規チャット"
+            ]
+          }
+        },
         "zh-Hans": {
           "stringSet": {
             "state": "translated",
             "values": [
               "用 ${applicationName} 新建对话"
+            ]
+          }
+        },
+        "zh-Hant": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "用 ${applicationName} 新增對話"
             ]
           }
         }
@@ -147,12 +305,39 @@
             ]
           }
         },
+        "en-US": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "Run a skill with ${applicationName}",
+              "Run ${skill} with ${applicationName}"
+            ]
+          }
+        },
+        "ja": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "${applicationName}でスキルを実行",
+              "${applicationName}で${skill}を実行"
+            ]
+          }
+        },
         "zh-Hans": {
           "stringSet": {
             "state": "translated",
             "values": [
               "用 ${applicationName} 运行技能",
               "用 ${applicationName} 运行 ${skill}"
+            ]
+          }
+        },
+        "zh-Hant": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "用 ${applicationName} 執行技能",
+              "用 ${applicationName} 執行 ${skill}"
             ]
           }
         }

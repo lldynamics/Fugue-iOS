@@ -71,14 +71,30 @@ struct ModelWorkshop: View {
     @State private var caseID: UUID?
     @State private var blindModels = Set<String>()
     @State private var selectedBooks = Set<UUID>()
-    @State private var fields = "项目,数量,单价,币种"
+    private enum LocalAction: String, CaseIterable, Identifiable {
+        case summarize = "摘要"
+        case rewrite = "改写"
+        case extractTags = "提取标签"
+
+        var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .summarize: String(localized: "摘要")
+            case .rewrite: String(localized: "改写")
+            case .extractTags: String(localized: "提取标签")
+            }
+        }
+    }
+
+    @State private var fields = String(localized: "项目,数量,单价,币种")
     @State private var rows: [ExtractCell] = []
     @State private var draft = ""
     @State private var patch: DraftRevision?
     @State private var accepted = Set<Int>()
     @State private var critique = ""
     @State private var revision = ""
-    @State private var localAction = "摘要"
+    @State private var localAction: LocalAction = .summarize
     @State private var issue = ""
     @State private var task: Task<Void, Never>?
     @State private var consent = AIConsentGate()
@@ -109,7 +125,11 @@ struct ModelWorkshop: View {
                     }
                 }
                 if mode == .local {
-                    Picker("操作", selection: $localAction) { ForEach(["摘要","改写","提取标签"], id: \.self) { Text($0) } }
+                    Picker("操作", selection: $localAction) {
+                        ForEach(LocalAction.allCases) { action in
+                            Text(action.title).tag(action)
+                        }
+                    }
                 }
                 if mode == .review || mode == .extract {
                     TaskModelPicker(providers: providers, choice: $primary, title: mode == .review ? "起草与修订" : "提取模型")
@@ -179,10 +199,10 @@ struct ModelWorkshop: View {
     }
     private var runLabel: String {
         switch mode {
-        case .blind: "保存并盲测（\(blindModels.count) 次请求）"
-        case .extract: "发送所选资料并提取"
-        case .review: "起草、审校并修订（3 次请求）"
-        case .local: "在本机运行"
+        case .blind: String(localized: "保存并盲测（\(blindModels.count) 次请求）")
+        case .extract: String(localized: "发送所选资料并提取")
+        case .review: String(localized: "起草、审校并修订（3 次请求）")
+        case .local: String(localized: "在本机运行")
         }
     }
     @ViewBuilder private var blindControls: some View {
@@ -226,10 +246,22 @@ struct ModelWorkshop: View {
                             Text("\(answer.model) · \(answer.seconds.formatted()) s · \(answer.cost)").font(.caption)
                         } else if answer.failed != true { Button("采纳回答 \(index + 1)") { vote("回答 \(index + 1)", round: round.id) }.accessibilityIdentifier("modelWorkshop.vote.\(index)") }
                     }
-                    if let vote = round.vote { Text("选择 · " + vote).accessibilityIdentifier("modelWorkshop.selection") }
+                    if let vote = round.vote { Text("选择 · \(localizedVote(vote))").accessibilityIdentifier("modelWorkshop.selection") }
                     else { Button("平局") { vote("平局", round: round.id) }; Button("都不满意") { vote("都不满意", round: round.id) } }
                 }
             }
+        }
+    }
+    private func localizedVote(_ vote: String) -> String {
+        switch vote {
+        case "平局": return String(localized: "平局")
+        case "都不满意": return String(localized: "都不满意")
+        case "有效回答不足": return String(localized: "有效回答不足")
+        default:
+            if vote.hasPrefix("回答 "), let number = Int(vote.dropFirst("回答 ".count)) {
+                return String(localized: "回答 \(number)")
+            }
+            return vote
         }
     }
     private func vote(_ value: String, round: UUID) {
@@ -262,7 +294,7 @@ struct ModelWorkshop: View {
             }
             Button("生成 CSV") {
                 do {
-                    let url = FileManager.default.temporaryDirectory.appendingPathComponent("提取-\(UUID()).csv")
+                    let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(String(localized: "提取"))-\(UUID()).csv")
                     try Self.csv(rows).write(to: url, atomically: true, encoding: .utf8)
                     exportURL = url
                 } catch { issue = error.localizedDescription }
@@ -283,16 +315,16 @@ struct ModelWorkshop: View {
     private func begin() {
         inputFocused = false
         issue = ""
-        guard mode == .extract || !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { issue = "请输入内容"; return }
+        guard mode == .extract || !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { issue = String(localized: "请输入内容"); return }
         let models: [TaskModel]
         switch mode {
         case .blind:
             models = options.filter { blindModels.contains($0.id) }
-            guard (2...4).contains(models.count) else { issue = "请选择 2–4 个模型"; return }
+            guard (2...4).contains(models.count) else { issue = String(localized: "请选择 2–4 个模型"); return }
         case .extract, .review:
-            guard let a = options.first(where: { $0.id == primary }) else { issue = "请选择模型"; return }
+            guard let a = options.first(where: { $0.id == primary }) else { issue = String(localized: "请选择模型"); return }
             if mode == .review {
-                guard let b = options.first(where: { $0.id == secondary }) else { issue = "请选择审校模型"; return }
+                guard let b = options.first(where: { $0.id == secondary }) else { issue = String(localized: "请选择审校模型"); return }
                 models = [a,b]
             } else { models = [a] }
         case .local: models = []
@@ -314,9 +346,9 @@ struct ModelWorkshop: View {
                     patch = edits
                     accepted = Set(edits.changes.filter(\.changed).map(\.id))
                 case .local:
-                    revision = try await Self.generateLocally(action: localAction, input: input)
+                    revision = try await Self.generateLocally(action: localAction.title, input: input)
                 }
-            } catch { issue = Task.isCancelled ? "已停止" : error.localizedDescription }
+            } catch { issue = Task.isCancelled ? String(localized: "已停止") : error.localizedDescription }
         } }
         if models.isEmpty { start() } else { consent.perform(recipients: models.map(\.recipient), send: start) }
     }
@@ -357,12 +389,12 @@ struct ModelWorkshop: View {
                 answers.append(.init(model: model.recipient, text: out.text, cost: out.cost, seconds: Date().timeIntervalSince(start)))
             } catch {
                 if Task.isCancelled { interrupted = true; break }
-                answers.append(.init(model: model.recipient, text: "本次未获得完整回答", cost: "费用未知", seconds: Date().timeIntervalSince(start), failed: true))
+                answers.append(.init(model: model.recipient, text: String(localized: "本次未获得完整回答"), cost: String(localized: "费用未知"), seconds: Date().timeIntervalSince(start), failed: true))
             }
         }
         if !answers.isEmpty {
             cases = try BlindLibrary.change { saved in
-                guard let i = saved.firstIndex(where: { $0.id == item.id }) else { throw ModelTaskError.invalid("题目已删除") }
+                guard let i = saved.firstIndex(where: { $0.id == item.id }) else { throw ModelTaskError.invalid(String(localized: "题目已删除")) }
                 let enough = answers.filter { $0.failed != true }.count >= 2
                 saved[i].rounds.append(.init(date: Date(), answers: answers.shuffled(), vote: enough ? nil : "有效回答不足"))
             }
@@ -370,19 +402,19 @@ struct ModelWorkshop: View {
         if interrupted { throw CancellationError() }
     }
     private func extract(_ model: TaskModel) async throws {
-        guard !selectedBooks.isEmpty, !columns.isEmpty, Set(columns).count == columns.count else { throw ModelTaskError.invalid("请选择资料并填写不重复的字段") }
+        guard !selectedBooks.isEmpty, !columns.isEmpty, Set(columns).count == columns.count else { throw ModelTaskError.invalid(String(localized: "请选择资料并填写不重复的字段")) }
         var sources: [KnowledgePassage] = []
         var size = 0
         for book in books where selectedBooks.contains(book.id) {
             for (i, chapter) in try book.snapshot().chapters.enumerated() {
                 size += chapter.text.utf8.count
-                guard size <= 120_000 else { throw ModelTaskError.invalid("所选正文超过 120 KB，请分批提取") }
+                guard size <= 120_000 else { throw ModelTaskError.invalid(String(localized: "所选正文超过 120 KB，请分批提取")) }
                 sources.append(.init(id: sources.count + 1, volumeID: book.id, documentTitle: book.title, sectionTitle: chapter.title, excerpt: chapter.text, chapterIndex: i))
             }
         }
         rows = try await Self.extractRows(sources: sources, columns: columns, model: model)
         exportURL = nil
-        if rows.isEmpty { issue = "没有可提取的行" }
+        if rows.isEmpty { issue = String(localized: "没有可提取的行") }
     }
 
     static func extractRows(sources: [KnowledgePassage], columns: [String], model: TaskModel) async throws -> [ExtractCell] {

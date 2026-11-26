@@ -40,8 +40,8 @@ struct ModelRecommendation: View {
                     } label: {
                         VStack(alignment: .leading) {
                             Text(item.model.recipient)
-                            let price = item.estimate.map { RequestLedger.costText($0, currency: currency) } ?? "所选币种费用未知"
-                            let speed = item.ms.map { "\(Int($0)) ms（\(item.count) 次）" } ?? "速度样本不足"
+                            let price = item.estimate.map { RequestLedger.costText($0, currency: currency) } ?? String(localized: "所选币种费用未知")
+                            let speed = item.ms.map { String(localized: "\(Int($0)) ms（\(item.count) 次）") } ?? String(localized: "速度样本不足")
                             Text(price + " · " + speed).font(.caption)
                         }
                     }

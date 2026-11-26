@@ -169,46 +169,46 @@ final class EnglishCoachStore {
                 EnglishLessonChunk(
                     phrase: "hit a slight snag",
                     phonetic: "/hɪt ə slaɪt snæɡ/",
-                    meaningZh: "遇到一点小波折 / 卡壳",
-                    usageTip: "比 problem / trouble 更轻松得体，适合职场汇报可控的小阻碍。",
-                    chinglishTrap: "避免生硬直译成 meet a small trouble",
+                    meaningZh: String(localized: "遇到一点小波折 / 卡壳"),
+                    usageTip: String(localized: "比 problem / trouble 更轻松得体，适合职场汇报可控的小阻碍。"),
+                    chinglishTrap: String(localized: "避免生硬直译成 meet a small trouble"),
                     nativeExample: "We hit a slight snag with the auth token refresh.",
-                    exampleZh: "我们在鉴权令牌刷新上遇到了一点小波折。"
+                    exampleZh: String(localized: "我们在鉴权令牌刷新上遇到了一点小波折。")
                 ),
                 EnglishLessonChunk(
                     phrase: "follow up on",
                     phonetic: "/ˈfɑːloʊ ʌp ɑːn/",
-                    meaningZh: "继续跟进落实某事",
-                    usageTip: "后接具体事项，不要漏掉介词 on。",
-                    chinglishTrap: "切忌说成 follow this thing",
+                    meaningZh: String(localized: "继续跟进落实某事"),
+                    usageTip: String(localized: "后接具体事项，不要漏掉介词 on。"),
+                    chinglishTrap: String(localized: "切忌说成 follow this thing"),
                     nativeExample: "I'll follow up on the edge cases by tomorrow evening.",
-                    exampleZh: "明晚前我会把边界情况跟进到位。"
+                    exampleZh: String(localized: "明晚前我会把边界情况跟进到位。")
                 ),
                 EnglishLessonChunk(
                     phrase: "keep you posted",
                     phonetic: "/kiːp ju ˈpoʊstɪd/",
-                    meaningZh: "随时向你同步最新进展",
-                    usageTip: "高频地道收尾句，比 tell you news 自然得多。",
-                    chinglishTrap: "不要说成 let you know new information",
+                    meaningZh: String(localized: "随时向你同步最新进展"),
+                    usageTip: String(localized: "高频地道收尾句，比 tell you news 自然得多。"),
+                    chinglishTrap: String(localized: "不要说成 let you know new information"),
                     nativeExample: "Let me run one more test and keep you posted.",
-                    exampleZh: "我再跑一轮测试，随时跟你同步进展。"
+                    exampleZh: String(localized: "我再跑一轮测试，随时跟你同步进展。")
                 )
             ],
             drills: [
                 EnglishShadowingDrill(
                     sentence: "We hit a slight snag with the payment gateway.",
-                    translationZh: "我们在支付网关上遇到了一点小波折。",
-                    focusTip: "注意 hit a (/hɪt‿ə/) 连读，slight 尾音 /t/ 轻触不重读。"
+                    translationZh: String(localized: "我们在支付网关上遇到了一点小波折。"),
+                    focusTip: String(localized: "注意 hit a (/hɪt‿ə/) 连读，slight 尾音 /t/ 轻触不重读。")
                 ),
                 EnglishShadowingDrill(
                     sentence: "Nothing major, just an unexpected timeout issue.",
-                    translationZh: "不是大问题，只是一个意外的超时异常。",
-                    focusTip: "just an (/dʒʌst‿ən/) 顺滑连读，重音落在 unexpected。"
+                    translationZh: String(localized: "不是大问题，只是一个意外的超时异常。"),
+                    focusTip: String(localized: "just an (/dʒʌst‿ən/) 顺滑连读，重音落在 unexpected。")
                 ),
                 EnglishShadowingDrill(
                     sentence: "I'll follow up on the fix and keep you posted.",
-                    translationZh: "我会跟进修复进展，并随时向你同步。",
-                    focusTip: "follow up on 三词连贯过渡，keep you 中 /p/ 与 /j/ 自然衔接。"
+                    translationZh: String(localized: "我会跟进修复进展，并随时向你同步。"),
+                    focusTip: String(localized: "follow up on 三词连贯过渡，keep you 中 /p/ 与 /j/ 自然衔接。")
                 )
             ]
         )

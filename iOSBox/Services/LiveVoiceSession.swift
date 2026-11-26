@@ -186,9 +186,9 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
         let id = UUID(); generation = id
         do {
             try AppCompliance.requireConsent()
-            if pcmInput == nil, !(await AVAudioApplication.requestRecordPermission()) { throw ModelTaskError.invalid("请允许麦克风访问") }
+            if pcmInput == nil, !(await AVAudioApplication.requestRecordPermission()) { throw ModelTaskError.invalid(String(localized: "请允许麦克风访问")) }
             guard generation == id, running else { return }
-            guard Self.supports(provider), !model.isEmpty else { throw ModelTaskError.invalid("请选择支持实时音频的官方账号和模型") }
+            guard Self.supports(provider), !model.isEmpty else { throw ModelTaskError.invalid(String(localized: "请选择支持实时音频的官方账号和模型")) }
             guard isCurrent() else { throw AppCompliance.RequestChanged() }
             try AppCompliance.requireConsent()
             let openAI = Self.isOpenAI(provider)
@@ -261,7 +261,7 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
                             // The server may finish a response while our targeted cancellation is in flight.
                             if error["code"] as? String == "response_cancel_not_active",
                                let eventID = error["event_id"] as? String, cancelEventIDs.remove(eventID) != nil { continue }
-                            throw ModelTaskError.invalid(error["message"] as? String ?? "语音服务发生错误")
+                            throw ModelTaskError.invalid(error["message"] as? String ?? String(localized: "语音服务发生错误"))
                         }
                         if (event["setupComplete"] != nil || (openAI && event["type"] as? String == "session.updated")) && !audioActive {
                             status = String(localized: "正在检查麦克风…")
@@ -321,7 +321,7 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
             captureFrames = { io.capturedFrames }
         } else {
             let engine = AVAudioEngine(), player = AVAudioPlayerNode()
-            guard let playback = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1) else { throw ModelTaskError.invalid("音频格式不可用") }
+            guard let playback = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1) else { throw ModelTaskError.invalid(String(localized: "音频格式不可用")) }
             if let pcmInput { frames = pcmInput }
             else {
                 let input = engine.inputNode
@@ -331,7 +331,7 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
                     return
                 }
                 let format = input.outputFormat(forBus: 0)
-                guard format.sampleRate > 0, let convert = VoiceInputConverter(format, rate: Double(captureRate)) else { throw ModelTaskError.invalid("音频格式不可用") }
+                guard format.sampleRate > 0, let convert = VoiceInputConverter(format, rate: Double(captureRate)) else { throw ModelTaskError.invalid(String(localized: "音频格式不可用")) }
                 captureFrames = { convert.capturedFrames }
                 let stream = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(10))
                 frames = stream.stream

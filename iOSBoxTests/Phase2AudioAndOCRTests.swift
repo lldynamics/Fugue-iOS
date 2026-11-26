@@ -38,13 +38,11 @@ final class Phase2AudioAndOCRTests: XCTestCase {
         XCTAssertEqual(DocumentOCRFormatter.combinePages(["  Hello Page 1  ", ""]), "Hello Page 1")
 
         let multi = DocumentOCRFormatter.combinePages(["First block", "", "Second block"])
-        XCTAssertTrue(multi.contains("第 1 页"))
-        XCTAssertTrue(multi.contains("First block"))
-        XCTAssertTrue(multi.contains("第 2 页"))
-        XCTAssertTrue(multi.contains("Second block"))
+        XCTAssertTrue(multi.contains(String(localized: "--- 第 \(1) 页 ---\n\("First block")")))
+        XCTAssertTrue(multi.contains(String(localized: "--- 第 \(2) 页 ---\n\("Second block")")))
 
         XCTAssertEqual(DocumentOCRFormatter.ocrFileName(from: "contract.jpg", pageCount: 1), "contract-OCR.txt")
-        XCTAssertEqual(DocumentOCRFormatter.ocrFileName(from: "scan-1.jpg", pageCount: 3), "扫描文档-OCR-3页.txt")
+        XCTAssertEqual(DocumentOCRFormatter.ocrFileName(from: "scan-1.jpg", pageCount: 3), String(localized: "扫描文档-OCR-\(3)页.txt"))
 
         let attachment = DocumentOCRService.makeOCRDocumentAttachment(
             text: "Extracted text body",

@@ -34,7 +34,7 @@ enum MeetingMinutesPromptBuilder {
             df.timeZone = .current
             df.dateFormat = "yyyy-MM-dd"
             let dateStr = df.string(from: date)
-            return """
+            let header = String(localized: """
             请根据以下语音转写文本整理一份结构清晰的「会议纪要与行动项」\(sourceLine)（参考日期：\(dateStr)）：
 
             要求：
@@ -42,6 +42,9 @@ enum MeetingMinutesPromptBuilder {
             2. **关键讨论要点**：按主题分点列出重要信息、共识与分歧（去除口水话与重复）。
             3. **待办行动项与日程**：列出具体待办、负责人（如提及），若涉及具体时间或截止日期请换算为明确日期时间格式（例如 `YYYY-MM-DD HH:mm` 或 `YYYY-MM-DD`）。
             4. **待确认问题**：如有遗留问题请单独标出；全篇请保持客观、忠于原文。
+            """)
+            return """
+            \(header)
 
             <transcript>
             \(cleanTranscript)
@@ -49,13 +52,16 @@ enum MeetingMinutesPromptBuilder {
             """
 
         case .voiceNoteCleanup:
-            return """
+            let header = String(localized: """
             请将以下语音口述转写整理为通顺、精炼、可直接转发微信或办公软件的书面文字\(sourceLine)：
 
             要求：
             1. 去除口头禅（嗯、啊、那个等）、重复与明显语病，补全标点并合理分段。
             2. 如包含多个事项或要点，请使用简洁条理的编号/要点列表呈现。
             3. 忠实保留原意，不要凭空增删事实或数据。
+            """)
+            return """
+            \(header)
 
             <transcript>
             \(cleanTranscript)

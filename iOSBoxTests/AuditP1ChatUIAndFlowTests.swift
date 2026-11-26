@@ -58,7 +58,7 @@ struct AuditP1ChatUIAndFlowTests {
             existing: "\(existingDraft)\n\n",
             incoming: prompt
         )
-        #expect(promptMerged.hasPrefix("\(existingDraft)\n\n请根据以下语音转写文本"))
+        #expect(promptMerged == "\(existingDraft)\n\n\(prompt)")
         #expect(!promptMerged.contains("\(existingDraft)\n\n\n"))
         #expect(promptMerged.contains("下周二前完成压测回归"))
 

@@ -1,4 +1,68 @@
 import SwiftUI
+import UIKit
+
+enum AppLanguageSettings {
+    static var systemSettingsURL: URL? {
+        URL(string: UIApplication.openSettingsURLString)
+    }
+
+    static func currentDisplayName(
+        bundle: Bundle = .main,
+        locale: Locale = .current
+    ) -> String {
+        let preferred = bundle.preferredLocalizations.first ?? bundle.developmentLocalization ?? "en"
+        return displayName(for: preferred, in: locale)
+    }
+
+    static func displayName(for identifier: String, in locale: Locale = .current) -> String {
+        let normalized = identifier.replacingOccurrences(of: "_", with: "-")
+        switch normalized.lowercased() {
+        case "zh-hans":
+            return "简体中文"
+        case "zh-hant":
+            return "繁體中文"
+        case "ja":
+            return "日本語"
+        case "en-us":
+            return "English (US)"
+        case "en":
+            return "English"
+        default:
+            return locale.localizedString(forIdentifier: normalized) ?? identifier
+        }
+    }
+}
+
+struct AppLanguageSettingsButton: View {
+    @Environment(\.openURL) private var openURL
+    var font: Font = .body
+
+    var body: some View {
+        Button {
+            if let url = AppLanguageSettings.systemSettingsURL {
+                openURL(url)
+            }
+        } label: {
+            HStack(spacing: DS.Spacing.xs) {
+                Label("应用语言", systemImage: "character.bubble")
+                    .font(font)
+                    .foregroundStyle(.primary)
+                Spacer(minLength: DS.Spacing.sm)
+                Text(verbatim: AppLanguageSettings.currentDisplayName())
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Image(systemName: "arrow.up.forward")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("settings.appLanguage")
+        .accessibilityHint("打开系统设置切换应用语言")
+    }
+}
 
 struct AppearanceSettingsView: View {
     @State private var preferences = AppPreferences.shared
@@ -122,6 +186,14 @@ struct AppearanceSettingsView: View {
                 .padding(.vertical, DS.Spacing.xxs)
             } header: {
                 Text("阅读排版")
+            }
+
+            Section {
+                AppLanguageSettingsButton()
+            } header: {
+                Text("语言")
+            } footer: {
+                Text("前往系统设置可为本应用单独指定界面语言，分享扩展、小组件与快捷指令会自动同步。")
             }
 
             Section {

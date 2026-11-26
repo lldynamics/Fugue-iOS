@@ -122,10 +122,10 @@ struct RegionImageEditor: View {
                      parent: UUID?, selection: CGRect, prompt: String, context: ModelContext) async throws -> UUID {
         guard let cg = base.cgImage, max(cg.width,cg.height) <= 4096,
               let attachment = message.attachments.first(where: { $0.id == attachmentID }),
-              (attachment.editedVersions?.count ?? 0) < 12 else { throw ModelTaskError.invalid("支持最长边 4096 像素、最多 12 个版本") }
+              (attachment.editedVersions?.count ?? 0) < 12 else { throw ModelTaskError.invalid(String(localized: "支持最长边 4096 像素、最多 12 个版本")) }
         let size = CGSize(width: base.size.width * base.scale, height: base.size.height * base.scale)
         let rect = CGRect(x: selection.minX*size.width, y: selection.minY*size.height, width: selection.width*size.width, height: selection.height*size.height).integral.intersection(CGRect(origin: .zero, size: size))
-        guard !rect.isNull, !rect.isEmpty else { throw ModelTaskError.invalid("请先在图片上选择编辑区域") }
+        guard !rect.isNull, !rect.isEmpty else { throw ModelTaskError.invalid(String(localized: "请先在图片上选择编辑区域")) }
         let format = UIGraphicsImageRendererFormat(); format.scale = 1
         let region = UIGraphicsImageRenderer(size: rect.size, format: format).pngData { _ in
             base.draw(in: CGRect(origin: CGPoint(x: -rect.minX, y: -rect.minY), size: size))
@@ -133,14 +133,14 @@ struct RegionImageEditor: View {
         let input = MessageAttachment(kind: .image, fileName: "region.png", mimeType: "image/png", dataBase64: region.base64EncodedString(), extractedText: nil, byteSize: region.count)
         let out = try await model.run("", input: prompt, attachments: [input], image: true, limit: 8192)
         guard let encoded = out.images.first?.dataBase64, let bytes = Data(base64Encoded: encoded),
-              let edit = UIImage(data: bytes) else { throw ModelTaskError.invalid("模型未返回编辑后的图片") }
+              let edit = UIImage(data: bytes) else { throw ModelTaskError.invalid(String(localized: "模型未返回编辑后的图片")) }
         let png = Self.replacingRegion(in: base, size: size, rect: rect, with: edit)
         try Task.checkCancellation()
         guard !message.isDeleted, let i = message.attachments.firstIndex(where: { $0.id == attachmentID }) else { throw LLMError.unavailableModel }
         var all = message.attachments
         let old = all
         var history = all[i].editedVersions ?? []
-        guard history.count < 12, history.reduce(png.count, { $0 + $1.png.count }) <= 32*1024*1024 else { throw ModelTaskError.invalid("图片版本已达到存储上限") }
+        guard history.count < 12, history.reduce(png.count, { $0 + $1.png.count }) <= 32*1024*1024 else { throw ModelTaskError.invalid(String(localized: "图片版本已达到存储上限")) }
         let result = EditedImage(parent: parent, instruction: prompt, png: png)
         let previousDate = message.conversation?.updatedAt
         history.append(result); all[i].editedVersions = history; message.attachments = all

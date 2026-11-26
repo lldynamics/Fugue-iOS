@@ -61,7 +61,7 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
             cleaned = codeRe.stringByReplacingMatches(
                 in: cleaned,
                 range: NSRange(cleaned.startIndex..., in: cleaned),
-                withTemplate: " 代码片段。"
+                withTemplate: " " + String(localized: "代码片段。")
             )
         }
         if let linkRe = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\(([^)]+)\)"#) {
