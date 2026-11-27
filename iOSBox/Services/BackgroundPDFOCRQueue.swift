@@ -184,16 +184,14 @@ final class BackgroundPDFOCRQueue {
     private func mergeIntoStoredBook(bookID: UUID, additions: [BookChapter], container: ModelContainer) {
         let ctx = ModelContext(container)
         guard let book = try? BookLibrary.find(bookID, in: ctx) else { return }
-        guard let existing = try? JSONDecoder().decode([BookChapter].self, from: book.manuscript) else { return }
+        guard let existing = try? book.loadChapters(), !existing.isEmpty else { return }
         let merged = Self.mergeChaptersInPageOrder(existing: existing, additions: additions)
         let manuscript = BookManuscript(title: book.title, chapters: merged)
         guard let encoded = try? manuscript.encoded() else { return }
         let bookTitle = book.title
         let importedAt = book.importedAt
         let isPersistent = !container.configurations.allSatisfy(\.isStoredInMemoryOnly)
-        book.manuscript = encoded
-        book.chapterTitles = merged.map(\.title)
-        book.manuscriptByteCount = encoded.count
+        try? book.setChapters(merged, canonicalByteCount: encoded.count)
         try? ctx.save()
         if isPersistent {
             WebDAVAutoSyncCoordinator.shared.markLocalDataChanged()

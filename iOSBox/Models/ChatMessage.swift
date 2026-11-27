@@ -1,4 +1,5 @@
 import Foundation
+import FugueCore
 import SwiftData
 
 @Model
@@ -7,9 +8,11 @@ final class ChatMessage {
     var roleRaw: String
     var content: String
     var reasoningContent: String
-    /// JSON-encoded attachments (images / PDFs as base64). Large values are stored outside
-    /// the SQLite table so conversation lists and queries don't drag megabytes of blobs along.
+    /// Lightweight JSON-encoded `MessageAttachment` metadata (binary payloads & thumbnails live in `CASBlobStore`).
     @Attribute(.externalStorage) var attachmentsData: Data
+    var attachmentCount: Int = 0
+    var isBookmarked: Bool = false
+    var isContextDivider: Bool = false
     var providerID: UUID?
     var providerName: String
     var modelID: String
@@ -57,8 +60,12 @@ final class ChatMessage {
         self.roleRaw = role.rawValue
         self.content = content
         self.reasoningContent = reasoningContent
-        let encoded = attachments.isEmpty ? Data() : ((try? JSONEncoder().encode(attachments)) ?? Data())
+        let externalized = attachments.map { (try? $0.externalized(into: CASBlobStore.shared)) ?? $0 }
+        let encoded = externalized.isEmpty ? Data() : ((try? JSONEncoder().encode(externalized)) ?? Data())
         self.attachmentsData = encoded
+        self.attachmentCount = externalized.count
+        self.isBookmarked = false
+        self.isContextDivider = false
         self.providerID = target?.providerID
         self.providerName = target?.providerName ?? ""
         self.modelID = target?.modelID ?? ""
@@ -71,7 +78,7 @@ final class ChatMessage {
         self.createdAt = createdAt
         if !encoded.isEmpty {
             self.cachedAttachmentsSource = encoded
-            self.cachedAttachmentsDecoded = attachments
+            self.cachedAttachmentsDecoded = externalized
         }
     }
 
@@ -117,10 +124,12 @@ final class ChatMessage {
             return decoded
         }
         set {
-            let encoded = newValue.isEmpty ? Data() : ((try? JSONEncoder().encode(newValue)) ?? Data())
+            let externalized = newValue.map { (try? $0.externalized(into: CASBlobStore.shared)) ?? $0 }
+            let encoded = externalized.isEmpty ? Data() : ((try? JSONEncoder().encode(externalized)) ?? Data())
             attachmentsData = encoded
+            attachmentCount = externalized.count
             cachedAttachmentsSource = encoded
-            cachedAttachmentsDecoded = newValue
+            cachedAttachmentsDecoded = externalized
         }
     }
 
@@ -148,6 +157,8 @@ final class ChatMessage {
         set {
             let encoded = try? JSONEncoder().encode(newValue)
             assistanceMetadataData = encoded
+            isBookmarked = newValue.isBookmarked
+            isContextDivider = newValue.isContextDivider
             cachedMetadataSource = encoded
             cachedMetadataDecoded = newValue
         }

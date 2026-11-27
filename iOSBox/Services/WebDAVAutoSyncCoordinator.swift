@@ -1,4 +1,6 @@
 import Foundation
+import FugueCore
+import FuguePersistence
 import SwiftData
 import UIKit
 
@@ -29,17 +31,10 @@ enum WebDAVAutoSyncPolicy {
             return cleanRemoteETag != cleanKnownETag
         }
         if let remoteMod = remote.lastModified, let knownMod = knownModifiedAt {
-            return remoteMod.timeIntervalSince(knownMod) > 1.0
+            return floor(remoteMod.timeIntervalSince1970) != floor(knownMod.timeIntervalSince1970)
         }
-        if cleanKnownETag.isEmpty && knownModifiedAt == nil {
-            return true
-        }
-        // Asymmetric metadata (e.g. previously knew ETag and server now returns only Last-Modified,
-        // or server gained/dropped ETag) cannot prove equality and must pull to avoid silent divergence.
-        if !cleanRemoteETag.isEmpty || remote.lastModified != nil || !cleanKnownETag.isEmpty {
-            return true
-        }
-        return false
+        // A missing shared validator cannot establish that the remote representation is unchanged.
+        return true
     }
 
     static func decide(
@@ -67,15 +62,13 @@ enum WebDAVAutoSyncPolicy {
         if !remote.exists {
             return (localDirty || trigger == .manualSmart || lastSyncAt == nil) ? .pushOnly : .upToDate
         }
-        if remoteChanged && localDirty {
-            return .pullMergeThenPush
+        if !WebDAVSyncService.isStrongETag(remote.etag) || !WebDAVSyncService.isStrongETag(knownETag) {
+            // A weak tag or matching second cannot establish byte-for-byte equality.
+            return localDirty || trigger == .manualSmart ? .pullMergeThenPush : .pullThenMerge
         }
-        if remoteChanged {
-            return .pullThenMerge
-        }
-        if localDirty || trigger == .manualSmart {
-            return .pushOnly
-        }
+        if remoteChanged && localDirty { return .pullMergeThenPush }
+        if remoteChanged { return .pullThenMerge }
+        if localDirty || trigger == .manualSmart { return .pushOnly }
         return .upToDate
     }
 }
@@ -218,10 +211,11 @@ final class WebDAVAutoSyncCoordinator {
             return nil
         }
 
+        let manifestPath = "\(FugueV2WebDAVSyncEngine.v2DirectoryPath(from: remotePath))/\(FugueV2Constants.manifestEncryptedFileName)"
         do {
             let meta = try await WebDAVSyncService.fetchRemoteMetadata(
                 serverURL: serverURL,
-                remotePath: remotePath,
+                remotePath: manifestPath,
                 username: username,
                 password: password,
                 session: session
@@ -288,7 +282,11 @@ final class WebDAVAutoSyncCoordinator {
             )
         }
         backgroundGuard.attachTask(syncTask)
-        await syncTask.value
+        await withTaskCancellationHandler {
+            await syncTask.value
+        } onCancel: {
+            syncTask.cancel()
+        }
     }
 
     private func performSync(
@@ -305,9 +303,10 @@ final class WebDAVAutoSyncCoordinator {
         do {
             try Task.checkCancellation()
             let generationAtStart = localChangeGeneration
+            let manifestPath = "\(FugueV2WebDAVSyncEngine.v2DirectoryPath(from: remotePath))/\(FugueV2Constants.manifestEncryptedFileName)"
             let remoteMeta = try await WebDAVSyncService.fetchRemoteMetadata(
                 serverURL: serverURL,
-                remotePath: remotePath,
+                remotePath: manifestPath,
                 username: username,
                 password: password,
                 session: session
@@ -339,18 +338,24 @@ final class WebDAVAutoSyncCoordinator {
                 return
 
             case .pullThenMerge:
-                let (summary, _) = try await pullAndMerge(
+                let (summary, pulledMeta) = try await pullAndMerge(
                     serverURL: serverURL,
                     remotePath: remotePath,
                     username: username,
                     password: password,
                     passphrase: passphrase,
-                    remoteMeta: remoteMeta,
                     context: context,
                     preferences: preferences,
                     session: session
                 )
-                syncedChangeGeneration = generationAtStart
+                if summary.keptLocalProfileChanges {
+                    _ = try await pushWithSingleConflictRetry(serverURL: serverURL, remotePath: remotePath,
+                                                             username: username, password: password, passphrase: passphrase,
+                                                             expectedRemoteMeta: pulledMeta, alreadyMerged: true, context: context,
+                                                             preferences: preferences, session: session)
+                } else {
+                    syncedChangeGeneration = generationAtStart
+                }
                 let message = String(localized: "已从云端合并：\(summary.title)")
                 lastStatusMessage = message
                 preferences.webDAVLastAutoSyncSummary = message
@@ -362,7 +367,10 @@ final class WebDAVAutoSyncCoordinator {
                     username: username,
                     password: password,
                     passphrase: passphrase,
-                    expectedRemoteMeta: remoteMeta,
+                    expectedRemoteMeta: remoteMeta.exists
+                        ? WebDAVRemoteMetadata(exists: true, etag: preferences.webDAVLastRemoteETag,
+                                               lastModified: preferences.webDAVLastRemoteModifiedAt, contentLength: nil)
+                        : .missing,
                     context: context,
                     preferences: preferences,
                     session: session
@@ -377,29 +385,18 @@ final class WebDAVAutoSyncCoordinator {
                 preferences.webDAVLastAutoSyncSummary = message
 
             case .pullMergeThenPush:
-                let (summary, pulledMeta) = try await pullAndMerge(
-                    serverURL: serverURL,
-                    remotePath: remotePath,
-                    username: username,
-                    password: password,
-                    passphrase: passphrase,
-                    remoteMeta: remoteMeta,
-                    context: context,
-                    preferences: preferences,
-                    session: session,
-                    updateLastSyncAt: false
-                )
-                _ = try await pushWithSingleConflictRetry(
-                    serverURL: serverURL,
-                    remotePath: remotePath,
-                    username: username,
-                    password: password,
-                    passphrase: passphrase,
-                    expectedRemoteMeta: pulledMeta,
-                    context: context,
-                    preferences: preferences,
-                    session: session
-                )
+                var initialMerge: ImportSummary?
+                var version = remoteMeta
+                if WebDAVSyncService.isStrongETag(remoteMeta.etag) {
+                    (initialMerge, version) = try await pullAndMerge(
+                        serverURL: serverURL, remotePath: remotePath, username: username, password: password,
+                        passphrase: passphrase, context: context, preferences: preferences, session: session, updateLastSyncAt: false)
+                }
+                let retriedMerge = try await pushWithSingleConflictRetry(
+                    serverURL: serverURL, remotePath: remotePath, username: username, password: password,
+                    passphrase: passphrase, expectedRemoteMeta: version, alreadyMerged: initialMerge != nil,
+                    context: context, preferences: preferences, session: session)
+                let summary = retriedMerge ?? initialMerge ?? ImportSummary()
                 let message = String(localized: "已双向合并并上传更新：\(summary.title)")
                 lastStatusMessage = message
                 preferences.webDAVLastAutoSyncSummary = message
@@ -426,14 +423,8 @@ final class WebDAVAutoSyncCoordinator {
         } else if metadata.exists {
             preferences.webDAVLastRemoteETag = ""
         }
-        if let mod = metadata.lastModified {
-            preferences.webDAVLastRemoteModifiedAt = mod
-        } else if metadata.exists {
-            if let etag = metadata.etag, !etag.isEmpty {
-                preferences.webDAVLastRemoteModifiedAt = nil
-            } else {
-                preferences.webDAVLastRemoteModifiedAt = syncDate
-            }
+        if metadata.exists {
+            preferences.webDAVLastRemoteModifiedAt = metadata.lastModified
         }
         if updateLastSyncAt {
             preferences.webDAVLastSyncAt = syncDate
@@ -463,67 +454,76 @@ final class WebDAVAutoSyncCoordinator {
         password: String,
         passphrase: String,
         expectedRemoteMeta: WebDAVRemoteMetadata,
+        alreadyMerged: Bool = false,
         context: ModelContext,
         preferences: AppPreferences,
         session: URLSession?
     ) async throws -> ImportSummary? {
-        let pushGeneration = localChangeGeneration
+        func pull() async throws -> (ImportSummary, WebDAVRemoteMetadata) {
+            try await pullAndMerge(serverURL: serverURL, remotePath: remotePath, username: username, password: password,
+                                   passphrase: passphrase, context: context, preferences: preferences, session: session,
+                                   updateLastSyncAt: false)
+        }
+
+        func upload(_ version: WebDAVRemoteMetadata, lock: WebDAVSyncService.WriteLock? = nil) async throws {
+            let generation = localChangeGeneration
+            try await exportAndPush(serverURL: serverURL, remotePath: remotePath, username: username, password: password,
+                                    passphrase: passphrase, expectedRemoteMeta: version, writeLock: lock,
+                                    context: context, preferences: preferences, session: session)
+            syncedChangeGeneration = generation
+        }
+
+        func push(_ version: WebDAVRemoteMetadata, alreadyRead: Bool = false) async throws -> ImportSummary? {
+            let manifestPath = "\(FugueV2WebDAVSyncEngine.v2DirectoryPath(from: remotePath))/\(FugueV2Constants.manifestEncryptedFileName)"
+            if !version.exists || WebDAVSyncService.isStrongETag(version.etag) {
+                try await upload(version)
+                return nil
+            }
+            let lock: WebDAVSyncService.WriteLock
+            do {
+                lock = try await WebDAVSyncService.acquireWriteLock(serverURL: serverURL, remotePath: manifestPath,
+                                                                    username: username, password: password, session: session)
+            } catch WebDAVSyncError.missingRemoteValidator {
+                guard !alreadyRead else { throw WebDAVSyncError.missingRemoteValidator }
+                let (summary, actual) = try await pull()
+                guard WebDAVSyncService.isStrongETag(actual.etag) else { throw WebDAVSyncError.missingRemoteValidator }
+                try await upload(actual)
+                return summary
+            }
+            func unlock() async throws {
+                // An unstructured task allows cleanup even when background sync was cancelled.
+                try await Task {
+                    try await WebDAVSyncService.releaseWriteLock(lock, username: username, password: password, session: session)
+                }.value
+            }
+            let summary: ImportSummary
+            do {
+                try Task.checkCancellation()
+                let (latest, actual) = try await pull()
+                summary = latest
+                try await upload(actual, lock: lock)
+            } catch {
+                try? await unlock()
+                throw error
+            }
+            try await unlock()
+            return summary
+        }
+
         do {
-            try await exportAndPush(
-                serverURL: serverURL,
-                remotePath: remotePath,
-                username: username,
-                password: password,
-                passphrase: passphrase,
-                expectedRemoteMeta: expectedRemoteMeta,
-                context: context,
-                preferences: preferences,
-                session: session
-            )
-            syncedChangeGeneration = pushGeneration
-            return nil
+            return try await push(expectedRemoteMeta, alreadyRead: alreadyMerged)
         } catch WebDAVSyncError.preconditionFailed {
             try Task.checkCancellation()
-            let latestMeta = try await WebDAVSyncService.fetchRemoteMetadata(
-                serverURL: serverURL,
-                remotePath: remotePath,
-                username: username,
-                password: password,
-                session: session
-            )
-            remoteMetadata = latestMeta
-            var mergedSummary: ImportSummary?
-            var postPullMeta = latestMeta
-            if latestMeta.exists {
-                let (summary, updatedMeta) = try await pullAndMerge(
-                    serverURL: serverURL,
-                    remotePath: remotePath,
-                    username: username,
-                    password: password,
-                    passphrase: passphrase,
-                    remoteMeta: latestMeta,
-                    context: context,
-                    preferences: preferences,
-                    session: session,
-                    updateLastSyncAt: false
-                )
-                mergedSummary = summary
-                postPullMeta = updatedMeta
+            let manifestPath = "\(FugueV2WebDAVSyncEngine.v2DirectoryPath(from: remotePath))/\(FugueV2Constants.manifestEncryptedFileName)"
+            let latest = try await WebDAVSyncService.fetchRemoteMetadata(serverURL: serverURL, remotePath: manifestPath,
+                                                                         username: username, password: password, session: session)
+            remoteMetadata = latest
+            if latest.exists, WebDAVSyncService.isStrongETag(latest.etag) {
+                let (summary, actual) = try await pull()
+                let lockedMerge = try await push(actual, alreadyRead: true)
+                return lockedMerge ?? summary
             }
-            let retryGeneration = localChangeGeneration
-            try await exportAndPush(
-                serverURL: serverURL,
-                remotePath: remotePath,
-                username: username,
-                password: password,
-                passphrase: passphrase,
-                expectedRemoteMeta: postPullMeta,
-                context: context,
-                preferences: preferences,
-                session: session
-            )
-            syncedChangeGeneration = retryGeneration
-            return mergedSummary
+            return try await push(latest)
         }
     }
 
@@ -550,35 +550,20 @@ final class WebDAVAutoSyncCoordinator {
             context: context,
             tombstoneStore: .shared
         )
-        let encryptedData = try await Task.detached(priority: .userInitiated) {
-            try EncryptedBackupService.encryptPayload(payload, password: passphrase)
-        }.value
-        let putMeta = try await WebDAVSyncService.uploadEncryptedData(
-            encryptedData,
+        let pushed = try await FugueV2WebDAVSyncEngine.push(
+            fullPayload: payload,
             serverURL: serverURL,
             remotePath: remotePath,
             username: username,
             password: password,
+            passphrase: passphrase,
+            expectedManifestMeta: .missing,
+            overwriteUnconditionally: true,
             session: session
         )
-        var finalMeta = putMeta
-        if !WebDAVSyncService.isStrongETag(finalMeta.etag) {
-            if let fetched = try? await WebDAVSyncService.fetchRemoteMetadata(
-                serverURL: serverURL,
-                remotePath: remotePath,
-                username: username,
-                password: password,
-                session: session
-            ), fetched.exists {
-                finalMeta = WebDAVRemoteMetadata(
-                    exists: true,
-                    etag: fetched.etag ?? putMeta.etag,
-                    lastModified: fetched.lastModified ?? putMeta.lastModified,
-                    contentLength: fetched.contentLength ?? putMeta.contentLength
-                )
-            }
-        }
-        recordSyncedRemoteMetadata(finalMeta, uploadedWorkspaceChangeID: workspaceChangeID, preferences: preferences)
+        try SyncTombstoneStore.shared.profileBaselines.record(SyncProfileBaseline(archive: payload.archive),
+                                                              scope: Self.profileScope(serverURL, remotePath, username))
+        recordSyncedRemoteMetadata(pushed.metadata, uploadedWorkspaceChangeID: workspaceChangeID, preferences: preferences)
         syncedChangeGeneration = pushGen
         defaults.removeObject(forKey: StorageKeys.requiresInitialPullAfterRebuild)
     }
@@ -606,7 +591,6 @@ final class WebDAVAutoSyncCoordinator {
             username: username,
             password: password,
             passphrase: passphrase,
-            remoteMeta: WebDAVRemoteMetadata(exists: true, etag: nil, lastModified: nil, contentLength: nil),
             context: context,
             preferences: preferences,
             session: session
@@ -620,38 +604,29 @@ final class WebDAVAutoSyncCoordinator {
         username: String,
         password: String,
         passphrase: String,
-        remoteMeta: WebDAVRemoteMetadata,
         context: ModelContext,
         preferences: AppPreferences,
         session: URLSession?,
         updateLastSyncAt: Bool = true
     ) async throws -> (ImportSummary, WebDAVRemoteMetadata) {
-        let (data, getMeta) = try await WebDAVSyncService.downloadEncryptedBackup(
+        let pulled = try await FugueV2WebDAVSyncEngine.pull(
             serverURL: serverURL,
             remotePath: remotePath,
             username: username,
             password: password,
+            passphrase: passphrase,
             session: session
         )
-        let resolvedMeta = WebDAVRemoteMetadata(
-            exists: true,
-            etag: getMeta.etag ?? remoteMeta.etag,
-            lastModified: getMeta.lastModified ?? remoteMeta.lastModified,
-            contentLength: getMeta.contentLength ?? remoteMeta.contentLength
-        )
-        try Task.checkCancellation()
-        let payload = try await Task.detached(priority: .userInitiated) {
-            try EncryptedBackupService.decryptPayload(data: data, password: passphrase)
-        }.value
         try Task.checkCancellation()
 
         isApplyingRemoteMerge = true
         let summary: ImportSummary
         do {
             summary = try EncryptedBackupService.applyDecryptedPayload(
-                payload,
+                pulled.payload,
                 to: context,
-                tombstonePolicy: .enforce(.shared)
+                tombstonePolicy: .enforce(.shared),
+                profileScope: Self.profileScope(serverURL, remotePath, username)
             )
             isApplyingRemoteMerge = false
         } catch {
@@ -659,14 +634,20 @@ final class WebDAVAutoSyncCoordinator {
             throw error
         }
 
+        if summary.keptLocalProfileChanges { markLocalDataChanged() }
         recordSyncedRemoteMetadata(
-            resolvedMeta,
-            updateLastSyncAt: updateLastSyncAt,
+            pulled.manifestMetadata,
+            updateLastSyncAt: updateLastSyncAt && !summary.keptLocalProfileChanges,
             preferences: preferences
         )
         defaults.removeObject(forKey: StorageKeys.requiresInitialPullAfterRebuild)
+        SearchIndexer.shared.scheduleRebuild(in: context.container)
         WidgetSnapshotService.shared.sync(context: context, forceReload: true)
-        return (summary, resolvedMeta)
+        return (summary, pulled.manifestMetadata)
+    }
+
+    private static func profileScope(_ serverURL: String, _ remotePath: String, _ username: String) -> String {
+        [serverURL, remotePath, username].joined(separator: "\u{001F}")
     }
 
     private func exportAndPush(
@@ -676,57 +657,37 @@ final class WebDAVAutoSyncCoordinator {
         password: String,
         passphrase: String,
         expectedRemoteMeta: WebDAVRemoteMetadata,
+        writeLock: WebDAVSyncService.WriteLock?,
         context: ModelContext,
         preferences: AppPreferences,
         session: URLSession?
     ) async throws {
         try Task.checkCancellation()
+        if expectedRemoteMeta.exists, !WebDAVSyncService.isStrongETag(expectedRemoteMeta.etag), writeLock == nil {
+            throw WebDAVSyncError.missingRemoteValidator
+        }
         let workspaceChangeID = preferences.webDAVWorkspaceChangeID
         let payload = try EncryptedBackupService.makeExportPayload(
             context: context,
             tombstoneStore: .shared
         )
 
-        let uploadFileURL = try await Task.detached(priority: .userInitiated) {
-            let encryptedData = try EncryptedBackupService.encryptPayload(payload, password: passphrase)
-            let tempURL = FileManager.default.temporaryDirectory
-                .appendingPathComponent("webdav-sync-\(UUID().uuidString).enc.json")
-            try encryptedData.write(to: tempURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-            return tempURL
-        }.value
-        defer { try? FileManager.default.removeItem(at: uploadFileURL) }
-        try Task.checkCancellation()
-
-        let putMeta = try await WebDAVSyncService.uploadEncryptedFile(
-            uploadFileURL,
+        let pushed = try await FugueV2WebDAVSyncEngine.push(
+            fullPayload: payload,
             serverURL: serverURL,
             remotePath: remotePath,
             username: username,
             password: password,
-            ifMatchETag: expectedRemoteMeta.exists ? expectedRemoteMeta.etag : nil,
-            ifUnmodifiedSince: expectedRemoteMeta.exists ? expectedRemoteMeta.lastModified : nil,
-            ifNoneMatchStar: !expectedRemoteMeta.exists,
+            passphrase: passphrase,
+            expectedManifestMeta: expectedRemoteMeta,
+            writeLock: writeLock,
             session: session
         )
 
-        var finalMeta = putMeta
-        if !WebDAVSyncService.isStrongETag(finalMeta.etag) {
-            if let fetched = try? await WebDAVSyncService.fetchRemoteMetadata(
-                serverURL: serverURL,
-                remotePath: remotePath,
-                username: username,
-                password: password,
-                session: session
-            ), fetched.exists {
-                finalMeta = WebDAVRemoteMetadata(
-                    exists: true,
-                    etag: fetched.etag ?? putMeta.etag,
-                    lastModified: fetched.lastModified ?? putMeta.lastModified,
-                    contentLength: fetched.contentLength ?? putMeta.contentLength
-                )
-            }
-        }
-        recordSyncedRemoteMetadata(finalMeta, uploadedWorkspaceChangeID: workspaceChangeID, preferences: preferences)
+        // A later HEAD could already describe a different device's upload.
+        try SyncTombstoneStore.shared.profileBaselines.record(SyncProfileBaseline(archive: payload.archive),
+                                                              scope: Self.profileScope(serverURL, remotePath, username))
+        recordSyncedRemoteMetadata(pushed.metadata, uploadedWorkspaceChangeID: workspaceChangeID, preferences: preferences)
         defaults.removeObject(forKey: StorageKeys.requiresInitialPullAfterRebuild)
     }
 }

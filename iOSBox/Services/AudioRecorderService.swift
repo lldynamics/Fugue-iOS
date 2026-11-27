@@ -39,13 +39,20 @@ final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlay
     @ObservationIgnored private var timerTask: Task<Void, Never>?
     @ObservationIgnored private var activeSubticks = 0
     @ObservationIgnored private var startToken: UUID?
-    @ObservationIgnored private var interruptionObserver: NSObjectProtocol?
+    @ObservationIgnored private var previewToken: UUID?
+    @ObservationIgnored private var interruptionObserver: NotificationObserverToken?
 
-    override init() {
+    @ObservationIgnored private let audioSession: VoiceAudioSession
+
+    override convenience init() {
+        self.init(audioSession: .shared)
+    }
+
+    init(audioSession: VoiceAudioSession) {
+        self.audioSession = audioSession
         super.init()
-        interruptionObserver = NotificationCenter.default.addObserver(
-            forName: AVAudioSession.interruptionNotification,
-            object: nil,
+        interruptionObserver = NotificationObserverToken(
+            name: AVAudioSession.interruptionNotification,
             queue: .main
         ) { [weak self] notification in
             guard let info = notification.userInfo,
@@ -56,16 +63,9 @@ final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlay
                 if self.isRecording && !self.isPaused {
                     self.pauseRecording()
                 }
-                if self.isPlayingPreview {
-                    self.stopPreviewPlayback()
-                }
+                if !self.isRecording, self.startToken != nil { self.cancelAndDelete() }
+                self.stopPreviewPlayback()
             }
-        }
-    }
-
-    deinit {
-        if let interruptionObserver {
-            NotificationCenter.default.removeObserver(interruptionObserver)
         }
     }
 
@@ -73,8 +73,8 @@ final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlay
         guard !isRecording, startToken == nil else { return }
         errorMessage = nil
         stopPreviewPlayback()
-        SpeechService.shared.stopDictation(deactivateAudioSession: false)
-        SpeechService.shared.stopSpeaking(deactivateAudioSession: false)
+        SpeechService.shared.stopDictation()
+        SpeechService.shared.stopSpeaking()
         let token = UUID()
         startToken = token
 
@@ -87,7 +87,20 @@ final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlay
                 self.errorMessage = String(localized: "请在系统设置中允许麦克风权限后再录音。")
                 return
             }
-            self.beginRecorder()
+            let session = self.audioSession
+            session.activate(owner: token, category: .playAndRecord, mode: .default,
+                             options: [.defaultToSpeaker, .allowBluetoothHFP]) { [weak self] error in
+                guard let self, self.startToken == token else {
+                    session.release(owner: token)
+                    return
+                }
+                if let error {
+                    self.cancelAndDelete()
+                    if !(error is CancellationError) { self.errorMessage = error.localizedDescription }
+                    return
+                }
+                self.beginRecorder()
+            }
         }
     }
 
@@ -105,34 +118,39 @@ final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlay
     }
 
     func togglePreviewPlayback(url: URL? = nil, data: Data? = nil) {
-        if isPlayingPreview {
+        if previewToken != nil {
             stopPreviewPlayback()
             return
         }
-        guard !isRecording else { return }
-        stopPreviewPlayback()
+        guard startToken == nil, url != nil || data != nil else { return }
+        let token = UUID()
+        previewToken = token
         errorMessage = nil
-        do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default)
-            try session.setActive(true)
-            let created: AVAudioPlayer
-            if let url {
-                created = try AVAudioPlayer(contentsOf: url)
-            } else if let data {
-                created = try AVAudioPlayer(data: data)
-            } else {
+        audioSession.activate(owner: token, category: .playback, mode: .default) { [weak self, audioSession] error in
+            guard let self, self.previewToken == token else {
+                audioSession.release(owner: token)
                 return
             }
-            created.delegate = self
-            guard created.prepareToPlay(), created.play() else {
-                throw LLMError.apiError(String(localized: "无法播放当前音频预览。"))
+            do {
+                if let error { throw error }
+                let created: AVAudioPlayer
+                if let url {
+                    created = try AVAudioPlayer(contentsOf: url)
+                } else if let data {
+                    created = try AVAudioPlayer(data: data)
+                } else {
+                    return
+                }
+                created.delegate = self
+                guard created.prepareToPlay(), created.play() else {
+                    throw LLMError.apiError(String(localized: "无法播放当前音频预览。"))
+                }
+                self.player = created
+                self.isPlayingPreview = true
+            } catch {
+                self.stopPreviewPlayback()
+                if !(error is CancellationError) { self.errorMessage = error.localizedDescription }
             }
-            self.player = created
-            self.isPlayingPreview = true
-        } catch {
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-            errorMessage = error.localizedDescription
         }
     }
 
@@ -140,8 +158,9 @@ final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlay
         player?.stop()
         player = nil
         isPlayingPreview = false
-        if !isRecording {
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        if let token = previewToken {
+            previewToken = nil
+            audioSession.release(owner: token)
         }
     }
 
@@ -155,7 +174,7 @@ final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlay
                 ofItemAtPath: dir.path
             )
         } catch {
-            startToken = nil
+            releaseRecordingSession()
             errorMessage = error.localizedDescription
             return
         }
@@ -170,9 +189,6 @@ final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlay
         ]
 
         do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
-            try session.setActive(true)
             let created = try AVAudioRecorder(url: fileURL, settings: settings)
             created.delegate = self
             created.isMeteringEnabled = true
@@ -197,9 +213,8 @@ final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlay
                 }
             }
         } catch {
-            startToken = nil
             try? FileManager.default.removeItem(at: fileURL)
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            releaseRecordingSession()
             errorMessage = error.localizedDescription
         }
     }
@@ -217,8 +232,14 @@ final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlay
         }
     }
 
-    func stopRecording() -> URL? {
+    private func releaseRecordingSession() {
+        guard let token = startToken else { return }
         startToken = nil
+        audioSession.release(owner: token)
+    }
+
+    func stopRecording() -> URL? {
+        defer { releaseRecordingSession() }
         timerTask?.cancel()
         timerTask = nil
         guard let activeRecorder = recorder else {
@@ -233,7 +254,6 @@ final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlay
         isRecording = false
         isPaused = false
         activeSubticks = 0
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
 
         guard let url,
               let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
@@ -252,7 +272,7 @@ final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlay
     }
 
     func cancelAndDelete() {
-        startToken = nil
+        defer { releaseRecordingSession() }
         timerTask?.cancel()
         timerTask = nil
         recorder?.stop()
@@ -267,28 +287,31 @@ final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlay
         activeSubticks = 0
         levelHistory = []
         stopPreviewPlayback()
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
     nonisolated func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: Error?) {
+        let id = ObjectIdentifier(recorder)
         let message = error?.localizedDescription ?? String(localized: "录音编码失败。")
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.recorder.map(ObjectIdentifier.init) == id else { return }
             self.errorMessage = message
             self.cancelAndDelete()
         }
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        let id = ObjectIdentifier(player)
         Task { @MainActor [weak self] in
-            self?.stopPreviewPlayback()
+            guard let self, self.player.map(ObjectIdentifier.init) == id else { return }
+            self.stopPreviewPlayback()
         }
     }
 
     nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        let id = ObjectIdentifier(player)
         let message = error?.localizedDescription ?? String(localized: "音频播放失败。")
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.player.map(ObjectIdentifier.init) == id else { return }
             self.errorMessage = message
             self.stopPreviewPlayback()
         }

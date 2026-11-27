@@ -32,7 +32,7 @@ enum BiometryKind: Equatable, Sendable {
 @Observable
 final class AppLockController {
     static let shared = AppLockController()
-    nonisolated static let sharedAppLockFlagKey = "com.iosbox.sharedAppLockEnabled.v1"
+    nonisolated static let sharedAppLockFlagKey = WidgetSnapshotStore.sharedLockKey
 
     nonisolated static func syncSharedAppLockState(_ enabled: Bool) {
         UserDefaults(suiteName: SystemEntryLocation.groupID)?.set(enabled, forKey: sharedAppLockFlagKey)

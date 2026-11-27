@@ -57,15 +57,18 @@ enum PersistenceController {
     ) -> Bool {
         guard isProtectedDataAvailable else { return false }
 
-        var queue: [NSError] = [error as NSError]
+        var queue: [NSError] = [error as NSError] + extractMirroredErrors(from: error)
         var visited = Set<ObjectIdentifier>()
+        var seenSignatures = Set<String>()
         var sawExplicitCorruptionOrMigration = false
         var needsOnDiskIntegrityVerification = false
 
         while let current = queue.first {
             queue.removeFirst()
             let objectID = ObjectIdentifier(current)
-            guard visited.insert(objectID).inserted else { continue }
+            let signature = "\(current.domain)|\(current.code)|\(current.localizedDescription)"
+            guard visited.insert(objectID).inserted,
+                  seenSignatures.insert(signature).inserted else { continue }
 
             if let underlying = current.userInfo[NSUnderlyingErrorKey] as? NSError {
                 queue.append(underlying)
@@ -95,6 +98,31 @@ enum PersistenceController {
             return isSQLiteStoreCorrupted(at: storeURL)
         }
         return false
+    }
+
+    private static func extractMirroredErrors(from value: Any, depth: Int = 0) -> [NSError] {
+        guard depth < 4 else { return [] }
+        let mirror = Mirror(reflecting: value)
+        if mirror.displayStyle == .optional {
+            guard let wrapped = mirror.children.first?.value else { return [] }
+            if let err = wrapped as? Error {
+                return [err as NSError] + extractMirroredErrors(from: err, depth: depth + 1)
+            }
+            return extractMirroredErrors(from: wrapped, depth: depth + 1)
+        }
+        var results: [NSError] = []
+        for child in mirror.children {
+            if let err = child.value as? Error {
+                results.append(err as NSError)
+                results.append(contentsOf: extractMirroredErrors(from: err, depth: depth + 1))
+            } else {
+                let childMirror = Mirror(reflecting: child.value)
+                if childMirror.displayStyle == .optional || childMirror.displayStyle == .enum || childMirror.displayStyle == .struct {
+                    results.append(contentsOf: extractMirroredErrors(from: child.value, depth: depth + 1))
+                }
+            }
+        }
+        return results
     }
 
     private static let transientSQLiteBaseCodes: Set<Int> = [

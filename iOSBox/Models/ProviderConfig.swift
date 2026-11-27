@@ -67,7 +67,11 @@ final class ProviderConfig {
 
     var isRestoredFromBackup: Bool { restoredCredentialID != nil }
 
-    var apiKey: String { KeychainService.shared.loadAPIKey(for: credentialID) }
+    var apiKey: String { apiKey(in: KeychainService.shared) }
+
+    func apiKey(in store: any CredentialsStore) -> String {
+        store.loadAPIKey(for: credentialID)
+    }
 
     var protocolType: APIProtocolType {
         get { APIProtocolType(rawValue: protocolRaw) ?? .openAICompatible }
@@ -107,7 +111,11 @@ final class ProviderConfig {
     }
 
     var hasAuthentication: Bool {
-        KeychainService.shared.hasAPIKey(for: credentialID) || resolvedCustomHeaders.contains {
+        hasAuthentication(in: KeychainService.shared)
+    }
+
+    func hasAuthentication(in store: any CredentialsStore) -> Bool {
+        store.hasAPIKey(for: credentialID) || resolvedCustomHeaders(in: store).contains {
             $0.isEnabled && CustomHeader.looksSensitive($0.key) && !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
     }
@@ -164,12 +172,16 @@ final class ProviderConfig {
         }
     }
 
-    /// Headers ready to send: secret values are loaded from the Keychain.
+    /// Headers ready to send: secret values are loaded from the given credentials store.
     var resolvedCustomHeaders: [CustomHeader] {
+        resolvedCustomHeaders(in: KeychainService.shared)
+    }
+
+    func resolvedCustomHeaders(in store: any CredentialsStore) -> [CustomHeader] {
         customHeaders.map { header in
             guard header.isSecret else { return header }
             var resolved = header
-            resolved.value = KeychainService.shared.loadSecret(
+            resolved.value = store.loadSecret(
                 account: KeychainService.headerAccount(providerID: credentialID, headerID: header.id)
             )
             return resolved
@@ -199,14 +211,17 @@ final class ProviderConfig {
     }
 
     /// Removes every Keychain item owned by this provider (API keys + secret headers) and connection overrides.
-    func deleteAllSecrets() {
-        KeychainService.shared.deleteAPIKey(for: credentialID)
+    func deleteAllSecrets(
+        in store: any CredentialsStore = KeychainService.shared,
+        connectionSettings: ProviderConnectionSettingsStore = .shared
+    ) {
+        store.deleteAPIKey(for: credentialID)
         for header in customHeaders where header.isSecret {
-            KeychainService.shared.deleteSecret(
+            store.deleteSecret(
                 account: KeychainService.headerAccount(providerID: credentialID, headerID: header.id)
             )
         }
-        ProviderConnectionSettingsStore.shared.remove(for: id)
+        connectionSettings.remove(for: id)
     }
 
     var extraAPIKeys: [String] {
@@ -272,121 +287,3 @@ final class ProviderConfig {
     }
 }
 
-/// Persists optional per-provider connection overrides (such as custom stream idle timeouts)
-/// without modifying frozen SwiftData SQLite entity columns.
-final class ProviderConnectionSettingsStore: @unchecked Sendable {
-    static let shared = ProviderConnectionSettingsStore()
-    static let storageKey = "com.iosbox.providerConnectionSettings.v1"
-    static let supportedTimeoutOptions = [0, 30, 60, 120, 300]
-
-    struct Settings: Codable, Equatable {
-        var idleTimeoutSeconds: Int = 0
-        var keyLabels: [String: String]? = nil
-
-        var isEmpty: Bool {
-            idleTimeoutSeconds <= 0 && (keyLabels?.isEmpty ?? true)
-        }
-    }
-
-    private let lock = NSLock()
-    private var entries: [String: Settings]
-    private let defaults: UserDefaults
-
-    init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-        if let data = defaults.data(forKey: Self.storageKey),
-           let decoded = try? JSONDecoder().decode([String: Settings].self, from: data) {
-            self.entries = decoded
-        } else {
-            self.entries = [:]
-        }
-    }
-
-    static func keyDigest(for rawKey: String) -> String {
-        let clean = LLMClient.sanitizedAPIKey(rawKey)
-        guard !clean.isEmpty else { return "" }
-        let digest = SHA256.hash(data: Data(clean.utf8))
-        return digest.prefix(16).map { String(format: "%02x", $0) }.joined()
-    }
-
-    func idleTimeoutSeconds(for providerID: UUID) -> Int {
-        lock.lock()
-        defer { lock.unlock() }
-        let val = entries[providerID.uuidString]?.idleTimeoutSeconds ?? 0
-        return val > 0 ? min(max(val, 5), 3600) : 0
-    }
-
-    func setIdleTimeoutSeconds(_ seconds: Int, for providerID: UUID) {
-        let normalized = seconds > 0 ? min(max(seconds, 5), 3600) : 0
-        let idKey = providerID.uuidString
-        lock.lock()
-        var current = entries[idKey] ?? Settings()
-        current.idleTimeoutSeconds = normalized
-        if current.isEmpty {
-            entries.removeValue(forKey: idKey)
-        } else {
-            entries[idKey] = current
-        }
-        let snapshot = entries
-        lock.unlock()
-        persist(snapshot)
-    }
-
-    func keyLabel(for rawKey: String, providerID: UUID) -> String? {
-        let digest = Self.keyDigest(for: rawKey)
-        guard !digest.isEmpty else { return nil }
-        lock.lock()
-        defer { lock.unlock() }
-        let stored = entries[providerID.uuidString]?.keyLabels?[digest]?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (stored?.isEmpty == false) ? stored : nil
-    }
-
-    func setKeyLabel(_ label: String?, for rawKey: String, providerID: UUID) {
-        let digest = Self.keyDigest(for: rawKey)
-        guard !digest.isEmpty else { return }
-        let cleanLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let idKey = providerID.uuidString
-        lock.lock()
-        var current = entries[idKey] ?? Settings()
-        var labels = current.keyLabels ?? [:]
-        if cleanLabel.isEmpty {
-            labels.removeValue(forKey: digest)
-        } else {
-            labels[digest] = String(cleanLabel.prefix(40))
-        }
-        current.keyLabels = labels.isEmpty ? nil : labels
-        if current.isEmpty {
-            entries.removeValue(forKey: idKey)
-        } else {
-            entries[idKey] = current
-        }
-        let snapshot = entries
-        lock.unlock()
-        persist(snapshot)
-    }
-
-    func remove(for providerID: UUID) {
-        lock.lock()
-        let removed = entries.removeValue(forKey: providerID.uuidString) != nil
-        let snapshot = entries
-        lock.unlock()
-        if removed {
-            persist(snapshot)
-        }
-    }
-
-    static func timeoutLabel(for seconds: Int) -> String {
-        if seconds <= 0 {
-            return String(localized: "自动（常规 45s / 推理与本地 120s）")
-        }
-        return String(localized: "\(seconds) 秒")
-    }
-
-    private func persist(_ snapshot: [String: Settings]) {
-        if snapshot.isEmpty {
-            defaults.removeObject(forKey: Self.storageKey)
-        } else if let data = try? JSONEncoder().encode(snapshot) {
-            defaults.set(data, forKey: Self.storageKey)
-        }
-    }
-}

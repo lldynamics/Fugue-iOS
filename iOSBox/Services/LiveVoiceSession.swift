@@ -37,7 +37,7 @@ final class VoiceInputConverter: @unchecked Sendable {
     }
 }
 
-protocol LiveVoiceSocket: AnyObject {
+protocol LiveVoiceSocket: AnyObject, Sendable {
     func resume()
     func cancel(with closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?)
     func send(_ message: URLSessionWebSocketTask.Message) async throws
@@ -73,10 +73,10 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
     private var receiver: Task<Void, Never>?
     private var audioStream: AsyncStream<Data>.Continuation?
     private var validateProvider: (() throws -> Void)?
-    private var audioActive = false
+    private var audioSessionToken: UUID?
     private var inputWatchdog: Task<Void, Never>?
-    private var routeUpdates: Task<Void, Never>?
-    private var sessionEvents: Task<Void, Never>?
+    private var routeObserver: NotificationObserverToken?
+    private var sessionObservers: [NotificationObserverToken] = []
     private var builtInSpeakerActive = false
     private var utteranceEnded = true
     @ObservationIgnored private weak var activeProviderRef: ProviderConfig?
@@ -282,9 +282,9 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
                                let eventID = error["event_id"] as? String, cancelEventIDs.remove(eventID) != nil { continue }
                             throw ModelTaskError.invalid(error["message"] as? String ?? String(localized: "语音服务发生错误"))
                         }
-                        if (event["setupComplete"] != nil || (openAI && event["type"] as? String == "session.updated")) && !audioActive {
+                        if (event["setupComplete"] != nil || (openAI && event["type"] as? String == "session.updated")) && audioSessionToken == nil {
                             status = String(localized: "正在检查麦克风…")
-                            try startAudio(socket, id: id, openAI: openAI)
+                            try await startAudio(socket, id: id, openAI: openAI)
                             if pcmInput != nil { try await audioBecameReady(socket) }
                         }
                         if openAI {
@@ -307,25 +307,41 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
     private static func send(_ json: [String: Any], to socket: any LiveVoiceSocket) async throws {
         try await socket.send(.string(String(decoding: try JSONSerialization.data(withJSONObject: json), as: UTF8.self)))
     }
-    private func startAudio(_ socket: any LiveVoiceSocket, id: UUID, openAI: Bool, voiceProcessing: Bool = true) throws {
+    private func startAudio(_ socket: any LiveVoiceSocket, id: UUID, openAI: Bool, voiceProcessing: Bool = true) async throws {
         let audio = AVAudioSession.sharedInstance()
-        if pcmInput == nil {
-            try audio.setCategory(.playAndRecord, mode: voiceProcessing ? .voiceChat : .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
-            if !voiceProcessing, #available(iOS 18.2, *), audio.isEchoCancelledInputAvailable {
-                try? audio.setPrefersEchoCancelledInput(true)
+        let usesMicrophone = pcmInput == nil
+        let token = UUID()
+        audioSessionToken = token
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            VoiceAudioSession.shared.activate(owner: token, perform: {
+                if usesMicrophone {
+                    try audio.setCategory(.playAndRecord, mode: voiceProcessing ? .voiceChat : .default,
+                                          options: [.defaultToSpeaker, .allowBluetoothHFP])
+                    if !voiceProcessing, #available(iOS 18.2, *), audio.isEchoCancelledInputAvailable {
+                        try? audio.setPrefersEchoCancelledInput(true)
+                    }
+                } else {
+                    try audio.setCategory(.playback, mode: .default)
+                }
+                try audio.setActive(true)
+            }) { error in
+                if let error { continuation.resume(throwing: error) }
+                else { continuation.resume() }
             }
-        } else {
-            try audio.setCategory(.playback, mode: .default)
         }
-        try audio.setActive(true); audioActive = true
+        guard generation == id, running else { throw CancellationError() }
         builtInSpeakerActive = audio.currentRoute.outputs.contains { $0.portType == .builtInSpeaker }
         if openAI, coaching || inChat, pcmInput == nil {
-            routeUpdates?.cancel()
-            let changes = NotificationCenter.default.notifications(named: AVAudioSession.routeChangeNotification)
-            routeUpdates = Task { [weak self] in
-                for await _ in changes {
-                    guard !Task.isCancelled, let self, generation == id else { return }
-                    builtInSpeakerActive = audio.currentRoute.outputs.contains { $0.portType == .builtInSpeaker }
+            routeObserver?.invalidate()
+            routeObserver = NotificationObserverToken(
+                name: AVAudioSession.routeChangeNotification,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.generation == id else { return }
+                    self.builtInSpeakerActive = AVAudioSession.sharedInstance().currentRoute.outputs.contains {
+                        $0.portType == .builtInSpeaker
+                    }
                 }
             }
         }
@@ -335,32 +351,32 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
             speakerRequiresTapTurns = builtInSpeakerActive && !echoCancelled
         }
         if pcmInput == nil {
-            sessionEvents?.cancel()
-            sessionEvents = Task { [weak self] in
-                await withTaskGroup(of: Void.self) { group in
-                    group.addTask { @MainActor [weak self] in
-                        let interruptions = NotificationCenter.default.notifications(named: AVAudioSession.interruptionNotification)
-                        for await note in interruptions {
-                            guard !Task.isCancelled, let self, self.generation == id else { return }
-                            let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
-                            if raw.flatMap(AVAudioSession.InterruptionType.init(rawValue:)) == .began {
-                                self.fail(String(localized: "通话被系统音频中断。"))
-                                return
-                            }
+            sessionObservers.forEach { $0.invalidate() }
+            sessionObservers = [
+                NotificationObserverToken(
+                    name: AVAudioSession.interruptionNotification,
+                    queue: .main
+                ) { [weak self] note in
+                    let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+                    Task { @MainActor [weak self] in
+                        guard let self, self.generation == id else { return }
+                        if raw.flatMap(AVAudioSession.InterruptionType.init(rawValue:)) == .began {
+                            self.fail(String(localized: "通话被系统音频中断。"))
                         }
                     }
-                    group.addTask { @MainActor [weak self] in
-                        let configChanges = NotificationCenter.default.notifications(named: .AVAudioEngineConfigurationChange)
-                        for await _ in configChanges {
-                            guard !Task.isCancelled, let self, self.generation == id else { return }
-                            if let engine = self.engine, !engine.isRunning {
-                                self.fail(String(localized: "音频设备已切换，请重新开始通话。"))
-                                return
-                            }
+                },
+                NotificationObserverToken(
+                    name: .AVAudioEngineConfigurationChange,
+                    queue: .main
+                ) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.generation == id else { return }
+                        if let engine = self.engine, !engine.isRunning {
+                            self.fail(String(localized: "音频设备已切换，请重新开始通话。"))
                         }
                     }
                 }
-            }
+            ]
         }
         let captureRate = openAI ? 24000 : 16000
         let frames: AsyncStream<Data>
@@ -369,7 +385,7 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
             let io = VoiceProcessingAudioIO(bufferMilliseconds: coaching ? 2_400 : 240)
             do { try io.start() }
             catch {
-                try startAudio(socket, id: id, openAI: openAI, voiceProcessing: false)
+                try await startAudio(socket, id: id, openAI: openAI, voiceProcessing: false)
                 return
             }
             duplex = io
@@ -383,7 +399,7 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
                 let input = engine.inputNode
                 do { try input.setVoiceProcessingEnabled(voiceProcessing) }
                 catch where voiceProcessing {
-                    try startAudio(socket, id: id, openAI: openAI, voiceProcessing: false)
+                    try await startAudio(socket, id: id, openAI: openAI, voiceProcessing: false)
                     return
                 }
                 let format = input.outputFormat(forBus: 0)
@@ -421,8 +437,8 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
                     // A duplex graph can render a single buffer before its input clock stalls.
                     if voiceProcessing && !announced {
                         stopAudioGraph()
-                        do { try startAudio(socket, id: id, openAI: openAI, voiceProcessing: false) }
-                        catch { fail(error.localizedDescription) }
+                        do { try await startAudio(socket, id: id, openAI: openAI, voiceProcessing: false) }
+                        catch { if generation == id { fail(error.localizedDescription) } }
                     } else {
                         fail(String(localized: "麦克风没有提供音频，请检查输入设备后重试。"))
                     }
@@ -895,8 +911,10 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
         return Int(buffer.frameLength)
     }
     private func stopAudioGraph() {
-        sessionEvents?.cancel(); sessionEvents = nil
-        routeUpdates?.cancel(); routeUpdates = nil
+        sessionObservers.forEach { $0.invalidate() }
+        sessionObservers.removeAll()
+        routeObserver?.invalidate()
+        routeObserver = nil
         inputWatchdog?.cancel()
         inputWatchdog = nil
         sender?.cancel()
@@ -905,7 +923,10 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
         if pcmInput == nil { engine?.inputNode.removeTap(onBus: 0) }
         player?.stop(); engine?.stop(); engine = nil; player = nil
         duplex?.stop(); duplex = nil
-        if audioActive { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation); audioActive = false }
+        if let token = audioSessionToken {
+            audioSessionToken = nil
+            VoiceAudioSession.shared.release(owner: token)
+        }
     }
 
     private func fail(_ message: String) {

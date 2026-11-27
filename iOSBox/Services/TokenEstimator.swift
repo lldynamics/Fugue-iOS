@@ -20,13 +20,15 @@ enum TokenEstimator {
     private final class HistoryEstimate: Observable, @unchecked Sendable {
         let hasMedia: Bool
         let hasBody: Bool
+        let api: APIProtocolType
         @MainActor var tokens = 0
         private let valid = OSAllocatedUnfairLock(initialState: true)
         private let registrar = ObservationRegistrar()
 
-        init(hasMedia: Bool, hasBody: Bool) {
+        init(hasMedia: Bool, hasBody: Bool, api: APIProtocolType) {
             self.hasMedia = hasMedia
             self.hasBody = hasBody
+            self.api = api
         }
 
         var isValid: Bool {
@@ -67,11 +69,11 @@ enum TokenEstimator {
     }
 
     @MainActor
-    private static func historyTokens(in conversation: Conversation, hasMedia: Bool, hasBody: Bool) -> Int {
+    private static func historyTokens(in conversation: Conversation, hasMedia: Bool, hasBody: Bool, api: APIProtocolType) -> Int {
         if let cached = histories.object(forKey: conversation), cached.hasMedia == hasMedia,
-           cached.hasBody == hasBody, cached.isValid { return cached.tokens }
+           cached.hasBody == hasBody, cached.api == api, cached.isValid { return cached.tokens }
 
-        let entry = HistoryEstimate(hasMedia: hasMedia, hasBody: hasBody)
+        let entry = HistoryEstimate(hasMedia: hasMedia, hasBody: hasBody, api: api)
         entry.tokens = withObservationTracking {
             // Reserve the draft's position in both the context limit and the media window.
             // Its actual text and attachments can then change without decoding historical blobs.
@@ -87,8 +89,8 @@ enum TokenEstimator {
             } else {
                 history = ChatEngine.shared.buildPromptHistory(messages: messages, limit: conversation.contextMessageLimit, conversation: conversation)
             }
-            return history.reduce(0) { $0 + estimateTokens(for: $1.content, attachments: $1.attachments) + 4 }
-                - estimateTokens(for: sampleText, attachments: sampleMedia)
+            return history.reduce(0) { $0 + estimateTokens(for: $1.content, attachments: $1.attachments, api: api, role: $1.role) + 4 }
+                - estimateTokens(for: sampleText, attachments: sampleMedia, api: api)
         } onChange: { [weak entry] in
             entry?.invalidate()
         }
@@ -99,7 +101,8 @@ enum TokenEstimator {
 
     /// Lightweight heuristic: CJK characters count ~1.2 tokens, ASCII/Latin ~0.35 tokens per character,
     /// plus a fixed overhead per image attachment. Intended purely as a pre-send magnitude hint.
-    static func estimateTokens(for text: String, attachments: [MessageAttachment] = []) -> Int {
+    static func estimateTokens(for text: String, attachments: [MessageAttachment] = [],
+                               api: APIProtocolType = .openAICompatible, role: MessageRole = .user) -> Int {
         var total = 0.0
         for scalar in text.unicodeScalars {
             if scalar.value >= 0x2E80 {
@@ -110,20 +113,37 @@ enum TokenEstimator {
                 total += 0.75
             }
         }
+        var hasPart = !text.isEmpty
         for att in attachments {
             switch att.kind {
             case .image:
                 total += 850
+                hasPart = true
             case .document:
-                if let extracted = att.extractedText {
-                    total += Double(estimateTokens(for: extracted))
-                } else if att.mimeType == "application/pdf" {
+                let sendsFile: Bool
+                switch api {
+                case .openAICompatible: sendsFile = att.hasRequestedPDFFile
+                case .openAIResponses: sendsFile = att.mimeType == "application/pdf" && att.dataBase64?.isEmpty == false
+                case .anthropic, .gemini: sendsFile = att.mimeType == "application/pdf" && att.dataBase64 != nil
+                }
+                if role == .user, sendsFile {
                     let pages = att.textCoverage?.totalPages ?? max(1, att.byteSize / 45_000)
-                    total += Double(max(400, min(pages, 120) * 1_500))
+                    total += Double(max(1, min(pages, 120)) * 1_500)
+                    hasPart = true
+                } else if api == .openAIResponses {
+                    if role == .user, let extracted = att.extractedText, !extracted.isEmpty {
+                        total += Double(estimateTokens(for: "[\(att.fileName)]\n\(extracted)"))
+                        hasPart = true
+                    }
                 } else {
-                    total += 400
+                    let sentText = LLMClient.composeTextWithDocuments(text: "", attachments: [att], includePDFText: api == .openAICompatible)
+                    total += Double(estimateTokens(for: sentText))
+                    hasPart = hasPart || !sentText.isEmpty
                 }
             }
+        }
+        if !attachments.isEmpty, !hasPart, api == .openAIResponses {
+            total += Double(estimateTokens(for: OpenAIResponsesAdapter.attachmentPlaceholder(for: attachments)))
         }
         return Int(ceil(total))
     }
@@ -137,9 +157,12 @@ enum TokenEstimator {
         quotedText: String?,
         target: ResolvedModelTarget?,
         omitMemory: Bool = false,
-        omitKnowledge: Bool = false
+        omitKnowledge: Bool = false,
+        selectedMemoryIDs: Set<UUID>? = nil
     ) -> Estimate {
         let effectiveTarget = target ?? (conversation.isGroupMode ? conversation.activeGroupMembers.first?.target : nil)
+            ?? conversation.primaryTarget
+        let api = effectiveTarget?.protocolType ?? .openAICompatible
         let renderedSystem = PromptTemplateEngine.render(conversation.systemPrompt, target: effectiveTarget)
         var tokens = estimateTokens(for: renderedSystem)
         if let friend = conversation.activeBookFriend {
@@ -177,9 +200,10 @@ enum TokenEstimator {
                 tokens += estimateTokens(for: RollingContextSummaryStore.promptBlock(for: summary))
             }
         }
-        if conversation.assistanceSettings.usePersonalMemory && !omitMemory,
+        let allowedIDs = PersonalMemory.allowedIDs(in: conversation.assistanceSettings.scopedMemoryIDs, selecting: selectedMemoryIDs)
+        if conversation.assistanceSettings.usePersonalMemory && !omitMemory, allowedIDs?.isEmpty != true,
            let ctx = conversation.modelContext,
-           let mem = try? PersonalMemory.prompt(in: ctx, allowedIDs: conversation.assistanceSettings.scopedMemoryIDs, topic: draftText),
+           let mem = try? PersonalMemory.prompt(in: ctx, allowedIDs: allowedIDs, topic: draftText),
            mem.count > 0 {
             tokens += estimateTokens(for: mem.text)
         }
@@ -195,9 +219,13 @@ enum TokenEstimator {
                                             quotedExcerpt: quote.map { String($0.prefix(1200)) },
                                             separator: conversation.isGroupMode ? "\n" : "\n\n")
         tokens += historyTokens(in: conversation, hasMedia: attachments.contains { $0.dataBase64 != nil },
-                                hasBody: !body.isEmpty)
-        tokens += estimateTokens(for: body, attachments: attachments)
+                                hasBody: !body.isEmpty, api: api)
+        tokens += estimateTokens(for: body, attachments: attachments, api: api)
 
+        return pricedEstimate(tokens: tokens, target: effectiveTarget, providers: providers)
+    }
+
+    static func pricedEstimate(tokens: Int, target effectiveTarget: ResolvedModelTarget?, providers: [ProviderConfig]) -> Estimate {
         var inputCost: InputCost?
         if let effectiveTarget,
            let provider = providers.first(where: { $0.id == effectiveTarget.providerID }),

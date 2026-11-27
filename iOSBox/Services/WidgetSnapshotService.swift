@@ -5,7 +5,7 @@ import WidgetKit
 @MainActor
 final class WidgetSnapshotService {
     static let shared = WidgetSnapshotService()
-    static let showRecentTitlesKey = "com.iosbox.widgetShowRecentTitles.v1"
+    static let showRecentTitlesKey = WidgetSnapshotStore.recentTitlesKey
 
     private struct BookmarkProbe: Decodable {
         let isBookmarked: Bool?
@@ -103,13 +103,18 @@ final class WidgetSnapshotService {
         if !forceReload, let last = lastSyncedSnapshot, last.samePayload(as: snapshot) {
             return
         }
-        try? WidgetSnapshotStore().save(snapshot)
-        lastSyncedSnapshot = snapshot
+        do {
+            try WidgetSnapshotStore().save(snapshot)
+            lastSyncedSnapshot = snapshot
+        } catch {
+            lastSyncedSnapshot = nil
+        }
         WidgetCenter.shared.reloadTimelines(ofKind: QuickEntryWidgetKind.quickLaunch)
     }
 
     func setShowsRecentTitles(_ enabled: Bool, context: ModelContext) {
         UserDefaults.standard.set(enabled, forKey: Self.showRecentTitlesKey)
+        UserDefaults(suiteName: WidgetSnapshotStore.groupID)?.set(enabled, forKey: Self.showRecentTitlesKey)
         sync(context: context, forceReload: true)
     }
 }

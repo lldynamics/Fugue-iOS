@@ -123,7 +123,7 @@ enum ConversationExporter {
                 guard options.includesReferences else { continue }
                 if let search = msg.assistanceMetadata.search, !search.sources.isEmpty {
                     lines.append("")
-                    lines.append("**\(String(localized: "参考来源（\(search.query)）"))**")
+                    lines.append("**\(String(localized: "参考来源（\(search.displayedQueries)）"))**")
                     for src in search.sources {
                         lines.append("- [\(src.title)](\(src.url.absoluteString))")
                     }

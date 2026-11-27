@@ -101,6 +101,20 @@ struct BookReadingPage: Sendable {
         return all
     }
 
+    static func chapters(from manifest: [BookChapterMeta], through limit: Int?, in store: CASBlobStore = .shared) throws -> [BookChapter] {
+        guard !manifest.isEmpty else { throw BookImportError.invalidBook }
+        let slice: [BookChapterMeta]
+        if let limit {
+            guard manifest.indices.contains(limit) else { throw BookImportError.invalidBook }
+            slice = Array(manifest.prefix(limit + 1))
+        } else {
+            slice = manifest
+        }
+        let loaded = BookChapterCASHelper.loadChapters(manifest: slice, from: store)
+        guard !loaded.isEmpty else { throw BookImportError.invalidBook }
+        return loaded
+    }
+
     /// Old backups contain titles and quotes only. An ambiguous match must never jump to
     /// an arbitrary occurrence, and the caller supplies only chapters within the reading scope.
     static func make(chapters: [BookChapter], preferred: Int, citation: ReadingCitation?) throws -> Self {

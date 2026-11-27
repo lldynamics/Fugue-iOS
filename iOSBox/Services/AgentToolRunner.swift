@@ -294,22 +294,47 @@ enum AgentToolRunner {
 /// References span only the tool exchanges sent to one model for one answer.
 struct ToolResultReferences {
     var passages: [KnowledgePassage] = []
+    private var documentOrigins: [(passage: KnowledgePassage, callID: String)] = []
+    private var referencedCalls: Set<String> = []
     private var firstWebpageCall: [String: String] = [:]
 
     mutating func content(for result: AgentToolRunner.ExecutionOutput, call: LLMToolCall) -> String {
         guard result.record.succeeded else { return result.toolOutputJSON }
         if let evidence = result.knowledgeEvidence, !evidence.passages.isEmpty {
             let text = evidence.promptText(previousPassages: passages)
-            passages.append(contentsOf: evidence.passages)
+            for passage in evidence.passages {
+                if let origin = documentOrigins.first(where: { $0.passage.matchesSource(of: passage) }) {
+                    referencedCalls.insert(origin.callID)
+                } else if !passages.contains(where: { $0.matchesSource(of: passage) }) {
+                    documentOrigins.append((passage, call.id))
+                    passages.append(passage)
+                }
+            }
             return text
         }
         if call.name == "read_webpage" {
             if let id = firstWebpageCall[result.toolOutputJSON],
                let data = try? JSONEncoder().encode(["same_webpage_as_tool_call": id]) {
+                referencedCalls.insert(id)
                 return String(decoding: data, as: UTF8.self)
             }
             firstWebpageCall[result.toolOutputJSON] = call.id
         }
         return result.toolOutputJSON
     }
+
+    /// Build the wire history from originals so a later reference can restore its full source.
+    func compactHistory(_ history: [LLMPromptMessage]) -> [LLMPromptMessage] {
+        guard let latestRound = history.lastIndex(where: { $0.role == .assistant }) else { return history }
+        var result = history
+        for idx in history[..<latestRound].indices {
+            let item = history[idx]
+            guard item.role == .tool, let id = item.toolCallID, !referencedCalls.contains(id),
+                  item.content.count > 4_000 else { continue }
+            let excerpt = String(item.content.prefix(4_000)) + "\n…[earlier tool output truncated]"
+            result[idx] = LLMPromptMessage(role: .tool, content: excerpt, toolCallID: id, toolName: item.toolName)
+        }
+        return result
+    }
+
 }

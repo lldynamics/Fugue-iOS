@@ -1,6 +1,8 @@
 import CommonCrypto
 import CryptoKit
 import Foundation
+import FugueCore
+import FuguePersistence
 import Security
 import SwiftData
 
@@ -295,9 +297,45 @@ enum EncryptedBackupService {
             draftStore: includeDrafts ? .shared : nil
         )
         return try await Task.detached(priority: .userInitiated) {
-            let encryptedData = try encryptPayload(payload, password: password)
-            return try writeEncryptedTemporaryFile(encryptedData)
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = "yyyyMMdd-HHmmss"
+            let name = "Fugue-Backup-\(formatter.string(from: Date())).\(FugueV2Constants.backupFileExtension)"
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+            try FugueV2Packager.writeStreamingArchiveFile(
+                fullPayload: payload,
+                password: password,
+                to: url,
+                casStore: .shared
+            )
+            return url
         }.value
+    }
+
+    nonisolated static func isEncryptedBackupFile(at url: URL) -> Bool {
+        if ZIPFoundationContainerReader.isZipFile(at: url) {
+            return (try? FugueV2Packager.inspectArchiveFile(at: url)) ?? false
+        }
+        guard let handle = try? FileHandle(forReadingFrom: url),
+              let data = try? handle.read(upToCount: 4096) else {
+            return false
+        }
+        try? handle.close()
+        let text = String(decoding: data, as: UTF8.self)
+        return text.contains(envelopeMagic)
+    }
+
+    nonisolated static func decryptFile(at url: URL, password: String) throws -> FullPayload {
+        if ZIPFoundationContainerReader.isZipFile(at: url) {
+            return try FugueV2Packager.readStreamingArchiveFile(at: url, password: password, casStore: .shared)
+        }
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard values.isRegularFile == true, let fileSize = values.fileSize else {
+            throw EncryptedBackupError.invalidEnvelope
+        }
+        try BackupService.validateFileSize(fileSize)
+        let data = try Data(contentsOf: url, options: [.mappedIfSafe])
+        return try decryptPayload(data: data, password: password)
     }
 
     static func writeEncryptedTemporaryFile(_ data: Data) throws -> URL {
@@ -367,6 +405,7 @@ enum EncryptedBackupService {
         knowledgeStore: PresetKnowledgeStore = .shared,
         tombstonePolicy: SyncTombstonePolicy = .ignore,
         draftStore: ChatDraftStore? = nil,
+        profileScope: String = "default",
         restoreSecret: (String, String) -> Bool = KeychainService.shared.restoreSecretIfMissing
     ) throws -> ImportSummary {
         guard PersistenceController.canCommitUserData(in: context) else { throw BackupError.storageUnavailable }
@@ -388,7 +427,8 @@ enum EncryptedBackupService {
             .full(archive),
             to: context,
             knowledgeStore: knowledgeStore,
-            tombstonePolicy: tombstonePolicy
+            tombstonePolicy: tombstonePolicy,
+            profileScope: profileScope
         )
         let archived = Dictionary(uniqueKeysWithValues: archive.providers.map { ($0.id, $0) })
         let local = Dictionary(uniqueKeysWithValues: try context.fetch(FetchDescriptor<ProviderConfig>()).map { ($0.id, $0) })

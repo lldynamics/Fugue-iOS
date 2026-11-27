@@ -29,14 +29,51 @@ actor BookReferenceSearch {
         manuscript: Data,
         question: String
     ) async throws -> BookReplyEvidence {
-        try Task.checkCancellation()
         let digest = Data(SHA256.hash(data: manuscript))
-        if cachedFriend != friend || cachedManuscriptDigest != digest {
-            let chapters = try JSONDecoder().decode([BookChapter].self, from: manuscript)
+        let chapters: [BookChapter]? = (cachedFriend == friend && cachedManuscriptDigest == digest)
+            ? nil
+            : try JSONDecoder().decode([BookChapter].self, from: manuscript)
+        return try await reference(
+            for: friend,
+            chaptersProvider: { chapters ?? [] },
+            contentDigest: digest,
+            question: question
+        )
+    }
+
+    func reference(
+        for friend: BookFriend,
+        manifest: [BookChapterMeta],
+        question: String,
+        casStore: CASBlobStore = .shared
+    ) async throws -> BookReplyEvidence {
+        let digestData = Data(manifest.map { "\($0.index):\($0.blobDigest)" }.joined(separator: "|").utf8)
+        let digest = Data(SHA256.hash(data: digestData))
+        let last = friend.throughChapter ?? max(0, manifest.count - 1)
+        guard manifest.indices.contains(last) else { throw BookImportError.invalidBook }
+        return try await reference(
+            for: friend,
+            chaptersProvider: {
+                BookChapterCASHelper.loadChapters(manifest: Array(manifest.prefix(last + 1)), from: casStore)
+            },
+            contentDigest: digest,
+            question: question
+        )
+    }
+
+    private func reference(
+        for friend: BookFriend,
+        chaptersProvider: () throws -> [BookChapter],
+        contentDigest: Data,
+        question: String
+    ) async throws -> BookReplyEvidence {
+        try Task.checkCancellation()
+        if cachedFriend != friend || cachedManuscriptDigest != contentDigest {
+            let chapters = try chaptersProvider()
             let scenes = try build(chapters: chapters, friend: friend)
             guard !scenes.isEmpty else { throw BookImportError.noMatches }
             cachedFriend = friend
-            cachedManuscriptDigest = digest
+            cachedManuscriptDigest = contentDigest
             cachedScenes = scenes
         }
 

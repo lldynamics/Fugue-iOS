@@ -8,7 +8,7 @@ struct ArenaDecision: Codable, Equatable, Identifiable, Sendable {
         let modelID: String
         let model: String
         let content: String
-        let attachments: [MessageAttachment]
+        var attachments: [MessageAttachment]
         let issue: String?
         let elapsedMs: Int?
         let tokensPerSecond: Double?
@@ -20,7 +20,7 @@ struct ArenaDecision: Codable, Equatable, Identifiable, Sendable {
     let groupID: UUID
     let selectedID: UUID
     let question: String
-    let answers: [Answer]
+    var answers: [Answer]
     var tags: [String]
     var reason: String
     var updatedTimestamp: Double

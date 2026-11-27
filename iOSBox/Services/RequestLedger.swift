@@ -1,4 +1,6 @@
 import Foundation
+import FuguePersistence
+import SwiftData
 
 enum LedgerPeriod: String, CaseIterable, Identifiable {
     case today, month, all
@@ -19,6 +21,36 @@ enum LedgerPeriod: String, CaseIterable, Identifiable {
 }
 
 enum RequestLedger {
+    struct TokenUsage: Identifiable {
+        let id: RequestKind
+        var requests = 0
+        var reported = 0
+        var input: Int?
+        var output: Int?
+
+        var total: Int { LLMUsage.saturatedSum(input ?? 0, output ?? 0) }
+    }
+
+    static func tokenUsageByKind(_ records: [RequestRecord]) -> [TokenUsage] {
+        var groups: [RequestKind: TokenUsage] = [:]
+        for record in records {
+            let kind = record.kind
+            let input = LLMUsage.valid(record.promptTokens)
+            let output = LLMUsage.valid(record.completionTokens)
+            var usage = groups[kind] ?? TokenUsage(id: kind)
+            usage.requests += 1
+            if input != nil || output != nil { usage.reported += 1 }
+            if let input { usage.input = LLMUsage.saturatedSum(usage.input ?? 0, input) }
+            if let output { usage.output = LLMUsage.saturatedSum(usage.output ?? 0, output) }
+            groups[kind] = usage
+        }
+        return groups.values.sorted { lhs, rhs in
+            if lhs.total != rhs.total { return lhs.total > rhs.total }
+            if (lhs.reported > 0) != (rhs.reported > 0) { return lhs.reported > 0 }
+            return lhs.id.rawValue < rhs.id.rawValue
+        }
+    }
+
     /// Approximate USD multiplier used strictly to order multi-currency summaries by spend magnitude
     /// without merging distinct currencies into a synthetic sum.
     private static func approximateUSDMultiplier(for currency: String) -> Double {
@@ -243,5 +275,63 @@ enum RequestLedger {
             CachePriceSnapshotStore.shared.setBatch(cacheBatch)
         }
         return updatedCount
+    }
+
+    static func summaryOverviewText(from snapshot: UsageSummarySnapshot) -> String? {
+        let totals = snapshot.monthlyCostByCurrency
+        if !sortedCurrencies(totals).isEmpty {
+            return costOverviewText(totals: totals, modelRecords: [], requestCount: snapshot.monthlyRequestCount)
+        }
+        guard snapshot.monthlyRequestCount > 0 else { return nil }
+        return String(localized: "未定价")
+    }
+
+    static func bootstrapUsageSummaryIfNeeded(
+        in container: ModelContainer,
+        store: UsageSummaryStore = .shared
+    ) async {
+        guard !store.currentSnapshot().isBootstrapped else { return }
+        let context = ModelContext(container)
+        context.autosaveEnabled = false
+        let records = (try? context.fetch(FetchDescriptor<RequestRecord>(sortBy: [SortDescriptor(\.startedAt)]))) ?? []
+        let nowMonth = UsageSummaryStore.currentMonthIdentifier()
+        var snapshot = UsageSummarySnapshot(monthIdentifier: nowMonth, isBootstrapped: true)
+        for record in records where record.kind != .webSearch {
+            snapshot.allTimeRequestCount += 1
+            let safeIn = max(0, record.promptTokens ?? 0)
+            let safeOut = max(0, record.completionTokens ?? 0)
+            snapshot.allTimeInputTokens += safeIn
+            snapshot.allTimeOutputTokens += safeOut
+            let recordMonth = UsageSummaryStore.currentMonthIdentifier(date: record.startedAt)
+            if let cost = record.estimatedCost, cost.isFinite, cost >= 0, let currency = record.currency, !currency.isEmpty {
+                snapshot.allTimeCostByCurrency[currency, default: 0] += cost
+                if recordMonth == nowMonth {
+                    snapshot.monthlyCostByCurrency[currency, default: 0] += cost
+                    var providerMap = snapshot.perProviderMonthlyCost[record.providerID.uuidString] ?? [:]
+                    providerMap[currency, default: 0] += cost
+                    snapshot.perProviderMonthlyCost[record.providerID.uuidString] = providerMap
+                }
+            }
+            if recordMonth == nowMonth {
+                snapshot.monthlyRequestCount += 1
+                snapshot.monthlyInputTokens += safeIn
+                snapshot.monthlyOutputTokens += safeOut
+            }
+            if record.status == .succeeded {
+                if let firstOut = record.firstOutputMs, firstOut > 0 {
+                    snapshot.recentFirstOutputMsSample.append(Double(firstOut))
+                    if snapshot.recentFirstOutputMsSample.count > 200 {
+                        snapshot.recentFirstOutputMsSample.removeFirst(snapshot.recentFirstOutputMsSample.count - 200)
+                    }
+                }
+                if let tps = record.tokensPerSecond, tps.isFinite, tps > 0 {
+                    snapshot.recentTPSSample.append(tps)
+                    if snapshot.recentTPSSample.count > 200 {
+                        snapshot.recentTPSSample.removeFirst(snapshot.recentTPSSample.count - 200)
+                    }
+                }
+            }
+        }
+        store.replaceSummary(snapshot)
     }
 }

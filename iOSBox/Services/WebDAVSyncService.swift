@@ -8,6 +8,8 @@ enum WebDAVSyncError: LocalizedError, Equatable {
     case unauthorized
     case remoteNotFound
     case preconditionFailed
+    case missingRemoteValidator
+    case locked
     case crossHostRedirect
     case payloadTooLarge
     case notEncryptedBackup
@@ -27,6 +29,10 @@ enum WebDAVSyncError: LocalizedError, Equatable {
             return String(localized: "WebDAV 身份验证失败，请核对账号或应用专用密码。")
         case .remoteNotFound:
             return String(localized: "云端尚未找到该同步文件，请先上传一份加密备份。")
+        case .missingRemoteValidator:
+            return String(localized: "服务器未提供强 ETag 或可用的独占写锁。本机更改已保留。")
+        case .locked:
+            return String(localized: "其他设备正在更新云端备份，请稍后重试。")
         case .preconditionFailed:
             return String(localized: "云端备份在本次上传前已被其他设备更新，需要先合并云端最新版本。")
         case .crossHostRedirect:
@@ -357,7 +363,9 @@ enum WebDAVSyncService {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
             return false
         }
-        return !trimmed.hasPrefix("W/") && !trimmed.hasPrefix("w/")
+        let bytes = trimmed.utf8
+        return bytes.count >= 2 && bytes.first == 34 && bytes.last == 34 &&
+            bytes.dropFirst().dropLast().allSatisfy { $0 == 33 || (35...126).contains($0) || $0 >= 128 }
     }
 
     static func formatHTTPDate(_ date: Date) -> String {
@@ -394,8 +402,9 @@ enum WebDAVSyncService {
             throw WebDAVSyncError.missingCredentials
         }
 
-        var head = URLRequest(url: resolved.targetURL)
+        var head = URLRequest(url: resolved.targetURL, cachePolicy: .reloadIgnoringLocalCacheData)
         head.httpMethod = "HEAD"
+        head.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control")
         head.setValue(basicAuthHeader(username: cleanUser, password: password), forHTTPHeaderField: "Authorization")
 
         let (_, response) = try await (session ?? defaultSession).data(for: head)
@@ -407,6 +416,52 @@ enum WebDAVSyncService {
         }
         try validateStatusCode(http.statusCode, allow207: false)
         return metadata(from: http, exists: true)
+    }
+
+    struct WriteLock: Sendable {
+        let url: URL
+        let token: String
+    }
+
+    static func acquireWriteLock(serverURL: String, remotePath: String, username: String, password: String,
+                                 session: URLSession?) async throws -> WriteLock {
+        let url = try resolvedTarget(serverURL: serverURL, remotePath: remotePath).targetURL
+        var request = URLRequest(url: url)
+        request.httpMethod = "LOCK"
+        request.setValue(basicAuthHeader(username: username, password: password), forHTTPHeaderField: "Authorization")
+        request.setValue("0", forHTTPHeaderField: "Depth")
+        request.setValue("Second-120", forHTTPHeaderField: "Timeout")
+        request.setValue("*", forHTTPHeaderField: "If-Match") // Never create a lock-null resource.
+        request.setValue("application/xml; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data(#"<lockinfo xmlns="DAV:"><lockscope><exclusive/></lockscope><locktype><write/></locktype></lockinfo>"#.utf8)
+        let (_, reply) = try await (session ?? defaultSession).data(for: request)
+        guard let http = reply as? HTTPURLResponse else { throw WebDAVSyncError.httpError(0) }
+        switch http.statusCode {
+        case 200: break
+        case 404, 412: throw WebDAVSyncError.preconditionFailed
+        case 423: throw WebDAVSyncError.locked
+        case 405, 501: throw WebDAVSyncError.missingRemoteValidator
+        default:
+            try validateStatusCode(http.statusCode, allow207: false)
+            throw WebDAVSyncError.missingRemoteValidator
+        }
+        guard let token = http.value(forHTTPHeaderField: "Lock-Token")?.trimmingCharacters(in: .whitespaces),
+              token.first == "<", token.last == ">" else { throw WebDAVSyncError.missingRemoteValidator }
+        let uri = token.dropFirst().dropLast()
+        guard uri.utf8.allSatisfy({ (33...126).contains($0) && $0 != 60 && $0 != 62 }),
+              URLComponents(string: String(uri))?.scheme != nil else { throw WebDAVSyncError.missingRemoteValidator }
+        return WriteLock(url: url, token: token)
+    }
+
+    static func releaseWriteLock(_ lock: WriteLock, username: String, password: String, session: URLSession?) async throws {
+        var request = URLRequest(url: lock.url)
+        request.httpMethod = "UNLOCK"
+        request.setValue(basicAuthHeader(username: username, password: password), forHTTPHeaderField: "Authorization")
+        request.setValue(lock.token, forHTTPHeaderField: "Lock-Token")
+        let (_, reply) = try await (session ?? defaultSession).data(for: request)
+        guard let http = reply as? HTTPURLResponse else { throw WebDAVSyncError.httpError(0) }
+        if http.statusCode == 404 || http.statusCode == 409 { return } // Already expired or removed.
+        try validateStatusCode(http.statusCode, allow207: false)
     }
 
     @discardableResult
@@ -445,6 +500,7 @@ enum WebDAVSyncService {
         ifMatchETag: String? = nil,
         ifUnmodifiedSince: Date? = nil,
         ifNoneMatchStar: Bool = false,
+        writeLock: WriteLock? = nil,
         session: URLSession? = nil
     ) async throws -> WebDAVRemoteMetadata {
         try await uploadRawFile(
@@ -457,6 +513,7 @@ enum WebDAVSyncService {
             ifMatchETag: ifMatchETag,
             ifUnmodifiedSince: ifUnmodifiedSince,
             ifNoneMatchStar: ifNoneMatchStar,
+            writeLock: writeLock,
             session: session
         )
     }
@@ -507,6 +564,7 @@ enum WebDAVSyncService {
         ifMatchETag: String? = nil,
         ifUnmodifiedSince: Date? = nil,
         ifNoneMatchStar: Bool = false,
+        writeLock: WriteLock? = nil,
         session: URLSession? = nil
     ) async throws -> WebDAVRemoteMetadata {
         let resourceValues = try fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
@@ -546,6 +604,10 @@ enum WebDAVSyncService {
         put.setValue(auth, forHTTPHeaderField: "Authorization")
         put.setValue(contentType, forHTTPHeaderField: "Content-Type")
         put.setValue(String(fileSize), forHTTPHeaderField: "Content-Length")
+        if let writeLock {
+            guard writeLock.url == resolved.targetURL else { throw WebDAVSyncError.preconditionFailed }
+            put.setValue("(\(writeLock.token))", forHTTPHeaderField: "If")
+        }
         if let etag = ifMatchETag?.trimmingCharacters(in: .whitespacesAndNewlines), Self.isStrongETag(etag) {
             put.setValue(etag, forHTTPHeaderField: "If-Match")
         } else if ifNoneMatchStar {
@@ -579,8 +641,9 @@ enum WebDAVSyncService {
             throw WebDAVSyncError.missingCredentials
         }
 
-        var get = URLRequest(url: resolved.targetURL)
+        var get = URLRequest(url: resolved.targetURL, cachePolicy: .reloadIgnoringLocalCacheData)
         get.httpMethod = "GET"
+        get.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control")
         get.setValue(basicAuthHeader(username: cleanUser, password: password), forHTTPHeaderField: "Authorization")
 
         let activeSession = session ?? defaultSession

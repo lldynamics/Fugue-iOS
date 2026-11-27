@@ -101,6 +101,8 @@ final class AppPreferences {
         static let moduleEnglishCoachEnabled = "iosbox.pref.moduleEnglishCoachEnabled"
         static let moduleArenaEnabled = "iosbox.pref.moduleArenaEnabled"
         static let moduleUsageTabEnabled = "iosbox.pref.moduleUsageTabEnabled"
+        static let tokenSavingsPreset = "iosbox.pref.tokenSavingsPreset"
+        static let customTokenSavings = "iosbox.pref.customTokenSavings"
         static let friendMemoryInterval = "iosbox.pref.friendMemoryInterval"
         static let toolRoundLimit = "iosbox.pref.toolRoundLimit"
         static let compactKnowledgeReferences = "iosbox.pref.compactKnowledgeReferences"
@@ -110,34 +112,63 @@ final class AppPreferences {
 
     @ObservationIgnored private let defaults: UserDefaults
 
+    private(set) var tokenSavingsPreset: TokenSavingsPreset = .standard
+    @ObservationIgnored private var applyingTokenSavingsPreset = false
+
+    private func persistTokenOption<T: Equatable>(_ value: T, previous: T, key: String) {
+        defaults.set(value, forKey: key)
+        if value != previous, !applyingTokenSavingsPreset, tokenSavingsPreset != .custom {
+            tokenSavingsPreset = .custom
+            defaults.set(TokenSavingsPreset.custom.rawValue, forKey: Keys.tokenSavingsPreset)
+        }
+    }
+
+    func selectTokenSavingsPreset(_ preset: TokenSavingsPreset) {
+        guard preset != tokenSavingsPreset else { return }
+        if tokenSavingsPreset == .custom, let data = try? JSONEncoder().encode(TokenSavingsOptions(self)) {
+            defaults.set(data, forKey: Keys.customTokenSavings)
+        }
+
+        applyingTokenSavingsPreset = true
+        defer { applyingTokenSavingsPreset = false }
+        if let options = preset.options {
+            options.apply(to: self)
+        } else if let data = defaults.data(forKey: Keys.customTokenSavings),
+                  let saved = try? JSONDecoder().decode(TokenSavingsOptions.self, from: data) {
+            saved.apply(to: self)
+        }
+        tokenSavingsPreset = preset
+        defaults.set(preset.rawValue, forKey: Keys.tokenSavingsPreset)
+    }
+
     var friendMemoryInterval: Int {
-        didSet { defaults.set(friendMemoryInterval, forKey: Keys.friendMemoryInterval) }
+        didSet { persistTokenOption(friendMemoryInterval, previous: oldValue, key: Keys.friendMemoryInterval) }
     }
     var toolRoundLimit: Int {
-        didSet { defaults.set(toolRoundLimit, forKey: Keys.toolRoundLimit) }
+        didSet { persistTokenOption(toolRoundLimit, previous: oldValue, key: Keys.toolRoundLimit) }
     }
     var compactKnowledgeReferences: Bool {
-        didSet { defaults.set(compactKnowledgeReferences, forKey: Keys.compactKnowledgeReferences) }
+        didSet { persistTokenOption(compactKnowledgeReferences, previous: oldValue, key: Keys.compactKnowledgeReferences) }
     }
     var automaticPassageLimit: Int { compactKnowledgeReferences ? 2 : 4 }
     var toolPassageLimit: Int { compactKnowledgeReferences ? 2 : 5 }
     var mediaMessageLimit: Int {
-        didSet { defaults.set(mediaMessageLimit, forKey: Keys.mediaMessageLimit) }
+        didSet { persistTokenOption(mediaMessageLimit, previous: oldValue, key: Keys.mediaMessageLimit) }
     }
     var historyTextBudget: Int {
-        didSet { defaults.set(historyTextBudget, forKey: "iosbox.pref.historyTextBudget") }
+        didSet { persistTokenOption(historyTextBudget, previous: oldValue, key: "iosbox.pref.historyTextBudget") }
     }
     var relevantMemoryOnly: Bool {
-        didSet { defaults.set(relevantMemoryOnly, forKey: "iosbox.pref.relevantMemoryOnly") }
+        didSet { persistTokenOption(relevantMemoryOnly, previous: oldValue, key: "iosbox.pref.relevantMemoryOnly") }
     }
     var deduplicateToolResults: Bool {
-        didSet { defaults.set(deduplicateToolResults, forKey: "iosbox.pref.deduplicateToolResults") }
+        didSet { persistTokenOption(deduplicateToolResults, previous: oldValue, key: "iosbox.pref.deduplicateToolResults") }
     }
     var batchRollingSummaries: Bool {
-        didSet { defaults.set(batchRollingSummaries, forKey: "iosbox.pref.batchRollingSummaries") }
+        didSet { persistTokenOption(batchRollingSummaries, previous: oldValue, key: "iosbox.pref.batchRollingSummaries") }
     }
     var excerptHistoricalDocuments: Bool {
-        didSet { defaults.set(excerptHistoricalDocuments, forKey: "iosbox.pref.excerptHistoricalDocuments") }
+        didSet { persistTokenOption(excerptHistoricalDocuments, previous: oldValue, key: "iosbox.pref.excerptHistoricalDocuments") }
     }
 
     var simpleDailyMode: Bool {
@@ -273,7 +304,7 @@ final class AppPreferences {
     }
 
     var autoRollingSummaryEnabled: Bool {
-        didSet { defaults.set(autoRollingSummaryEnabled, forKey: Keys.autoRollingSummaryEnabled) }
+        didSet { persistTokenOption(autoRollingSummaryEnabled, previous: oldValue, key: Keys.autoRollingSummaryEnabled) }
     }
 
     var moduleGroupChatEnabled: Bool {
@@ -504,6 +535,9 @@ final class AppPreferences {
         self.moduleArenaEnabled = defaults.object(forKey: Keys.moduleArenaEnabled) == nil ? true : defaults.bool(forKey: Keys.moduleArenaEnabled)
         self.moduleUsageTabEnabled = defaults.object(forKey: Keys.moduleUsageTabEnabled) == nil ? true : defaults.bool(forKey: Keys.moduleUsageTabEnabled)
         self.imageUploadQuality = ImageUploadQuality.current(defaults: defaults)
+
+        let savedPreset = defaults.string(forKey: Keys.tokenSavingsPreset).flatMap(TokenSavingsPreset.init(rawValue:)) ?? .standard
+        tokenSavingsPreset = savedPreset.options == TokenSavingsOptions(self) ? savedPreset : .custom
     }
 
     func recordRecentModel(_ target: ResolvedModelTarget, maxCount: Int = 8) {

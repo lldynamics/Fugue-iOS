@@ -1,45 +1,8 @@
 import CryptoKit
 import Foundation
+import FugueCore
+import FuguePersistence
 import SwiftData
-
-struct BookChapter: Codable, Equatable, Sendable {
-    var title: String
-    var text: String
-}
-
-struct BookManuscript: Sendable {
-    static let maximumTextBytes = 12 * 1_024 * 1_024
-    static let maximumChapters = 5_000
-    let title: String
-    let chapters: [BookChapter]
-
-    func encoded() throws -> Data {
-        guard !title.isEmpty, title.count <= 300, !chapters.isEmpty, chapters.count <= Self.maximumChapters else {
-            throw BookImportError.invalidBook
-        }
-        var bytes = 0
-        for chapter in chapters {
-            guard !chapter.text.isEmpty, !chapter.title.isEmpty, chapter.title.count <= 300 else { throw BookImportError.invalidBook }
-            bytes += chapter.text.utf8.count + chapter.title.utf8.count
-            guard bytes <= Self.maximumTextBytes else { throw BookImportError.textLimit }
-        }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return try encoder.encode(chapters)
-    }
-
-    static func identifier(for data: Data) -> UUID {
-        UUID(contentOf: data)
-    }
-}
-
-extension UUID {
-    init(contentOf data: Data) {
-        let b = Array(SHA256.hash(data: data).prefix(16))
-        self.init(uuid: (b[0], b[1], b[2], b[3], b[4], b[5], (b[6] & 15) | 128, b[7],
-                           (b[8] & 63) | 128, b[9], b[10], b[11], b[12], b[13], b[14], b[15]))
-    }
-}
 
 @Model
 final class BookVolume {
@@ -48,23 +11,123 @@ final class BookVolume {
     var chapterTitles: [String]
     var importedAt: Date
     var manuscriptByteCount: Int?
-    @Attribute(.externalStorage) var manuscript: Data
+    @Attribute(.externalStorage) var chapterManifestData: Data = Data()
 
-    init(id: UUID, title: String, chapterTitles: [String], manuscript: Data, importedAt: Date = Date()) {
+    @Transient private var cachedManifestSource: Data?
+    @Transient private var cachedManifestDecoded: [BookChapterMeta]?
+
+    init(
+        id: UUID,
+        title: String,
+        chapterManifest: [BookChapterMeta],
+        byteCount: Int? = nil,
+        importedAt: Date = Date()
+    ) {
         self.id = id
         self.title = title
-        self.chapterTitles = chapterTitles
-        self.manuscriptByteCount = manuscript.count
-        self.manuscript = manuscript
+        self.chapterTitles = chapterManifest.map(\.title)
         self.importedAt = importedAt
+        let total = byteCount ?? chapterManifest.reduce(0) { $0 + $1.byteSize }
+        self.manuscriptByteCount = total
+        let encoded = BookChapterCASHelper.encodeManifest(chapterManifest)
+        self.chapterManifestData = encoded
+        self.cachedManifestSource = encoded
+        self.cachedManifestDecoded = chapterManifest
     }
 
-    /// Returns cached byte count without faulting the external `manuscript` blob on every list render.
+    convenience init(
+        id: UUID,
+        title: String,
+        chapterTitles: [String],
+        manuscript: Data,
+        importedAt: Date = Date(),
+        casStore: CASBlobStore = .shared
+    ) {
+        let decodedChapters = (try? JSONDecoder().decode([BookChapter].self, from: manuscript)) ?? []
+        let metas = (try? BookChapterCASHelper.shardChapters(decodedChapters, into: casStore)) ?? []
+        let resolvedTitles = metas.isEmpty ? chapterTitles : metas.map(\.title)
+        self.init(
+            id: id,
+            title: title,
+            chapterManifest: metas,
+            byteCount: manuscript.isEmpty ? 0 : manuscript.count,
+            importedAt: importedAt
+        )
+        if metas.isEmpty {
+            self.chapterTitles = resolvedTitles
+        }
+    }
+
+    var chapterManifest: [BookChapterMeta] {
+        get {
+            let raw = chapterManifestData
+            guard !raw.isEmpty else { return [] }
+            if let cached = cachedManifestDecoded, cachedManifestSource == raw {
+                return cached
+            }
+            let decoded = BookChapterCASHelper.decodeManifest(raw)
+            cachedManifestSource = raw
+            cachedManifestDecoded = decoded
+            return decoded
+        }
+        set {
+            let encoded = BookChapterCASHelper.encodeManifest(newValue)
+            chapterManifestData = encoded
+            chapterTitles = newValue.map(\.title)
+            manuscriptByteCount = newValue.reduce(0) { $0 + $1.byteSize }
+            cachedManifestSource = encoded
+            cachedManifestDecoded = newValue
+        }
+    }
+
+    var referencedCASDigests: Set<String> {
+        Set(chapterManifest.map { $0.blobDigest.lowercased() })
+    }
+
+    func chapterText(at index: Int, from store: CASBlobStore = .shared) -> String? {
+        BookChapterCASHelper.loadChapter(at: index, manifest: chapterManifest, from: store)?.text
+    }
+
+    func loadChapters(through limit: Int? = nil, from store: CASBlobStore = .shared) throws -> [BookChapter] {
+        let metas = chapterManifest
+        guard !metas.isEmpty else { throw BookImportError.invalidBook }
+        if let limit {
+            guard metas.indices.contains(limit) else { throw BookImportError.invalidBook }
+            return BookChapterCASHelper.loadChapters(manifest: Array(metas.prefix(limit + 1)), from: store)
+        }
+        return BookChapterCASHelper.loadChapters(manifest: metas, from: store)
+    }
+
+    func setChapters(_ chapters: [BookChapter], in store: CASBlobStore = .shared, canonicalByteCount: Int? = nil) throws {
+        let metas = try BookChapterCASHelper.shardChapters(chapters, into: store)
+        let encoded = BookChapterCASHelper.encodeManifest(metas)
+        chapterManifestData = encoded
+        chapterTitles = metas.map(\.title)
+        manuscriptByteCount = canonicalByteCount ?? metas.reduce(0) { $0 + $1.byteSize }
+        cachedManifestSource = encoded
+        cachedManifestDecoded = metas
+    }
+
+    /// Reassembles canonical `[BookChapter]` JSON from CAS chapters on demand; writing shards
+    /// chapters back into `CASBlobStore.shared`. Hot call sites should prefer `chapterManifest` and
+    /// `chapterText(at:)` to avoid assembling large JSON buffers.
+    var manuscript: Data {
+        get {
+            let chapters = BookChapterCASHelper.loadChapters(manifest: chapterManifest, from: .shared)
+            return (try? BookChapterCASHelper.encodeCanonicalManuscript(chapters)) ?? Data()
+        }
+        set {
+            let chapters = (try? JSONDecoder().decode([BookChapter].self, from: newValue)) ?? []
+            try? setChapters(chapters, in: .shared, canonicalByteCount: newValue.count)
+        }
+    }
+
+    /// Returns cached byte count without loading chapter blobs from CAS.
     var displayByteCount: Int {
         if let count = manuscriptByteCount {
             return count
         }
-        let count = manuscript.count
+        let count = chapterManifest.reduce(0) { $0 + $1.byteSize }
         manuscriptByteCount = count
         return count
     }
@@ -72,19 +135,30 @@ final class BookVolume {
     struct Snapshot: Codable {
         var id: UUID
         var title: String
-        var chapters: [BookChapter]
+        var chapters: [BookChapter] = []
+        var chapterManifest: [BookChapterMeta]? = nil
         var importedAt: Date
         /// The stable ID is retained by citations when background OCR enriches the manuscript.
         var manuscriptID: UUID? = nil
 
-        func validatedManuscript() throws -> PreparedBook {
-            let prepared = try PreparedBook(BookManuscript(title: title, chapters: chapters))
+        func resolvedChapters(from store: CASBlobStore = .shared) -> [BookChapter] {
+            if !chapters.isEmpty {
+                return chapters
+            }
+            if let chapterManifest, !chapterManifest.isEmpty {
+                return BookChapterCASHelper.loadChapters(manifest: chapterManifest, from: store)
+            }
+            return []
+        }
+
+        func validatedManuscript(casStore: CASBlobStore = .shared) throws -> PreparedBook {
+            let loadedChapters = resolvedChapters(from: casStore)
+            let prepared = try PreparedBook(BookManuscript(title: title, chapters: loadedChapters), casStore: casStore)
             if let manuscriptID, manuscriptID != prepared.id { throw BackupError.conflictingIDs }
             guard prepared.id != id else { return prepared }
-            // Earlier exports have no manuscript digest. Progressive OCR was the only
-            // in-place change and emits ordered, unique localized page labels.
+            // Progressive OCR emits ordered, unique localized page labels while keeping citation volume IDs stable.
             guard id.uuid.6 >> 4 == 8, id.uuid.8 >> 6 == 2,
-                  Self.isPDFManuscript(chapters) else { throw BackupError.conflictingIDs }
+                  Self.isPDFManuscript(loadedChapters) else { throw BackupError.conflictingIDs }
             return prepared
         }
 
@@ -107,10 +181,18 @@ final class BookVolume {
         }
     }
 
-    func snapshot() throws -> Snapshot {
-        let data = manuscript
-        return try Snapshot(id: id, title: title, chapters: JSONDecoder().decode([BookChapter].self, from: data),
-                            importedAt: importedAt, manuscriptID: BookManuscript.identifier(for: data))
+    func snapshot(includeChapters: Bool = true, casStore: CASBlobStore = .shared) throws -> Snapshot {
+        let metas = chapterManifest
+        let chapters = BookChapterCASHelper.loadChapters(manifest: metas, from: casStore)
+        let canonical = try BookChapterCASHelper.encodeCanonicalManuscript(chapters)
+        return Snapshot(
+            id: id,
+            title: title,
+            chapters: includeChapters ? chapters : [],
+            chapterManifest: metas,
+            importedAt: importedAt,
+            manuscriptID: BookManuscript.identifier(for: canonical)
+        )
     }
 }
 
@@ -240,18 +322,6 @@ enum BookLibrary {
         return try context.fetch(fetch).first
     }
 
-    static func store(_ prepared: PreparedBook, in context: ModelContext) throws -> BookVolume {
-        guard PersistenceController.canCommitUserData(in: context) else { throw BookImportError.cannotSave }
-        if let existing = try find(prepared.id, in: context) { return existing }
-        let book = BookVolume(id: prepared.id, title: prepared.title, chapterTitles: prepared.chapterTitles, manuscript: prepared.data)
-        context.insert(book)
-        do { try context.save() } catch { context.delete(book); throw error }
-        if !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
-            SyncTombstoneStore.shared.removeTombstone(kind: .book, id: prepared.id)
-        }
-        return book
-    }
-
     static func open(_ friend: BookFriend, target: ResolvedModelTarget?, in context: ModelContext) throws -> Conversation {
         guard PersistenceController.canCommitUserData(in: context) else { throw BookImportError.cannotSave }
         let book = try source(for: friend, in: context)
@@ -350,12 +420,45 @@ struct PreparedBook: Sendable {
     let id: UUID
     let title: String
     let chapterTitles: [String]
+    let chapters: [BookChapter]
+    let chapterManifest: [BookChapterMeta]
     let data: Data
-    init(_ book: BookManuscript) throws {
-        data = try book.encoded()
+
+    init(_ book: BookManuscript, casStore: CASBlobStore = .shared) throws {
+        do {
+            data = try book.encoded()
+        } catch BookManuscriptValidationError.invalidBook {
+            throw BookImportError.invalidBook
+        } catch BookManuscriptValidationError.textLimit {
+            throw BookImportError.textLimit
+        }
         id = BookManuscript.identifier(for: data)
         title = book.title
+        chapters = book.chapters
         chapterTitles = book.chapters.map(\.title)
+        chapterManifest = (try? BookChapterCASHelper.shardChapters(book.chapters, into: casStore)) ?? []
+    }
+}
+
+extension BookLibrary {
+    static func store(_ prepared: PreparedBook, in context: ModelContext, casStore: CASBlobStore = .shared) throws -> BookVolume {
+        guard PersistenceController.canCommitUserData(in: context) else { throw BookImportError.cannotSave }
+        if let existing = try find(prepared.id, in: context) { return existing }
+        let manifest = prepared.chapterManifest.isEmpty
+            ? ((try? BookChapterCASHelper.shardChapters(prepared.chapters, into: casStore)) ?? [])
+            : prepared.chapterManifest
+        let book = BookVolume(
+            id: prepared.id,
+            title: prepared.title,
+            chapterManifest: manifest,
+            byteCount: prepared.data.count
+        )
+        context.insert(book)
+        do { try context.save() } catch { context.delete(book); throw error }
+        if !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
+            SyncTombstoneStore.shared.removeTombstone(kind: .book, id: prepared.id)
+        }
+        return book
     }
 }
 

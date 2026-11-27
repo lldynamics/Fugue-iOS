@@ -1,4 +1,5 @@
 import Foundation
+import FugueCore
 import Observation
 import os
 import UIKit
@@ -117,7 +118,13 @@ final class ChatDraftStore {
                 try FileManager.default.removeItem(at: url)
             }
         } else {
-            try JSONEncoder().encode(draft).write(
+            var externalizedDraft = draft
+            if !externalizedDraft.attachments.isEmpty {
+                externalizedDraft.attachments = externalizedDraft.attachments.map {
+                    (try? $0.externalized(into: CASBlobStore.shared)) ?? $0
+                }
+            }
+            try JSONEncoder().encode(externalizedDraft).write(
                 to: url,
                 options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
             )
@@ -332,25 +339,18 @@ final class ChatDraftState {
     private let store: ChatDraftStore
     @ObservationIgnored private var lastSavedDraft: ChatDraft?
     @ObservationIgnored private var autosaveTask: Task<Void, Never>?
-    @ObservationIgnored private var unlockObserver: NSObjectProtocol?
+    @ObservationIgnored private var unlockObserver: NotificationObserverToken?
 
     init(id: UUID, store: ChatDraftStore) {
         self.id = id
         self.store = store
-        self.unlockObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.protectedDataDidBecomeAvailableNotification,
-            object: nil,
+        self.unlockObserver = NotificationObserverToken(
+            name: UIApplication.protectedDataDidBecomeAvailableNotification,
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.load()
             }
-        }
-    }
-
-    deinit {
-        if let unlockObserver {
-            NotificationCenter.default.removeObserver(unlockObserver)
         }
     }
 

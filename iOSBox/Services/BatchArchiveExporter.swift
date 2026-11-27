@@ -1,4 +1,5 @@
 import Foundation
+import SwiftData
 
 enum BatchArchiveExporter {
     static func makeBookmarksMarkdown(
@@ -147,7 +148,8 @@ enum BatchArchiveExporter {
         conversations: [Conversation],
         title: String? = nil,
         exportedAt: Date = Date(),
-        forPDF: Bool = false
+        forPDF: Bool = false,
+        options: ConversationExporter.Options = .archive
     ) -> String {
         let sorted = sortedConversations(conversations)
         let resolvedTitle = nonEmptyTitle(title, fallback: String(localized: "夜奔 · 多会话归档汇总"))
@@ -189,7 +191,7 @@ enum BatchArchiveExporter {
             lines.append("")
             lines.append("---")
             lines.append("")
-            let rawMarkdown = ConversationExporter.makeMarkdown(for: conv, forPDF: forPDF)
+            let rawMarkdown = ConversationExporter.makeMarkdown(for: conv, options: options, forPDF: forPDF)
             let markdownWithTitle = forPDF ? "# \(conv.title)\n" + rawMarkdown : rawMarkdown
             let nested = shiftHeadingsOutsideCodeBlocks(
                 markdownWithTitle,
@@ -204,13 +206,14 @@ enum BatchArchiveExporter {
     static func writeConversationsMarkdownFile(
         conversations: [Conversation],
         title: String? = nil,
-        exportedAt: Date = Date()
+        exportedAt: Date = Date(),
+        options: ConversationExporter.Options = .archive
     ) throws -> URL {
         let resolvedTitle = nonEmptyTitle(title, fallback: String(localized: "夜奔-多会话归档汇总"))
         let markdown = makeConversationsMarkdown(
             conversations: conversations,
             title: title,
-            exportedAt: exportedAt
+            exportedAt: exportedAt, options: options
         )
         let url = try exportDirectory()
             .appendingPathComponent("\(sanitizedFileName(resolvedTitle)).md")
@@ -221,7 +224,8 @@ enum BatchArchiveExporter {
     static func writeConversationsPDFFile(
         conversations: [Conversation],
         title: String? = nil,
-        exportedAt: Date = Date()
+        exportedAt: Date = Date(),
+        options: ConversationExporter.Options = .archive
     ) throws -> URL {
         let sorted = sortedConversations(conversations)
         let resolvedTitle = nonEmptyTitle(title, fallback: String(localized: "夜奔 · 多会话归档汇总"))
@@ -229,7 +233,7 @@ enum BatchArchiveExporter {
             conversations: sorted,
             title: resolvedTitle,
             exportedAt: exportedAt,
-            forPDF: true
+            forPDF: true, options: options
         )
         let body = strippingLeadingTitleLine(markdown)
         let pdfData = MessageExportRenderer.makePDFData(
@@ -271,6 +275,21 @@ enum BatchArchiveExporter {
             let url = try exportDirectory().appendingPathComponent(fileName)
             try pdfData.write(to: url, options: [.atomic, .completeFileProtection])
             return url
+        }.value
+    }
+
+    /// SwiftData objects stay on the executor that fetches them. Only the finished file crosses to the UI.
+    static func writePreview(ids: Set<UUID>, container: ModelContainer, asPDF: Bool,
+                             options: ConversationExporter.Options = .init()) async throws -> URL {
+        try await Task.detached(priority: .userInitiated) {
+            let context = ModelContext(container)
+            let chats = try ids.map { id in
+                let query = FetchDescriptor<Conversation>(predicate: #Predicate { $0.id == id })
+                guard let chat = try context.fetch(query).first else { throw CocoaError(.fileNoSuchFile) }
+                return chat
+            }
+            if asPDF { return try writeConversationsPDFFile(conversations: chats, options: options) }
+            return try writeConversationsMarkdownFile(conversations: chats, options: options)
         }.value
     }
 

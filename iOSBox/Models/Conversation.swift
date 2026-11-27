@@ -38,6 +38,13 @@ struct MessagePresenceChange: Codable, Equatable {
         }
     }
 
+    static func recordDeletion(_ ids: [UUID], in conversation: Conversation) {
+        guard !ids.isEmpty else { return }
+        var changes = conversation.backupState.messageChanges ?? [:]
+        record(ids, deleted: true, in: &changes)
+        conversation.backupState.messageChanges = changes
+    }
+
     func supersedes(_ other: Self?) -> Bool {
         guard let other else { return true }
         return time > other.time || (time == other.time && deleted && !other.deleted)
@@ -88,6 +95,12 @@ final class Conversation {
     var folderTag: String?
     var createdAt: Date
     var updatedAt: Date
+    var lastMessagePreview: String = ""
+    var lastMessageRoleRaw: String? = nil
+    var messageCount: Int = 0
+    var bookmarkedCount: Int = 0
+    var attachmentCount: Int = 0
+    var modeRaw: String = "single"
 
     @Relationship(deleteRule: .cascade, inverse: \ChatMessage.conversation)
     var messages: [ChatMessage] = []
@@ -143,6 +156,12 @@ final class Conversation {
         self.arenaTargetsData = (try? JSONEncoder().encode(arenaTargets)) ?? Data()
         self.createdAt = Date()
         self.updatedAt = Date()
+        self.lastMessagePreview = ""
+        self.lastMessageRoleRaw = nil
+        self.messageCount = 0
+        self.bookmarkedCount = 0
+        self.attachmentCount = 0
+        self.modeRaw = isArenaMode ? "arena" : "single"
     }
 
     private var storedSettings: StoredConversationSettings {
@@ -232,6 +251,7 @@ final class Conversation {
             if newValue {
                 isArenaMode = false
             }
+            modeRaw = newValue ? "group" : (isArenaMode ? "arena" : "single")
         }
     }
 
@@ -335,6 +355,46 @@ final class Conversation {
     func nextMessageSortIndex() -> Int {
         normalizeMessageOrderIfNeeded()
         return (sortedMessages.last?.sortIndex ?? 0) + 1
+    }
+
+    func recomputeSummary() {
+        let active = ConversationTree.usesTree(self) ? ConversationTree.activeMessages(in: self) : sortedMessages
+        let eligible = active.filter { !$0.isContextDivider }
+        messageCount = eligible.count
+        var bookmarks = 0
+        var attachments = 0
+        for msg in messages {
+            if msg.isBookmarked || msg.assistanceMetadata.isBookmarked {
+                bookmarks += 1
+            }
+            attachments += msg.attachmentCount > 0 ? msg.attachmentCount : msg.attachments.count
+        }
+        bookmarkedCount = bookmarks
+        attachmentCount = attachments
+        modeRaw = isGroupMode ? "group" : (isArenaMode ? "arena" : "single")
+        if let tail = eligible.last(where: { !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || $0.attachmentCount > 0 || !$0.attachments.isEmpty }) ?? eligible.last {
+            lastMessageRoleRaw = tail.roleRaw
+            let line = tail.content
+                .split(whereSeparator: \.isNewline)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .first { !$0.isEmpty } ?? ""
+            if !line.isEmpty {
+                let speaker = tail.assistanceMetadataData != nil ? tail.assistanceMetadata.groupMemberName?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+                let text = (speaker.map { !$0.isEmpty } == true) ? "\(speaker!)：\(line)" : line
+                lastMessagePreview = String(text.prefix(160))
+            } else if tail.attachmentCount > 0 || !tail.attachments.isEmpty {
+                let count = max(tail.attachmentCount, tail.attachments.count)
+                let label = count == 1 ? String(localized: "1 个附件") : String(localized: "\(count) 个附件")
+                let speaker = tail.assistanceMetadataData != nil ? tail.assistanceMetadata.groupMemberName?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+                let text = (speaker.map { !$0.isEmpty } == true) ? "\(speaker!)：\(label)" : label
+                lastMessagePreview = String(text.prefix(160))
+            } else {
+                lastMessagePreview = ""
+            }
+        } else {
+            lastMessageRoleRaw = nil
+            lastMessagePreview = ""
+        }
     }
 
     func applyPreset(_ preset: AssistantPreset) {

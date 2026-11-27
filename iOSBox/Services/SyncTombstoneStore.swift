@@ -43,12 +43,14 @@ final class SyncTombstoneStore: @unchecked Sendable {
     static let maximumEntries = 10_000
 
     private let lock = NSLock()
+    let profileBaselines: SyncProfileBaselineStore
     private let fileURL: URL?
     private var inMemory: [SyncTombstoneKey: Date] = [:]
     private var hasLoadedFromDisk = false
 
     init(fileURL: URL? = SyncTombstoneStore.defaultFileURL()) {
         self.fileURL = fileURL
+        self.profileBaselines = SyncProfileBaselineStore(tombstonesURL: fileURL)
     }
 
     static func defaultFileURL() -> URL? {

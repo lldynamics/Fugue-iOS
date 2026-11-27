@@ -12,6 +12,29 @@ struct SearchEvidence: Codable, Sendable {
     var searchedAt: Date
     var sources: [SearchSource]
     var credits: Double?
+    // Older records store one Tavily query in query. An empty list denotes native grounding only.
+    var tavilyQueries: [String]? = nil
+
+    var displayedQueries: String {
+        guard let tavilyQueries, !tavilyQueries.isEmpty else { return query }
+        return tavilyQueries.joined(separator: "\n")
+    }
+
+    mutating func appendSearch(_ evidence: SearchEvidence) {
+        let previousQueries = tavilyQueries ?? [query]
+        if previousQueries.isEmpty {
+            credits = evidence.credits
+        } else if let previous = credits, let incoming = evidence.credits, (previous + incoming).isFinite {
+            credits = previous + incoming
+        } else {
+            credits = nil
+        }
+        tavilyQueries = previousQueries + (evidence.tavilyQueries ?? [evidence.query])
+        for var source in evidence.sources {
+            source.id = sources.count + 1
+            sources.append(source)
+        }
+    }
 
     var prompt: String {
         struct PromptPayload: Encodable {

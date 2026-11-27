@@ -1,61 +1,14 @@
 import Foundation
+import FugueCore
+import FuguePersistence
 import SwiftData
-
-enum RequestStatus: String, Codable, CaseIterable {
-    case running, succeeded, failed, cancelled, interrupted, incomplete, blocked
-
-    var title: String {
-        switch self {
-        case .running: return String(localized: "进行中")
-        case .succeeded: return String(localized: "已完成")
-        case .failed: return String(localized: "失败")
-        case .cancelled: return String(localized: "已取消")
-        case .interrupted: return String(localized: "已中断")
-        case .incomplete: return String(localized: "输出不完整")
-        case .blocked: return String(localized: "未发出")
-        }
-    }
-}
-
-enum RequestKind: String, Codable {
-    case answer, regeneration, synthesis, sharedReading, modelTask, shortcut, webSearch, continuation, agentTool, titleGeneration, studyGeneration
-    case rollingSummary, friendMemoryExtraction
-    case practiceVoice, practiceTranscription, practiceReview
-    case audioTranscription, speechSynthesis, connectivityProbe
-
-    var usesAudioPricing: Bool {
-        self == .practiceVoice || self == .practiceTranscription || self == .audioTranscription || self == .speechSynthesis
-    }
-
-    var title: String {
-        switch self {
-        case .answer: return String(localized: "对话")
-        case .regeneration: return String(localized: "重答")
-        case .rollingSummary: return String(localized: "滚动摘要")
-        case .friendMemoryExtraction: return String(localized: "好友记忆提取")
-        case .synthesis: return String(localized: "裁判汇总")
-        case .sharedReading: return String(localized: "分享精读")
-        case .modelTask: return String(localized: "模型任务")
-        case .shortcut: return String(localized: "快捷指令")
-        case .webSearch: return String(localized: "联网搜索")
-        case .continuation: return String(localized: "续写")
-        case .agentTool: return String(localized: "工具调用")
-        case .titleGeneration: return String(localized: "智能标题")
-        case .studyGeneration: return String(localized: "学习辅导")
-        case .practiceVoice: return String(localized: "陪练语音")
-        case .practiceTranscription: return String(localized: "陪练转写")
-        case .practiceReview: return String(localized: "课后复盘")
-        case .audioTranscription: return String(localized: "语音转写")
-        case .speechSynthesis: return String(localized: "语音朗读")
-        case .connectivityProbe: return String(localized: "连通测速")
-        }
-    }
-}
 
 /// One entry per attempt. No prompt, answer, credentials or cascading conversation relationship.
 /// Deleting a conversation or regenerating its answer must not erase historical spending.
 @Model
 final class RequestRecord {
+    typealias Snapshot = RequestRecordSnapshot
+
     @Attribute(.unique) var id: UUID
     var operationID: UUID
     var attempt: Int
@@ -135,8 +88,6 @@ final class RequestRecord {
         [firstReasoningMs, firstContentMs].compactMap(LLMUsage.valid).min()
     }
 
-    /// Approximate API-reported output tokens/s, including reasoning where reported.
-    /// Never infer token counts from characters, or a stream rate from a single JSON response.
     var tokensPerSecond: Double? {
         guard status == .succeeded, isStreamed, outputChunkCount >= 2,
               let tokens = LLMUsage.valid(completionTokens), tokens > 0,
@@ -196,8 +147,6 @@ final class RequestRecord {
         return value.isFinite ? value : nil
     }
 
-    /// Positive net amount saved by prompt caching relative to uncached input pricing,
-    /// after deducting any cache-write surcharge.
     var estimatedCacheSavings: Double? {
         guard !kind.usesAudioPricing else { return nil }
         let snapshotEntry = CachePriceSnapshotStore.shared.entry(for: id)
@@ -220,11 +169,10 @@ final class RequestRecord {
         return saved > 0 && saved.isFinite ? saved : nil
     }
 
-    static let currencies = ["USD", "CNY", "EUR", "GBP", "JPY", "HKD"]
+    static let currencies = PricingValidation.currencies
 
     static func validPrice(_ value: Double?) -> Double? {
-        guard let value, value.isFinite, value >= 0, value <= 1_000_000_000 else { return nil }
-        return value
+        PricingValidation.validPrice(value)
     }
 
     func observeOutput(reasoning: Bool, elapsedMs: Int) {
@@ -237,10 +185,48 @@ final class RequestRecord {
         outputChunkCount += 1
     }
 
-    func finish(_ status: RequestStatus, elapsedMs: Int, now: Date = Date()) {
+    func finish(_ status: RequestStatus, elapsedMs: Int, now: Date = Date(), summaryStore: UsageSummaryStore? = .shared) {
         self.status = status
         durationMs = elapsedMs
         endedAt = now
+        if status != .running, status != .blocked {
+            summaryStore?.recordCompletedRequest(
+                startedAt: startedAt,
+                providerID: providerID,
+                succeeded: status == .succeeded,
+                promptTokens: LLMUsage.valid(promptTokens),
+                completionTokens: LLMUsage.valid(completionTokens),
+                cost: estimatedCost,
+                currency: currency,
+                firstOutputMs: firstOutputMs,
+                tokensPerSecond: tokensPerSecond
+            )
+        }
+    }
+
+    func applyBufferedMetrics(_ metrics: PendingRequestMetrics) {
+        isStreamed = metrics.isStreamed
+        if let firstReasoning = metrics.firstReasoningMs, firstReasoningMs == nil {
+            firstReasoningMs = firstReasoning
+        }
+        if let firstContent = metrics.firstContentMs, firstContentMs == nil {
+            firstContentMs = firstContent
+        }
+        if let lastOutput = metrics.lastOutputMs {
+            lastOutputMs = max(lastOutputMs ?? 0, lastOutput)
+        }
+        if metrics.outputChunkCount > outputChunkCount {
+            outputChunkCount = metrics.outputChunkCount
+        }
+        if let p = metrics.promptTokens { promptTokens = p }
+        if let c = metrics.completionTokens { completionTokens = c }
+        if let cached = metrics.cachedTokens { cachedTokens = cached }
+        if let write = metrics.cacheWriteTokens { cacheWriteTokens = write }
+        if let validUSD = metrics.reportedCostUSD {
+            CachePriceSnapshotStore.shared.setReportedCost(validUSD, for: id)
+            if currency == nil { currency = "USD" }
+        }
+        if let status = metrics.httpStatus { httpStatus = status }
     }
 
     func observe(_ event: LLMStreamEvent, elapsedMs: Int) {
@@ -294,59 +280,6 @@ final class RequestRecord {
         }
         context.insert(next)
         return next
-    }
-
-    /// Archive representation stays independent of SwiftData and includes price snapshots.
-    struct Snapshot: Codable {
-        var id: UUID
-        var operationID: UUID
-        var attempt: Int
-        var conversationID: UUID
-        var messageID: UUID
-        var providerID: UUID
-        var providerName: String
-        var modelID: String
-        var modelDisplayName: String
-        var protocolRaw: String
-        var kindRaw: String
-        var statusRaw: String
-        var startedAt: Date
-        var endedAt: Date?
-        var firstReasoningMs: Int?
-        var firstContentMs: Int?
-        var lastOutputMs: Int?
-        var durationMs: Int?
-        var outputChunkCount: Int
-        var isStreamed: Bool
-        var promptTokens: Int?
-        var completionTokens: Int?
-        var cachedTokens: Int?
-        var cacheWriteTokens: Int?
-        var httpStatus: Int?
-        var inputPricePerMillion: Double?
-        var outputPricePerMillion: Double?
-        var cacheReadPricePerMillion: Double? = nil
-        var cacheWritePricePerMillion: Double? = nil
-        var reportedCostUSD: Double? = nil
-        var priceSource: ModelPriceSource? = nil
-        var longContextInputPricePerMillion: Double? = nil
-        var longContextOutputPricePerMillion: Double? = nil
-        var longContextCachedInputPricePerMillion: Double? = nil
-        var currency: String?
-        var practiceMeter: PracticeMeter?
-
-        var cachePricePair: CachePriceSnapshotStore.Pair? {
-            let pair = CachePriceSnapshotStore.Pair(
-                read: RequestRecord.validPrice(cacheReadPricePerMillion),
-                write: RequestRecord.validPrice(cacheWritePricePerMillion),
-                reportedCostUSD: RequestRecord.validPrice(reportedCostUSD),
-                priceSource: priceSource,
-                longContextInput: RequestRecord.validPrice(longContextInputPricePerMillion),
-                longContextOutput: RequestRecord.validPrice(longContextOutputPricePerMillion),
-                longContextCachedInput: RequestRecord.validPrice(longContextCachedInputPricePerMillion)
-            )
-            return pair.hasAnyValue ? pair : nil
-        }
     }
 
     var practiceMeter: PracticeMeter? {
@@ -418,125 +351,6 @@ final class RequestRecord {
                 longContextCachedInput: pair.longContextCachedInput,
                 for: s.id
             )
-        }
-    }
-}
-
-/// Persists optional cache read/write price snapshots per RequestRecord ID without altering
-/// frozen SwiftData SQLite table schemas, while round-tripping through `RequestRecord.Snapshot`.
-final class CachePriceSnapshotStore: @unchecked Sendable {
-    struct Pair: Codable, Equatable {
-        var read: Double?
-        var write: Double?
-        var reportedCostUSD: Double? = nil
-        var priceSource: ModelPriceSource? = nil
-        var longContextInput: Double? = nil
-        var longContextOutput: Double? = nil
-        var longContextCachedInput: Double? = nil
-
-        var hasAnyValue: Bool {
-            read != nil || write != nil || reportedCostUSD != nil || priceSource != nil
-                || longContextInput != nil || longContextOutput != nil || longContextCachedInput != nil
-        }
-    }
-
-    static let shared = CachePriceSnapshotStore()
-
-    private let lock = NSLock()
-    private var cache: [String: Pair]
-    private var writeScheduled = false
-    private let fileURL: URL?
-    private let writeQueue = DispatchQueue(label: "com.iosbox.cache-price-snapshots", qos: .utility)
-
-    private init() {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-        let url = base?.appendingPathComponent("cache-price-snapshots.json")
-        self.fileURL = url
-        if let url, let data = try? Data(contentsOf: url),
-           let decoded = try? JSONDecoder().decode([String: Pair].self, from: data) {
-            self.cache = decoded
-        } else {
-            self.cache = [:]
-        }
-    }
-
-    func entry(for id: UUID) -> Pair? {
-        lock.lock()
-        defer { lock.unlock() }
-        return cache[id.uuidString]
-    }
-
-    func set(
-        read: Double?,
-        write: Double?,
-        reportedCostUSD: Double? = nil,
-        priceSource: ModelPriceSource? = nil,
-        longContextInput: Double? = nil,
-        longContextOutput: Double? = nil,
-        longContextCachedInput: Double? = nil,
-        for id: UUID
-    ) {
-        let incoming = Pair(
-            read: read,
-            write: write,
-            reportedCostUSD: reportedCostUSD,
-            priceSource: priceSource,
-            longContextInput: longContextInput,
-            longContextOutput: longContextOutput,
-            longContextCachedInput: longContextCachedInput
-        )
-        guard incoming.hasAnyValue else { return }
-        lock.lock()
-        var merged = cache[id.uuidString] ?? Pair()
-        if let read { merged.read = read }
-        if let write { merged.write = write }
-        if let reportedCostUSD { merged.reportedCostUSD = reportedCostUSD }
-        if let priceSource { merged.priceSource = priceSource }
-        if let longContextInput { merged.longContextInput = longContextInput }
-        if let longContextOutput { merged.longContextOutput = longContextOutput }
-        if let longContextCachedInput { merged.longContextCachedInput = longContextCachedInput }
-        cache[id.uuidString] = merged
-        schedulePersistLocked()
-        lock.unlock()
-    }
-
-    func setReportedCost(_ costUSD: Double, for id: UUID) {
-        set(read: nil, write: nil, reportedCostUSD: costUSD, for: id)
-    }
-
-    func setBatch(_ entries: [UUID: Pair]) {
-        guard !entries.isEmpty else { return }
-        lock.lock()
-        var mutated = false
-        for (id, pair) in entries where pair.hasAnyValue {
-            var merged = cache[id.uuidString] ?? Pair()
-            if let read = pair.read { merged.read = read }
-            if let write = pair.write { merged.write = write }
-            if let reported = pair.reportedCostUSD { merged.reportedCostUSD = reported }
-            if let source = pair.priceSource { merged.priceSource = source }
-            if let lcIn = pair.longContextInput { merged.longContextInput = lcIn }
-            if let lcOut = pair.longContextOutput { merged.longContextOutput = lcOut }
-            if let lcCached = pair.longContextCachedInput { merged.longContextCachedInput = lcCached }
-            cache[id.uuidString] = merged
-            mutated = true
-        }
-        if mutated { schedulePersistLocked() }
-        lock.unlock()
-    }
-
-    private func schedulePersistLocked() {
-        guard fileURL != nil, !writeScheduled else { return }
-        writeScheduled = true
-        writeQueue.async { [weak self] in
-            guard let self, let fileURL = self.fileURL else { return }
-            self.lock.lock()
-            let snapshot = self.cache
-            self.writeScheduled = false
-            self.lock.unlock()
-            if let data = try? JSONEncoder().encode(snapshot) {
-                try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try? data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-            }
         }
     }
 }

@@ -29,16 +29,14 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
     @ObservationIgnored private var recognitionTask: SFSpeechRecognitionTask?
     @ObservationIgnored private var activeRecordingHandler: ((String) -> Void)?
     @ObservationIgnored private var onSpeechFinished: (@MainActor () -> Void)?
-    @ObservationIgnored private var interruptionObserver: NSObjectProtocol?
-    @ObservationIgnored private let sessionQueue = DispatchQueue(label: "com.iosbox.speech.audio-session", qos: .userInitiated)
-    @ObservationIgnored private var audioSessionRequested = false
+    @ObservationIgnored private var interruptionObserver: NotificationObserverToken?
+    @ObservationIgnored private var audioSessionToken: UUID?
 
     private override init() {
         super.init()
         synthesizer.delegate = self
-        interruptionObserver = NotificationCenter.default.addObserver(
-            forName: AVAudioSession.interruptionNotification,
-            object: nil,
+        interruptionObserver = NotificationObserverToken(
+            name: AVAudioSession.interruptionNotification,
             queue: .main
         ) { [weak self] notification in
             guard let info = notification.userInfo,
@@ -159,7 +157,9 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
                     guard let self,
                           self.activePlayerID == playerID,
                           self.speakingMessageID == messageID else { return }
-                    if err != nil || !player.play() {
+                    if err is CancellationError {
+                        self.stopSpeaking()
+                    } else if err != nil || !player.play() {
                         self.audioPlayer?.stop()
                         self.audioPlayer = nil
                         self.activePlayerID = nil
@@ -188,8 +188,12 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
         let utterance = makeUtterance(text: text, personaID: personaID)
         activeUtteranceID = ObjectIdentifier(utterance)
         speakingMessageID = messageID
-        activateAudioSession(forRecording: false) { [weak self] _ in
+        activateAudioSession(forRecording: false) { [weak self] error in
             guard let self, self.activeUtteranceID == ObjectIdentifier(utterance) else { return }
+            if error is CancellationError {
+                self.stopSpeaking()
+                return
+            }
             self.synthesizer.speak(utterance)
         }
     }
@@ -241,8 +245,6 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
                     self?.deactivateAudioSessionIfIdle()
                 }
             }
-        } else {
-            audioSessionRequested = false
         }
     }
 
@@ -338,34 +340,24 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
     // Keep activate/deactivate in request order, including when a user rapidly switches
     // between speech and dictation. Audio hardware negotiation can block for hundreds of ms.
     private func activateAudioSession(forRecording: Bool, completion: @escaping @MainActor (Error?) -> Void) {
-        audioSessionRequested = true
-        sessionQueue.async {
-            let session = AVAudioSession.sharedInstance()
-            do {
-                if forRecording {
-                    try session.setCategory(.record, mode: .measurement, options: [.allowBluetoothHFP])
-                } else {
-                    try session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
-                }
-                try session.setActive(true)
-                DispatchQueue.main.async { completion(nil) }
-            } catch {
-                DispatchQueue.main.async { completion(error) }
-            }
-        }
+        let token = UUID()
+        audioSessionToken = token
+        VoiceAudioSession.shared.activate(owner: token,
+                                          category: forRecording ? .record : .playback,
+                                          mode: forRecording ? .measurement : .spokenAudio,
+                                          options: forRecording ? [.allowBluetoothHFP] : [.duckOthers],
+                                          completion: completion)
     }
 
     private func deactivateAudioSessionIfIdle() {
-        guard audioSessionRequested,
+        guard let token = audioSessionToken,
               dictationToken == nil,
               !synthesizer.isSpeaking,
               activeUtteranceID == nil,
               activePlayerID == nil,
               cloudSpeechTask == nil else { return }
-        audioSessionRequested = false
-        sessionQueue.async {
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        }
+        audioSessionToken = nil
+        VoiceAudioSession.shared.release(owner: token)
     }
 
     // MARK: - Speech-to-Text Dictation
@@ -425,8 +417,6 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
         isRecording = false
         if deactivateAudioSession {
             deactivateAudioSessionIfIdle()
-        } else {
-            audioSessionRequested = false
         }
     }
 
@@ -516,5 +506,57 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
             speechError = error.localizedDescription
             stopDictation()
         }
+    }
+}
+
+/// All features configure the same system session. Only the latest requester can release it.
+@MainActor
+final class VoiceAudioSession {
+    static let shared = VoiceAudioSession()
+    private let queue = DispatchQueue(label: "com.iosbox.voice.audio-session", qos: .userInitiated)
+    typealias Configuration = @Sendable (AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions) throws -> Void
+    private let configure: Configuration
+    private let deactivate: @Sendable () -> Void
+    private(set) var owner: UUID?
+
+    init(configure: @escaping Configuration = { category, mode, options in
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(category, mode: mode, options: options)
+        try session.setActive(true)
+    }, deactivate: @escaping @Sendable () -> Void = {
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }) {
+        self.configure = configure
+        self.deactivate = deactivate
+    }
+
+    func activate(owner: UUID, category: AVAudioSession.Category, mode: AVAudioSession.Mode,
+                  options: AVAudioSession.CategoryOptions = [], completion: @escaping @MainActor (Error?) -> Void) {
+        activate(owner: owner, perform: { [configure] in
+            try configure(category, mode, options)
+        }, completion: completion)
+    }
+
+    func activate(owner: UUID, perform: @escaping @Sendable () throws -> Void,
+                  completion: @escaping @MainActor (Error?) -> Void) {
+        self.owner = owner
+        queue.async {
+            let error: Error?
+            do {
+                try perform()
+                error = nil
+            } catch let configurationError {
+                error = configurationError
+            }
+            DispatchQueue.main.async {
+                completion(self.owner == owner ? error : CancellationError())
+            }
+        }
+    }
+
+    func release(owner: UUID) {
+        guard self.owner == owner else { return }
+        self.owner = nil
+        queue.async(execute: deactivate)
     }
 }

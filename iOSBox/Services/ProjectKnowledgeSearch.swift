@@ -15,6 +15,11 @@ struct KnowledgePassage: Codable, Equatable, Sendable, Identifiable {
     var chapterIndex: Int? = nil
     var utf16Offset: Int? = nil
 
+    func matchesSource(of other: Self) -> Bool {
+        volumeID == other.volumeID && chapterIndex == other.chapterIndex && utf16Offset == other.utf16Offset
+            && documentTitle == other.documentTitle && sectionTitle == other.sectionTitle && excerpt == other.excerpt
+    }
+
     var citationLabel: String {
         "\(documentTitle) · \(sectionTitle)"
     }
@@ -43,10 +48,7 @@ struct KnowledgeEvidence: Codable, Equatable, Sendable {
                 "section": p.sectionTitle,
                 "excerpt": p.excerpt
             ]
-            if previousPassages.contains(where: {
-                $0.volumeID == p.volumeID && $0.chapterIndex == p.chapterIndex && $0.utf16Offset == p.utf16Offset
-                    && $0.documentTitle == p.documentTitle && $0.sectionTitle == p.sectionTitle && $0.excerpt == p.excerpt
-            }) {
+            if previousPassages.contains(where: { $0.matchesSource(of: p) }) {
                 item.removeValue(forKey: "excerpt")
                 item["excerpt_previously_supplied"] = true
             }
@@ -82,14 +84,16 @@ struct KnowledgeEvidence: Codable, Equatable, Sendable {
 struct KnowledgeDocumentSnapshot: Sendable {
     let id: UUID
     let title: String
-    /// Nil when chunks are already warm in `ProjectKnowledgeSearch`, avoiding faulting megabytes of
-    /// `@Attribute(.externalStorage)` data on the main actor.
+    /// Chapter metadata with CAS blob digests (nil when chunks are already warm).
+    let manifest: [BookChapterMeta]?
+    /// Optional inline encoded `[BookChapter]` JSON (retained for isolated unit tests).
     let manuscript: Data?
 
-    init(id: UUID, title: String, manuscript: Data?) {
+    init(id: UUID, title: String, manuscript: Data?, manifest: [BookChapterMeta]? = nil) {
         self.id = id
         self.title = title
         self.manuscript = manuscript
+        self.manifest = manifest
     }
 }
 
@@ -117,13 +121,14 @@ actor ProjectKnowledgeSearch {
     private let storage: FullTextSearchIndex
     private let maxCachedTextBytes: Int
     private var chunkCache: [UUID: [Chunk]] = [:]
+    private var volumeManifests: [UUID: [BookChapterMeta]] = [:]
     private var cacheOrder: [UUID] = []
     private var cachedByteCountByVolume: [UUID: Int] = [:]
     private var totalCachedBytes = 0
     private var invalidationEpoch: UInt64 = 0
     private var volumeEpochs: [UUID: UInt64] = [:]
     private nonisolated let cachedIDs = OSAllocatedUnfairLock(initialState: Set<UUID>())
-    private nonisolated(unsafe) var memoryWarningObserver: NSObjectProtocol?
+    private let memoryWarningObserver = NotificationObserverToken()
 
     init(
         storage: FullTextSearchIndex = FullTextSearchIndex(databaseURL: nil),
@@ -131,10 +136,8 @@ actor ProjectKnowledgeSearch {
     ) {
         self.storage = storage
         self.maxCachedTextBytes = max(1, maxCachedTextBytes)
-        self.memoryWarningObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.didReceiveMemoryWarningNotification,
-            object: nil,
-            queue: nil
+        self.memoryWarningObserver.attach(
+            name: UIApplication.didReceiveMemoryWarningNotification
         ) { [weak self] _ in
             guard let self else { return }
             Task { await self.evictAllCachedChunks() }
@@ -142,9 +145,7 @@ actor ProjectKnowledgeSearch {
     }
 
     deinit {
-        if let memoryWarningObserver {
-            NotificationCenter.default.removeObserver(memoryWarningObserver)
-        }
+        memoryWarningObserver.invalidate()
     }
 
     var cachedVolumeCount: Int { chunkCache.count }
@@ -167,6 +168,7 @@ actor ProjectKnowledgeSearch {
         invalidationEpoch &+= 1
         volumeEpochs[volumeID, default: 0] &+= 1
         chunkCache.removeValue(forKey: volumeID)
+        volumeManifests.removeValue(forKey: volumeID)
         cacheOrder.removeAll { $0 == volumeID }
         if let removedBytes = cachedByteCountByVolume.removeValue(forKey: volumeID) {
             totalCachedBytes = max(0, totalCachedBytes - removedBytes)
@@ -188,8 +190,13 @@ actor ProjectKnowledgeSearch {
         let byID = Dictionary(uniqueKeysWithValues: allVolumes.map { ($0.id, $0) })
         return limitedIDs.compactMap { id in
             guard let vol = byID[id] else { return nil }
-            let manuscript: Data? = (searchCache?.isCached(id) == true) ? nil : vol.manuscript
-            return KnowledgeDocumentSnapshot(id: vol.id, title: vol.title, manuscript: manuscript)
+            let isCached = searchCache?.isCached(id) == true
+            return KnowledgeDocumentSnapshot(
+                id: vol.id,
+                title: vol.title,
+                manuscript: nil,
+                manifest: isCached ? nil : vol.chapterManifest
+            )
         }
     }
 
@@ -235,29 +242,45 @@ actor ProjectKnowledgeSearch {
             if let cached = chunkCache[doc.id] {
                 touchCacheKey(doc.id)
                 chunks = cached
-            } else if (try? await storage.hasRAGVolume(doc.id)) == true, doc.manuscript == nil {
-                let stored = (try? await storage.fetchRAGChunks(volumeIDs: [doc.id])) ?? []
-                if stored.isEmpty || volumeEpochs[doc.id, default: 0] != startVolEpoch {
+            } else if (try? await storage.hasRAGVolume(doc.id)) == true, doc.manuscript == nil, doc.manifest == nil {
+                if let manifest = volumeManifests[doc.id],
+                   volumeEpochs[doc.id, default: 0] == startVolEpoch,
+                   let storedMeta = try? await storage.fetchRAGChunkMetadata(volumeIDs: [doc.id]),
+                   !storedMeta.isEmpty {
+                    let loadedChapters = BookChapterCASHelper.loadChapters(manifest: manifest, from: .shared)
+                    let restored = storedMeta.compactMap { meta -> Chunk? in
+                        guard loadedChapters.indices.contains(meta.sectionIndex) else { return nil }
+                        let slice = BookChapterCASHelper.sliceUTF16Text(
+                            chapterText: loadedChapters[meta.sectionIndex].text,
+                            utf16Offset: meta.utf16Offset,
+                            utf16Length: meta.utf16Length
+                        )
+                        guard !slice.isEmpty else { return nil }
+                        return Chunk(
+                            chunkID: meta.chunkID,
+                            volumeID: meta.volumeID,
+                            documentTitle: meta.documentTitle,
+                            sectionIndex: meta.sectionIndex,
+                            sectionTitle: meta.sectionTitle,
+                            text: slice,
+                            utf16Offset: meta.utf16Offset
+                        )
+                    }
+                    if !restored.isEmpty {
+                        if invalidationEpoch == startAllEpoch && volumeEpochs[doc.id, default: 0] == startVolEpoch {
+                            storeInCache(restored, for: doc.id)
+                        }
+                        chunks = restored
+                    } else {
+                        missingIDs.append(doc.id)
+                        continue
+                    }
+                } else {
                     missingIDs.append(doc.id)
                     continue
                 }
-                let restored = stored.map {
-                    Chunk(
-                        chunkID: $0.chunkID,
-                        volumeID: $0.volumeID,
-                        documentTitle: $0.documentTitle,
-                        sectionIndex: $0.sectionIndex,
-                        sectionTitle: $0.sectionTitle,
-                        text: $0.rawText,
-                        utf16Offset: $0.utf16Offset
-                    )
-                }
-                if invalidationEpoch == startAllEpoch && volumeEpochs[doc.id, default: 0] == startVolEpoch {
-                    storeInCache(restored, for: doc.id)
-                }
-                chunks = restored
-            } else if let manuscript = doc.manuscript {
-                let built = try await ensurePersistedChunks(for: doc, manuscript: manuscript)
+            } else if doc.manuscript != nil || doc.manifest != nil {
+                let built = try await ensurePersistedChunks(for: doc)
                 if invalidationEpoch == startAllEpoch && volumeEpochs[doc.id, default: 0] == startVolEpoch {
                     storeInCache(built, for: doc.id)
                 }
@@ -361,9 +384,10 @@ actor ProjectKnowledgeSearch {
                 for chunk in batch {
                     try Task.checkCancellation()
                     let row = stored[chunk.chunkID]
-                    let result = scorer.evaluate(chunk.text, row?.text == chunk.text ? row?.values : nil)
+                    let textHash = FullTextSearchIndex.textHashHex(chunk.text)
+                    let result = scorer.evaluate(chunk.text, row?.textHash == textHash ? row?.values : nil)
                     if result.score > 0.48 { hits.append((chunk.chunkID, result.score)) }
-                    if let vector = result.computed { updates[chunk.chunkID] = .init(text: chunk.text, values: vector) }
+                    if let vector = result.computed { updates[chunk.chunkID] = .init(textHash: textHash, values: vector) }
                 }
                 if let model = scorer.model { try await storage.storePassageVectors(updates, model: model) }
             }
@@ -435,26 +459,48 @@ actor ProjectKnowledgeSearch {
 
     // MARK: - Persistent Chunking Internals
 
-    private func ensurePersistedChunks(for doc: KnowledgeDocumentSnapshot, manuscript: Data) async throws -> [Chunk] {
-        let contentHash = Self.contentHash(title: doc.title, manuscript: manuscript)
+    private func loadChapters(for doc: KnowledgeDocumentSnapshot) -> [BookChapter] {
+        if let manifest = doc.manifest, !manifest.isEmpty {
+            volumeManifests[doc.id] = manifest
+            return BookChapterCASHelper.loadChapters(manifest: manifest, from: .shared)
+        }
+        if let manuscript = doc.manuscript, !manuscript.isEmpty {
+            let decoded = (try? JSONDecoder().decode([BookChapter].self, from: manuscript)) ?? []
+            if !decoded.isEmpty, let manifest = try? BookChapterCASHelper.shardChapters(decoded, into: .shared) {
+                volumeManifests[doc.id] = manifest
+            }
+            return decoded
+        }
+        return []
+    }
+
+    private func ensurePersistedChunks(for doc: KnowledgeDocumentSnapshot) async throws -> [Chunk] {
+        let contentHash = Self.contentHash(for: doc)
+        let chapters = loadChapters(for: doc)
         if (try? await storage.isRAGVolumeUpToDate(volumeID: doc.id, contentHash: contentHash)) == true {
-            let stored = (try? await storage.fetchRAGChunks(volumeIDs: [doc.id])) ?? []
+            let stored = (try? await storage.fetchRAGChunkMetadata(volumeIDs: [doc.id])) ?? []
             if !stored.isEmpty {
-                return stored.map {
-                    Chunk(
-                        chunkID: $0.chunkID,
-                        volumeID: $0.volumeID,
-                        documentTitle: $0.documentTitle,
-                        sectionIndex: $0.sectionIndex,
-                        sectionTitle: $0.sectionTitle,
-                        text: $0.rawText,
-                        utf16Offset: $0.utf16Offset
+                return stored.compactMap { meta in
+                    guard chapters.indices.contains(meta.sectionIndex) else { return nil }
+                    let slice = BookChapterCASHelper.sliceUTF16Text(
+                        chapterText: chapters[meta.sectionIndex].text,
+                        utf16Offset: meta.utf16Offset,
+                        utf16Length: meta.utf16Length
+                    )
+                    guard !slice.isEmpty else { return nil }
+                    return Chunk(
+                        chunkID: meta.chunkID,
+                        volumeID: meta.volumeID,
+                        documentTitle: meta.documentTitle,
+                        sectionIndex: meta.sectionIndex,
+                        sectionTitle: meta.sectionTitle,
+                        text: slice,
+                        utf16Offset: meta.utf16Offset
                     )
                 }
             }
         }
 
-        let chapters = (try? JSONDecoder().decode([BookChapter].self, from: manuscript)) ?? []
         let built = Self.buildChunks(volumeID: doc.id, documentTitle: doc.title, chapters: chapters)
         let toStore = built.map {
             RAGStoredChunk(
@@ -464,6 +510,7 @@ actor ProjectKnowledgeSearch {
                 sectionIndex: $0.sectionIndex,
                 sectionTitle: $0.sectionTitle,
                 utf16Offset: $0.utf16Offset,
+                utf16Length: $0.text.utf16.count,
                 rawText: $0.text
             )
         }
@@ -579,10 +626,16 @@ actor ProjectKnowledgeSearch {
         }
     }
 
-    private static func contentHash(title: String, manuscript: Data) -> String {
+    private static func contentHash(for doc: KnowledgeDocumentSnapshot) -> String {
         var hasher = SHA256()
-        hasher.update(data: Data(title.utf8))
-        hasher.update(data: manuscript)
+        hasher.update(data: Data(doc.title.utf8))
+        if let manifest = doc.manifest {
+            for meta in manifest {
+                hasher.update(data: Data("\(meta.index):\(meta.blobDigest)".utf8))
+            }
+        } else if let manuscript = doc.manuscript {
+            hasher.update(data: manuscript)
+        }
         return hasher.finalize().prefix(16).map { String(format: "%02x", $0) }.joined()
     }
 

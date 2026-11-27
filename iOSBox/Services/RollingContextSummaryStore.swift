@@ -219,21 +219,29 @@ final class RollingContextSummaryStore {
         """
     }
 
-    static func buildSummarizationPrompt(
-        previousSummary: String?,
-        newlyTruncatedMessages: [(role: MessageRole, content: String)]
-    ) -> String {
-        var parts: [String] = []
-        if let prev = previousSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !prev.isEmpty {
-            parts.append("Previous summary:\n\(prev)")
+    static let batchInputTokenBudget = 8192
+    static let systemInstruction = "Summarize the earlier conversation turns into concise bullet points preserving key facts, decisions, user preferences, names, and open tasks. Output only the summary in the same language as the conversation, under 350 words."
+
+    static func nextBatch(previousSummary: String?, messages: ArraySlice<ChatMessage>) -> (prompt: String, count: Int) {
+        var prompt = ""
+        if let previousSummary, !previousSummary.isEmpty {
+            prompt += "Previous summary:\n" + String(previousSummary.unicodeScalars.prefix(2400)) + "\n\n"
         }
-        let transcript = newlyTruncatedMessages.map { item -> String in
-            let speaker = item.role == .user ? "User" : "Assistant"
-            let clipped = String(item.content.trimmingCharacters(in: .whitespacesAndNewlines).prefix(900))
-            return "\(speaker): \(clipped)"
-        }.joined(separator: "\n")
-        parts.append("Older messages to fold into the summary:\n\(transcript)")
-        return parts.joined(separator: "\n\n")
+        prompt += "Older messages to fold into the summary:"
+        var remaining = batchInputTokenBudget - TokenEstimator.estimateTokens(for: systemInstruction + prompt) - 16
+        var count = 0
+        for message in messages {
+            let body = message.content.unicodeScalars.drop(while: CharacterSet.whitespacesAndNewlines.contains)
+            let excerpt = String(body.prefix(900))
+            let speaker = message.role == .user ? "User" : "Assistant"
+            let line = "\n\(speaker): \(excerpt)"
+            let cost = TokenEstimator.estimateTokens(for: line)
+            guard cost <= remaining else { break }
+            prompt += line
+            count += 1
+            remaining -= cost
+        }
+        return (prompt, count)
     }
 
     private func load() {

@@ -156,21 +156,24 @@ final class LiveActivityCoordinator {
 
     private func publishCurrentState(for conversationID: UUID, to activity: Activity<IOSBoxGenerationAttributes>) {
         let previous = pendingUpdates[activity.id]
+        // ActivityKit.Activity lacks Sendable conformance in the SDK though update/end are thread-safe.
+        nonisolated(unsafe) let targetActivity = activity
         pendingUpdates[activity.id] = Task {
             await previous?.value
-            guard activities[conversationID]?.id == activity.id, let current = activeStates[conversationID] else { return }
-            await activity.update(ActivityContent(state: current, staleDate: Date().addingTimeInterval(600)))
+            guard activities[conversationID]?.id == targetActivity.id, let current = activeStates[conversationID] else { return }
+            await targetActivity.update(ActivityContent(state: current, staleDate: Date().addingTimeInterval(600)))
         }
     }
 
     private func endActivity(_ activity: Activity<IOSBoxGenerationAttributes>, state: IOSBoxGenerationAttributes.ContentState,
                              policy: ActivityUIDismissalPolicy) {
         let previous = pendingUpdates.removeValue(forKey: activity.id)
+        nonisolated(unsafe) let targetActivity = activity
         Task {
             await previous?.value
             var summary = state
             summary.hideDetails()
-            await activity.end(ActivityContent(state: summary, staleDate: nil), dismissalPolicy: policy)
+            await targetActivity.end(ActivityContent(state: summary, staleDate: nil), dismissalPolicy: policy)
         }
     }
 

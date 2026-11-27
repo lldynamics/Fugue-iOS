@@ -187,6 +187,7 @@ enum ConversationTree {
             current = next
         }
         conversation.activeLeafMessageID = current.id
+        conversation.recomputeSummary()
     }
 
     /// Collects `root` and all transitive descendants in the conversation tree without touching

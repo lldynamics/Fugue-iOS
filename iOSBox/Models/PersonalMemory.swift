@@ -20,6 +20,10 @@ final class PersonalMemory {
     static let maximumCount = 60
     static let maximumCharacters = 1_000
 
+    static func allowedIDs(in scope: Set<UUID>?, selecting selected: Set<UUID>?) -> Set<UUID>? {
+        selected.map { ids in scope.map(ids.intersection) ?? ids } ?? scope
+    }
+
     struct Snapshot: Codable {
         var id: UUID
         var content: String
