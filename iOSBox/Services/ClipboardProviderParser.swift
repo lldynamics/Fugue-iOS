@@ -56,7 +56,13 @@ enum ClipboardProviderParser {
         }
 
         let detectedKey = detectKey(in: trimmed)
-        let extractedURL = safeURLs.first
+        let extractedURL: String? = {
+            guard let detectedKey else { return safeURLs.first }
+            if let matchingOfficial = safeURLs.first(where: { isOfficialHost($0, for: detectedKey.origin) }) {
+                return matchingOfficial
+            }
+            return safeURLs.first
+        }()
         let extractedModel = detectModelID(in: trimmed, excludingKey: detectedKey?.value)
         let explicitProtocol = detectExplicitProtocol(in: trimmed)
 
@@ -444,6 +450,42 @@ enum ClipboardProviderParser {
         return nil
     }
 
+    private static func normalizedHost(of rawURL: String) -> String? {
+        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let withoutHash = trimmed.hasSuffix("#") ? String(trimmed.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines) : trimmed
+        guard var host = URLComponents(string: withoutHash)?.host?.lowercased(), !host.isEmpty else {
+            return nil
+        }
+        while host.hasSuffix(".") { host.removeLast() }
+        return host.isEmpty ? nil : host
+    }
+
+    private static func hostMatches(_ host: String?, domain: String) -> Bool {
+        guard let host else { return false }
+        let d = domain.lowercased()
+        return host == d || host.hasSuffix("." + d)
+    }
+
+    private static func isOfficialHost(_ url: String, for origin: KeyOrigin) -> Bool {
+        let host = normalizedHost(of: url)
+        switch origin {
+        case .anthropic:
+            return hostMatches(host, domain: "anthropic.com")
+        case .gemini:
+            return host == "generativelanguage.googleapis.com"
+        case .openRouter:
+            return hostMatches(host, domain: "openrouter.ai")
+        case .groq:
+            return host == "api.groq.com" || hostMatches(host, domain: "groq.com")
+        case .xai:
+            return host == "api.x.ai" || hostMatches(host, domain: "x.ai")
+        case .openAIPrefixed:
+            return hostMatches(host, domain: "openai.com")
+        case .genericSK, .labeled:
+            return false
+        }
+    }
+
     private static func buildKnownKeyCandidate(
         _ key: DetectedKey,
         extractedURL: String?
@@ -452,13 +494,13 @@ enum ClipboardProviderParser {
         case .anthropic:
             let tpl = ProviderTemplate.catalog.first { $0.id == "anthropic" }
             let useURL = extractedURL ?? tpl?.baseURL ?? "https://api.anthropic.com/v1"
-            let isRelay = extractedURL != nil && !useURL.localizedCaseInsensitiveContains("anthropic.com")
+            let isRelay = extractedURL != nil && !isOfficialHost(useURL, for: .anthropic)
             return ClipboardProviderCandidate(
                 apiKey: key.value,
                 baseURL: useURL,
                 protocolType: isRelay ? .openAICompatible : .anthropic,
                 providerName: isRelay ? hostDisplayName(for: useURL, fallback: "Claude Relay") : (tpl?.name ?? "Anthropic Claude"),
-                templateID: "anthropic",
+                templateID: isRelay ? "custom_openai" : "anthropic",
                 accentHex: tpl?.accentHex ?? "#D97757",
                 iconSymbol: tpl?.iconSymbol ?? "sparkles",
                 confidenceNote: String(localized: "已识别 Anthropic Key (sk-ant-...)"),
@@ -468,12 +510,13 @@ enum ClipboardProviderParser {
         case .gemini:
             let tpl = ProviderTemplate.catalog.first { $0.id == "gemini" }
             let useURL = extractedURL ?? tpl?.baseURL ?? "https://generativelanguage.googleapis.com/v1beta"
+            let isRelay = extractedURL != nil && !isOfficialHost(useURL, for: .gemini)
             return ClipboardProviderCandidate(
                 apiKey: key.value,
                 baseURL: useURL,
                 protocolType: .gemini,
-                providerName: tpl?.name ?? "Google Gemini",
-                templateID: "gemini",
+                providerName: isRelay ? hostDisplayName(for: useURL, fallback: "Gemini Relay") : (tpl?.name ?? "Google Gemini"),
+                templateID: isRelay ? "custom_openai" : "gemini",
                 accentHex: tpl?.accentHex ?? "#2563EB",
                 iconSymbol: tpl?.iconSymbol ?? "wand.and.stars",
                 confidenceNote: String(localized: "已识别 Google Gemini Key (AIza...)"),
@@ -482,12 +525,14 @@ enum ClipboardProviderParser {
             )
         case .openRouter:
             let tpl = ProviderTemplate.catalog.first { $0.id == "openrouter" }
+            let useURL = extractedURL ?? tpl?.baseURL ?? "https://openrouter.ai/api/v1"
+            let isRelay = extractedURL != nil && !isOfficialHost(useURL, for: .openRouter)
             return ClipboardProviderCandidate(
                 apiKey: key.value,
-                baseURL: extractedURL ?? tpl?.baseURL ?? "https://openrouter.ai/api/v1",
+                baseURL: useURL,
                 protocolType: .openAICompatible,
-                providerName: "OpenRouter",
-                templateID: "openrouter",
+                providerName: isRelay ? hostDisplayName(for: useURL, fallback: "OpenRouter Relay") : "OpenRouter",
+                templateID: isRelay ? "custom_openai" : "openrouter",
                 accentHex: tpl?.accentHex ?? "#6366F1",
                 iconSymbol: tpl?.iconSymbol ?? "arrow.triangle.branch",
                 confidenceNote: String(localized: "已识别 OpenRouter Key (sk-or-v1-...)"),
@@ -496,12 +541,14 @@ enum ClipboardProviderParser {
             )
         case .groq:
             let tpl = ProviderTemplate.groq
+            let useURL = extractedURL ?? tpl.baseURL
+            let isRelay = extractedURL != nil && !isOfficialHost(useURL, for: .groq)
             return ClipboardProviderCandidate(
                 apiKey: key.value,
-                baseURL: extractedURL ?? tpl.baseURL,
+                baseURL: useURL,
                 protocolType: .openAICompatible,
-                providerName: tpl.name,
-                templateID: tpl.id,
+                providerName: isRelay ? hostDisplayName(for: useURL, fallback: "Groq Relay") : tpl.name,
+                templateID: isRelay ? "custom_openai" : tpl.id,
                 accentHex: tpl.accentHex,
                 iconSymbol: tpl.iconSymbol,
                 confidenceNote: String(localized: "已识别 Groq Key (gsk_...)，同时支持极速对话与 Whisper 转写。"),
@@ -510,12 +557,14 @@ enum ClipboardProviderParser {
             )
         case .xai:
             let tpl = ProviderTemplate.xai
+            let useURL = extractedURL ?? tpl.baseURL
+            let isRelay = extractedURL != nil && !isOfficialHost(useURL, for: .xai)
             return ClipboardProviderCandidate(
                 apiKey: key.value,
-                baseURL: extractedURL ?? tpl.baseURL,
+                baseURL: useURL,
                 protocolType: .openAICompatible,
-                providerName: tpl.name,
-                templateID: tpl.id,
+                providerName: isRelay ? hostDisplayName(for: useURL, fallback: "xAI Relay") : tpl.name,
+                templateID: isRelay ? "custom_openai" : tpl.id,
                 accentHex: tpl.accentHex,
                 iconSymbol: tpl.iconSymbol,
                 confidenceNote: String(localized: "已识别 xAI Key (xai-...)。"),
@@ -525,7 +574,7 @@ enum ClipboardProviderParser {
         case .openAIPrefixed:
             let tpl = ProviderTemplate.catalog.first { $0.id == "openai" }
             let useURL = extractedURL ?? tpl?.baseURL ?? "https://api.openai.com/v1"
-            let isRelay = extractedURL != nil && !useURL.localizedCaseInsensitiveContains("openai.com")
+            let isRelay = extractedURL != nil && !isOfficialHost(useURL, for: .openAIPrefixed)
             return ClipboardProviderCandidate(
                 apiKey: key.value,
                 baseURL: useURL,
@@ -547,39 +596,39 @@ enum ClipboardProviderParser {
     }
 
     private static func buildURLMatchedCandidate(url: String, apiKey: String) -> ClipboardProviderCandidate {
-        let lower = url.lowercased()
+        let host = normalizedHost(of: url)
         let matched: ProviderTemplate? = {
-            if lower.contains("deepseek.com") {
+            if hostMatches(host, domain: "deepseek.com") {
                 return ProviderTemplate.catalog.first { $0.id == "deepseek" }
             }
-            if lower.contains("siliconflow.") {
+            if hostMatches(host, domain: "siliconflow.cn") || hostMatches(host, domain: "siliconflow.com") {
                 return ProviderTemplate.catalog.first { $0.id == "siliconflow" }
             }
-            if lower.contains("dashscope.aliyuncs.com") {
+            if hostMatches(host, domain: "dashscope.aliyuncs.com") {
                 return ProviderTemplate.dashScope
             }
-            if lower.contains("api.groq.com") {
+            if host == "api.groq.com" || hostMatches(host, domain: "groq.com") {
                 return ProviderTemplate.groq
             }
-            if lower.contains("api.x.ai") {
+            if host == "api.x.ai" || hostMatches(host, domain: "x.ai") {
                 return ProviderTemplate.xai
             }
-            if lower.contains("api.moonshot.cn") || lower.contains("api.moonshot.ai") {
+            if hostMatches(host, domain: "moonshot.cn") || hostMatches(host, domain: "moonshot.ai") {
                 return ProviderTemplate.moonshot
             }
-            if lower.contains("open.bigmodel.cn") {
+            if hostMatches(host, domain: "bigmodel.cn") {
                 return ProviderTemplate.zhipu
             }
-            if lower.contains("openrouter.ai") {
+            if hostMatches(host, domain: "openrouter.ai") {
                 return ProviderTemplate.catalog.first { $0.id == "openrouter" }
             }
-            if lower.contains("anthropic.com") {
+            if hostMatches(host, domain: "anthropic.com") {
                 return ProviderTemplate.catalog.first { $0.id == "anthropic" }
             }
-            if lower.contains("generativelanguage.googleapis.com") {
+            if host == "generativelanguage.googleapis.com" {
                 return ProviderTemplate.catalog.first { $0.id == "gemini" }
             }
-            if lower.contains("openai.com") {
+            if hostMatches(host, domain: "openai.com") {
                 return ProviderTemplate.catalog.first { $0.id == "openai" }
             }
             if NetworkLocation.isLocalOrPrivate(baseURL: url) {
@@ -603,9 +652,10 @@ enum ClipboardProviderParser {
             )
         }
 
+        let pathLower = (URLComponents(string: url.hasSuffix("#") ? String(url.dropLast()) : url)?.path ?? "").lowercased()
         let proto: APIProtocolType = {
-            if lower.contains("anthropic") { return .anthropic }
-            if lower.contains("generativelanguage.googleapis.com") { return .gemini }
+            if pathLower.hasSuffix("/v1/messages") || pathLower.hasSuffix("/messages") { return .anthropic }
+            if host == "generativelanguage.googleapis.com" { return .gemini }
             return .openAICompatible
         }()
         return ClipboardProviderCandidate(

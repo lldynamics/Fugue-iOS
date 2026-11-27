@@ -14,7 +14,8 @@ enum LLMError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidURL(let raw):
-            return String(localized: "无效的接口地址：\(raw)")
+            let safe = LLMClient.redactedEndpointDisplay(raw)
+            return String(localized: "无效的接口地址：\(safe)")
         case .missingAPIKey(let provider):
             return String(localized: "请先在「设置」页面为「\(provider)」配置 API Key（本地服务若免鉴权可忽略）")
         case .httpError(let code, let detail):
@@ -224,6 +225,11 @@ struct LLMPingResult: Sendable {
     let modelID: String
     let ttftMs: Int
     let totalMs: Int
+    var promptTokens: Int? = nil
+    var completionTokens: Int? = nil
+    var cachedTokens: Int? = nil
+    var cacheWriteTokens: Int? = nil
+    var providerCostUSD: Double? = nil
 }
 
 /// Abnormal reasons a generation stopped. A normal, complete answer emits nothing.
@@ -267,6 +273,7 @@ enum LLMStreamEvent: Sendable {
     case groundingSource(title: String, url: String)
     case usage(promptTokens: Int?, completionTokens: Int?)
     case cacheUsage(cachedTokens: Int?, cacheWriteTokens: Int?)
+    case providerCost(Double)
     case finished(LLMFinishReason)
     case done
 }
@@ -344,9 +351,8 @@ final class GatewayCapabilityCache: @unchecked Sendable {
         }
         if now.timeIntervalSince(entry.updatedAt) > ttlSeconds {
             entries.removeValue(forKey: key)
-            let snapshot = entries
+            persist(entries)
             lock.unlock()
-            persist(snapshot)
             return false
         }
         let result = entry.features.contains(feature)
@@ -373,16 +379,15 @@ final class GatewayCapabilityCache: @unchecked Sendable {
                 entries.removeValue(forKey: k)
             }
         }
-        let snapshot = entries
+        persist(entries)
         lock.unlock()
-        persist(snapshot)
     }
 
     func clearAll() {
         lock.lock()
         entries.removeAll()
-        lock.unlock()
         defaults?.removeObject(forKey: Self.storageKey)
+        lock.unlock()
     }
 
     func degradedModelCount(protocolType: APIProtocolType, baseURL: String, modelIDs: [String], now: Date = Date()) -> Int {
@@ -405,15 +410,14 @@ final class GatewayCapabilityCache: @unchecked Sendable {
         for key in keys where entries.removeValue(forKey: key) != nil {
             removed += 1
         }
-        let snapshot = entries
-        lock.unlock()
         if removed > 0 {
-            if snapshot.isEmpty {
+            if entries.isEmpty {
                 defaults?.removeObject(forKey: Self.storageKey)
             } else {
-                persist(snapshot)
+                persist(entries)
             }
         }
+        lock.unlock()
         return removed
     }
 
@@ -445,8 +449,9 @@ final class StreamIdleWatchdog: @unchecked Sendable {
                 if wait <= .zero {
                     if self.markExpiredIfActive() {
                         onTimeout()
+                        return
                     }
-                    return
+                    continue
                 }
                 do {
                     try await Task.sleep(for: wait, clock: .continuous)
@@ -596,7 +601,7 @@ final class APIKeyPoolRouter: @unchecked Sendable {
         retryAfter: TimeInterval? = nil,
         now: ContinuousClock.Instant = .now
     ) {
-        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = LLMClient.sanitizedAPIKey(key)
         guard !trimmed.isEmpty else { return }
         let poolID = Self.poolHash(protocolType: protocolType, baseURL: baseURL)
         let kHash = Self.keyHash(poolID: poolID, key: trimmed)
@@ -613,7 +618,7 @@ final class APIKeyPoolRouter: @unchecked Sendable {
     }
 
     func markHealthy(key: String, protocolType: APIProtocolType, baseURL: String) {
-        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = LLMClient.sanitizedAPIKey(key)
         guard !trimmed.isEmpty else { return }
         let poolID = Self.poolHash(protocolType: protocolType, baseURL: baseURL)
         let kHash = Self.keyHash(poolID: poolID, key: trimmed)
@@ -856,6 +861,11 @@ enum LLMClient {
         var firstMs: Int?
         var sawOutput = false
         var visibleCharacters = 0
+        var promptTokens: Int?
+        var completionTokens: Int?
+        var cachedTokens: Int?
+        var cacheWriteTokens: Int?
+        var providerCostUSD: Double?
 
         // The user explicitly requested this fixed probe; it has no conversation data.
         streamLoop: for try await event in startStream(req, session: customSession ?? session) {
@@ -873,6 +883,14 @@ enum LLMClient {
                 if visibleCharacters >= 32 {
                     break streamLoop
                 }
+            case .usage(let prompt, let completion):
+                if let valid = LLMUsage.valid(prompt) { promptTokens = valid }
+                if let valid = LLMUsage.valid(completion) { completionTokens = valid }
+            case .cacheUsage(let cached, let write):
+                if let valid = LLMUsage.valid(cached) { cachedTokens = valid }
+                if let valid = LLMUsage.valid(write) { cacheWriteTokens = valid }
+            case .providerCost(let cost):
+                providerCostUSD = RequestRecord.validPrice(cost)
             default:
                 break
             }
@@ -880,7 +898,16 @@ enum LLMClient {
 
         let total = elapsedMs(since: start)
         guard sawOutput else { throw LLMError.emptyResponse }
-        return LLMPingResult(modelID: modelID, ttftMs: firstMs ?? total, totalMs: total)
+        return LLMPingResult(
+            modelID: modelID,
+            ttftMs: firstMs ?? total,
+            totalMs: total,
+            promptTokens: promptTokens,
+            completionTokens: completionTokens,
+            cachedTokens: cachedTokens,
+            cacheWriteTokens: cacheWriteTokens,
+            providerCostUSD: providerCostUSD
+        )
     }
 
     static func fetchModels(
@@ -984,6 +1011,7 @@ enum LLMClient {
                     var keyIndex = 0
                     var keyRotationsUsed = 0
                     var transientRetriesUsed = 0
+                    var degradeRetriesUsed = 0
                     let idleTimeout = resolvedIdleTimeout(for: request)
 
                     while true {
@@ -1045,7 +1073,9 @@ enum LLMClient {
                             }
                             let code = statusErr.statusCode
                             if (400...422).contains(code),
+                               degradeRetriesUsed < 6,
                                degradeOn400(code, statusErr.message, &state, &newlyDisabled) {
+                                degradeRetriesUsed += 1
                                 continuation.yield(.retrying(httpStatus: code))
                                 continue
                             }
@@ -1233,6 +1263,7 @@ enum LLMClient {
                     return nil
                 }
                 let first = await group.next() ?? nil
+                bytes.task.cancel()
                 group.cancelAll()
                 return first ?? Data()
             }
@@ -1294,23 +1325,48 @@ enum LLMClient {
         return "\(message) [Request ID: \(reqID)]"
     }
 
+    static func redactedEndpointDisplay(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return String(localized: "未填写") }
+        if let comp = URLComponents(string: trimmed),
+           let scheme = comp.scheme, !scheme.isEmpty,
+           let host = comp.host, !host.isEmpty {
+            if let port = comp.port {
+                return "\(scheme)://\(host):\(port)"
+            }
+            return "\(scheme)://\(host)"
+        }
+        return redactSecrets(in: String(trimmed.prefix(120)))
+    }
+
+    static func redactSecrets(in text: String) -> String {
+        guard !text.isEmpty else { return text }
+        var out = text
+        out = out.replacing(#/(?i)Bearer\s+[A-Za-z0-9._\-]{12,}/#, with: "Bearer [REDACTED]")
+        out = out.replacing(#/(?:sk-[A-Za-z0-9_\-]{12,}|AIza[A-Za-z0-9_\-]{20,}|gsk_[A-Za-z0-9_\-]{16,}|xai-[A-Za-z0-9_\-]{16,}|tvly-[A-Za-z0-9_\-]{12,})/#, with: "[REDACTED]")
+        out = out.replacing(#/(?i)([?&](?:api_)?key=)[^&\s"']+/#) { match in
+            "\(match.1)[REDACTED]"
+        }
+        return out
+    }
+
     static func extractReadableErrorMessage(from data: Data) -> String {
         guard !data.isEmpty else { return String(localized: "请求失败（无详细错误信息）") }
         if let parsed = try? JSONSerialization.jsonObject(with: data) {
             if let dict = parsed as? [String: Any],
                let extracted = extractMessage(fromErrorDict: dict) {
-                return extracted
+                return redactSecrets(in: String(extracted.prefix(600)))
             }
             // Gemini `:streamGenerateContent` frequently wraps HTTP 400 errors in a JSON array: `[{"error": {...}}]`.
             if let arr = parsed as? [[String: Any]],
                let first = arr.first,
                let extracted = extractMessage(fromErrorDict: first) {
-                return extracted
+                return redactSecrets(in: String(extracted.prefix(600)))
             }
         }
         let raw = String(decoding: data.prefix(600), as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return raw.isEmpty ? String(localized: "请求被服务端拒绝") : raw
+        return raw.isEmpty ? String(localized: "请求被服务端拒绝") : redactSecrets(in: String(raw.prefix(600)))
     }
 
     private static func extractMessage(fromErrorDict json: [String: Any]) -> String? {

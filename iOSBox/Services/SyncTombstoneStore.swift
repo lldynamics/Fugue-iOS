@@ -189,18 +189,32 @@ final class SyncTombstoneStore: @unchecked Sendable {
 
     private func loadLocked(now: Date) -> [SyncTombstoneKey: Date] {
         if let fileURL, !hasLoadedFromDisk {
-            if let data = try? Data(contentsOf: fileURL),
-               let decoded = try? Self.makeDecoder().decode([RawTombstone].self, from: data) {
-                inMemory = Dictionary(
-                    decoded.compactMap { raw in
-                        SyncEntityKind(rawValue: raw.kind).map { (SyncTombstoneKey(kind: $0, id: raw.id), raw.deletedAt) }
-                    },
-                    uniquingKeysWith: { max($0, $1) }
-                )
-            } else {
+            do {
+                let data = try Data(contentsOf: fileURL)
+                if let decoded = try? Self.makeDecoder().decode([RawTombstone].self, from: data) {
+                    inMemory = Dictionary(
+                        decoded.compactMap { raw in
+                            SyncEntityKind(rawValue: raw.kind).map { (SyncTombstoneKey(kind: $0, id: raw.id), raw.deletedAt) }
+                        },
+                        uniquingKeysWith: { max($0, $1) }
+                    )
+                } else {
+                    inMemory = [:]
+                }
+                hasLoadedFromDisk = true
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
                 inMemory = [:]
+                hasLoadedFromDisk = true
+            } catch let nsError as NSError where nsError.domain == NSCocoaErrorDomain && nsError.code == NSFileReadNoSuchFileError {
+                inMemory = [:]
+                hasLoadedFromDisk = true
+            } catch {
+                // Transient IO or file-protection error before first unlock: do NOT mark hasLoadedFromDisk
+                // so a subsequent unlocked access still loads the persisted tombstones rather than wiping them.
+                var fallback = inMemory
+                _ = pruneLocked(&fallback, now: now)
+                return fallback
             }
-            hasLoadedFromDisk = true
         }
         var map = inMemory
         _ = pruneLocked(&map, now: now)
@@ -220,6 +234,11 @@ final class SyncTombstoneStore: @unchecked Sendable {
     }
 
     private func persistLocked(_ map: [SyncTombstoneKey: Date]) {
+        if let fileURL, !hasLoadedFromDisk, FileManager.default.fileExists(atPath: fileURL.path) {
+            // Preserve existing on-disk tombstones while the file is temporarily unreadable; keep delta in memory.
+            inMemory = map
+            return
+        }
         inMemory = map
         hasLoadedFromDisk = true
         if let fileURL {

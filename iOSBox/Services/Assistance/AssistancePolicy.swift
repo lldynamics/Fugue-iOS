@@ -352,11 +352,11 @@ struct AssistanceMetadata: Codable {
     }
 
     var hasPersistedContent: Bool {
-        claimChecks?.isEmpty == false || arenaDecisions?.isEmpty == false || selectedMemoryIDs != nil || memoryCount > 0 || omittedMemory || omittedKnowledge || requestedSearchQuery != nil || search != nil ||
+        claimChecks?.isEmpty == false || practiceCard != nil || arenaDecisions?.isEmpty == false || selectedMemoryIDs != nil || memoryCount > 0 || omittedMemory || omittedKnowledge || requestedSearchQuery != nil || search != nil ||
         routeNotice != nil || !fallbackNotices.isEmpty || isContextDivider || isExcludedFromContext ||
         isBookmarked || bookmarkUpdatedTimestamp != nil || quotedExcerpt != nil || !revisions.isEmpty || activeRevisionIndex != nil ||
         !proposedMemories.isEmpty || !handledMemories.isEmpty || !toolCalls.isEmpty ||
-        isPersonaSimulation || personaExcerpts?.isEmpty == false || bookReply != nil || sourceNotice != nil || groupMemberID != nil || groupMemberName != nil || groupReplyToExcerpt != nil ||
+        isPersonaSimulation || personaExcerpts?.isEmpty == false || bookReply != nil || sourceNotice != nil || groupMemberID != nil || groupMemberName != nil || groupMemberTitle != nil || groupMemberEmoji != nil || privateSpeaker != nil || groupReplyToMessageID != nil || groupReplyToSpeaker != nil || groupReplyToExcerpt != nil ||
         !groupReactions.isEmpty || groupAskedHost || groupSpeechIntent != nil || knowledgeEvidence != nil
     }
 }
@@ -381,10 +381,20 @@ enum AssistancePolicy {
                       attachments: [MessageAttachment], providers: [ProviderConfig]) -> ResolvedModelTarget? {
         guard settings.automaticRouting else { return resolve(primary, providers: providers) }
         if attachments.contains(where: { $0.kind == .image }) {
-            return resolve(settings.imageTarget ?? primary, providers: providers, requiresVision: true)
+            if let img = settings.imageTarget,
+               img.id != primary.id,
+               providers.first(where: { $0.id == img.providerID })?.isReadyForChat == true,
+               let routed = resolve(img, providers: providers, requiresVision: true) {
+                return routed
+            }
+            return resolve(primary, providers: providers, requiresVision: true)
         }
-        if isCode(text: text, attachments: attachments), let code = settings.codeTarget {
-            return resolve(code, providers: providers)
+        if isCode(text: text, attachments: attachments),
+           let code = settings.codeTarget,
+           code.id != primary.id,
+           providers.first(where: { $0.id == code.providerID })?.isReadyForChat == true,
+           let routed = resolve(code, providers: providers) {
+            return routed
         }
         return resolve(primary, providers: providers)
     }

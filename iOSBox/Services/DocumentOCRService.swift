@@ -119,9 +119,12 @@ enum DocumentOCRService {
             var processedIDs: [UUID] = []
 
             for item in imageItems {
-                guard let base64 = item.dataBase64,
-                      let data = Data(base64Encoded: base64),
-                      let uiImage = UIImage(data: data) else {
+                if Task.isCancelled { break }
+                guard let uiImage = item.withBoundedImagePayload.cachedImage ?? ({
+                    guard let base64 = item.withBoundedImagePayload.dataBase64,
+                          let data = Data(base64Encoded: base64) else { return nil }
+                    return UIImage(data: data)
+                })() else {
                     continue
                 }
                 let text = recognizeText(in: uiImage)
@@ -131,6 +134,7 @@ enum DocumentOCRService {
                 }
             }
 
+            let rawTotalChars = pageTexts.reduce(0) { $0 + $1.count }
             let combined = DocumentOCRFormatter.combinePages(pageTexts)
             guard !combined.isEmpty else {
                 return (nil, [])
@@ -141,7 +145,7 @@ enum DocumentOCRService {
                 pageCount: imageItems.count
             )
             doc.textCoverage = AttachmentTextCoverage(totalPages: imageItems.count, pagesWithText: processedIDs.count,
-                ocrPages: imageItems.count, isTruncated: combined.count > DocumentOCRFormatter.maxOCRCharacters)
+                ocrPages: imageItems.count, isTruncated: rawTotalChars > DocumentOCRFormatter.maxOCRCharacters)
             return (doc, processedIDs)
         }.value
     }

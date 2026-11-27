@@ -4,12 +4,14 @@ import SwiftData
 import UIKit
 
 @MainActor
+@Observable
 final class MultiSceneLockShieldCoordinator {
     static let shared = MultiSceneLockShieldCoordinator()
 
-    private var sceneWindows: [ObjectIdentifier: UIWindow] = [:]
-    private var isVisible = false
-    private weak var activeController: AppLockController?
+    @ObservationIgnored private var sceneWindows: [ObjectIdentifier: UIWindow] = [:]
+    private(set) var mountedWindowCount = 0
+    @ObservationIgnored private var isVisible = false
+    @ObservationIgnored private weak var activeController: AppLockController?
 
     private init() {
         NotificationCenter.default.addObserver(
@@ -44,8 +46,8 @@ final class MultiSceneLockShieldCoordinator {
         }
     }
 
-    var mountedWindowCount: Int {
-        sceneWindows.values.filter { !$0.isHidden }.count
+    private func refreshMountedCount() {
+        mountedWindowCount = sceneWindows.values.filter { !$0.isHidden }.count
     }
 
     @discardableResult
@@ -67,6 +69,7 @@ final class MultiSceneLockShieldCoordinator {
         for scene in connectedWindowScenes {
             syncWindow(for: scene)
         }
+        refreshMountedCount()
         return mountedWindowCount > 0
     }
 
@@ -89,11 +92,18 @@ final class MultiSceneLockShieldCoordinator {
                 sceneWindows[key] = created
                 overlay = created
             }
+            overlay.accessibilityViewIsModal = true
+            for win in scene.windows where win !== overlay {
+                win.accessibilityElementsHidden = true
+            }
             overlay.isHidden = false
             if scene.activationState == .foregroundActive || scene.windows.contains(where: \.isKeyWindow) {
                 overlay.makeKeyAndVisible()
             }
         } else if let existing = sceneWindows[key] {
+            for win in scene.windows where win !== existing {
+                win.accessibilityElementsHidden = false
+            }
             let wasKey = existing.isKeyWindow
             existing.isHidden = true
             if wasKey {
@@ -101,14 +111,19 @@ final class MultiSceneLockShieldCoordinator {
                 scene.windows.first(where: { $0 !== existing && !$0.isHidden })?.makeKey()
             }
         }
+        refreshMountedCount()
     }
 
     private func removeWindow(for scene: UIWindowScene) {
         let key = ObjectIdentifier(scene)
         if let existing = sceneWindows.removeValue(forKey: key) {
+            for win in scene.windows where win !== existing {
+                win.accessibilityElementsHidden = false
+            }
             existing.isHidden = true
             existing.rootViewController = nil
         }
+        refreshMountedCount()
     }
 }
 
@@ -164,6 +179,7 @@ struct iOSBoxApp: App {
             "Fugue-EncryptedBackup-",
             "Fugue-Artifact-",
             "Fugue-Diagram-",
+            "Fugue-",
             "Fugue_",
             "iOSBox_Backup_",
             "iOSBox-EncryptedBackup-",
@@ -218,6 +234,7 @@ struct iOSBoxApp: App {
             }
             .modelContainer(runtime.store.container)
             .onContinueUserActivity(CSSearchableItemActionType) { activity in
+                SystemEntryRouter.shared.setLocked(lockController.evaluatePendingLockIfNeeded())
                 if let raw = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String,
                    let parsed = SpotlightIndexService.parseIdentifier(raw) {
                     SystemEntryRouter.shared.routeSpotlight(
@@ -227,9 +244,11 @@ struct iOSBoxApp: App {
                 }
             }
             .onOpenURL { url in
+                SystemEntryRouter.shared.setLocked(lockController.evaluatePendingLockIfNeeded())
                 SystemEntryRouter.shared.route(url)
             }
             .onReceive(NotificationCenter.default.publisher(for: QuickEntryInbox.didReceiveActionNotification)) { _ in
+                SystemEntryRouter.shared.setLocked(lockController.evaluatePendingLockIfNeeded())
                 SystemEntryRouter.shared.drainPendingInbox()
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
@@ -237,50 +256,67 @@ struct iOSBoxApp: App {
             }
         }
         .commands {
+            let shortcutsBlocked = lockController.isLocked || lockController.isPrivacyShieldVisible
             CommandGroup(replacing: .newItem) {
                 Button("新对话") {
+                    guard !lockController.effectiveIsLocked() && !lockController.isPrivacyShieldVisible else { return }
                     NotificationCenter.default.post(name: .fugueCreateNewChat, object: nil)
                 }
                 .keyboardShortcut("n", modifiers: .command)
+                .disabled(shortcutsBlocked)
             }
             CommandGroup(after: .toolbar) {
                 Button("快速跳转") {
+                    guard !lockController.effectiveIsLocked() && !lockController.isPrivacyShieldVisible else { return }
                     NotificationCenter.default.post(name: .fugueOpenCommandPalette, object: nil)
                 }
                 .keyboardShortcut("k", modifiers: .command)
+                .disabled(shortcutsBlocked)
 
                 Button("会话检视器") {
+                    guard !lockController.effectiveIsLocked() && !lockController.isPrivacyShieldVisible else { return }
                     NotificationCenter.default.post(name: .fugueToggleInspector, object: nil)
                 }
                 .keyboardShortcut("i", modifiers: [.command, .option])
+                .disabled(shortcutsBlocked)
 
                 Divider()
 
                 Button("对话") {
+                    guard !lockController.effectiveIsLocked() && !lockController.isPrivacyShieldVisible else { return }
                     NotificationCenter.default.post(name: .fugueSwitchPadSpace, object: WorkspaceNavigation.PadSpace.chat.rawValue)
                 }
                 .keyboardShortcut("1", modifiers: .command)
+                .disabled(shortcutsBlocked)
 
                 Button("书架") {
+                    guard !lockController.effectiveIsLocked() && !lockController.isPrivacyShieldVisible else { return }
                     NotificationCenter.default.post(name: .fugueSwitchPadSpace, object: WorkspaceNavigation.PadSpace.bookshelf.rawValue)
                 }
                 .keyboardShortcut("2", modifiers: .command)
+                .disabled(shortcutsBlocked)
 
                 Button("好友") {
+                    guard !lockController.effectiveIsLocked() && !lockController.isPrivacyShieldVisible else { return }
                     NotificationCenter.default.post(name: .fugueSwitchPadSpace, object: WorkspaceNavigation.PadSpace.friends.rawValue)
                 }
                 .keyboardShortcut("3", modifiers: .command)
+                .disabled(shortcutsBlocked)
 
                 Button("工作台") {
+                    guard !lockController.effectiveIsLocked() && !lockController.isPrivacyShieldVisible else { return }
                     NotificationCenter.default.post(name: .fugueSwitchPadSpace, object: WorkspaceNavigation.PadSpace.workshop.rawValue)
                 }
                 .keyboardShortcut("4", modifiers: .command)
+                .disabled(shortcutsBlocked)
             }
             CommandGroup(replacing: .appSettings) {
                 Button("设置") {
+                    guard !lockController.effectiveIsLocked() && !lockController.isPrivacyShieldVisible else { return }
                     NotificationCenter.default.post(name: .fugueSwitchPadSpace, object: WorkspaceNavigation.PadSpace.settings.rawValue)
                 }
                 .keyboardShortcut(",", modifiers: .command)
+                .disabled(shortcutsBlocked)
             }
         }
         .onChange(of: scenePhase, initial: true) { _, newPhase in
@@ -325,6 +361,7 @@ struct iOSBoxApp: App {
             #if DEBUG && targetEnvironment(simulator)
             if testingPicker || testingWorkspaces { return }
             #endif
+            AppLockController.syncSharedAppLockState(lockEnabled)
             let context = runtime.store.container.mainContext
             SpotlightIndexService.shared.handleAppLockChange(
                 lockEnabled: lockEnabled,
@@ -337,7 +374,7 @@ struct iOSBoxApp: App {
         }
     }
 
-    @State private var hasMountedSceneLockWindow = false
+    @State private var shieldCoordinator = MultiSceneLockShieldCoordinator.shared
 
     @ViewBuilder
     private var appContent: some View {
@@ -370,12 +407,12 @@ struct iOSBoxApp: App {
 
             // Only render inline fallback if no UIWindowScene shield window is currently attached,
             // avoiding duplicate interactive Face ID overlays in the same scene.
-            if shouldShowLockOverlay && !hasMountedSceneLockWindow {
+            if shouldShowLockOverlay && shieldCoordinator.mountedWindowCount == 0 {
                 AppLockOverlayView(controller: lockController)
             }
         }
         .onChange(of: shouldShowLockOverlay, initial: true) { _, visible in
-            hasMountedSceneLockWindow = MultiSceneLockShieldCoordinator.shared.update(
+            _ = shieldCoordinator.update(
                 visible: visible,
                 controller: lockController
             )

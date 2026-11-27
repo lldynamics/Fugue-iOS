@@ -227,7 +227,8 @@ struct AuditP0ChatEngineRegressionTests {
         recorder.reset()
         #expect(engine.sendUserMessage(text: "Third question", attachments: [], in: conv, providers: [provider], context: context) == .sent)
         await waitUntilIdle(engine, conversationID: conv.id)
-        while engine.activeSummaryTasks[conv.id] != nil && ContinuousClock.now < (ContinuousClock.now + .seconds(2)) {
+        let thirdTurnSummaryDeadline = ContinuousClock.now + .seconds(2)
+        while engine.activeSummaryTasks[conv.id] != nil && ContinuousClock.now < thirdTurnSummaryDeadline {
             try? await Task.sleep(for: .milliseconds(10))
         }
         let thirdTurnRequest = try #require(recorder.requests.first { !$0.systemPrompt.contains("Summarize the earlier conversation turns") })

@@ -157,7 +157,8 @@ struct ChatDetailView: View {
     }
 
     private func prepareDraftModels(chooseInitial: Bool) {
-        guard conversation.messages.isEmpty, !conversation.isGroupMode else { return }
+        guard !AppLockController.shared.effectiveIsLocked(),
+              conversation.messages.isEmpty, !conversation.isGroupMode else { return }
         let configured = providers.filter(\.hasConfiguredChatAPI)
         let available = configured.flatMap { provider in provider.enabledModels.map { provider.makeTarget(for: $0) } }
         let legacyIDs = configured.flatMap { provider in
@@ -1076,7 +1077,10 @@ struct ChatDetailView: View {
         .onChange(of: draftProviderFingerprint) { prepareDraftModels(chooseInitial: false) }
         .onReceive(NotificationCenter.default.publisher(for: .init("IOSBoxCredentialsChanged"))) { _ in prepareDraftModels(chooseInitial: false) }
         .onDisappear {
-            modelDirectory.reset()
+            modelDirectory.cancelInFlight()
+            if sheetHandoff.active == nil && sheetHandoff.isPresentingOrDismissing {
+                _ = sheetHandoff.handleDismiss()
+            }
             saveDraft()
         }
         .confirmationDialog("清空整个对话？", isPresented: $confirmClear, titleVisibility: .visible) {
@@ -1480,7 +1484,7 @@ struct ChatDetailView: View {
     }
 
     private func handleSend(showReview: Bool = true) {
-        guard draft.canSend, sendReview == nil else { return }
+        guard draft.canSend, sendReview == nil, reviewedSend == nil else { return }
         activateLandingDraft()
         do { try AttachmentProcessor.validate(draft.attachments) }
         catch { draft.attachmentError = error.localizedDescription; return }
@@ -1510,14 +1514,21 @@ struct ChatDetailView: View {
         let searchConfigured = TavilySearchClient.isConfigured
         let recipientSnapshot = recipients(for: targets)
         let settingsSnapshot = conversation.assistanceSettingsData
-        let memorySnapshot = engine.prepareMemory(conversation: conversation, omitMemory: options.omitMemory, context: modelContext)
+        func reviewMemories() -> [ChatSendReview.MemoryItem] {
+            guard !options.omitMemory, conversation.assistanceSettings.usePersonalMemory else { return [] }
+            let scope = conversation.assistanceSettings.scopedMemoryIDs
+            guard let memories = try? PersonalMemory.entries(in: modelContext, allowedIDs: scope) else { return [] }
+            let selected = Set(PersonalMemory.suggested(memories, allowedIDs: scope, topic: text).map(\.id))
+            return memories.map { .init(id: $0.id, content: $0.content, included: selected.contains($0.id)) }
+        }
+        let memorySnapshot = reviewMemories()
         let isCurrent = {
             var latestOptions = requestOptions.forSend(in: conversation, quote: draft.quotedText)
             latestOptions.pickedMentions = draft.pickedMentions
             guard requestOptionsSnapshot == latestOptions,
                   text == draft.text, attachments == draft.attachments,
                   settingsSnapshot == conversation.assistanceSettingsData,
-                  memorySnapshot == engine.prepareMemory(conversation: conversation, omitMemory: options.omitMemory, context: modelContext),
+                  memorySnapshot == reviewMemories(),
                   recipientSnapshot == recipients(for: targets),
                   !usesSearch || TavilySearchClient.isConfigured == searchConfigured,
                   usesTools == (!conversation.isArenaMode && !conversation.isGroupMode && conversation.assistanceSettings.enableAgentTools),
@@ -1537,7 +1548,7 @@ struct ChatDetailView: View {
             approved.selectedMemoryIDs = selected ?? []
             authorize(targets, search: usesSearch, tools: usesTools, isCurrent: isCurrent) { sendDraft(approved) }
         }
-        if showReview, let review = makeSendReview(plan: plan, options: options, memoryCount: memorySnapshot.count,
+        if showReview, let review = makeSendReview(plan: plan, options: options, memories: memorySnapshot,
                                                   searchConfigured: searchConfigured, proceed: proceed) {
             inputFocused = false
             sendReview = review
@@ -1546,7 +1557,7 @@ struct ChatDetailView: View {
         }
     }
 
-    private func makeSendReview(plan: ChatEngine.SendTargets, options: GenerationOptions, memoryCount: Int,
+    private func makeSendReview(plan: ChatEngine.SendTargets, options: GenerationOptions, memories: [ChatSendReview.MemoryItem],
                                 searchConfigured: Bool,
                                 proceed: @escaping (Set<UUID>?) -> Void) -> ChatSendReview? {
         var knowledgeIDs = Set(options.omitKnowledge ? [] : conversation.assistanceSettings.knowledgeVolumeIDs)
@@ -1554,7 +1565,7 @@ struct ChatDetailView: View {
         let knowledgeCount = knowledgeIDs.count
         let estimateRequests = conversation.isArenaMode || conversation.isGroupMode
         let nativeSearch = !conversation.isGroupMode && conversation.assistanceSettings.enableNativeGrounding
-        guard estimateRequests || memoryCount > 0 || knowledgeCount > 0 ||
+        guard estimateRequests || !memories.isEmpty || knowledgeCount > 0 ||
                 !draft.attachments.isEmpty || options.searchQuery != nil || nativeSearch else { return nil }
 
         let title = titleDisclosureTarget(for: plan).map { recipients(for: [$0])[0] }
@@ -1589,15 +1600,14 @@ struct ChatDetailView: View {
         }
         var seen = Set<String>()
         let answerRecipients = recipients(for: plan.candidates.flatMap { $0 }.filter(isReady)).filter { seen.insert($0).inserted }
-        let memories = (try? PersonalMemory.entries(in: modelContext, allowedIDs: conversation.assistanceSettings.scopedMemoryIDs)) ?? []
         return ChatSendReview(answerRecipients: answerRecipients, titleRecipient: title, attachmentCount: draft.attachments.count,
-                              memoryCount: memoryCount, knowledgeCount: knowledgeCount,
+                              knowledgeCount: knowledgeCount,
                               searchRecipient: searchRecipients.isEmpty ? nil : searchRecipients.joined(separator: " · "),
                               searchQuery: options.searchQuery, requestCount: requestCount, inputEstimates: inputEstimates,
                               budgetNotice: budgetNotice, adjustModels: {
                                   reviewedSend = { presentSheet(conversation.isGroupMode ? .groupSetup : .arena) }
                                   sendReview = nil
-                              }, memories: memoryCount > 0 ? memories.map { .init(id: $0.id, content: $0.content) } : [], send: proceed)
+                              }, memories: memories, send: proceed)
     }
 
     private func plannedOpening(for plan: ChatEngine.SendTargets) -> (targets: [(name: String, target: ResolvedModelTarget)], count: String) {

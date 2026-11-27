@@ -29,9 +29,26 @@ struct ModelPricingSheet: View {
 
     private var unpricedRecordCount: Int {
         allRecords.filter {
-            $0.providerID == provider.id && $0.modelID == modelID && $0.kind != .webSearch && !$0.kind.usesAudioPricing
+            $0.providerID == provider.id && $0.modelID == modelID && $0.kind != .webSearch
                 && $0.status != .running && $0.status != .blocked && !$0.hasModelPricing
         }.count
+    }
+
+    private var isTTSModel: Bool {
+        modelID.lowercased().contains("tts")
+    }
+
+    private var isAudioVoiceModel: Bool {
+        let lower = modelID.lowercased()
+        return showsAudioRates || initialModel?.audioRates != nil || audioRates != nil
+            || lower.contains("realtime") || lower.contains("transcrib")
+            || lower.contains("whisper") || lower.contains("audio") || lower.contains("live")
+    }
+
+    private var hasAnyPricingInput: Bool {
+        (price(input) != nil && price(output) != nil)
+            || audioRates != nil
+            || (isTTSModel && price(input) != nil)
     }
 
     private var supportsPriceSync: Bool {
@@ -98,8 +115,11 @@ struct ModelPricingSheet: View {
     }
 
     private var isValid: Bool {
-        let baseValid = (input.trimmingCharacters(in: .whitespaces).isEmpty && output.trimmingCharacters(in: .whitespaces).isEmpty)
+        let inEmpty = input.trimmingCharacters(in: .whitespaces).isEmpty
+        let outEmpty = output.trimmingCharacters(in: .whitespaces).isEmpty
+        let baseValid = (inEmpty && outEmpty)
             || (price(input) != nil && price(output) != nil)
+            || (isTTSModel && price(input) != nil && outEmpty)
         return baseValid && [cacheRead, cacheWrite, audioInput, audioOutput, cachedAudio, minute].allSatisfy(isOptionalFieldValid)
     }
 
@@ -110,6 +130,10 @@ struct ModelPricingSheet: View {
         output = String(describing: preset.outputPerMillion)
         cacheRead = preset.cacheReadPerMillion.map { String(describing: $0) } ?? ""
         cacheWrite = preset.cacheWritePerMillion.map { String(describing: $0) } ?? ""
+        audioInput = preset.audioRates?.input.map { String(describing: $0) } ?? ""
+        audioOutput = preset.audioRates?.output.map { String(describing: $0) } ?? ""
+        cachedAudio = preset.audioRates?.cachedInput.map { String(describing: $0) } ?? ""
+        minute = preset.audioRates?.perMinute.map { String(describing: $0) } ?? ""
     }
 
     var body: some View {
@@ -134,7 +158,7 @@ struct ModelPricingSheet: View {
                     }
                 }
                 Section("快捷填充参考单价") {
-                    if let matched = ModelPricingCatalog.match(modelID: modelID) {
+                    if let matched = ModelPricingCatalog.match(modelID: modelID, baseURL: provider.baseURL) {
                         Button {
                             applyPreset(matched)
                         } label: {
@@ -161,9 +185,9 @@ struct ModelPricingSheet: View {
                         ForEach(RequestRecord.currencies, id: \.self) { Text($0).tag($0) }
                     }
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("每百万输入 Token 单价").font(.caption).foregroundStyle(.secondary)
+                        Text(isTTSModel ? "每百万字符单价" : "每百万输入 Token 单价").font(.caption).foregroundStyle(.secondary)
                         TextField("未设置", text: $input).keyboardType(.decimalPad)
-                            .accessibilityLabel("每百万输入 Token 单价")
+                            .accessibilityLabel(isTTSModel ? "每百万字符单价" : "每百万输入 Token 单价")
                     }
                     VStack(alignment: .leading, spacing: 6) {
                         Text("每百万输出 Token 单价").font(.caption).foregroundStyle(.secondary)
@@ -191,7 +215,7 @@ struct ModelPricingSheet: View {
                     Text("填写缓存命中或写入单价后，新请求将自动按实际缓存 Token 折算费用并统计缓存节省金额。单价只影响新请求，清空输入与输出两项可停止计价。")
                 }
 
-                if showsAudioRates || initialModel?.audioRates != nil || modelID.lowercased().contains("realtime") || modelID.lowercased().contains("transcrib") {
+                if isAudioVoiceModel && !isTTSModel {
                     Section("语音计价") {
                         audioField("每百万音频输入 Token", $audioInput)
                         audioField("每百万音频输出 Token", $audioOutput)
@@ -199,7 +223,7 @@ struct ModelPricingSheet: View {
                         audioField("按时长转写的每分钟单价", $minute)
                     }
                 }
-                if unpricedRecordCount > 0 && price(input) != nil && price(output) != nil {
+                if unpricedRecordCount > 0 && hasAnyPricingInput {
                     Section {
                         Toggle("同步补算历史未定价请求（\(unpricedRecordCount) 次）", isOn: $backfillUnpriced)
                     } footer: {
@@ -251,7 +275,7 @@ struct ModelPricingSheet: View {
         }
         let old = provider.models
         let inVal = price(input)
-        let outVal = price(output)
+        let outVal = (isTTSModel && inVal != nil && output.trimmingCharacters(in: .whitespaces).isEmpty) ? 0.0 : price(output)
         models[index].inputPricePerMillion = inVal
         models[index].outputPricePerMillion = outVal
         models[index].cacheReadPricePerMillion = inVal == nil ? nil : price(cacheRead)
@@ -266,7 +290,7 @@ struct ModelPricingSheet: View {
         }
         models[index].priceSource = source
         provider.models = models
-        if backfillUnpriced && inVal != nil && outVal != nil {
+        if backfillUnpriced && hasAnyPricingInput {
             _ = RequestLedger.backfillUnpricedRecords(
                 in: allRecords,
                 providerID: provider.id,

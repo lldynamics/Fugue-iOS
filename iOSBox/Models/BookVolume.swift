@@ -88,12 +88,19 @@ final class BookVolume {
             return prepared
         }
 
+        static func isPDFPageTitle(_ title: String, page: Int) -> Bool {
+            title == "Page \(page)"
+                || title == "第 \(page) 页"
+                || title == "第 \(page) 頁"
+                || title == "\(page) ページ"
+        }
+
         static func isPDFManuscript(_ chapters: [BookChapter]) -> Bool {
             var previous = 0
             for chapter in chapters {
                 guard let page = BackgroundPDFOCRQueue.extractPageNumber(from: chapter.title),
                       page > previous,
-                      chapter.title == "Page \(page)" || chapter.title == "第 \(page) 页" else { return false }
+                      isPDFPageTitle(chapter.title, page: page) else { return false }
                 previous = page
             }
             return !chapters.isEmpty
@@ -315,6 +322,7 @@ enum BookLibrary {
     static func remove(_ book: BookVolume, in context: ModelContext) throws {
         guard PersistenceController.canCommitUserData(in: context) else { throw BookImportError.cannotSave }
         let removedID = book.id
+        BackgroundPDFOCRQueue.shared.cancel(bookID: removedID)
         try context.save()
         try PresetKnowledgeStore.shared.removeVolume(removedID) {
             try context.transaction {
@@ -323,11 +331,18 @@ enum BookLibrary {
                 try context.save()
             }
         }
-        if !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
+        let isPersistent = !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly)
+        if isPersistent {
             SyncTombstoneStore.shared.recordDeletion(kind: .book, id: removedID)
             FriendMemoryStore.shared.removeMemoriesForBook(bookID: removedID)
         }
-        Task { await ProjectKnowledgeSearch.shared.invalidate(volumeID: removedID) }
+        Task {
+            await ProjectKnowledgeSearch.shared.invalidate(volumeID: removedID)
+            await BookReferenceSearch.shared.invalidate(bookID: removedID)
+            if isPersistent {
+                await FullTextSearchIndex.shared.removeBookVolume(volumeID: removedID)
+            }
+        }
     }
 }
 

@@ -14,6 +14,9 @@ struct LiveVoiceView: View {
     @State private var consent = AIConsentGate()
     @State private var saved = false
     @State private var previousIdleTimer: Bool?
+    @State private var startTask: Task<Void, Never>?
+    @State private var visible = false
+    @State private var sessionConversationID = UUID()
     var body: some View {
         Form {
             if !voice.running && voice.lines.isEmpty {
@@ -28,13 +31,27 @@ struct LiveVoiceView: View {
             let openAI = ready.first(where: { $0.id == selected }).map(LiveVoiceSession.isOpenAI) ?? false
             let model = openAI ? openAIModel : geminiModel
             TextField("实时音频模型 ID", text: openAI ? $openAIModel : $geminiModel).textInputAutocapitalization(.never).autocorrectionDisabled().disabled(voice.running)
-            if voice.running { Button("结束通话") { finish() } }
+            if voice.running {
+                Button { voice.muted.toggle() } label: {
+                    Label(voice.muted ? "取消静音" : "静音", systemImage: voice.muted ? "mic.slash.fill" : "mic.fill")
+                }
+                Button("结束通话") { finish() }
+            }
             else if let provider = ready.first(where: { $0.id == selected }), voice.lines.isEmpty {
                 Button("开始向 \(provider.name) 传送麦克风声音") {
                     let id = model.trimmingCharacters(in: .whitespacesAndNewlines)
-                    consent.perform(recipients: [AppCompliance.recipient(provider: provider.name, model: id, baseURL: provider.baseURL)]) {
+                    consent.perform(
+                        recipients: [AppCompliance.recipient(provider: provider.name, model: id, baseURL: provider.baseURL)],
+                        isCurrent: { visible && phase == .active }
+                    ) {
+                        guard visible, phase == .active else { return }
                         activeModel = id
-                        Task { await voice.start(provider: provider, model: id) }
+                        SpeechService.shared.stopSpeaking(deactivateAudioSession: false)
+                        SpeechService.shared.stopDictationIfActive(deactivateAudioSession: false)
+                        startTask?.cancel()
+                        startTask = Task {
+                            await voice.start(provider: provider, model: id, ledgerConversationID: sessionConversationID, isCurrent: { visible && phase == .active })
+                        }
                     }
                 }.accessibilityIdentifier("liveVoice.start").disabled(model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
@@ -45,9 +62,10 @@ struct LiveVoiceView: View {
             LiveTranscriptSection(voice: voice)
             if !voice.running && !voice.lines.isEmpty {
                 if !saved { Button("保存文字到对话") { save() } }
-                else { Button("开始新通话") { voice.lines = []; saved = false } }
+                else { Button("开始新通话") { voice.lines = []; saved = false; sessionConversationID = UUID() } }
             }
         }.navigationTitle("实时语音").aiConsentSheet(consent)
+        .onAppear { visible = true }
         .onChange(of: providers.filter(LiveVoiceSession.supports).map(\.id), initial: true) { _, ids in
             guard !voice.running else { return }
             if selected.map(ids.contains) != true { selected = ids.count == 1 ? ids[0] : nil }
@@ -58,19 +76,30 @@ struct LiveVoiceView: View {
                 UIApplication.shared.isIdleTimerDisabled = true
             } else { restoreIdleTimer(); save() }
         }
-        .onDisappear { if voice.running { finish() } else { save() } }
+        .onDisappear { visible = false; finish() }
         .onChange(of: phase) { if phase == .background { finish() } }
-        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in if voice.running { finish() } }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { note in
+            if (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) == AVAudioSession.InterruptionType.began.rawValue,
+               voice.running {
+                finish()
+            }
+        }
     }
     private func restoreIdleTimer() {
         if let previousIdleTimer { UIApplication.shared.isIdleTimerDisabled = previousIdleTimer }
         previousIdleTimer = nil
     }
-    private func finish() { voice.stop(); restoreIdleTimer(); save() }
+    private func finish() {
+        startTask?.cancel()
+        startTask = nil
+        if voice.running { voice.stop() }
+        restoreIdleTimer()
+        save()
+    }
     private func save() {
         guard !saved, !voice.lines.isEmpty else { return }
         do {
-            _ = try LanguagePractice.saveTranscript(voice.lines, model: activeModel, in: context)
+            _ = try LanguagePractice.saveTranscript(voice.lines, model: activeModel, id: sessionConversationID, in: context)
             saved = true
         } catch { voice.status = error.localizedDescription }
     }

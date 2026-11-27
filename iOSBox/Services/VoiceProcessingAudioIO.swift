@@ -25,6 +25,7 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
     private let stream = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(32))
     private var unit: AudioUnit?
     private let sampleCapacity = 8192
+    private static let maxQueuedBytes = 24_000 * 2 * 180
     private let input: UnsafeMutablePointer<Int16>
     private let startupBytes: Int
     private(set) var isRunning = false
@@ -46,6 +47,7 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
     deinit { stop(); input.deallocate() }
 
     func start() throws {
+        guard unit == nil else { return }
         var description = AudioComponentDescription(componentType: kAudioUnitType_Output,
             componentSubType: kAudioUnitSubType_VoiceProcessingIO, componentManufacturer: kAudioUnitManufacturer_Apple,
             componentFlags: 0, componentFlagsMask: 0)
@@ -68,10 +70,14 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
                     .capture(flags, time: time, bus: bus, frames: frames)
             }, inputProcRefCon: ref)
             var play = AURenderCallbackStruct(inputProc: { ref, _, _, _, frames, buffers in
-                guard let destination = buffers?.pointee.mBuffers.mData else { return noErr }
-                let bytes = Int(frames) * 2
+                guard let buffers, buffers.pointee.mNumberBuffers > 0,
+                      let destination = buffers.pointee.mBuffers.mData else { return noErr }
+                let requestedBytes = max(0, Int(frames) * 2)
+                let availableBytes = Int(buffers.pointee.mBuffers.mDataByteSize)
+                let bytes = availableBytes > 0 ? min(requestedBytes, availableBytes) : requestedBytes
+                guard bytes > 0 else { return noErr }
                 Unmanaged<VoiceProcessingAudioIO>.fromOpaque(ref).takeUnretainedValue().render(into: destination, count: bytes)
-                buffers?.pointee.mBuffers.mDataByteSize = UInt32(bytes)
+                buffers.pointee.mBuffers.mDataByteSize = UInt32(bytes)
                 return noErr
             }, inputProcRefCon: ref)
             try set(unit, kAudioOutputUnitProperty_SetInputCallback, kAudioUnitScope_Global, 1, &record)
@@ -108,12 +114,21 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
     }
 
     func enqueue(_ data: Data) {
-        output.withLock {
-            if $0.head > 0 { $0.chunks.removeFirst($0.head); $0.head = 0 }
-            $0.chunks.append(data)
-            $0.queued += data.count
-            $0.complete = false
+        let reclaimed: [Data] = output.withLock { state in
+            var dropped: [Data] = []
+            if state.head > 0 {
+                dropped = Array(state.chunks[..<state.head])
+                state.chunks.removeFirst(state.head)
+                state.head = 0
+            }
+            if state.queued + data.count <= Self.maxQueuedBytes {
+                state.chunks.append(data)
+                state.queued += data.count
+                state.complete = false
+            }
+            return dropped
         }
+        _ = reclaimed
     }
 
     func finishEnqueuing() { output.withLock { $0.complete = true } }
@@ -161,7 +176,14 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
     func beginItem() {
         output.withLock { $0.hasRendered = false; $0.gapFrames = 0; $0.longestGapFrames = 0; $0.gaps = 0; $0.firstOutputTime = nil }
     }
-    func discardPlayback() { output.withLock { $0 = Playback() } }
+    func discardPlayback() {
+        let old: Playback = output.withLock { state in
+            let previous = state
+            state = Playback()
+            return previous
+        }
+        _ = old
+    }
 
     func stop() {
         if let unit {

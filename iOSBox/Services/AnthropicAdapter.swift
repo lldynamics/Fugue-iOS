@@ -141,6 +141,12 @@ enum AnthropicAdapter {
                     if let cacheRead, cacheRead > 0 { cachedTokens = cacheRead }
                     if let cacheWrite, cacheWrite > 0 { cacheWriteTokens = cacheWrite }
                     inputTokens = LLMUsage.combined(baseIn, cacheRead, cacheWrite)
+                    if inputTokens != nil || outputTokens != nil {
+                        continuation.yield(.usage(promptTokens: inputTokens, completionTokens: outputTokens))
+                    }
+                    if cachedTokens != nil || cacheWriteTokens != nil {
+                        continuation.yield(.cacheUsage(cachedTokens: cachedTokens, cacheWriteTokens: cacheWriteTokens))
+                    }
                 }
 
             case "content_block_start":
@@ -148,18 +154,28 @@ enum AnthropicAdapter {
                    let block = obj["content_block"] as? [String: Any],
                    let blockType = block["type"] as? String {
                     if blockType == "tool_use",
-                       let id = block["id"] as? String,
                        let name = block["name"] as? String {
-                        pendingToolBlocks[index] = (id: id, name: name, json: "", initialInput: block["input"])
+                        guard (0..<64).contains(index) else { throw LLMError.unavailableTool }
+                        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let rawID = (block["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        let resolvedID = rawID.isEmpty ? UUID().uuidString : rawID
+                        guard !trimmedName.isEmpty, trimmedName.utf8.count <= 128, resolvedID.utf8.count <= 256 else {
+                            throw LLMError.unavailableTool
+                        }
+                        pendingToolBlocks[index] = (id: resolvedID, name: trimmedName, json: "", initialInput: block["input"])
                     } else if blockType == "thinking" {
                         let initialThinking = block["thinking"] as? String ?? ""
                         let initialSig = block["signature"] as? String ?? ""
                         if !initialThinking.isEmpty {
                             continuation.yield(.reasoningDelta(initialThinking))
                         }
-                        pendingThinkingBlocks[index] = (thinking: initialThinking, signature: initialSig)
+                        if (0..<64).contains(index),
+                           initialThinking.utf8.count <= 512 * 1024,
+                           initialSig.utf8.count <= 64 * 1024 {
+                            pendingThinkingBlocks[index] = (thinking: initialThinking, signature: initialSig)
+                        }
                     } else if blockType == "redacted_thinking",
-                              let data = block["data"] as? String, !data.isEmpty {
+                              let data = block["data"] as? String, !data.isEmpty, data.utf8.count <= 256 * 1024 {
                         continuation.yield(.thinkingBlock(LLMThinkingBlock(redactedData: data)))
                     } else if blockType == "web_search_tool_result",
                               let items = block["content"] as? [[String: Any]] {
@@ -177,17 +193,21 @@ enum AnthropicAdapter {
                    let deltaType = delta["type"] as? String {
                     let blockIndex = obj["index"] as? Int
                     if deltaType == "thinking_delta", let thinking = delta["thinking"] as? String, !thinking.isEmpty {
-                        if let blockIndex {
+                        if let blockIndex, (0..<64).contains(blockIndex) {
                             var entry = pendingThinkingBlocks[blockIndex] ?? (thinking: "", signature: "")
-                            entry.thinking += thinking
-                            pendingThinkingBlocks[blockIndex] = entry
+                            if entry.thinking.utf8.count + thinking.utf8.count <= 512 * 1024 {
+                                entry.thinking += thinking
+                                pendingThinkingBlocks[blockIndex] = entry
+                            }
                         }
                         continuation.yield(.reasoningDelta(thinking))
                     } else if deltaType == "signature_delta", let sig = delta["signature"] as? String, !sig.isEmpty {
-                        if let blockIndex {
+                        if let blockIndex, (0..<64).contains(blockIndex) {
                             var entry = pendingThinkingBlocks[blockIndex] ?? (thinking: "", signature: "")
-                            entry.signature += sig
-                            pendingThinkingBlocks[blockIndex] = entry
+                            if entry.signature.utf8.count + sig.utf8.count <= 64 * 1024 {
+                                entry.signature += sig
+                                pendingThinkingBlocks[blockIndex] = entry
+                            }
                         }
                     } else if deltaType == "text_delta", let text = delta["text"] as? String, !text.isEmpty {
                         continuation.yield(.contentDelta(text))
@@ -195,6 +215,9 @@ enum AnthropicAdapter {
                               let index = blockIndex,
                               let partial = delta["partial_json"] as? String,
                               var entry = pendingToolBlocks[index] {
+                        guard entry.json.utf8.count + partial.utf8.count <= 64 * 1024 else {
+                            throw LLMError.unavailableTool
+                        }
                         entry.json += partial
                         pendingToolBlocks[index] = entry
                     }
@@ -237,6 +260,9 @@ enum AnthropicAdapter {
                     if inputTokens != nil || outputTokens != nil {
                         continuation.yield(.usage(promptTokens: inputTokens, completionTokens: outputTokens))
                     }
+                    if cachedTokens != nil || cacheWriteTokens != nil {
+                        continuation.yield(.cacheUsage(cachedTokens: cachedTokens, cacheWriteTokens: cacheWriteTokens))
+                    }
                 }
 
             case "error":
@@ -276,17 +302,21 @@ enum AnthropicAdapter {
         _ entry: (id: String, name: String, json: String, initialInput: Any?),
         to continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
     ) {
+        let trimmedName = entry.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else { return }
         let finalJSON: String
         if !entry.json.isEmpty {
             finalJSON = entry.json
         } else if let inputObj = entry.initialInput,
                   JSONSerialization.isValidJSONObject(inputObj),
-                  let data = try? JSONSerialization.data(withJSONObject: inputObj) {
+                  let data = try? JSONSerialization.data(withJSONObject: inputObj),
+                  data.count <= 64 * 1024 {
             finalJSON = String(decoding: data, as: UTF8.self)
         } else {
             finalJSON = "{}"
         }
-        continuation.yield(.toolCall(LLMToolCall(id: entry.id, name: entry.name, argumentsJSON: finalJSON)))
+        let resolvedID = entry.id.isEmpty ? UUID().uuidString : entry.id
+        continuation.yield(.toolCall(LLMToolCall(id: resolvedID, name: trimmedName, argumentsJSON: finalJSON)))
     }
 
     static func buildRequestBody(

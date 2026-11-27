@@ -19,14 +19,20 @@ enum RequestStatus: String, Codable, CaseIterable {
 
 enum RequestKind: String, Codable {
     case answer, regeneration, synthesis, sharedReading, modelTask, shortcut, webSearch, continuation, agentTool, titleGeneration, studyGeneration
+    case rollingSummary, friendMemoryExtraction
     case practiceVoice, practiceTranscription, practiceReview
+    case audioTranscription, speechSynthesis, connectivityProbe
 
-    var usesAudioPricing: Bool { self == .practiceVoice || self == .practiceTranscription }
+    var usesAudioPricing: Bool {
+        self == .practiceVoice || self == .practiceTranscription || self == .audioTranscription || self == .speechSynthesis
+    }
 
     var title: String {
         switch self {
         case .answer: return String(localized: "对话")
         case .regeneration: return String(localized: "重答")
+        case .rollingSummary: return String(localized: "滚动摘要")
+        case .friendMemoryExtraction: return String(localized: "好友记忆提取")
         case .synthesis: return String(localized: "裁判汇总")
         case .sharedReading: return String(localized: "分享精读")
         case .modelTask: return String(localized: "模型任务")
@@ -39,6 +45,9 @@ enum RequestKind: String, Codable {
         case .practiceVoice: return String(localized: "陪练语音")
         case .practiceTranscription: return String(localized: "陪练转写")
         case .practiceReview: return String(localized: "课后复盘")
+        case .audioTranscription: return String(localized: "语音转写")
+        case .speechSynthesis: return String(localized: "语音朗读")
+        case .connectivityProbe: return String(localized: "连通测速")
         }
     }
 }
@@ -98,8 +107,20 @@ final class RequestRecord {
         currency = spec?.priceCurrency
         let readPrice = Self.validPrice(spec?.cacheReadPricePerMillion)
         let writePrice = Self.validPrice(spec?.cacheWritePricePerMillion)
-        if readPrice != nil || writePrice != nil {
-            CachePriceSnapshotStore.shared.set(read: readPrice, write: writePrice, for: id)
+        let lcIn = Self.validPrice(spec?.longContextInputPricePerMillion)
+        let lcOut = Self.validPrice(spec?.longContextOutputPricePerMillion)
+        let lcCached = Self.validPrice(spec?.longContextCachedInputPricePerMillion)
+        let priceSource = spec?.priceSource
+        if readPrice != nil || writePrice != nil || priceSource != nil || lcIn != nil || lcOut != nil || lcCached != nil {
+            CachePriceSnapshotStore.shared.set(
+                read: readPrice,
+                write: writePrice,
+                priceSource: priceSource,
+                longContextInput: lcIn,
+                longContextOutput: lcOut,
+                longContextCachedInput: lcCached,
+                for: id
+            )
         }
     }
 
@@ -131,20 +152,35 @@ final class RequestRecord {
         Self.validPrice(CachePriceSnapshotStore.shared.entry(for: id)?.write)
     }
 
+    var reportedCostUSD: Double? {
+        Self.validPrice(CachePriceSnapshotStore.shared.entry(for: id)?.reportedCostUSD)
+    }
+
     var hasModelPricing: Bool {
         if kind.usesAudioPricing { return estimatedCost != nil }
-        return Self.validPrice(inputPricePerMillion) != nil && Self.validPrice(outputPricePerMillion) != nil
-            && Self.currencies.contains(currency ?? "")
+        if Self.validPrice(inputPricePerMillion) != nil && Self.validPrice(outputPricePerMillion) != nil
+            && Self.currencies.contains(currency ?? "") {
+            return true
+        }
+        return reportedCostUSD != nil && (currency == nil || Self.currencies.contains(currency ?? ""))
     }
 
     var estimatedCost: Double? {
         if kind.usesAudioPricing { return practiceMeter?.cost(for: self) }
+        let snapshotEntry = CachePriceSnapshotStore.shared.entry(for: id)
         guard let input = LLMUsage.valid(promptTokens), let output = LLMUsage.valid(completionTokens),
-              let inPrice = Self.validPrice(inputPricePerMillion),
-              let outPrice = Self.validPrice(outputPricePerMillion),
-              let currency, Self.currencies.contains(currency) else { return nil }
-        let readPrice = cacheReadPricePerMillion
-        let writePrice = cacheWritePricePerMillion
+              let inPriceRaw = Self.validPrice(inputPricePerMillion),
+              let outPriceRaw = Self.validPrice(outputPricePerMillion),
+              let currency, Self.currencies.contains(currency) else {
+            return Self.validPrice(snapshotEntry?.reportedCostUSD)
+        }
+        let useLongContext = snapshotEntry?.priceSource == .openAIShortContext && input > 272_000
+        let inPrice = useLongContext ? (Self.validPrice(snapshotEntry?.longContextInput) ?? inPriceRaw) : inPriceRaw
+        let outPrice = useLongContext ? (Self.validPrice(snapshotEntry?.longContextOutput) ?? outPriceRaw) : outPriceRaw
+        let readPrice = useLongContext
+            ? (Self.validPrice(snapshotEntry?.longContextCachedInput) ?? Self.validPrice(snapshotEntry?.read))
+            : Self.validPrice(snapshotEntry?.read)
+        let writePrice = Self.validPrice(snapshotEntry?.write)
         let value: Double
         if readPrice != nil || writePrice != nil {
             let cachedRead = min(max(cachedTokens ?? 0, 0), input)
@@ -217,6 +253,13 @@ final class RequestRecord {
         case .cacheUsage(let read, let write):
             if let read = LLMUsage.valid(read) { cachedTokens = read }
             if let write = LLMUsage.valid(write) { cacheWriteTokens = write }
+        case .providerCost(let usd):
+            if let validUSD = Self.validPrice(usd) {
+                CachePriceSnapshotStore.shared.setReportedCost(validUSD, for: id)
+                if currency == nil {
+                    currency = "USD"
+                }
+            }
         default:
             break
         }
@@ -231,10 +274,17 @@ final class RequestRecord {
         next.inputPricePerMillion = inputPricePerMillion
         next.outputPricePerMillion = outputPricePerMillion
         next.currency = currency
-        let existingRead = cacheReadPricePerMillion
-        let existingWrite = cacheWritePricePerMillion
-        if existingRead != nil || existingWrite != nil {
-            CachePriceSnapshotStore.shared.set(read: existingRead, write: existingWrite, for: next.id)
+        let existingEntry = CachePriceSnapshotStore.shared.entry(for: id)
+        if let existingEntry {
+            CachePriceSnapshotStore.shared.set(
+                read: Self.validPrice(existingEntry.read),
+                write: Self.validPrice(existingEntry.write),
+                priceSource: existingEntry.priceSource,
+                longContextInput: Self.validPrice(existingEntry.longContextInput),
+                longContextOutput: Self.validPrice(existingEntry.longContextOutput),
+                longContextCachedInput: Self.validPrice(existingEntry.longContextCachedInput),
+                for: next.id
+            )
         }
         context.insert(next)
         return next
@@ -271,6 +321,11 @@ final class RequestRecord {
         var outputPricePerMillion: Double?
         var cacheReadPricePerMillion: Double? = nil
         var cacheWritePricePerMillion: Double? = nil
+        var reportedCostUSD: Double? = nil
+        var priceSource: ModelPriceSource? = nil
+        var longContextInputPricePerMillion: Double? = nil
+        var longContextOutputPricePerMillion: Double? = nil
+        var longContextCachedInputPricePerMillion: Double? = nil
         var currency: String?
         var practiceMeter: PracticeMeter?
     }
@@ -282,19 +337,27 @@ final class RequestRecord {
     }
 
     var snapshot: Snapshot {
-        Snapshot(id: id, operationID: operationID, attempt: attempt, conversationID: conversationID,
-                 messageID: messageID, providerID: providerID, providerName: providerName,
-                 modelID: modelID, modelDisplayName: modelDisplayName, protocolRaw: protocolRaw,
-                 kindRaw: kindRaw, statusRaw: statusRaw, startedAt: startedAt, endedAt: endedAt,
-                 firstReasoningMs: firstReasoningMs, firstContentMs: firstContentMs,
-                 lastOutputMs: lastOutputMs, durationMs: durationMs, outputChunkCount: outputChunkCount,
-                 isStreamed: isStreamed, promptTokens: promptTokens, completionTokens: completionTokens,
-                 cachedTokens: cachedTokens, cacheWriteTokens: cacheWriteTokens,
-                 httpStatus: httpStatus, inputPricePerMillion: inputPricePerMillion,
-                 outputPricePerMillion: outputPricePerMillion,
-                 cacheReadPricePerMillion: cacheReadPricePerMillion,
-                 cacheWritePricePerMillion: cacheWritePricePerMillion,
-                 currency: currency, practiceMeter: practiceMeter)
+        let entry = CachePriceSnapshotStore.shared.entry(for: id)
+        return Snapshot(
+            id: id, operationID: operationID, attempt: attempt, conversationID: conversationID,
+            messageID: messageID, providerID: providerID, providerName: providerName,
+            modelID: modelID, modelDisplayName: modelDisplayName, protocolRaw: protocolRaw,
+            kindRaw: kindRaw, statusRaw: statusRaw, startedAt: startedAt, endedAt: endedAt,
+            firstReasoningMs: firstReasoningMs, firstContentMs: firstContentMs,
+            lastOutputMs: lastOutputMs, durationMs: durationMs, outputChunkCount: outputChunkCount,
+            isStreamed: isStreamed, promptTokens: promptTokens, completionTokens: completionTokens,
+            cachedTokens: cachedTokens, cacheWriteTokens: cacheWriteTokens,
+            httpStatus: httpStatus, inputPricePerMillion: inputPricePerMillion,
+            outputPricePerMillion: outputPricePerMillion,
+            cacheReadPricePerMillion: Self.validPrice(entry?.read),
+            cacheWritePricePerMillion: Self.validPrice(entry?.write),
+            reportedCostUSD: Self.validPrice(entry?.reportedCostUSD),
+            priceSource: entry?.priceSource,
+            longContextInputPricePerMillion: Self.validPrice(entry?.longContextInput),
+            longContextOutputPricePerMillion: Self.validPrice(entry?.longContextOutput),
+            longContextCachedInputPricePerMillion: Self.validPrice(entry?.longContextCachedInput),
+            currency: currency, practiceMeter: practiceMeter
+        )
     }
 
     convenience init(snapshot s: Snapshot, persistCachePrices: Bool = true) {
@@ -328,8 +391,21 @@ final class RequestRecord {
         if persistCachePrices {
             let validRead = Self.validPrice(s.cacheReadPricePerMillion)
             let validWrite = Self.validPrice(s.cacheWritePricePerMillion)
-            if validRead != nil || validWrite != nil {
-                CachePriceSnapshotStore.shared.set(read: validRead, write: validWrite, for: s.id)
+            let validReported = Self.validPrice(s.reportedCostUSD)
+            let lcIn = Self.validPrice(s.longContextInputPricePerMillion)
+            let lcOut = Self.validPrice(s.longContextOutputPricePerMillion)
+            let lcCached = Self.validPrice(s.longContextCachedInputPricePerMillion)
+            if validRead != nil || validWrite != nil || validReported != nil || s.priceSource != nil || lcIn != nil || lcOut != nil || lcCached != nil {
+                CachePriceSnapshotStore.shared.set(
+                    read: validRead,
+                    write: validWrite,
+                    reportedCostUSD: validReported,
+                    priceSource: s.priceSource,
+                    longContextInput: lcIn,
+                    longContextOutput: lcOut,
+                    longContextCachedInput: lcCached,
+                    for: s.id
+                )
             }
         }
     }
@@ -341,6 +417,16 @@ final class CachePriceSnapshotStore: @unchecked Sendable {
     struct Pair: Codable, Equatable {
         var read: Double?
         var write: Double?
+        var reportedCostUSD: Double? = nil
+        var priceSource: ModelPriceSource? = nil
+        var longContextInput: Double? = nil
+        var longContextOutput: Double? = nil
+        var longContextCachedInput: Double? = nil
+
+        var hasAnyValue: Bool {
+            read != nil || write != nil || reportedCostUSD != nil || priceSource != nil
+                || longContextInput != nil || longContextOutput != nil || longContextCachedInput != nil
+        }
     }
 
     static let shared = CachePriceSnapshotStore()
@@ -369,20 +455,58 @@ final class CachePriceSnapshotStore: @unchecked Sendable {
         return cache[id.uuidString]
     }
 
-    func set(read: Double?, write: Double?, for id: UUID) {
-        guard read != nil || write != nil else { return }
+    func set(
+        read: Double?,
+        write: Double?,
+        reportedCostUSD: Double? = nil,
+        priceSource: ModelPriceSource? = nil,
+        longContextInput: Double? = nil,
+        longContextOutput: Double? = nil,
+        longContextCachedInput: Double? = nil,
+        for id: UUID
+    ) {
+        let incoming = Pair(
+            read: read,
+            write: write,
+            reportedCostUSD: reportedCostUSD,
+            priceSource: priceSource,
+            longContextInput: longContextInput,
+            longContextOutput: longContextOutput,
+            longContextCachedInput: longContextCachedInput
+        )
+        guard incoming.hasAnyValue else { return }
         lock.lock()
-        cache[id.uuidString] = Pair(read: read, write: write)
+        var merged = cache[id.uuidString] ?? Pair()
+        if let read { merged.read = read }
+        if let write { merged.write = write }
+        if let reportedCostUSD { merged.reportedCostUSD = reportedCostUSD }
+        if let priceSource { merged.priceSource = priceSource }
+        if let longContextInput { merged.longContextInput = longContextInput }
+        if let longContextOutput { merged.longContextOutput = longContextOutput }
+        if let longContextCachedInput { merged.longContextCachedInput = longContextCachedInput }
+        cache[id.uuidString] = merged
         schedulePersistLocked()
         lock.unlock()
+    }
+
+    func setReportedCost(_ costUSD: Double, for id: UUID) {
+        set(read: nil, write: nil, reportedCostUSD: costUSD, for: id)
     }
 
     func setBatch(_ entries: [UUID: Pair]) {
         guard !entries.isEmpty else { return }
         lock.lock()
         var mutated = false
-        for (id, pair) in entries where pair.read != nil || pair.write != nil {
-            cache[id.uuidString] = pair
+        for (id, pair) in entries where pair.hasAnyValue {
+            var merged = cache[id.uuidString] ?? Pair()
+            if let read = pair.read { merged.read = read }
+            if let write = pair.write { merged.write = write }
+            if let reported = pair.reportedCostUSD { merged.reportedCostUSD = reported }
+            if let source = pair.priceSource { merged.priceSource = source }
+            if let lcIn = pair.longContextInput { merged.longContextInput = lcIn }
+            if let lcOut = pair.longContextOutput { merged.longContextOutput = lcOut }
+            if let lcCached = pair.longContextCachedInput { merged.longContextCachedInput = lcCached }
+            cache[id.uuidString] = merged
             mutated = true
         }
         if mutated { schedulePersistLocked() }

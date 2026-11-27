@@ -142,12 +142,18 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
             guard let self else { return }
             do {
                 let mp3Data = try await cloudSynthesizer(cleaned)
-                guard !Task.isCancelled, self.speakingMessageID == messageID else { return }
+                guard !Task.isCancelled, self.speakingMessageID == messageID else {
+                    self.cloudSpeechTask = nil
+                    self.isSynthesizingCloudSpeech = false
+                    self.deactivateAudioSessionIfIdle()
+                    return
+                }
                 let player = try AVAudioPlayer(data: mp3Data)
                 player.delegate = self
                 let playerID = ObjectIdentifier(player)
                 self.audioPlayer = player
                 self.activePlayerID = playerID
+                self.cloudSpeechTask = nil
                 self.isSynthesizingCloudSpeech = false
                 self.activateAudioSession(forRecording: false) { [weak self] err in
                     guard let self,
@@ -161,10 +167,16 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
                     }
                 }
             } catch is CancellationError {
+                self.cloudSpeechTask = nil
                 self.isSynthesizingCloudSpeech = false
+                self.deactivateAudioSessionIfIdle()
             } catch {
+                self.cloudSpeechTask = nil
                 self.isSynthesizingCloudSpeech = false
-                guard !Task.isCancelled, self.speakingMessageID == messageID else { return }
+                guard !Task.isCancelled, self.speakingMessageID == messageID else {
+                    self.deactivateAudioSessionIfIdle()
+                    return
+                }
                 self.audioPlayer = nil
                 self.activePlayerID = nil
                 self.speakLocally(messageID: messageID, text: cleaned, personaID: personaID)
@@ -197,7 +209,7 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
         return utterance
     }
 
-    func stopSpeaking() {
+    func stopSpeaking(deactivateAudioSession: Bool = true) {
         let hadActiveSpeech = activeUtteranceID != nil
             || activePlayerID != nil
             || cloudSpeechTask != nil
@@ -218,15 +230,19 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
             synthesizer.stopSpeaking(at: .immediate)
         }
         speakingMessageID = nil
-        deactivateAudioSessionIfIdle()
-        if hadActiveSpeech {
-            // `AVSpeechSynthesizer.stopSpeaking(at: .immediate)` unwinds asynchronously; schedule a
-            // short follow-up check so background music is guaranteed to un-duck even if `didCancel`
-            // races with `synthesizer.isSpeaking`.
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(150))
-                self?.deactivateAudioSessionIfIdle()
+        if deactivateAudioSession {
+            deactivateAudioSessionIfIdle()
+            if hadActiveSpeech {
+                // `AVSpeechSynthesizer.stopSpeaking(at: .immediate)` unwinds asynchronously; schedule a
+                // short follow-up check so background music is guaranteed to un-duck even if `didCancel`
+                // races with `synthesizer.isSpeaking`.
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(150))
+                    self?.deactivateAudioSessionIfIdle()
+                }
             }
+        } else {
+            audioSessionRequested = false
         }
     }
 
@@ -390,13 +406,13 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
     }
 
     @discardableResult
-    func stopDictationIfActive() -> Bool {
+    func stopDictationIfActive(deactivateAudioSession: Bool = true) -> Bool {
         guard isDictationActive else { return false }
-        stopDictation()
+        stopDictation(deactivateAudioSession: deactivateAudioSession)
         return true
     }
 
-    func stopDictation() {
+    func stopDictation(deactivateAudioSession: Bool = true) {
         dictationToken = nil
         audioEngine?.stop()
         audioEngine?.inputNode.removeTap(onBus: 0)
@@ -407,7 +423,11 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
         recognitionTask = nil
         activeRecordingHandler = nil
         isRecording = false
-        deactivateAudioSessionIfIdle()
+        if deactivateAudioSession {
+            deactivateAudioSessionIfIdle()
+        } else {
+            audioSessionRequested = false
+        }
     }
 
     func beginSimulatedDictationForTesting(onTranscript: @escaping (String) -> Void) {
@@ -427,7 +447,7 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
     }
 
     private func beginAudioCapture() {
-        stopSpeaking()
+        stopSpeaking(deactivateAudioSession: false)
         guard let token = dictationToken else { return }
         guard let recognizer = SFSpeechRecognizer(locale: Locale.current) ?? SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")),
               recognizer.isAvailable else {
@@ -451,6 +471,13 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
             let engine = AVAudioEngine()
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.shouldReportPartialResults = true
+            if recognizer.supportsOnDeviceRecognition {
+                request.requiresOnDeviceRecognition = true
+            } else if !AppCompliance.hasAcceptedAIDisclosure() {
+                speechError = String(localized: "当前设备尚未下载离线语音识别模型，联网识别需先完成隐私授权。")
+                stopDictation()
+                return
+            }
 
             let inputNode = engine.inputNode
             let format = inputNode.outputFormat(forBus: 0)

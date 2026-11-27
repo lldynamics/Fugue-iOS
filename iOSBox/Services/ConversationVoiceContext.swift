@@ -24,7 +24,7 @@ struct ConversationVoiceContext: Equatable {
         let active = ConversationTree.activeMessages(in: chat)
         let eligible = engine.eligiblePromptContext(active)
         let memory = engine.prepareMemory(conversation: chat, omitMemory: omitMemory,
-                                          selectedIDs: selectedIDs, context: context)
+                                          selectedIDs: selectedIDs, topic: engine.bookQuestion(in: eligible), context: context)
         var blocks = [memory.systemPrompt]
         if AppPreferences.shared.autoRollingSummaryEnabled, chat.contextMessageLimit > 0,
            let summary = RollingContextSummaryStore.shared.summary(for: chat.id),
@@ -52,8 +52,9 @@ struct ConversationVoiceContext: Equatable {
         // Bound the recent text sent when opening the socket. Never forward attachment payloads.
         var remaining = 24_000
         var turns: [Turn] = []
-        let limit = chat.contextMessageLimit > 0 ? chat.contextMessageLimit : eligible.count
-        for msg in eligible.suffix(limit).reversed() where remaining > 0 {
+        let window = PromptHistoryWindow.messages(eligible, limit: chat.contextMessageLimit, conversation: chat,
+                                                  dividerID: active.last(where: { $0.assistanceMetadata.isContextDivider })?.id)
+        for msg in window.reversed() where remaining > 0 {
             let content = ChatEngine.promptContent(msg.content, quotedExcerpt: msg.role == .user ? msg.assistanceMetadata.quotedExcerpt : nil)
             guard !content.isEmpty else { continue }
             let text = String(content.suffix(remaining))

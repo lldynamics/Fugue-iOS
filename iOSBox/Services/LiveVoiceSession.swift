@@ -2,6 +2,7 @@
 import Foundation
 import Observation
 import os
+import SwiftData
 
 /// Convert the microphone's negotiated hardware format before it leaves the audio callback.
 final class VoiceInputConverter: @unchecked Sendable {
@@ -75,8 +76,17 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
     private var audioActive = false
     private var inputWatchdog: Task<Void, Never>?
     private var routeUpdates: Task<Void, Never>?
+    private var sessionEvents: Task<Void, Never>?
     private var builtInSpeakerActive = false
     private var utteranceEnded = true
+    @ObservationIgnored private weak var activeProviderRef: ProviderConfig?
+    @ObservationIgnored private var activeModelID = ""
+    @ObservationIgnored private var activeConversationID = UUID()
+    @ObservationIgnored private var standaloneMeterRequests: [String: RequestRecord] = [:]
+    @ObservationIgnored private var standaloneMeterRows: [UUID: PracticeMeterRecord] = [:]
+    @ObservationIgnored private var activeGeminiRecord: RequestRecord?
+    @ObservationIgnored private var activeGeminiMeterRow: PracticeMeterRecord?
+    @ObservationIgnored private var geminiTurnClosed = false
 
     /// An injected PCM stream uses the same encoder, socket, VAD and speaker as microphone input.
     @ObservationIgnored private let pcmInput: AsyncStream<Data>?
@@ -153,10 +163,19 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
     func start(provider: ProviderConfig, model: String, practiceInstructions: String? = nil,
                practiceLanguage: String? = nil, tapToTalk: Bool = false,
                chatContext: ConversationVoiceContext? = nil, practiceCall: PracticeCall? = nil,
+               ledgerConversationID: UUID? = nil,
                isCurrent: () -> Bool = { true }) async {
         guard !running, lines.isEmpty else { return }
         running = true
         self.practiceCall = practiceCall
+        self.activeProviderRef = provider
+        self.activeModelID = model
+        self.activeConversationID = ledgerConversationID ?? practiceCall?.chat.id ?? UUID()
+        self.standaloneMeterRequests.removeAll()
+        self.standaloneMeterRows.removeAll()
+        self.activeGeminiRecord = nil
+        self.activeGeminiMeterRow = nil
+        self.geminiTurnClosed = false
         finishedPracticeNormally = false
         learnerTurnEndedAt = nil
         lastBargeInLocalStopMs = nil
@@ -269,6 +288,9 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
                             if pcmInput != nil { try await audioBecameReady(socket) }
                         }
                         if openAI { try await receiveOpenAI(event, socket: socket) }
+                        else if let usageMeta = event["usageMetadata"] as? [String: Any] {
+                            recordGeminiUsage(usageMeta)
+                        }
                         if let content = event["serverContent"] as? [String: Any] { receive(content) }
                     }
                 } catch { if generation == id { fail(error.localizedDescription) } }
@@ -282,7 +304,7 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
     private func startAudio(_ socket: any LiveVoiceSocket, id: UUID, openAI: Bool, voiceProcessing: Bool = true) throws {
         let audio = AVAudioSession.sharedInstance()
         if pcmInput == nil {
-            try audio.setCategory(.playAndRecord, mode: voiceProcessing ? .voiceChat : .default, options: [.defaultToSpeaker, .allowBluetooth])
+            try audio.setCategory(.playAndRecord, mode: voiceProcessing ? .voiceChat : .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
             if !voiceProcessing, #available(iOS 18.2, *), audio.isEchoCancelledInputAvailable {
                 try? audio.setPrefersEchoCancelledInput(true)
             }
@@ -305,6 +327,34 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
             var echoCancelled = false
             if #available(iOS 18.2, *) { echoCancelled = audio.isEchoCancelledInputEnabled }
             speakerRequiresTapTurns = builtInSpeakerActive && !echoCancelled
+        }
+        if pcmInput == nil {
+            sessionEvents?.cancel()
+            sessionEvents = Task { [weak self] in
+                await withTaskGroup(of: Void.self) { group in
+                    group.addTask { @MainActor [weak self] in
+                        let interruptions = NotificationCenter.default.notifications(named: AVAudioSession.interruptionNotification)
+                        for await note in interruptions {
+                            guard !Task.isCancelled, let self, self.generation == id else { return }
+                            let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+                            if raw.flatMap(AVAudioSession.InterruptionType.init(rawValue:)) == .began {
+                                self.fail(String(localized: "通话被系统音频中断。"))
+                                return
+                            }
+                        }
+                    }
+                    group.addTask { @MainActor [weak self] in
+                        let configChanges = NotificationCenter.default.notifications(named: .AVAudioEngineConfigurationChange)
+                        for await _ in configChanges {
+                            guard !Task.isCancelled, let self, self.generation == id else { return }
+                            if let engine = self.engine, !engine.isRunning {
+                                self.fail(String(localized: "音频设备已切换，请重新开始通话。"))
+                                return
+                            }
+                        }
+                    }
+                }
+            }
         }
         let captureRate = openAI ? 24000 : 16000
         let frames: AsyncStream<Data>
@@ -331,7 +381,7 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
                     return
                 }
                 let format = input.outputFormat(forBus: 0)
-                guard format.sampleRate > 0, let convert = VoiceInputConverter(format, rate: Double(captureRate)) else { throw ModelTaskError.invalid(String(localized: "音频格式不可用")) }
+                guard format.sampleRate > 0, format.channelCount > 0, let convert = VoiceInputConverter(format, rate: Double(captureRate)) else { throw ModelTaskError.invalid(String(localized: "音频格式不可用")) }
                 captureFrames = { convert.capturedFrames }
                 let stream = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(10))
                 frames = stream.stream
@@ -380,13 +430,20 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
                 var microphoneGate = PracticeMicrophoneGate()
                 for await bytes in frames {
                     try Task.checkCancellation()
-                    observeMicrophone?(bytes)
+                    let effectiveBytes: Data
+                    if muted {
+                        microphoneGate.reset()
+                        effectiveBytes = Data(repeating: 0, count: bytes.count)
+                    } else {
+                        effectiveBytes = bytes
+                    }
+                    observeMicrophone?(effectiveBytes)
                     try AppCompliance.requireConsent()
                     try validateProvider?()
                     if coaching && !readyForSpeech { continue }
                     if usesTapTurns {
-                        guard manualTurn == .recording, !isFinishing, turnAudio.count < Self.maxTurnBytes else { continue }
-                        turnAudio.append(bytes.prefix(Self.maxTurnBytes - turnAudio.count))
+                        guard manualTurn == .recording, !isFinishing, !muted, turnAudio.count < Self.maxTurnBytes else { continue }
+                        turnAudio.append(effectiveBytes.prefix(Self.maxTurnBytes - turnAudio.count))
                         if turnAudio.count == Self.maxTurnBytes {
                             status = String(localized: "已录满一分钟，点「说完了」发送。")
                         }
@@ -396,12 +453,15 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
                     if openAI {
                         if duplex != nil {
                             // The hardware callback may be only a few milliseconds; coalesce it before each socket send.
-                            automaticPacket.append(bytes)
+                            automaticPacket.append(effectiveBytes)
                             if automaticPacket.count < 1_920 { continue }
                         }
-                        var data = duplex == nil ? bytes : automaticPacket
+                        var data = duplex == nil ? effectiveBytes : automaticPacket
                         automaticPacket.removeAll(keepingCapacity: true)
                         if (coaching || inChat), let duplex {
+                            if muted {
+                                continue
+                            }
                             guard let gated = microphoneGate.process(data, speakerAudible: builtInSpeakerActive && duplex.speakerRecentlyRendered) else { continue }
                             data = gated
                         }
@@ -409,7 +469,7 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
                         try await Self.send(["type": "input_audio_buffer.append", "audio": data.base64EncodedString()], to: socket)
                         continue
                     }
-                    try await Self.send(["realtimeInput": ["audio": ["mimeType":"audio/pcm;rate=16000", "data":bytes.base64EncodedString()]]], to: socket)
+                    try await Self.send(["realtimeInput": ["audio": ["mimeType":"audio/pcm;rate=16000", "data":effectiveBytes.base64EncodedString()]]], to: socket)
                 }
             } catch { if generation == id && !Task.isCancelled { fail(error.localizedDescription) } }
         }
@@ -543,7 +603,7 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
         guard running, !isFinishing else { return }
         isFinishing = true
         let id = generation
-        if inChat || practiceCall != nil { _ = interruptPlayback() }
+        if inChat || practiceCall != nil { _ = interruptPlayback(resumePlayer: false) }
         player?.stop()
         duplex?.discardPlayback()
         if manualTurn == .recording { await submitManualTurn() }
@@ -610,7 +670,13 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
             if let details = event["item"] as? [String: Any], let id = details["id"] as? String { rememberItem(id) }
         case "response.created":
             if let response = event["response"] as? [String: Any] { activeResponse = response["id"] as? String }
-            if let activeResponse { try practiceCall?.meter(activeResponse, kind: .practiceVoice) }
+            if let activeResponse {
+                if let practiceCall {
+                    try practiceCall.meter(activeResponse, kind: .practiceVoice)
+                } else {
+                    meterStandaloneRealtime(activeResponse, kind: .practiceVoice)
+                }
+            }
             if usesTapTurns, manualTurn == .preparing || manualTurn == .recording, let activeResponse {
                 // A reply to the last automatic turn can start after the switch has been acknowledged.
                 try await cancelResponse(activeResponse, on: socket)
@@ -662,12 +728,24 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
             if automaticUtterance == item { automaticUtterance = nil }
             waitingForCommit = false
             if coaching || inChat, let item { pendingTranscripts.insert(item) }
-            if let item { try practiceCall?.meter(item, kind: .practiceTranscription) }
+            if let item {
+                if let practiceCall {
+                    try practiceCall.meter(item, kind: .practiceTranscription)
+                } else {
+                    meterStandaloneRealtime(item, kind: .practiceTranscription)
+                }
+            }
             try savePracticeCheckpoint()
         case "conversation.item.input_audio_transcription.failed":
             if let item { pendingTranscripts.remove(item) }
             incompleteTranscript = true
-            if let item { try practiceCall?.meter(item, kind: .practiceTranscription, status: .failed) }
+            if let item {
+                if let practiceCall {
+                    try practiceCall.meter(item, kind: .practiceTranscription, status: .failed)
+                } else {
+                    meterStandaloneRealtime(item, kind: .practiceTranscription, status: .failed)
+                }
+            }
             try savePracticeCheckpoint()
         case "response.output_audio_transcript.delta":
             if !isFinishing, !isCancelledOutput, let item, item != discardedItem, let text = event["delta"] as? String {
@@ -685,7 +763,13 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
             }
         case "conversation.item.input_audio_transcription.completed":
             if let item { pendingTranscripts.remove(item) }
-            if let item { try practiceCall?.meter(item, kind: .practiceTranscription, usage: event["usage"] as? [String: Any], status: .succeeded) }
+            if let item {
+                if let practiceCall {
+                    try practiceCall.meter(item, kind: .practiceTranscription, usage: event["usage"] as? [String: Any], status: .succeeded)
+                } else {
+                    meterStandaloneRealtime(item, kind: .practiceTranscription, usage: event["usage"] as? [String: Any], status: .succeeded)
+                }
+            }
             if let item, let text = event["transcript"] as? String {
                 transcribe(item: item, role: .user, text: text, final: true)
                 try savePracticeCheckpoint()
@@ -699,7 +783,11 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
                 case "failed": .failed
                 default: .incomplete
                 }
-                try practiceCall?.meter(id, kind: .practiceVoice, usage: response["usage"] as? [String: Any], status: status)
+                if let practiceCall {
+                    try practiceCall.meter(id, kind: .practiceVoice, usage: response["usage"] as? [String: Any], status: status)
+                } else {
+                    meterStandaloneRealtime(id, kind: .practiceVoice, usage: response["usage"] as? [String: Any], status: status)
+                }
             }
             if let response = event["response"] as? [String: Any], response["status"] as? String == "failed" {
                 let details = response["status_details"] as? [String: Any]
@@ -714,7 +802,7 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
         }
     }
 
-    private func interruptPlayback() -> [String: Any]? {
+    private func interruptPlayback(resumePlayer: Bool = true) -> [String: Any]? {
         guard let item = playbackItem else { return nil }
         let heard = renderedItemFrames
         let pending = playbackFrames - heard
@@ -724,7 +812,9 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
         }
         if cutShort { discardedItem = item }
         player?.stop()
-        player?.play()
+        if resumePlayer, engine?.isRunning == true {
+            player?.play()
+        }
         duplex?.discardPlayback()
         playbackItem = nil
         playbackFrames = 0
@@ -738,7 +828,20 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
     }
 
     func receive(_ content: [String: Any]) {
-        if content["interrupted"] as? Bool == true { player?.stop(); player?.play(); utteranceEnded = true }
+        let startsNewTurnActivity = content["modelTurn"] != nil || content["inputTranscription"] != nil
+        if geminiTurnClosed && startsNewTurnActivity {
+            activeGeminiRecord = nil
+            activeGeminiMeterRow = nil
+            geminiTurnClosed = false
+        }
+        if content["interrupted"] as? Bool == true {
+            player?.stop()
+            if engine?.isRunning == true {
+                player?.play()
+            }
+            utteranceEnded = true
+            finishGeminiTurn(status: .cancelled)
+        }
         for (key, role) in [("inputTranscription", MessageRole.user), ("outputTranscription", .assistant)] {
             if let trans = content[key] as? [String: Any], let text = trans["text"] as? String, !text.isEmpty {
                 if !utteranceEnded, let last = lines.indices.last, lines[last].role == role { lines[last].text += text }
@@ -746,7 +849,10 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
                 utteranceEnded = false
             }
         }
-        if content["turnComplete"] as? Bool == true { utteranceEnded = true }
+        if content["turnComplete"] as? Bool == true {
+            utteranceEnded = true
+            finishGeminiTurn(status: .succeeded)
+        }
         guard let turn = content["modelTurn"] as? [String: Any], let parts = turn["parts"] as? [[String: Any]] else { return }
         for part in parts {
             guard let blob = part["inlineData"] as? [String: Any], let mime = blob["mimeType"] as? String,
@@ -758,7 +864,8 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
     private func playPCM(_ base64: String) -> Int {
         guard let data = Data(base64Encoded: base64), data.count >= 2, data.count.isMultiple(of: 2) else { return 0 }
         if let duplex { duplex.enqueue(data); return data.count / 2 }
-        guard let player, let format = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1),
+        guard engine?.isRunning == true,
+              let player, let format = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1),
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(data.count / 2)),
               let samples = buffer.floatChannelData?[0] else { return 0 }
         buffer.frameLength = buffer.frameCapacity
@@ -771,6 +878,7 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
         return Int(buffer.frameLength)
     }
     private func stopAudioGraph() {
+        sessionEvents?.cancel(); sessionEvents = nil
         routeUpdates?.cancel(); routeUpdates = nil
         inputWatchdog?.cancel()
         inputWatchdog = nil
@@ -790,7 +898,7 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
     }
 
     func stop() {
-        if inChat || practiceCall != nil { _ = interruptPlayback() }
+        if inChat || practiceCall != nil { _ = interruptPlayback(resumePlayer: false) }
         checkpointTimer?.cancel(); checkpointTimer = nil
         if (coaching || inChat) && (waitingForCommit || !pendingTranscripts.isEmpty || !turnAudio.isEmpty) {
             incompleteTranscript = true
@@ -806,7 +914,178 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
         changingTurnMode = false
         manualTurn = .idle
         running = false; utteranceEnded = true; status = String(localized: "通话已结束")
+        finalizeStandaloneMeters()
         do { try savePracticeIfNeeded() } catch { lastFailure = error.localizedDescription }
+    }
+
+    func configureStandaloneMetering(provider: ProviderConfig, modelID: String, conversationID: UUID) {
+        activeProviderRef = provider
+        activeModelID = modelID
+        activeConversationID = conversationID
+        standaloneMeterRequests.removeAll()
+        standaloneMeterRows.removeAll()
+        activeGeminiRecord = nil
+        activeGeminiMeterRow = nil
+        geminiTurnClosed = false
+    }
+
+    func meterStandaloneRealtime(
+        _ key: String,
+        kind: RequestKind,
+        usage: [String: Any]? = nil,
+        status: RequestStatus = .running
+    ) {
+        guard let provider = activeProviderRef,
+              !provider.isDeleted,
+              let context = provider.modelContext,
+              PersistenceController.canCommitUserData(in: context) else { return }
+        let id = kind.rawValue + "/" + key
+        let record: RequestRecord
+        if let existing = standaloneMeterRequests[id] {
+            guard existing.status == .running, status != .running else { return }
+            record = existing
+        } else {
+            let modelID = kind == .practiceTranscription ? "gpt-4o-mini-transcribe" : activeModelID
+            let spec = provider.models.first { $0.id == modelID } ?? ModelSpec(id: modelID)
+            record = RequestRecord(
+                target: provider.makeTarget(for: spec),
+                spec: spec,
+                conversationID: activeConversationID,
+                messageID: UUID(),
+                kind: kind
+            )
+            record.isStreamed = false
+            context.insert(record)
+            standaloneMeterRequests[id] = record
+            if let row = try? PracticeMeterRecord(requestID: record.id, meter: .init(usage: nil, kind: kind, rates: spec.audioRates)) {
+                context.insert(row)
+                standaloneMeterRows[record.id] = row
+            }
+        }
+        if status != .running {
+            if let row = standaloneMeterRows[record.id] {
+                let rates = (try? JSONDecoder().decode(PracticeMeter.self, from: row.data))?.rates
+                let meter = PracticeMeter(usage: usage, kind: kind, rates: rates)
+                record.promptTokens = meter.input
+                record.completionTokens = meter.output
+                record.cachedTokens = meter.cached
+                if let encoded = try? JSONEncoder().encode(meter) {
+                    row.data = encoded
+                }
+            }
+            record.finish(status, elapsedMs: max(0, Int(Date().timeIntervalSince(record.startedAt) * 1000)))
+        }
+        try? context.save()
+    }
+
+    func recordGeminiUsage(_ usageMeta: [String: Any]) {
+        guard practiceCall == nil,
+              let provider = activeProviderRef,
+              !provider.isDeleted,
+              let context = provider.modelContext,
+              PersistenceController.canCommitUserData(in: context) else { return }
+        let prompt = LLMUsage.combined(
+            usageMeta["promptTokenCount"] as? Int,
+            usageMeta["toolUsePromptTokenCount"] as? Int
+        )
+        let candidates = LLMUsage.combined(
+            (usageMeta["responseTokenCount"] as? Int) ?? (usageMeta["candidatesTokenCount"] as? Int),
+            usageMeta["thoughtsTokenCount"] as? Int
+        )
+        let cached = LLMUsage.valid(usageMeta["cachedContentTokenCount"] as? Int)
+        guard prompt != nil || candidates != nil else { return }
+
+        func audioTokenCount(in details: Any?) -> Int? {
+            guard let list = details as? [[String: Any]] else { return nil }
+            var sum = 0
+            var matched = false
+            for entry in list {
+                let modality = (entry["modality"] as? String)?.uppercased() ?? ""
+                if modality == "AUDIO", let count = LLMUsage.valid(entry["tokenCount"] as? Int) {
+                    sum = LLMUsage.saturatedSum(sum, count)
+                    matched = true
+                }
+            }
+            return matched ? LLMUsage.valid(sum) : nil
+        }
+
+        let audioIn = audioTokenCount(in: usageMeta["promptTokensDetails"]) ?? prompt
+        let audioOut = audioTokenCount(in: usageMeta["responseTokensDetails"] ?? usageMeta["candidatesTokensDetails"]) ?? candidates
+        let cachedAudio = audioTokenCount(in: usageMeta["cacheTokensDetails"]) ?? cached
+
+        let spec = provider.models.first { $0.id == activeModelID } ?? ModelSpec(id: activeModelID)
+        let record: RequestRecord
+        if let existing = activeGeminiRecord {
+            record = existing
+        } else {
+            let created = RequestRecord(
+                target: provider.makeTarget(for: spec),
+                spec: spec,
+                conversationID: activeConversationID,
+                messageID: UUID(),
+                kind: .practiceVoice
+            )
+            created.isStreamed = false
+            context.insert(created)
+            activeGeminiRecord = created
+            record = created
+            if let row = try? PracticeMeterRecord(requestID: created.id, meter: PracticeMeter(rates: spec.audioRates)) {
+                context.insert(row)
+                activeGeminiMeterRow = row
+            }
+        }
+
+        record.promptTokens = prompt
+        record.completionTokens = candidates
+        record.cachedTokens = cached
+        if let row = activeGeminiMeterRow {
+            let meter = PracticeMeter(
+                input: prompt,
+                output: candidates,
+                audioInput: audioIn.map { min($0, prompt ?? $0) },
+                audioOutput: audioOut.map { min($0, candidates ?? $0) },
+                cached: cached,
+                cachedAudio: cachedAudio.map { min($0, min(cached ?? $0, audioIn ?? $0)) },
+                rates: spec.audioRates
+            )
+            if let encoded = try? JSONEncoder().encode(meter) {
+                row.data = encoded
+            }
+        }
+        try? context.save()
+    }
+
+    private func finishGeminiTurn(status: RequestStatus) {
+        guard let record = activeGeminiRecord, record.status == .running else {
+            geminiTurnClosed = true
+            return
+        }
+        record.finish(status, elapsedMs: max(1, Int(Date().timeIntervalSince(record.startedAt) * 1000)))
+        geminiTurnClosed = true
+        if let ctx = activeProviderRef?.modelContext, PersistenceController.canCommitUserData(in: ctx) {
+            try? ctx.save()
+        }
+    }
+
+    private func finalizeStandaloneMeters() {
+        var mutated = false
+        let now = Date()
+        for request in standaloneMeterRequests.values where request.status == .running {
+            request.finish(.interrupted, elapsedMs: max(0, Int(now.timeIntervalSince(request.startedAt) * 1000)), now: now)
+            mutated = true
+        }
+        if let gemini = activeGeminiRecord, gemini.status == .running {
+            gemini.finish(.interrupted, elapsedMs: max(1, Int(now.timeIntervalSince(gemini.startedAt) * 1000)), now: now)
+            mutated = true
+        }
+        if mutated, let ctx = activeProviderRef?.modelContext, PersistenceController.canCommitUserData(in: ctx) {
+            try? ctx.save()
+        }
+        standaloneMeterRequests.removeAll()
+        standaloneMeterRows.removeAll()
+        activeGeminiRecord = nil
+        activeGeminiMeterRow = nil
+        geminiTurnClosed = false
     }
 
     private func savePracticeCheckpoint() throws {

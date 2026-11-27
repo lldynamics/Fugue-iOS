@@ -2,16 +2,18 @@ import XCTest
 
 @MainActor
 final class FriendMemoryFlowTests: XCTestCase {
-    private func launchFriendsWorkspace() -> XCUIApplication {
+    private func launchFriendsWorkspace(
+        useFriendsTab: Bool = false,
+        fixtures: [String] = ["-ui-test-source-layout", "-ui-test-personas"]
+    ) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = [
             "-ui-test-workspaces",
-            "-ui-test-source-layout",
-            "-ui-test-personas",
+            "-iosbox.pref.moduleGroupChatEnabled", "YES",
             "-AppleLanguages", "(zh-Hans)",
             "-AppleLocale", "zh_CN"
-        ]
+        ] + fixtures
         app.launch()
         if UIDevice.current.userInterfaceIdiom == .phone {
             XCTAssertTrue(app.buttons["inbox.resume"].waitForExistence(timeout: 8), app.debugDescription)
@@ -22,11 +24,93 @@ final class FriendMemoryFlowTests: XCTestCase {
                 friendsTab.tap()
             }
             XCTAssertTrue(app.navigationBars["好友"].waitForExistence(timeout: 5), app.debugDescription)
+        } else if useFriendsTab {
+            let friends = app.buttons["pad.space.friends"]
+            if !friends.isHittable { app.openWorkspaceDrawerIfNeeded() }
+            friends.tap()
         } else {
             app.openWorkspaceLibrary()
             app.selectWorkshopSection("好友")
         }
         return app
+    }
+
+    func testFriendCreationIsOnlyInTheToolbarMenu() {
+        let app = launchFriendsWorkspace(useFriendsTab: true)
+        verifyFriendCreationMenu(in: app)
+
+        app.openWorkspaceLibrary()
+        app.selectWorkshopSection("好友")
+        verifyFriendCreationMenu(in: app)
+    }
+
+    func testExistingGroupOpensFromFriendsDirectory() {
+        let app = launchFriendsWorkspace(useFriendsTab: true)
+        let group = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "读书小组")).firstMatch
+        XCTAssertTrue(group.waitForExistence(timeout: 5), app.debugDescription)
+        group.tap()
+        let enter = app.buttons["进入群聊"]
+        if enter.exists { enter.tap() }
+        let title = app.navigationBars.buttons.matching(NSPredicate(format: "label CONTAINS %@", "读书小组")).firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 5), app.debugDescription)
+    }
+
+    func testEmptyFriendSectionsStayHiddenUntilTheyHaveContent() {
+        let app = launchFriendsWorkspace(useFriendsTab: true, fixtures: ["-ui-test-personas"])
+        let headings = app.collectionViews.staticTexts
+        XCTAssertTrue(headings["人物档案"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(headings["书中好友"].exists)
+        XCTAssertFalse(headings["圆桌群聊"].exists)
+
+        let search = app.searchFields["搜索好友或书名"]
+        if !search.isHittable { app.buttons["林舟"].swipeDown() }
+        search.tap()
+        search.typeText("missingxyz")
+        XCTAssertTrue(headings["人物档案"].waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["暂无好友"].exists)
+        XCTAssertFalse(headings["书中好友"].exists)
+        XCTAssertFalse(headings["圆桌群聊"].exists)
+        search.buttons.firstMatch.tap()
+        XCTAssertTrue(headings["人物档案"].waitForExistence(timeout: 5))
+    }
+
+    func testEmptyFriendsDirectoryKeepsAddMenu() {
+        let app = launchFriendsWorkspace(useFriendsTab: true, fixtures: [])
+        verifyEmptyFriendsDirectory(in: app)
+        app.openWorkspaceLibrary()
+        app.selectWorkshopSection("好友")
+        verifyEmptyFriendsDirectory(in: app)
+    }
+
+    private func verifyEmptyFriendsDirectory(in app: XCUIApplication) {
+        XCTAssertTrue(app.staticTexts["暂无好友"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["点右上角「＋」添加好友。"].exists)
+        for title in ["人物档案", "书中好友", "圆桌群聊"] {
+            XCTAssertFalse(app.collectionViews.staticTexts[title].exists)
+        }
+        let menu = app.navigationBars.buttons["friends.addMenu"]
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "添加好友")).count, 1)
+        XCTAssertTrue(menu.isHittable)
+        menu.tap()
+        app.buttons["从书中创建好友"].tap()
+        app.navigationBars["书中好友"].buttons["取消"].tap()
+    }
+
+    private func verifyFriendCreationMenu(in app: XCUIApplication) {
+        let menu = app.navigationBars.buttons["friends.addMenu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(app.buttons.matching(identifier: "friends.addMenu").count, 1)
+        XCTAssertGreaterThan(menu.frame.midX, app.frame.midX)
+        for (action, title) in [("新建人物档案", "人物档案"), ("从书中创建好友", "书中好友"), ("发起圆桌群聊", "发起圆桌群聊")] {
+            XCTAssertFalse(app.buttons[action].exists)
+            menu.tap()
+            let option = app.buttons[action]
+            XCTAssertTrue(option.waitForExistence(timeout: 5), app.debugDescription)
+            option.tap()
+            let cancel = app.navigationBars[title].buttons["取消"]
+            XCTAssertTrue(cancel.waitForExistence(timeout: 5), app.debugDescription)
+            cancel.tap()
+        }
     }
 
     func testPersonaMemoryFlowsBetweenFriendsListAndPrivateChat() {

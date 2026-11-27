@@ -179,7 +179,7 @@ struct FriendPersistentMemoryTests {
 
         // Verify extraction logged a RequestRecord in RequestLedger
         let allRecords = try context.fetch(FetchDescriptor<RequestRecord>())
-        #expect(allRecords.contains { $0.kind == .synthesis && $0.status == .succeeded && $0.promptTokens == 80 })
+        #expect(allRecords.contains { $0.kind == .friendMemoryExtraction && $0.status == .succeeded && $0.promptTokens == 80 })
 
         // 2. Invite Friend A into a Roundtable Group Chat alongside Bystander B (bound to ProviderB)
         let bystander = GroupMember(

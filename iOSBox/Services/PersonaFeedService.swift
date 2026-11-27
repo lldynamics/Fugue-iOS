@@ -1,5 +1,6 @@
 import BackgroundTasks
 import CryptoKit
+import os
 import SwiftData
 import UIKit
 
@@ -39,8 +40,16 @@ final class PersonaFeedService {
         return chat.isGroupMode && chat.activeGroupMembers.contains { $0.persona?.feeds.contains(where: \.isRefreshable) == true }
     }
 
-    func refresh(in context: ModelContext, chatID: UUID? = nil, force: Bool = false, now: Date = Date()) async -> Report {
+    func refresh(
+        in context: ModelContext,
+        chatID: UUID? = nil,
+        force: Bool = false,
+        now: Date = Date(),
+        maxFeeds: Int? = nil,
+        deadline: ContinuousClock.Instant? = nil
+    ) async -> Report {
         var report = Report()
+        var feedsPolled = 0
         guard PersistenceController.canCommitUserData(in: context) else { return report }
         do {
             let descriptor: FetchDescriptor<Conversation>
@@ -50,14 +59,23 @@ final class PersonaFeedService {
                 for member in chat.activeGroupMembers {
                     for feed in member.persona?.feeds ?? [] where feed.isRefreshable {
                         guard !Task.isCancelled else { return report }
+                        if let deadline, ContinuousClock.now >= deadline {
+                            report.deferred += 1
+                            return report
+                        }
                         let source = Source(chat: chat.id, member: member.id, feed: feed.id)
                         guard let current = liveSettings(chat, member.id, feed)?.feed,
                               force || current.lastChecked.map({ now.timeIntervalSince($0) >= Self.interval }) ?? true else { continue }
+                        if let maxFeeds, feedsPolled >= maxFeeds {
+                            report.deferred += 1
+                            continue
+                        }
                         guard !ChatEngine.shared.isGenerating(in: chat.id), !chat.messages.contains(where: \.isStreaming), inFlight.insert(source).inserted else {
                             report.deferred += 1
                             continue
                         }
                         defer { inFlight.remove(source) }
+                        feedsPolled += 1
                         let result: Result<PersonaFeedBatch, Error>
                         do { result = .success(try await reader.read(current)) }
                         catch { result = .failure(error) }
@@ -167,13 +185,31 @@ final class PersonaRefreshDelegate: NSObject, UIApplicationDelegate {
             QuickEntryInbox.shared.enqueue(action)
         }
         BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.identifier, using: .main) { task in
+            let completed = OSAllocatedUnfairLock(initialState: false)
+            let completeOnce: @Sendable (Bool) -> Void = { success in
+                let shouldFinish = completed.withLock { done -> Bool in
+                    guard !done else { return false }
+                    done = true
+                    return true
+                }
+                if shouldFinish {
+                    task.setTaskCompleted(success: success)
+                }
+            }
             let worker = Task { @MainActor in
                 let context = AppRuntime.persistence.container.mainContext
                 Self.schedule(in: context)
-                let report = await PersonaFeedService.shared.refresh(in: context)
-                task.setTaskCompleted(success: !Task.isCancelled && report.errors.isEmpty)
+                let report = await PersonaFeedService.shared.refresh(
+                    in: context,
+                    maxFeeds: 5,
+                    deadline: ContinuousClock.now + .seconds(20)
+                )
+                completeOnce(!Task.isCancelled && report.errors.isEmpty)
             }
-            task.expirationHandler = { worker.cancel() }
+            task.expirationHandler = {
+                worker.cancel()
+                completeOnce(false)
+            }
         }
         return true
     }

@@ -55,6 +55,8 @@ extension ChatEngine {
         let isLocalHost = NetworkLocation.isLocalOrPrivate(baseURL: provider.baseURL)
         guard provider.hasAuthentication || isLocalHost else { return nil }
 
+        let spec = provider.enabledModels.first { $0.id == target.modelID }
+        let effectiveReasoning = (spec?.supportsReasoning == true) || ModelSpec.inferReasoningSupport(modelID: target.modelID)
         let userExcerpt = String(firstUser.content.prefix(400))
         let assistantExcerpt = String(firstAssistant.content.prefix(500))
         var request = LLMChatRequest(
@@ -65,14 +67,14 @@ extension ChatEngine {
             apiKeys: extraKeys,
             customHeaders: provider.resolvedCustomHeaders,
             modelID: target.modelID,
-            supportsReasoning: false,
+            supportsReasoning: effectiveReasoning,
             systemPrompt: "Summarize the conversation topic into a concise plain-text title (max 14 characters in Chinese or 6 words in English). Output only the title without quotes or trailing punctuation.",
             messages: [
                 LLMPromptMessage(role: .user, content: "User: \(userExcerpt)\n\nAssistant: \(assistantExcerpt)")
             ],
-            temperature: 0.2,
+            temperature: effectiveReasoning ? nil : 0.2,
             topP: 1.0,
-            maxOutputTokens: 48,
+            maxOutputTokens: effectiveReasoning ? 1024 : 48,
             enableThinking: false,
             thinkingBudgetTokens: 1024,
             enablePromptCaching: false,
@@ -89,7 +91,6 @@ extension ChatEngine {
                   String(firstUser.content.prefix(400)) == userExcerpt,
                   String(firstAssistant.content.prefix(500)) == assistantExcerpt else { throw AppCompliance.RequestChanged() }
         }
-        let spec = provider.enabledModels.first { $0.id == target.modelID }
         var record = RequestRecord(
             target: target,
             spec: spec,

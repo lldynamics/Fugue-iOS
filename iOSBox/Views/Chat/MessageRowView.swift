@@ -30,7 +30,7 @@ struct MessageRowView: View {
     @State private var copyToastToken = UUID()
     @State private var exportShareItem: ExportSharePayload?
     @State private var exportErrorMessage: String?
-    @State private var previewImage: UIImage?
+    @State private var previewImage: IdentifiableImage?
     @State private var showEditSheet = false
     @State private var showTextSelectionSheet = false
     @State private var pendingSelectedQuote: String?
@@ -329,10 +329,7 @@ struct MessageRowView: View {
                 }
             }
         }
-        .sheet(item: Binding(
-            get: { previewImage.map { IdentifiableImage(image: $0) } },
-            set: { if $0 == nil { previewImage = nil } }
-        )) { wrapper in
+        .sheet(item: $previewImage) { wrapper in
             ImageFullScreenSheet(image: wrapper.image)
         }
         .sheet(item: $workshop) { item in NavigationStack { ModelWorkshop(mode: item.mode, initialAttachments: message.attachments, input: item.text) } }
@@ -554,7 +551,7 @@ struct MessageRowView: View {
                         if let uiImg = att.cachedImage {
                             VStack(alignment: .leading, spacing: 0) {
                                 Button {
-                                    previewImage = uiImg
+                                    previewImage = IdentifiableImage(image: uiImg)
                                 } label: {
                                     Image(uiImage: uiImg)
                                         .resizable()
@@ -873,10 +870,7 @@ struct MessageRowView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .sheet(item: Binding(
-            get: { previewImage.map { IdentifiableImage(image: $0) } },
-            set: { if $0 == nil { previewImage = nil } }
-        )) { wrapper in
+        .sheet(item: $previewImage) { wrapper in
             ImageFullScreenSheet(image: wrapper.image)
         }
         .sheet(isPresented: $showTextSelectionSheet, onDismiss: {

@@ -25,6 +25,7 @@ struct AudioTranscriptionSheet: View {
 
     @State private var transcriptText = ""
     @State private var isTranscribing = false
+    @State private var transcriptionTask: Task<Void, Never>?
     @State private var errorMessage: String?
     @State private var showAudioImporter = false
 
@@ -286,6 +287,8 @@ struct AudioTranscriptionSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") {
+                        transcriptionTask?.cancel()
+                        transcriptionTask = nil
                         recorder.stopPreviewPlayback()
                         recorder.cancelAndDelete()
                         cleanupStagedTempFile()
@@ -327,6 +330,8 @@ struct AudioTranscriptionSheet: View {
                 }
             }
             .onDisappear {
+                transcriptionTask?.cancel()
+                transcriptionTask = nil
                 recorder.stopPreviewPlayback()
                 if recorder.isRecording {
                     recorder.cancelAndDelete()
@@ -415,24 +420,34 @@ struct AudioTranscriptionSheet: View {
     }
 
     private func runTranscriptionTask(_ operation: @escaping @Sendable () async throws -> String) {
+        transcriptionTask?.cancel()
         isTranscribing = true
         errorMessage = nil
-        Task {
+        transcriptionTask = Task {
             do {
                 let text = try await operation()
                 await MainActor.run {
+                    guard !Task.isCancelled else {
+                        isTranscribing = false
+                        transcriptionTask = nil
+                        return
+                    }
                     if transcriptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         transcriptText = text
                     } else {
                         transcriptText += "\n\n\(text)"
                     }
                     isTranscribing = false
+                    transcriptionTask = nil
                     cleanupStagedTempFile()
                 }
             } catch {
                 await MainActor.run {
-                    errorMessage = error.localizedDescription
+                    if !(error is CancellationError) {
+                        errorMessage = error.localizedDescription
+                    }
                     isTranscribing = false
+                    transcriptionTask = nil
                 }
             }
         }

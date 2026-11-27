@@ -1803,6 +1803,40 @@
         }
       }
     },
+    "%lld 次请求": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld requests"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld requests"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 件のリクエスト"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 次请求"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 次請求"
+          }
+        }
+      }
+    },
     "%lld 秒": {
       "localizations": {
         "en": {
@@ -5339,6 +5373,40 @@
         }
       }
     },
+    "Token 用量与节省": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Token Usage and Savings"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Token Usage and Savings"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "トークン使用量と節約"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Token 用量与节省"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Token 用量與節省"
+          }
+        }
+      }
+    },
     "Tokens": {
       "localizations": {
         "en": {
@@ -5913,6 +5981,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "[文件中未擷取到可讀取的文字內容]"
+          }
+        }
+      }
+    },
+    "[此 PDF 文档已受密码保护，无法直接提取文字内容]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "[This PDF document is password-protected; text cannot be extracted directly]"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "[This PDF document is password-protected; text cannot be extracted directly]"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "[この PDF 書類はパスワードで保護されているため、テキストを直接抽出できません]"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "[此 PDF 文档已受密码保护，无法直接提取文字内容]"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "[此 PDF 文件已受密碼保護，無法直接擷取文字內容]"
           }
         }
       }
@@ -6525,6 +6627,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "、"
+          }
+        }
+      }
+    },
+    "《%@》": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "『%@』"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "《%@》"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "《%@》"
           }
         }
       }
@@ -8259,6 +8395,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "不設定備用降級"
+          }
+        }
+      }
+    },
+    "不限": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unlimited"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unlimited"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無制限"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不限"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不限"
           }
         }
       }
@@ -10741,6 +10911,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "僅原件"
+          }
+        }
+      }
+    },
+    "仅合计服务商已报告的 token。旧记录中的滚动摘要和好友记忆提取仍归在「裁判汇总」。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Totals include only tokens reported by providers. Older rolling summaries and friend memory extractions remain under Judge Synthesis."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Totals include only tokens reported by providers. Older rolling summaries and friend memory extractions remain under Judge Synthesis."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合計にはプロバイダーが報告したトークンのみ含みます。以前の要約とフレンドメモリの抽出は従来の審査集計の分類に残ります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅合计服务商已报告的 token。旧记录中的滚动摘要和好友记忆提取仍归在「裁判汇总」。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "僅加總服務商已回報的 token。舊紀錄中的滾動摘要和好友記憶擷取仍歸在「裁判彙總」。"
           }
         }
       }
@@ -20833,6 +21037,40 @@
         }
       }
     },
+    "历史文本预算": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prior message text budget"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prior message text budget"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "過去のメッセージの予算"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "历史文本预算"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "歷史文字預算"
+          }
+        }
+      }
+    },
     "原书已移除": {
       "localizations": {
         "en": {
@@ -21305,6 +21543,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "原答案已更新，此彙整已過期，不會用於後續上下文。請重新彙整。"
+          }
+        }
+      }
+    },
+    "原辅助模型不可用": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previous utility model unavailable"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previous utility model unavailable"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "元の補助モデルは利用できません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原辅助模型不可用"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原輔助模型無法使用"
           }
         }
       }
@@ -23451,6 +23723,142 @@
         }
       }
     },
+    "合并摘要更新": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Batch summary updates"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Batch summary updates"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要約をまとめて更新"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合并摘要更新"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合併摘要更新"
+          }
+        }
+      }
+    },
+    "合并更新时，累计 6 条移出上下文的消息再生成摘要。等待期间，最近尚未摘要的消息继续参与对话。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update the summary after six more messages leave the context window. Recent messages awaiting a summary stay in the conversation context."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update the summary after six more messages leave the context window. Recent messages awaiting a summary stay in the conversation context."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コンテキストから外れたメッセージが6件たまると要約します。要約待ちの直近のメッセージは会話に含めます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合并更新时，累计 6 条移出上下文的消息再生成摘要。等待期间，最近尚未摘要的消息继续参与对话。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合併更新時，累積 6 條移出上下文的訊息後再產生摘要。等待期間，最近尚未摘要的訊息仍會帶入對話。"
+          }
+        }
+      }
+    },
+    "合成字符数": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Synthesized Characters"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Synthesized Characters"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合成文字数"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合成字符数"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合成字元數"
+          }
+        }
+      }
+    },
+    "同一轮内重复的网页和文档片段可复用首次结果。记忆在本机按关键词匹配，最多选 4 条；手动指定的记忆优先。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Repeated webpages and document passages can refer back to the first result in a turn. Up to four memories are matched by keyword on this device. Explicit selections take priority."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Repeated webpages and document passages can refer back to the first result in a turn. Up to four memories are matched by keyword on this device. Explicit selections take priority."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同じターン内の同一ページや文書の抜粋は初回の結果を参照します。個人メモリは端末内でキーワードにより最大4件を選び、手動選択を優先します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同一轮内重复的网页和文档片段可复用首次结果。记忆在本机按关键词匹配，最多选 4 条；手动指定的记忆优先。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同一輪內重複的網頁和文件片段可引用首次結果。記憶在裝置上以關鍵字比對，最多選 4 條。手動指定的記憶優先。"
+          }
+        }
+      }
+    },
     "同意后，今后主动发起的 AI 操作将使用你选择的服务商。你可以在「关于与隐私声明」中撤回授权。": {
       "localizations": {
         "en": {
@@ -24029,40 +24437,6 @@
         }
       }
     },
-    "含代金券 CNY %@": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Includes CNY %@ voucher"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Includes CNY %@ voucher"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "クーポン CNY %@ 込み"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "含代金券 CNY %@"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "含抵用券 CNY %@"
-          }
-        }
-      }
-    },
     "含思考": {
       "localizations": {
         "en": {
@@ -24195,40 +24569,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "含贈金 %@"
-          }
-        }
-      }
-    },
-    "含赠金 CNY %@": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Includes CNY %@ credit"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Includes CNY %@ credit"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "クレジット CNY %@ を含む"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "含赠金 CNY %@"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "含贈金 CNY %@"
           }
         }
       }
@@ -29703,6 +30043,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "好友記憶"
+          }
+        }
+      }
+    },
+    "好友记忆提取": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Friend memory extraction"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Friend memory extraction"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "フレンドメモリの抽出"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "好友记忆提取"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "好友記憶擷取"
           }
         }
       }
@@ -35521,6 +35895,40 @@
         }
       }
     },
+    "已开启提示词缓存：{{time}} / {{datetime}} 每分钟变化会使缓存失效，建议改用 {{date}}。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prompt caching is enabled: {{time}} and {{datetime}} change every minute and invalidate the cache; use {{date}} instead."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prompt caching is enabled: {{time}} and {{datetime}} change every minute and invalidate the cache; use {{date}} instead."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プロンプトキャッシュが有効です：{{time}} / {{datetime}} は毎分変化してキャッシュが無効になるため、{{date}} の使用をおすすめします。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已开启提示词缓存：{{time}} / {{datetime}} 每分钟变化会使缓存失效，建议改用 {{date}}。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已開啟提示詞快取：{{time}} / {{datetime}} 每分鐘變化會使快取失效，建議改用 {{date}}。"
+          }
+        }
+      }
+    },
     "已归档至学习日志": {
       "localizations": {
         "en": {
@@ -40383,6 +40791,74 @@
         }
       }
     },
+    "当前设备尚未下载离线英文语音模型，联网识别需先完成隐私授权。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The offline English speech model is not downloaded on this device. Online speech recognition requires privacy consent first."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The offline English speech model is not downloaded on this device. Online speech recognition requires privacy consent first."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このデバイスにはオフラインの英語音声モデルがダウンロードされていません。オンライン認識にはプライバシーへの同意が必要です。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前设备尚未下载离线英文语音模型，联网识别需先完成隐私授权。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前裝置尚未下載離線英文語音模型，連線辨識需先完成隱私授權。"
+          }
+        }
+      }
+    },
+    "当前设备尚未下载离线语音识别模型，联网识别需先完成隐私授权。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The offline speech recognition model is not downloaded on this device. Online speech recognition requires privacy consent first."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The offline speech recognition model is not downloaded on this device. Online speech recognition requires privacy consent first."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このデバイスにはオフライン音声認識モデルがダウンロードされていません。オンライン認識にはプライバシーへの同意が必要です。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前设备尚未下载离线语音识别模型，联网识别需先完成隐私授权。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前裝置尚未下載離線語音辨識模型，連線辨識需先完成隱私授權。"
+          }
+        }
+      }
+    },
     "当前设备暂不支持英文语音识别，你也可以直接输入英文练习。": {
       "localizations": {
         "en": {
@@ -42610,7 +43086,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "以下の概念やスキルを深く理解したいです。最初から答えを教えず、ソクラテス式の問いかけで段階的に思考を導いてください：\\n\\n"
+            "value": "以下の概念やスキルを深く理解したいです。最初から答えを教えず、ソクラテス式の問いかけで段階的に思考を導いてください：\n\n"
           }
         },
         "zh-Hans": {
@@ -44735,6 +45211,40 @@
         }
       }
     },
+    "按提问筛选个人记忆": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Match personal memories to the question"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Match personal memories to the question"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "質問に合う個人メモリを選ぶ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按提问筛选个人记忆"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "依提問篩選個人記憶"
+          }
+        }
+      }
+    },
     "按提问跳转": {
       "localizations": {
         "en": {
@@ -44867,6 +45377,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "依時間軸、預算與清單提供可執行方案"
+          }
+        }
+      }
+    },
+    "按最多 4,096 个输出 Token 估算；服务商实际用量及重试会影响最终费用。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estimated for up to 4,096 output tokens; actual provider usage and retries may affect the final cost."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estimated for up to 4,096 output tokens; actual provider usage and retries may affect the final cost."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最大 4,096 出力トークンとして試算しています。プロバイダの実際の使用量や再試行により最終的な費用は変動します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按最多 4,096 个输出 Token 估算；服务商实际用量及重试会影响最终费用。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按最多 4,096 個輸出 Token 估算；服務商實際用量及重試會影響最終費用。"
           }
         }
       }
@@ -45037,6 +45581,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "依每步最多 2,048 個輸出 Token 估算；服務商實際用量及重試會影響最終費用。"
+          }
+        }
+      }
+    },
+    "按用途查看本月用量": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This month’s usage by purpose"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This month’s usage by purpose"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用途別の今月の使用量"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按用途查看本月用量"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "依用途查看本月用量"
           }
         }
       }
@@ -46231,6 +46809,40 @@
         }
       }
     },
+    "提示：存在一段后续阅读进度生成的关系小结当前已按防剧透范围隐藏；在此保存将更新为当前进度下的小结。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Note: A relationship summary from a later reading progress is currently hidden to prevent spoilers. Saving here updates the summary for your current progress."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Note: A relationship summary from a later reading progress is currently hidden to prevent spoilers. Saving here updates the summary for your current progress."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ヒント：より先の読書進捗で生成された関係メモがネタバレ防止のため非表示になっています。ここで保存すると現在の進捗のメモに更新されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提示：存在一段后续阅读进度生成的关系小结当前已按防剧透范围隐藏；在此保存将更新为当前进度下的小结。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提示：存在一段後續閱讀進度產生的關係小結目前依防劇透範圍隱藏；在此儲存將更新為目前進度下的小結。"
+          }
+        }
+      }
+    },
     "提问": {
       "localizations": {
         "en": {
@@ -47013,6 +47625,40 @@
         }
       }
     },
+    "摘录较早的长附件": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Excerpt older long attachments"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Excerpt older long attachments"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以前の長い添付文書を抜粋"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "摘录较早的长附件"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "摘錄較早的長附件"
+          }
+        }
+      }
+    },
     "摘要": {
       "localizations": {
         "en": {
@@ -47383,6 +48029,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "支援 @ 點名與成員互相點名接棒，有話接話、沒話潛水，自動交流 2～6 句後停下等你拍板。"
+          }
+        }
+      }
+    },
+    "支持 EPUB、TXT、Markdown 和 PDF（含扫描版离线文字识别）。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Supports EPUB, TXT, Markdown, and PDF (including offline OCR for scans)."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Supports EPUB, TXT, Markdown, and PDF (including offline OCR for scans)."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "EPUB、TXT、Markdown、PDF（スキャン版のオフライン OCR 含む）に対応しています。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "支持 EPUB、TXT、Markdown 和 PDF（含扫描版离线文字识别）。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "支援 EPUB、TXT、Markdown 與 PDF（含掃描版離線文字辨識）。"
           }
         }
       }
@@ -48951,6 +49631,40 @@
         }
       }
     },
+    "新建与导入": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New & Import"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New & Import"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新規・読み込み"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建与导入"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新增與匯入"
+          }
+        }
+      }
+    },
     "新建人物档案": {
       "localizations": {
         "en": {
@@ -49427,6 +50141,40 @@
         }
       }
     },
+    "无法写入系统钥匙串，请解锁设备后重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to write to the system Keychain. Unlock your device and try again."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to write to the system Keychain. Unlock your device and try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "システムキーチェーンに書き込めません。デバイスのロックを解除してからもう一度お試しください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法写入系统钥匙串，请解锁设备后重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法寫入系統鑰匙圈，請解鎖裝置後重試。"
+          }
+        }
+      }
+    },
     "无法启动音频录制。": {
       "localizations": {
         "en": {
@@ -49627,40 +50375,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "無法開啟檔案"
-          }
-        }
-      }
-    },
-    "无法打开本地数据库。请检查设备存储空间后重试。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The local database could not be opened. Check your available storage and try again."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The local database could not be opened. Check your available storage and try again."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ローカルデータベースを開けませんでした。デバイスの空き容量を確認してやり直してください。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法打开本地数据库。请检查设备存储空间后重试。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "無法開啟本機資料庫。請檢查裝置儲存空間後重試。"
           }
         }
       }
@@ -51331,6 +52045,40 @@
         }
       }
     },
+    "暂无好友": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No friends yet"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No friends yet"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "まだフレンドがいません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无好友"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暫無好友"
+          }
+        }
+      }
+    },
     "暂无已保存的共同记忆。私聊或群聊中可自动提炼，也可点击「管理记忆」手动添加。": {
       "localizations": {
         "en": {
@@ -52483,6 +53231,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "最近 %lld 則"
+          }
+        }
+      }
+    },
+    "最近两次提问保留完整附件正文。更早的长附件文本只发送首尾摘录，选择「全部历史」可保留完整正文。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The two most recent questions keep the full attachment text. Older long texts include only the beginning and end. Choose Entire History to keep their full text."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The two most recent questions keep the full attachment text. Older long texts include only the beginning and end. Choose Entire History to keep their full text."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "直近2回の質問では添付テキストの全文を送信します。それ以前の長い添付テキストは冒頭と末尾を抜粋します。「全履歴」を選ぶと全文を送信できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近两次提问保留完整附件正文。更早的长附件文本只发送首尾摘录，选择「全部历史」可保留完整正文。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近兩次提問保留完整附件文字。較早的長附件文字只傳送首尾摘錄，選擇「全部歷史」可保留完整文字。"
           }
         }
       }
@@ -53983,6 +54765,40 @@
         }
       }
     },
+    "未填写": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not set"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not set"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未入力"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未填写"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未填寫"
+          }
+        }
+      }
+    },
     "未定价": {
       "localizations": {
         "en": {
@@ -54863,6 +55679,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "本對話脈絡與 Token 統計"
+          }
+        }
+      }
+    },
+    "本会话预估总费": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estimated Conversation Cost"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estimated Conversation Cost"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この会話の推定合計費用"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本会话预估总费"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本對話預估總費"
           }
         }
       }
@@ -58403,6 +59253,40 @@
         }
       }
     },
+    "模型对比": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comparisons"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comparisons"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "モデル比較"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型对比"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型比較"
+          }
+        }
+      }
+    },
     "模型对比记录": {
       "localizations": {
         "en": {
@@ -60575,6 +61459,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "每次最多保留 5 個 HTTPS 來源。失敗時停止本次回答；請修改搜尋詞，或關閉聯網搜尋重新傳送。"
+          }
+        }
+      }
+    },
+    "每百万字符单价": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Price per 1M Characters"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Price per 1M Characters"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "100万文字あたりの単価"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每百万字符单价"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每百萬字元單價"
           }
         }
       }
@@ -63299,6 +64217,40 @@
         }
       }
     },
+    "滚动摘要": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rolling summary"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rolling summary"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会話の要約"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "滚动摘要"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "滾動摘要"
+          }
+        }
+      }
+    },
     "潜水禁言": {
       "localizations": {
         "en": {
@@ -63601,6 +64553,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "點按單字可單獨慢讀"
+          }
+        }
+      }
+    },
+    "点右上角「＋」添加好友。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tap + in the top right to add a friend."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tap + in the top right to add a friend."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "右上の「＋」をタップしてフレンドを追加できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点右上角「＋」添加好友。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "點右上角「＋」新增好友。"
           }
         }
       }
@@ -64281,6 +65267,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "用一組資料開啟新對話"
+          }
+        }
+      }
+    },
+    "用于自动生成标题、长对话滚动摘要与好友记忆提取。建议选择轻量低价模型，可在高价旗舰模型聊天时大幅降低后台消耗。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Used for automatic title generation, rolling summaries in long chats, and friend memory extraction. Choose a fast, low-cost model to reduce background spend while chatting with flagship models."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Used for automatic title generation, rolling summaries in long chats, and friend memory extraction. Choose a fast, low-cost model to reduce background spend while chatting with flagship models."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "タイトルの自動生成、長文チャットのローリング要約、フレンドメモリの抽出に使用されます。軽量・低価格なモデルを選ぶと、上位モデルでのチャット中のバックグラウンド消費を大幅に抑えられます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用于自动生成标题、长对话滚动摘要与好友记忆提取。建议选择轻量低价模型，可在高价旗舰模型聊天时大幅降低后台消耗。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用於自動產生標題、長對話滾動摘要與好友記憶提取。建議選擇輕量低價模型，可在高價旗艦模型聊天時大幅降低背景消耗。"
           }
         }
       }
@@ -65267,6 +66287,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "知識庫引用"
+          }
+        }
+      }
+    },
+    "知识沉淀": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Knowledge Vault"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Knowledge Vault"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ナレッジ資産"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "知识沉淀"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "知識沉澱"
           }
         }
       }
@@ -67345,6 +68399,40 @@
         }
       }
     },
+    "管理模块": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modules"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modules"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "モジュール"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管理模块"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管理模組"
+          }
+        }
+      }
+    },
     "管理绑定书目 (%lld)": {
       "localizations": {
         "en": {
@@ -68089,6 +69177,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "緊湊"
+          }
+        }
+      }
+    },
+    "累计发起请求数": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Total Requests Sent"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Total Requests Sent"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "累計リクエスト数"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "累计发起请求数"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "累計發起請求數"
           }
         }
       }
@@ -75393,6 +76515,40 @@
         }
       }
     },
+    "语义检索": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Semantic Search"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Semantic Search"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "セマンティック検索"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语义检索"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "語意檢索"
+          }
+        }
+      }
+    },
     "语义模型已就绪": {
       "localizations": {
         "en": {
@@ -75801,6 +76957,40 @@
         }
       }
     },
+    "语音朗读": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speech Synthesis"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speech Synthesis"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音声読み上げ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语音朗读"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "語音朗讀"
+          }
+        }
+      }
+    },
     "语音朗读 (TTS)": {
       "localizations": {
         "en": {
@@ -75933,6 +77123,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "語音帳號"
+          }
+        }
+      }
+    },
+    "语音转写": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speech Transcription"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speech Transcription"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音声文字起こし"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语音转写"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "語音轉寫"
           }
         }
       }
@@ -76226,7 +77450,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "以下の内容から、主な結論、実行すべきタスク、重要な期限を抽出してください：\\n\\n"
+            "value": "以下の内容から、主な結論、実行すべきタスク、重要な期限を抽出してください：\n\n"
           }
         },
         "zh-Hans": {
@@ -76294,7 +77518,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "家庭教師として、この問題／内容を段階的に解説してください。まず重要ポイントと考え方を示し、次に手順を順を追って説明し、最後に間違いやすい点を指摘してください：\\n\\n"
+            "value": "家庭教師として、この問題／内容を段階的に解説してください。まず重要ポイントと考え方を示し、次に手順を順を追って説明し、最後に間違いやすい点を指摘してください：\n\n"
           }
         },
         "zh-Hans": {
@@ -77348,7 +78572,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "以下のコードを厳密にレビューし、潜在的なバグ、並行処理の問題、パフォーマンスのボトルネック、および改善案を指摘してください：\\n\\n"
+            "value": "以下のコードを厳密にレビューし、潜在的なバグ、並行処理の問題、パフォーマンスのボトルネック、および改善案を指摘してください：\n\n"
           }
         },
         "zh-Hans": {
@@ -77382,7 +78606,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "以下の内容を構造化された議事録にまとめてください（一言での結論、主な議論ポイント、担当者付きのアクションアイテム、明確な `YYYY-MM-DD HH:mm` 形式の日時）：\\n\\n"
+            "value": "以下の内容を構造化された議事録にまとめてください（一言での結論、主な議論ポイント、担当者付きのアクションアイテム、明確な `YYYY-MM-DD HH:mm` 形式の日時）：\n\n"
           }
         },
         "zh-Hans": {
@@ -77450,7 +78674,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "以下の内容を自然で慣用的な表現に翻訳してください（中国語は英語に、それ以外の言語は簡体字中国語に翻訳）。書式と固有名詞は保持してください：\\n\\n"
+            "value": "以下の内容を自然で慣用的な表現に翻訳してください（中国語は英語に、それ以外の言語は簡体字中国語に翻訳）。書式と固有名詞は保持してください：\n\n"
           }
         },
         "zh-Hans": {
@@ -77484,7 +78708,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "以下の音声入力の文字起こしを、メッセージアプリやビジネスチャットでそのまま共有できる自然で簡潔な文章に整えてください%@：\\n\\n条件：\\n1. フィラー語（「えー」「あの」など）、重複、文法的な誤りを取り除き、句読点を補って適切に段落分けしてください。\\n2. 複数の項目や要点が含まれる場合は、簡潔な番号付きリストまたは箇条書きで整理してください。\\n3. 元の意味を忠実に保ち、事実や数値を勝手に加えたり省いたりしないでください。"
+            "value": "以下の音声入力の文字起こしを、メッセージアプリやビジネスチャットでそのまま共有できる自然で簡潔な文章に整えてください%@：\n\n条件：\n1. フィラー語（「えー」「あの」など）、重複、文法的な誤りを取り除き、句読点を補って適切に段落分けしてください。\n2. 複数の項目や要点が含まれる場合は、簡潔な番号付きリストまたは箇条書きで整理してください。\n3. 元の意味を忠実に保ち、事実や数値を勝手に加えたり省いたりしないでください。"
           }
         },
         "zh-Hans": {
@@ -77552,7 +78776,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "実行可能で明確なステップごとの計画を作成してください（日別／フェーズ別のスケジュール、概算予算、持ち物・準備リスト、注意点を含む）：\\n\\n"
+            "value": "実行可能で明確なステップごとの計画を作成してください（日別／フェーズ別のスケジュール、概算予算、持ち物・準備リスト、注意点を含む）：\n\n"
           }
         },
         "zh-Hans": {
@@ -77586,7 +78810,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "以下の内容から、主なポイント、重要な結論、具体的なアクションの提案をまとめてください：\\n\\n"
+            "value": "以下の内容から、主なポイント、重要な結論、具体的なアクションの提案をまとめてください：\n\n"
           }
         },
         "zh-Hans": {
@@ -77620,7 +78844,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "以下の文章を推敲してください。硬い定型表現を取り除き、論理をより明確に、表現をより自然で説得力のあるものにしてください：\\n\\n"
+            "value": "以下の文章を推敲してください。硬い定型表現を取り除き、論理をより明確に、表現をより自然で説得力のあるものにしてください：\n\n"
           }
         },
         "zh-Hans": {
@@ -77722,7 +78946,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "以下のメモを、定量的な成果とハイライトを際立たせた構造化された週報にまとめ、来週の重点予定を挙げてください：\\n\\n"
+            "value": "以下のメモを、定量的な成果とハイライトを際立たせた構造化された週報にまとめ、来週の重点予定を挙げてください：\n\n"
           }
         },
         "zh-Hans": {
@@ -77858,7 +79082,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "以下のテキストまたは画像から重要な構造化データを抽出し、有効なJSON形式で出力してください：\\n\\n"
+            "value": "以下のテキストまたは画像から重要な構造化データを抽出し、有効なJSON形式で出力してください：\n\n"
           }
         },
         "zh-Hans": {
@@ -77994,7 +79218,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "以下の音声文字起こしテキストをもとに、構造化された「議事録とアクションアイテム」を整理してください%@（基準日：%@）：\\n\\n条件：\\n1. **一言での結論 (TL;DR)**：中心的な議題と最終決定を要約してください。\\n2. **主な議論ポイント**：トピックごとに重要な情報、合意事項、意見の相違を箇条書きにしてください（無駄な言葉や重複は除く）。\\n3. **アクションアイテムとスケジュール**：具体的な次のステップと担当者（言及がある場合）を挙げ、相対的な日時や期限があれば明確な日時形式（例：`YYYY-MM-DD HH:mm` または `YYYY-MM-DD`）に換算してください。\\n4. **未解決の課題・確認事項**：残された論点があれば分けて明記し、全体を通じて客観的かつ原文に忠実にまとめてください。"
+            "value": "以下の音声文字起こしテキストをもとに、構造化された「議事録とアクションアイテム」を整理してください%@（基準日：%@）：\n\n条件：\n1. **一言での結論 (TL;DR)**：中心的な議題と最終決定を要約してください。\n2. **主な議論ポイント**：トピックごとに重要な情報、合意事項、意見の相違を箇条書きにしてください（無駄な言葉や重複は除く）。\n3. **アクションアイテムとスケジュール**：具体的な次のステップと担当者（言及がある場合）を挙げ、相対的な日時や期限があれば明確な日時形式（例：`YYYY-MM-DD HH:mm` または `YYYY-MM-DD`）に換算してください。\n4. **未解決の課題・確認事項**：残された論点があれば分けて明記し、全体を通じて客観的かつ原文に忠実にまとめてください。"
           }
         },
         "zh-Hans": {
@@ -78538,7 +79762,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "以下の契約書・請求書・案内を分かりやすい言葉でチェックし、主な費用、違約金や免責事項の注意点、重要な期限、確認すべきポイントを指摘してください：\\n\\n"
+            "value": "以下の契約書・請求書・案内を分かりやすい言葉でチェックし、主な費用、違約金や免責事項の注意点、重要な期限、確認すべきポイントを指摘してください：\n\n"
           }
         },
         "zh-Hans": {
@@ -78572,7 +79796,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "できる限り簡潔に回答してください。最初に一文で結論を述べ、続いて理由を3点以内の箇条書きで説明してください。\\n\\n"
+            "value": "できる限り簡潔に回答してください。最初に一文で結論を述べ、続いて理由を3点以内の箇条書きで説明してください。\n\n"
           }
         },
         "zh-Hans": {
@@ -79320,7 +80544,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "以下のコードについて、主要な処理フロー、設計上の意図、および潜在的なエッジケースを順を追って解説してください：\\n\\n"
+            "value": "以下のコードについて、主要な処理フロー、設計上の意図、および潜在的なエッジケースを順を追って解説してください：\n\n"
           }
         },
         "zh-Hans": {
@@ -79354,7 +80578,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "以下のメッセージに対する返信案を、そのままコピーできるプレーンテキストで3パターン（「丁寧・ビジネス向け」「穏やか・配慮ある表現」「簡潔・ストレート」）作成してください：\\n\\n"
+            "value": "以下のメッセージに対する返信案を、そのままコピーできるプレーンテキストで3パターン（「丁寧・ビジネス向け」「穏やか・配慮ある表現」「簡潔・ストレート」）作成してください：\n\n"
           }
         },
         "zh-Hans": {
@@ -80085,40 +81309,6 @@
         }
       }
     },
-    "资料": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sources"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sources"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ソース"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "资料"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "資料"
-          }
-        }
-      }
-    },
     "资料名称": {
       "localizations": {
         "en": {
@@ -80591,6 +81781,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "跟隨全域預設模型"
+          }
+        }
+      }
+    },
+    "跟随当前对话模型": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Follow Current Chat Model"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Follow Current Chat Model"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在のチャットモデルに従う"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跟随当前对话模型"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跟隨目前對話模型"
+          }
+        }
+      }
+    },
+    "跨会话收藏": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bookmarks"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bookmarks"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ブックマーク"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跨会话收藏"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跨對話收藏"
           }
         }
       }
@@ -81309,6 +82567,40 @@
         }
       }
     },
+    "轻量辅助模型": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lightweight Utility Model"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lightweight Utility Model"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "軽量補助モデル"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "轻量辅助模型"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "輕量輔助模型"
+          }
+        }
+      }
+    },
     "较晚章节可能已出现在原聊天。新对话将从空白记录开始，原聊天会保留。": {
       "localizations": {
         "en": {
@@ -81339,6 +82631,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "較晚章節可能已出現在原對話。新對話將從空白紀錄開始，原對話會保留。"
+          }
+        }
+      }
+    },
+    "输入 %@ · 输出 %@ token": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Input %@ · Output %@ tokens"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Input %@ · Output %@ tokens"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "入力 %@・出力 %@ トークン"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入 %@ · 输出 %@ token"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "輸入 %@ · 輸出 %@ token"
           }
         }
       }
@@ -82533,6 +83859,40 @@
         }
       }
     },
+    "这把密钥的格式属于「%@」，不会发送给当前服务商。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This API key format belongs to \"%@\" and will not be sent to the current provider."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This API key format belongs to \"%@\" and will not be sent to the current provider."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このキーの形式は「%@」用であるため、現在のプロバイダには送信されません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这把密钥的格式属于「%@」，不会发送给当前服务商。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "這把金鑰的格式屬於「%@」，不會傳送給目前的服務商。"
+          }
+        }
+      }
+    },
     "这是一个产品与创业想法评审群。大家围绕群主抛出的点子真实讨论：有人挖掘用户痛点，有人评估技术可行性与坑点，有人拷问商业变现与护城河。": {
       "localizations": {
         "en": {
@@ -83515,6 +84875,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "連線正常 · 首字回應 %lld ms（總耗時 %lld ms）"
+          }
+        }
+      }
+    },
+    "连通测速": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connection Test"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connection Test"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接続テスト"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连通测速"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "連通測速"
           }
         }
       }
@@ -84675,6 +86069,40 @@
         }
       }
     },
+    "通话被系统音频中断。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The call was interrupted by system audio."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The call was interrupted by system audio."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通話がシステムのオーディオによって中断されました。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通话被系统音频中断。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通話被系統音訊中斷。"
+          }
+        }
+      }
+    },
     "通过": {
       "localizations": {
         "en": {
@@ -85797,6 +87225,40 @@
         }
       }
     },
+    "重复工具结果只发引用": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reference repeated tool results"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reference repeated tool results"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重複したツール結果を参照で送る"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重复工具结果只发引用"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重複的工具結果只傳引用"
+          }
+        }
+      }
+    },
     "重新保存练习": {
       "localizations": {
         "en": {
@@ -85895,6 +87357,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "重新選取內容"
+          }
+        }
+      }
+    },
+    "重温摘录": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revisit Excerpt"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revisit Excerpt"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "抜粋を振り返る"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重温摘录"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重溫摘錄"
           }
         }
       }
@@ -88075,6 +89571,40 @@
         }
       }
     },
+    "音频设备已切换，请重新开始通话。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Audio device changed. Please start the call again."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Audio device changed. Please start the call again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オーディオデバイスが切り替わりました。通話を再開してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音频设备已切换，请重新开始通话。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音訊裝置已切換，請重新開始通話。"
+          }
+        }
+      }
+    },
     "音频采集": {
       "localizations": {
         "en": {
@@ -88241,6 +89771,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "預算幣別"
+          }
+        }
+      }
+    },
+    "预算用于当前提问之前的聊天正文，优先保留最近的消息。当前提问完整发送。会话选择「全部历史」时，两项限制均跳过。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The budget applies to chat text before the current question and keeps the newest messages first. The current question is sent in full. All History bypasses both limits."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The budget applies to chat text before the current question and keeps the newest messages first. The current question is sent in full. All History bypasses both limits."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "予算は今回の質問より前のメッセージ本文に適用され、新しい順に保持します。今回の質問は全文送信します。履歴をすべて送る設定では両方の制限を適用しません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预算用于当前提问之前的聊天正文，优先保留最近的消息。当前提问完整发送。会话选择「全部历史」时，两项限制均跳过。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "預算用於目前提問之前的聊天文字，優先保留最近的訊息。目前提問會完整傳送。選擇「全部歷史」時會略過這兩項限制。"
           }
         }
       }

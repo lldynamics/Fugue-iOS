@@ -13,12 +13,13 @@ struct SystemQuickEntryGuideView: View {
     @MainActor
     static func triggerQuickEntryPreview(
         _ action: QuickEntryAction,
-        router: SystemEntryRouter = .shared,
+        router suppliedRouter: SystemEntryRouter? = nil,
         onDismissSettings: (() -> Void)?,
         popNavigation: () -> Void,
         sheetDismissDelay: Duration = .milliseconds(450),
         navigationPopDelay: Duration = .milliseconds(100)
     ) async {
+        let router = suppliedRouter ?? .shared
         if let onDismissSettings {
             onDismissSettings()
             if sheetDismissDelay > .zero {

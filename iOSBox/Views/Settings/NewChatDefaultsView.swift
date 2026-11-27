@@ -54,6 +54,24 @@ struct NewChatDefaultsView: View {
                 }
                 .accessibilityIdentifier("newChat.defaultAssistant")
             } footer: { Text("只应用于新对话。助手绑定的知识库可在每次发送前关闭。") }
+
+            if !targets.isEmpty || preferences.defaultUtilityTargetID != nil {
+                Section {
+                    Picker("轻量辅助模型", selection: $preferences.defaultUtilityTargetID) {
+                        Text("跟随当前对话模型").tag(String?.none)
+                        if let uid = preferences.defaultUtilityTargetID,
+                           !targets.contains(where: { $0.id == uid }) {
+                            Text("原辅助模型不可用").tag(Optional(uid))
+                        }
+                        ForEach(targets) { target in
+                            Text(verbatim: "\(target.providerName) · \(target.modelDisplayName)").tag(Optional(target.id))
+                        }
+                    }
+                    .accessibilityIdentifier("newChat.defaultUtilityModel")
+                } footer: {
+                    Text("用于自动生成标题、长对话滚动摘要与好友记忆提取。建议选择轻量低价模型，可在高价旗舰模型聊天时大幅降低后台消耗。")
+                }
+            }
         }
         .navigationTitle("新对话默认设置")
         .sheet(isPresented: $connecting) {

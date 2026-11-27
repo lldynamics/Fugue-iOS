@@ -249,14 +249,34 @@ final class EnglishSpeechCoachService: NSObject, AVSpeechSynthesizerDelegate {
     var speechError: String?
 
     @ObservationIgnored private let synthesizer = AVSpeechSynthesizer()
+    @ObservationIgnored private var activeUtteranceID: ObjectIdentifier?
     @ObservationIgnored private var captureToken: UUID?
     @ObservationIgnored private var audioEngine: AVAudioEngine?
     @ObservationIgnored private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     @ObservationIgnored private var recognitionTask: SFSpeechRecognitionTask?
+    @ObservationIgnored private var interruptionObserver: NSObjectProtocol?
 
     private override init() {
         super.init()
         synthesizer.delegate = self
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let info = notification.userInfo,
+                  let typeRaw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  AVAudioSession.InterruptionType(rawValue: typeRaw) == .began else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.isRecording || self.captureToken != nil {
+                    self.stopRecording()
+                }
+                if self.isSpeaking {
+                    self.stopSpeaking()
+                }
+            }
+        }
     }
 
     func speakEnglish(
@@ -266,10 +286,10 @@ final class EnglishSpeechCoachService: NSObject, AVSpeechSynthesizerDelegate {
     ) {
         let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return }
-        if isRecording {
-            stopRecording()
+        if isRecording || captureToken != nil {
+            stopRecording(deactivateAudioSession: false)
         }
-        SpeechService.shared.stopSpeaking()
+        SpeechService.shared.stopSpeaking(deactivateAudioSession: false)
         if synthesizer.isSpeaking {
             synthesizer.stopSpeaking(at: .immediate)
         }
@@ -281,27 +301,55 @@ final class EnglishSpeechCoachService: NSObject, AVSpeechSynthesizerDelegate {
         utterance.voice = bestEnglishVoice(for: accent)
         utterance.rate = slow ? 0.39 : 0.50
         utterance.pitchMultiplier = 1.0
+        activeUtteranceID = ObjectIdentifier(utterance)
         isSpeaking = true
         synthesizer.speak(utterance)
     }
 
-    func stopSpeaking() {
+    func stopSpeaking(deactivateAudioSession: Bool = true) {
+        activeUtteranceID = nil
         if synthesizer.isSpeaking {
             synthesizer.stopSpeaking(at: .immediate)
         }
         isSpeaking = false
+        if deactivateAudioSession {
+            deactivateAudioSessionIfIdle()
+        }
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        let finishedID = ObjectIdentifier(utterance)
         Task { @MainActor in
-            self.isSpeaking = false
+            if self.activeUtteranceID == finishedID {
+                self.activeUtteranceID = nil
+                self.isSpeaking = false
+                self.deactivateAudioSessionIfIdle()
+            } else if self.activeUtteranceID == nil {
+                self.deactivateAudioSessionIfIdle()
+            }
         }
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        let cancelledID = ObjectIdentifier(utterance)
         Task { @MainActor in
-            self.isSpeaking = false
+            if self.activeUtteranceID == cancelledID {
+                self.activeUtteranceID = nil
+                self.isSpeaking = false
+                self.deactivateAudioSessionIfIdle()
+            } else if self.activeUtteranceID == nil {
+                self.deactivateAudioSessionIfIdle()
+            }
         }
+    }
+
+    private func deactivateAudioSessionIfIdle() {
+        guard !isSpeaking,
+              !synthesizer.isSpeaking,
+              activeUtteranceID == nil,
+              !isRecording,
+              captureToken == nil else { return }
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
     private func bestEnglishVoice(for accent: EnglishAccentPreference) -> AVSpeechSynthesisVoice? {
@@ -320,12 +368,12 @@ final class EnglishSpeechCoachService: NSObject, AVSpeechSynthesizerDelegate {
         accent: EnglishAccentPreference = .us,
         onLiveUpdate: @escaping (_ transcript: String, _ segments: [(word: String, confidence: Float)], _ isFinal: Bool) -> Void
     ) {
-        if isRecording {
+        if isRecording || captureToken != nil {
             stopRecording()
             return
         }
-        stopSpeaking()
-        SpeechService.shared.stopDictation()
+        stopSpeaking(deactivateAudioSession: false)
+        SpeechService.shared.stopDictation(deactivateAudioSession: false)
         speechError = nil
 
         let token = UUID()
@@ -354,7 +402,7 @@ final class EnglishSpeechCoachService: NSObject, AVSpeechSynthesizerDelegate {
         }
     }
 
-    func stopRecording() {
+    func stopRecording(deactivateAudioSession: Bool = true) {
         captureToken = nil
         audioEngine?.stop()
         audioEngine?.inputNode.removeTap(onBus: 0)
@@ -364,6 +412,9 @@ final class EnglishSpeechCoachService: NSObject, AVSpeechSynthesizerDelegate {
         recognitionRequest = nil
         recognitionTask = nil
         isRecording = false
+        if deactivateAudioSession {
+            deactivateAudioSessionIfIdle()
+        }
     }
 
     private func beginEnglishCaptureSession(
@@ -371,6 +422,7 @@ final class EnglishSpeechCoachService: NSObject, AVSpeechSynthesizerDelegate {
         token: UUID,
         onLiveUpdate: @escaping (_ transcript: String, _ segments: [(word: String, confidence: Float)], _ isFinal: Bool) -> Void
     ) {
+        guard captureToken == token else { return }
         guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: accent.localeIdentifier))
                 ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US")),
               recognizer.isAvailable else {
@@ -380,13 +432,20 @@ final class EnglishSpeechCoachService: NSObject, AVSpeechSynthesizerDelegate {
         }
 
         do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.record, mode: .measurement, options: [.allowBluetoothHFP])
-            try session.setActive(true)
-
             let engine = AVAudioEngine()
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.shouldReportPartialResults = true
+            if recognizer.supportsOnDeviceRecognition {
+                request.requiresOnDeviceRecognition = true
+            } else if !AppCompliance.hasAcceptedAIDisclosure() {
+                speechError = String(localized: "当前设备尚未下载离线英文语音模型，联网识别需先完成隐私授权。")
+                stopRecording()
+                return
+            }
+
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.record, mode: .measurement, options: [.allowBluetoothHFP])
+            try session.setActive(true)
 
             let inputNode = engine.inputNode
             let format = inputNode.outputFormat(forBus: 0)

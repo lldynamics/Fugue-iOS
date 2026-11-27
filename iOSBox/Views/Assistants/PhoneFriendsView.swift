@@ -1,12 +1,41 @@
 import SwiftData
 import SwiftUI
 
+struct EmptyFriendsView: View {
+    static func isNeeded(profiles: [PersonaProfile], conversations: [Conversation], showsGroupChat: Bool) -> Bool {
+        profiles.isEmpty && !conversations.contains { chat in
+            (showsGroupChat && chat.isGroupMode) || chat.activeBookFriend != nil
+        }
+    }
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("暂无好友", systemImage: "person.2")
+        } description: {
+            Text("点右上角「＋」添加好友。")
+        }
+    }
+}
+
+@MainActor
+@ViewBuilder
+func friendDirectorySection<Item: Identifiable, Row: View>(
+    _ title: LocalizedStringKey,
+    items: [Item],
+    @ViewBuilder row: @escaping (Item) -> Row
+) -> some View {
+    if !items.isEmpty {
+        Section(title) {
+            ForEach(items, content: row)
+        }
+    }
+}
+
 struct BookFriendsDirectorySection: View {
     let conversations: [Conversation]
     let books: [BookVolume]
     let allowsGroupInvitations: Bool
     var searchQuery: String = ""
-    let onCreateBookFriend: () -> Void
     let onInviteBookFriend: (Conversation) -> Void
     var onOpenMemory: ((FriendMemorySubject) -> Void)? = nil
 
@@ -30,74 +59,68 @@ struct BookFriendsDirectorySection: View {
     }
 
     var body: some View {
-        Section("书中好友") {
-            Button(action: onCreateBookFriend) {
-                Label("从书中创建好友", systemImage: "book.pages")
-            }
-
-            ForEach(filteredHistories) { history in
-                let chat = history.chats[0]
-                let friend = history.friend
-                let book = books.first { $0.id == friend.bookID }
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Button { SystemEntryRouter.shared.conversationID = chat.id } label: {
-                            HStack {
-                                DSIconTile(systemImage: "book.pages", tint: theme.readableText, size: 38)
-                                VStack(alignment: .leading) {
-                                    Text(verbatim: friend.name).font(.headline)
-                                    Text("来自《\(friend.bookTitle)》 · \(friend.progressLabel(in: book))")
-                                        .font(.subheadline).foregroundStyle(.secondary)
-                                }
+        friendDirectorySection("书中好友", items: filteredHistories) { history in
+            let chat = history.chats[0]
+            let friend = history.friend
+            let book = books.first { $0.id == friend.bookID }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Button { SystemEntryRouter.shared.conversationID = chat.id } label: {
+                        HStack {
+                            DSIconTile(systemImage: "book.pages", tint: theme.readableText, size: 38)
+                            VStack(alignment: .leading) {
+                                Text(verbatim: friend.name).font(.headline)
+                                Text("来自《\(friend.bookTitle)》 · \(friend.progressLabel(in: book))")
+                                    .font(.subheadline).foregroundStyle(.secondary)
                             }
-                            .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
-                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityHint("私聊")
-                        if history.chats.count > 1 {
-                            Menu {
-                                ForEach(history.chats) { thread in
-                                    if let scope = thread.activeBookFriend {
-                                        Button { SystemEntryRouter.shared.conversationID = thread.id } label: {
-                                            Text(verbatim: "\(scope.progressLabel(in: book)) · \(thread.updatedAt.formatted(date: .abbreviated, time: .shortened))")
-                                        }
+                        .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("私聊")
+                    if history.chats.count > 1 {
+                        Menu {
+                            ForEach(history.chats) { thread in
+                                if let scope = thread.activeBookFriend {
+                                    Button { SystemEntryRouter.shared.conversationID = thread.id } label: {
+                                        Text(verbatim: "\(scope.progressLabel(in: book)) · \(thread.updatedAt.formatted(date: .abbreviated, time: .shortened))")
                                     }
                                 }
-                            } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }
-                            .accessibilityLabel("不同进度的对话")
-                        }
-                    }
-                    let subject = FriendMemorySubject.bookFriend(friend)
-                    let activeCount = memoryStore.activeVisibleEntryCount(for: subject)
-                    let layout = dynamicTypeSize.isAccessibilitySize
-                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-                        : AnyLayout(HStackLayout(spacing: 8))
-                    layout {
-                        Button { SystemEntryRouter.shared.conversationID = chat.id } label: {
-                            FriendActionLabel(title: "私聊", icon: "bubble.left")
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(Text("与 \(friend.name) 私聊"))
-                        Button {
-                            if let onOpenMemory { onOpenMemory(subject) }
-                            else { fallbackMemorySubject = subject }
-                        } label: {
-                            FriendActionLabel(
-                                title: activeCount > 0 ? "记忆 \(activeCount)" : "记忆",
-                                icon: "brain.head.profile"
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(Text("\(friend.name) 的好友记忆"))
-                        if allowsGroupInvitations {
-                            Button { onInviteBookFriend(chat) } label: {
-                                FriendActionLabel(title: "邀请进群", icon: "person.2.badge.plus")
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(Text("邀请 \(friend.name) 进群"))
-                            .accessibilityIdentifier("friend.invite.\(chat.id)")
+                        } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }
+                        .accessibilityLabel("不同进度的对话")
+                    }
+                }
+                let subject = FriendMemorySubject.bookFriend(friend)
+                let activeCount = memoryStore.activeVisibleEntryCount(for: subject)
+                let layout = dynamicTypeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                    : AnyLayout(HStackLayout(spacing: 8))
+                layout {
+                    Button { SystemEntryRouter.shared.conversationID = chat.id } label: {
+                        FriendActionLabel(title: "私聊", icon: "bubble.left")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text("与 \(friend.name) 私聊"))
+                    Button {
+                        if let onOpenMemory { onOpenMemory(subject) }
+                        else { fallbackMemorySubject = subject }
+                    } label: {
+                        FriendActionLabel(
+                            title: activeCount > 0 ? "记忆 \(activeCount)" : "记忆",
+                            icon: "brain.head.profile"
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text("\(friend.name) 的好友记忆"))
+                    if allowsGroupInvitations {
+                        Button { onInviteBookFriend(chat) } label: {
+                            FriendActionLabel(title: "邀请进群", icon: "person.2.badge.plus")
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text("邀请 \(friend.name) 进群"))
+                        .accessibilityIdentifier("friend.invite.\(chat.id)")
                     }
                 }
             }
@@ -109,6 +132,7 @@ struct BookFriendsDirectorySection: View {
 }
 
 struct PhoneFriendsView: View {
+    @Query(sort: \PersonaProfile.name) private var profiles: [PersonaProfile]
     @Query(sort: \Conversation.updatedAt, order: .reverse) private var conversations: [Conversation]
     @Query(sort: \BookVolume.importedAt, order: .reverse) private var books: [BookVolume]
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
@@ -116,7 +140,6 @@ struct PhoneFriendsView: View {
 
     @State private var preferences = AppPreferences.shared
     @State private var searchText = ""
-    @State private var createPersonaTrigger = 0
     @State private var showBookFriends = false
     @State private var preselectedBookID: UUID?
     @State private var showGroupSetup = false
@@ -138,10 +161,10 @@ struct PhoneFriendsView: View {
     var body: some View {
         List {
             PersonaDirectorySection(
+                profiles: profiles,
                 invite: { invitedProfile = $0 },
                 allowsGroupInvitations: preferences.showsGroupChat,
                 searchQuery: searchText,
-                triggerCreateCounter: createPersonaTrigger,
                 onOpenMemory: { activeMemorySubject = $0 }
             )
 
@@ -150,36 +173,31 @@ struct PhoneFriendsView: View {
                 books: books,
                 allowsGroupInvitations: preferences.showsGroupChat,
                 searchQuery: searchText,
-                onCreateBookFriend: {
-                    preselectedBookID = books.first?.id
-                    showBookFriends = true
-                },
                 onInviteBookFriend: { inviting = $0 },
                 onOpenMemory: { activeMemorySubject = $0 }
             )
 
             if preferences.showsGroupChat {
-                Section("圆桌群聊") {
-                    Button { showGroupSetup = true } label: {
-                        Label("发起圆桌群聊", systemImage: "person.3")
+                friendDirectorySection("圆桌群聊", items: filteredGroupChats) { group in
+                    Button { SystemEntryRouter.shared.conversationID = group.id } label: {
+                        PhoneWorkspaceRow(
+                            title: group.title,
+                            subtitle: group.groupMembers.map(\.name).joined(separator: " · "),
+                            symbol: "person.3"
+                        )
                     }
-
-                    ForEach(filteredGroupChats) { group in
-                        Button { SystemEntryRouter.shared.conversationID = group.id } label: {
-                            PhoneWorkspaceRow(
-                                title: group.title,
-                                subtitle: group.groupMembers.map(\.name).joined(separator: " · "),
-                                symbol: "person.3"
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
+                    .buttonStyle(.plain)
                 }
             }
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background(DS.Surface.canvas)
+        .overlay {
+            if EmptyFriendsView.isNeeded(profiles: profiles, conversations: conversations, showsGroupChat: preferences.showsGroupChat) {
+                EmptyFriendsView()
+            }
+        }
         .navigationTitle("好友")
         .searchable(
             text: $searchText,
@@ -188,25 +206,14 @@ struct PhoneFriendsView: View {
         )
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Button { createPersonaTrigger += 1 } label: {
-                        Label("新建人物档案", systemImage: "person.crop.circle.badge.plus")
-                    }
-                    Button {
+                FriendsAddMenu(
+                    providers: providers,
+                    onCreateBookFriend: {
                         preselectedBookID = books.first?.id
                         showBookFriends = true
-                    } label: {
-                        Label("从书中创建好友", systemImage: "book.pages")
-                    }
-                    if preferences.showsGroupChat {
-                        Button { showGroupSetup = true } label: {
-                            Label("发起圆桌群聊", systemImage: "person.3")
-                        }
-                    }
-                } label: {
-                    Label("添加好友", systemImage: "plus")
-                }
-                .accessibilityIdentifier("friends.addMenu")
+                    },
+                    onCreateGroup: preferences.showsGroupChat ? { showGroupSetup = true } : nil
+                )
             }
         }
         .sheet(isPresented: $showBookFriends, onDismiss: routeCreatedChatIfNeeded) {
@@ -239,5 +246,57 @@ struct PhoneFriendsView: View {
         guard let id = createdChatID else { return }
         createdChatID = nil
         SystemEntryRouter.shared.conversationID = id
+    }
+}
+
+struct FriendsAddMenu: View {
+    let providers: [ProviderConfig]
+    let onCreateBookFriend: () -> Void
+    var onCreateGroup: (() -> Void)? = nil
+
+    @State private var draft: GroupMember?
+    @State private var pendingTarget: ResolvedModelTarget?
+    @State private var connecting = false
+
+    var body: some View {
+        Menu {
+            Button {
+                let ready = ProviderConfig.readyTargets(in: providers)
+                if let target = AppPreferences.shared.initialTarget(from: ready) ?? ready.first {
+                    createPersona(using: target)
+                } else {
+                    connecting = true
+                }
+            } label: {
+                Label("新建人物档案", systemImage: "person.crop.circle.badge.plus")
+            }
+            Button(action: onCreateBookFriend) {
+                Label("从书中创建好友", systemImage: "book.pages")
+            }
+            if let onCreateGroup {
+                Button(action: onCreateGroup) {
+                    Label("发起圆桌群聊", systemImage: "person.3")
+                }
+            }
+        } label: {
+            Label("添加好友", systemImage: "plus")
+        }
+        .accessibilityIdentifier("friends.addMenu")
+        .sheet(isPresented: $connecting, onDismiss: {
+            if let target = pendingTarget {
+                pendingTarget = nil
+                createPersona(using: target)
+            }
+        }) {
+            FirstModelSetupSheet { target in
+                pendingTarget = target
+                connecting = false
+            }
+        }
+        .sheet(item: $draft) { PersonaProfileEditor(draft: $0) }
+    }
+
+    private func createPersona(using target: ResolvedModelTarget) {
+        draft = GroupMember(name: "", rolePrompt: "", target: target)
     }
 }

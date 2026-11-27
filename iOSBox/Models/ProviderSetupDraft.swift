@@ -48,8 +48,8 @@ struct ProviderSetupDraft: Equatable, Identifiable {
     }
 
     var serviceID: String {
-        let host = URLComponents(string: baseURL)?.host?.lowercased()
-        if let host, let known = ProviderTemplate.setupChoices.first(where: { URLComponents(string: $0.baseURL)?.host == host }) {
+        let host = Self.cleanedComponents(for: baseURL)?.host?.lowercased()
+        if let host, let known = ProviderTemplate.setupChoices.first(where: { Self.cleanedComponents(for: $0.baseURL)?.host?.lowercased() == host }) {
             return known.id
         }
         return NetworkLocation.isLocalOrPrivate(baseURL: baseURL) ? "ollama" : "custom_openai"
@@ -90,8 +90,14 @@ struct ProviderSetupDraft: Equatable, Identifiable {
         if !candidate.apiKey.isEmpty { apiKey = candidate.apiKey }
     }
 
+    fileprivate static func cleanedComponents(for raw: String) -> URLComponents? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let withoutHash = trimmed.hasSuffix("#") ? String(trimmed.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines) : trimmed
+        return URLComponents(string: withoutHash)
+    }
+
     private static func sameOrigin(_ lhs: String, _ rhs: String) -> Bool {
-        guard let left = URLComponents(string: lhs), let right = URLComponents(string: rhs),
+        guard let left = cleanedComponents(for: lhs), let right = cleanedComponents(for: rhs),
               let host = left.host?.lowercased(), let scheme = left.scheme?.lowercased() else { return false }
         let defaultPort = scheme == "https" ? 443 : 80
         return host == right.host?.lowercased() && scheme == right.scheme?.lowercased()
@@ -117,19 +123,20 @@ extension ProviderTemplate {
     /// Custom relay hosts return nil so proxy gateways that pass upstream keys keep working.
     static func mismatchedIssuer(apiKey: String, baseURL: String) -> ProviderTemplate? {
         let key = LLMClient.sanitizedAPIKey(apiKey)
-        guard !key.isEmpty, let host = URLComponents(string: baseURL)?.host?.lowercased() else { return nil }
+        let cleanedURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty,
+              let rawHost = ProviderSetupDraft.cleanedComponents(for: cleanedURL)?.host?.lowercased() else { return nil }
+        let host = rawHost.hasSuffix(".") ? String(rawHost.dropLast()) : rawHost
         let officialHosts: Set<String> = [
-            "api.openai.com", "openrouter.ai", "api.deepseek.com", "api.siliconflow.cn",
+            "api.openai.com", "openrouter.ai", "api.deepseek.com", "api.siliconflow.cn", "api.siliconflow.com",
             "api.anthropic.com", "generativelanguage.googleapis.com", "api.groq.com",
-            "api.x.ai", "dashscope.aliyuncs.com", "api.moonshot.cn", "open.bigmodel.cn"
+            "api.x.ai", "dashscope.aliyuncs.com", "api.moonshot.cn", "api.moonshot.ai", "open.bigmodel.cn"
         ]
-        guard officialHosts.contains(host) && !OpenAICompatibleAdapter.isOpenRouter(baseURL) || OpenAICompatibleAdapter.isOpenRouter(baseURL) else {
-            return nil
-        }
-        let isKnownOfficial = officialHosts.contains(host) || OpenAICompatibleAdapter.isOpenRouter(baseURL)
+        let isOpenRouterDest = OpenAICompatibleAdapter.isOpenRouter(cleanedURL)
+        let isKnownOfficial = officialHosts.contains(host) || isOpenRouterDest
         guard isKnownOfficial else { return nil }
 
-        if key.hasPrefix("sk-or-"), !OpenAICompatibleAdapter.isOpenRouter(baseURL) {
+        if key.hasPrefix("sk-or-"), !isOpenRouterDest {
             return openRouter
         }
         if (key.hasPrefix("sk-proj-") || key.hasPrefix("sk-svcacct-")), host != "api.openai.com" {

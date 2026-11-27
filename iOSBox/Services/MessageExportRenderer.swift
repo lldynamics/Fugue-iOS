@@ -1,3 +1,4 @@
+import CoreText
 import Foundation
 import SwiftUI
 import UIKit
@@ -242,7 +243,7 @@ enum MessageExportRenderer {
                                 .paragraphStyle: para
                             ]
                         )
-                        drawPaginatedText(attr, startX: marginX, width: contentWidth,
+                        drawPaginatedText(attr, in: ctx.cgContext, startX: marginX, width: contentWidth,
                                           cursorY: &cursorY, topMargin: topMargin,
                                           bottomLimit: bottomLimit, newPage: beginPageOnly)
                         cursorY += 8
@@ -269,7 +270,7 @@ enum MessageExportRenderer {
                         let h = measureHeight(bodyAttr, width: contentWidth - indent)
                         ensureSpace(min(h + 4, 48))
                         markerAttr.draw(at: CGPoint(x: marginX + 2, y: cursorY))
-                        drawPaginatedText(bodyAttr, startX: marginX + indent, width: contentWidth - indent,
+                        drawPaginatedText(bodyAttr, in: ctx.cgContext, startX: marginX + indent, width: contentWidth - indent,
                                           cursorY: &cursorY, topMargin: topMargin,
                                           bottomLimit: bottomLimit, newPage: beginPageOnly)
                         cursorY += 5
@@ -304,7 +305,7 @@ enum MessageExportRenderer {
                                       options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
                             cursorY += totalHeight + 8
                         } else {
-                            drawPaginatedText(attr, startX: marginX + padX, width: innerWidth,
+                            drawPaginatedText(attr, in: ctx.cgContext, startX: marginX + padX, width: innerWidth,
                                               cursorY: &cursorY, topMargin: topMargin,
                                               bottomLimit: bottomLimit, newPage: beginPageOnly)
                             cursorY += 8
@@ -348,7 +349,7 @@ enum MessageExportRenderer {
                                           options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
                             cursorY += boxHeight + 8
                         } else {
-                            drawPaginatedText(codeAttr, startX: marginX + pad, width: contentWidth - pad * 2,
+                            drawPaginatedText(codeAttr, in: ctx.cgContext, startX: marginX + pad, width: contentWidth - pad * 2,
                                               cursorY: &cursorY, topMargin: topMargin,
                                               bottomLimit: bottomLimit, newPage: beginPageOnly)
                             cursorY += 8
@@ -385,7 +386,7 @@ enum MessageExportRenderer {
         let dir = try exportDirectory()
         let base = sanitizedFileName(title.isEmpty ? speaker : title)
         let url = dir.appendingPathComponent("\(base).pdf")
-        try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try data.write(to: url, options: [.atomic, .completeFileProtection])
         return url
     }
 
@@ -427,7 +428,7 @@ enum MessageExportRenderer {
         let dir = try exportDirectory()
         let base = sanitizedFileName(title.isEmpty ? speaker : title)
         let url = dir.appendingPathComponent("\(base).png")
-        try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try data.write(to: url, options: [.atomic, .completeFileProtection])
         return url
     }
 
@@ -451,16 +452,21 @@ enum MessageExportRenderer {
     }
 
     private static func measureHeight(_ attr: NSAttributedString, width: CGFloat) -> CGFloat {
-        let rect = attr.boundingRect(
-            with: CGSize(width: max(40, width), height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            context: nil
+        guard attr.length > 0 else { return 0 }
+        let framesetter = CTFramesetterCreateWithAttributedString(attr as CFAttributedString)
+        let suggested = CTFramesetterSuggestFrameSizeWithConstraints(
+            framesetter,
+            CFRange(location: 0, length: attr.length),
+            nil,
+            CGSize(width: max(40, width), height: .greatestFiniteMagnitude),
+            nil
         )
-        return ceil(rect.height)
+        return ceil(suggested.height)
     }
 
     private static func drawPaginatedText(
         _ attr: NSAttributedString,
+        in cgContext: CGContext,
         startX: CGFloat,
         width: CGFloat,
         cursorY: inout CGFloat,
@@ -468,41 +474,64 @@ enum MessageExportRenderer {
         bottomLimit: CGFloat,
         newPage: () -> Void
     ) {
-        let storage = NSTextStorage(attributedString: attr)
-        let layoutManager = NSLayoutManager()
-        storage.addLayoutManager(layoutManager)
+        let totalLength = attr.length
+        guard totalLength > 0 else { return }
+        let boxWidth = max(40, width)
+        let framesetter = CTFramesetterCreateWithAttributedString(attr as CFAttributedString)
+        var currentIndex = 0
 
-        var glyphIndex = 0
-        let totalGlyphs = layoutManager.numberOfGlyphs
-        if totalGlyphs == 0 { return }
-
-        while glyphIndex < totalGlyphs {
-            var remaining = bottomLimit - cursorY
-            if remaining < 18 {
-                newPage()
-                cursorY = topMargin
-                remaining = bottomLimit - cursorY
-            }
-            let container = NSTextContainer(size: CGSize(width: max(40, width), height: remaining))
-            container.lineFragmentPadding = 0
-            layoutManager.addTextContainer(container)
-
-            let range = layoutManager.glyphRange(for: container)
-            if range.length == 0 {
-                layoutManager.removeTextContainer(at: layoutManager.textContainers.count - 1)
-                if cursorY > topMargin + 8 {
+        while currentIndex < totalLength {
+            var shouldBreak = false
+            autoreleasepool {
+                var remaining = bottomLimit - cursorY
+                if remaining < 18 {
                     newPage()
                     cursorY = topMargin
-                    continue
-                } else {
-                    break
+                    remaining = bottomLimit - cursorY
                 }
+
+                let framePath = CGPath(
+                    rect: CGRect(x: 0, y: 0, width: boxWidth, height: remaining),
+                    transform: nil
+                )
+                let frame = CTFramesetterCreateFrame(
+                    framesetter,
+                    CFRange(location: currentIndex, length: totalLength - currentIndex),
+                    framePath,
+                    nil
+                )
+                let visible = CTFrameGetVisibleStringRange(frame)
+                if visible.length <= 0 {
+                    if cursorY > topMargin + 8 {
+                        newPage()
+                        cursorY = topMargin
+                        return
+                    } else {
+                        shouldBreak = true
+                        return
+                    }
+                }
+
+                let usedSize = CTFramesetterSuggestFrameSizeWithConstraints(
+                    framesetter,
+                    visible,
+                    nil,
+                    CGSize(width: boxWidth, height: remaining + 24),
+                    nil
+                )
+                let frameHeight = min(remaining, max(ceil(usedSize.height), 1))
+
+                cgContext.saveGState()
+                cgContext.textMatrix = .identity
+                cgContext.translateBy(x: startX, y: cursorY + remaining)
+                cgContext.scaleBy(x: 1.0, y: -1.0)
+                CTFrameDraw(frame, cgContext)
+                cgContext.restoreGState()
+
+                cursorY += frameHeight
+                currentIndex = visible.location + visible.length
             }
-            layoutManager.drawBackground(forGlyphRange: range, at: CGPoint(x: startX, y: cursorY))
-            layoutManager.drawGlyphs(forGlyphRange: range, at: CGPoint(x: startX, y: cursorY))
-            let usedRect = layoutManager.usedRect(for: container)
-            cursorY += ceil(usedRect.height)
-            glyphIndex = NSMaxRange(range)
+            if shouldBreak { break }
         }
     }
 

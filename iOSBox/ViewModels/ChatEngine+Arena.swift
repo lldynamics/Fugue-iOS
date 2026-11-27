@@ -13,6 +13,7 @@ extension ChatEngine {
         context: ModelContext
     ) {
         guard !isGenerating(in: conversation.id),
+              PersistenceController.canCommitUserData(in: context),
               assistantMessage.role == .assistant,
               assistantMessage.comparisonGroupID == nil,
               let resolvedSecond = AssistancePolicy.resolve(secondTarget, providers: providers) else {
@@ -23,7 +24,7 @@ extension ChatEngine {
         guard let targetIdx = active.firstIndex(where: { $0.id == assistantMessage.id }) else { return }
 
         let priorMessages = Array(active[..<targetIdx])
-        let historySnapshot = buildPromptHistory(messages: priorMessages, limit: conversation.contextMessageLimit)
+        let historySnapshot = buildPromptHistory(messages: priorMessages, limit: conversation.contextMessageLimit, conversation: conversation)
         guard !historySnapshot.isEmpty else { return }
 
         let groupID = UUID()
@@ -53,6 +54,7 @@ extension ChatEngine {
             conversation: conversation,
             omitMemory: meta.omittedMemory,
             selectedIDs: meta.selectedMemoryIDs,
+            topic: bookQuestion(in: priorMessages),
             context: context
         )
         secondReply.assistanceMetadata.memoryCount = memoryInfo.count
@@ -85,6 +87,7 @@ extension ChatEngine {
         context: ModelContext
     ) -> SynthesisOutcome {
         guard !isGenerating(in: conversation.id) else { return .busy }
+        guard PersistenceController.canCommitUserData(in: context) else { return .unavailableModel }
         guard let resolvedJudge = AssistancePolicy.resolve(target, providers: providers) else {
             return .unavailableModel
         }
@@ -104,7 +107,7 @@ extension ChatEngine {
 
         var historySnapshot = buildPromptHistory(
             messages: priorMessages,
-            limit: conversation.contextMessageLimit
+            limit: conversation.contextMessageLimit, conversation: conversation
         )
         historySnapshot.append(LLMPromptMessage(
             role: .user,

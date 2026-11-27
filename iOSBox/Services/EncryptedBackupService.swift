@@ -158,10 +158,21 @@ enum EncryptedBackupService {
         let hasMagicInHead = data.range(of: magicBytes, in: 0..<headEnd) != nil
         let hasMagicInTail = tailStart > 0 && data.range(of: magicBytes, in: tailStart..<data.count) != nil
         guard hasMagicInHead || hasMagicInTail else { return false }
-        guard let probe = try? JSONDecoder().decode(MagicProbe.self, from: data) else {
+        if data.count <= 65_536 {
+            guard let probe = try? JSONDecoder().decode(MagicProbe.self, from: data) else {
+                return false
+            }
+            return probe.magic == envelopeMagic
+        }
+        // Avoid allocating and parsing up to 256 MiB of Base64 ciphertext just to verify the envelope header.
+        let headText = String(decoding: data[0..<headEnd], as: UTF8.self)
+        let tailText = String(decoding: data[tailStart..<data.count], as: UTF8.self)
+        guard headText.trimmingCharacters(in: .whitespacesAndNewlines).first == "{",
+              tailText.trimmingCharacters(in: .whitespacesAndNewlines).last == "}" else {
             return false
         }
-        return probe.magic == envelopeMagic
+        let pattern = #/"magic"\s*:\s*"IOSBOX_ENCRYPTED_BACKUP_V1"/#
+        return headText.contains(pattern) || tailText.contains(pattern)
     }
 
     @MainActor

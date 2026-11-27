@@ -1,5 +1,6 @@
 import Foundation
 import CoreFoundation
+import os
 
 enum ModelPriceSource: String, Codable {
     case openAIStandard, openAIShortContext, openRouter, variableRoute, manual
@@ -11,6 +12,9 @@ struct ProviderPricing: Equatable {
     let output: Double
     var cachedInput: Double?
     var cacheWrite: Double?
+    var longContextInput: Double? = nil
+    var longContextOutput: Double? = nil
+    var longContextCachedInput: Double? = nil
     let source: ModelPriceSource
 
     func apply(to model: inout ModelSpec) {
@@ -18,6 +22,9 @@ struct ProviderPricing: Equatable {
         model.outputPricePerMillion = output
         model.cacheReadPricePerMillion = cachedInput
         model.cacheWritePricePerMillion = cacheWrite
+        model.longContextInputPricePerMillion = longContextInput
+        model.longContextOutputPricePerMillion = longContextOutput
+        model.longContextCachedInputPricePerMillion = longContextCachedInput
         model.priceCurrency = "USD"
         model.priceSource = source
     }
@@ -47,6 +54,9 @@ struct ProviderPricing: Equatable {
         return URLSession(configuration: configuration)
     }()
 
+    private static let openAITableCache = OSAllocatedUnfairLock<(fetchedAt: Date, table: [String: ProviderPricing])?>(initialState: nil)
+    private static let openAITableTTL: TimeInterval = 30 * 60
+
     /// Manual lookup also works for keys that may chat but cannot list account models.
     static func publishedModel(id: String, baseURL: String, session: URLSession = publicSession) async throws -> ModelSpec? {
         if URLComponents(string: baseURL)?.host?.lowercased() == "api.openai.com" {
@@ -63,11 +73,20 @@ struct ProviderPricing: Equatable {
     }
 
     static func fetchOpenAI(session: URLSession) async throws -> [String: ProviderPricing] {
+        if session === publicSession,
+           let cached = openAITableCache.withLock({ $0 }),
+           Date().timeIntervalSince(cached.fetchedAt) < openAITableTTL {
+            return cached.table
+        }
         // Public documentation. Start a fresh request so provider headers never leave the API endpoint.
         var request = URLRequest(url: URL(string: "https://developers.openai.com/api/docs/pricing.md")!)
         request.timeoutInterval = 6
         let data = try await ModelListTransport.boundedData(for: request, session: session, maximumBytes: 512 * 1024)
-        return openAIStandardTable(String(decoding: data, as: UTF8.self))
+        let parsed = openAIStandardTable(String(decoding: data, as: UTF8.self))
+        if session === publicSession && !parsed.isEmpty {
+            openAITableCache.withLock { $0 = (Date(), parsed) }
+        }
+        return parsed
     }
 
     static func openAIStandardTable(_ markdown: String) -> [String: ProviderPricing] {
@@ -93,17 +112,26 @@ struct ProviderPricing: Equatable {
                 continue
             }
             let tiered = columns.contains("short context input")
-            func price(_ name: String) -> Double? {
-                let heading = tiered ? "short context " + name : name
+            func cellPrice(_ heading: String) -> Double? {
                 guard let index = columns.firstIndex(of: heading), index < cells.count,
                       cells[index].hasPrefix("$") else { return nil }
                 return RequestRecord.validPrice(Double(cells[index].dropFirst()))
             }
+            func price(_ name: String) -> Double? {
+                cellPrice(tiered ? "short context " + name : name)
+            }
             guard let input = price("input"), let output = price("output"),
                   let id = first.split(separator: " ").first,
                   id.wholeMatch(of: #/[a-z0-9][a-z0-9._-]*/#) != nil else { continue }
-            result[String(id)] = ProviderPricing(input: input, output: output, cachedInput: price("cached input"),
-                                                 source: tiered ? .openAIShortContext : .openAIStandard)
+            result[String(id)] = ProviderPricing(
+                input: input,
+                output: output,
+                cachedInput: price("cached input"),
+                longContextInput: tiered ? cellPrice("long context input") : nil,
+                longContextOutput: tiered ? cellPrice("long context output") : nil,
+                longContextCachedInput: tiered ? cellPrice("long context cached input") : nil,
+                source: tiered ? .openAIShortContext : .openAIStandard
+            )
         }
         return result
     }

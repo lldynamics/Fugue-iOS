@@ -29,8 +29,8 @@ enum OpenRouterOAuthError: LocalizedError {
 @MainActor
 final class OpenRouterOAuthCoordinator: NSObject, ASWebAuthenticationPresentationContextProviding {
     static let shared = OpenRouterOAuthCoordinator()
-    static let callbackScheme = "iosbox"
-    static let callbackURLString = "iosbox://openrouter-oauth"
+    nonisolated static let callbackScheme = "iosbox"
+    nonisolated static let callbackURLString = "iosbox://openrouter-oauth"
 
     private var activeSession: ASWebAuthenticationSession?
 
@@ -61,18 +61,50 @@ final class OpenRouterOAuthCoordinator: NSObject, ASWebAuthenticationPresentatio
             .replacingOccurrences(of: "=", with: "")
     }
 
-    nonisolated static func buildAuthorizationURL(challenge: String, callbackURL: String = callbackURLString) -> URL? {
+    nonisolated static func generateStateNonce() -> String {
+        var randomBytes = [UInt8](repeating: 0, count: 16)
+        let status = SecRandomCopyBytes(kSecRandomDefault, randomBytes.count, &randomBytes)
+        let data = (status == errSecSuccess) ? Data(randomBytes) : Data(UUID().uuidString.utf8)
+        return base64URLEncode(data)
+    }
+
+    nonisolated static func buildAuthorizationURL(
+        challenge: String,
+        callbackURL: String = callbackURLString,
+        state: String? = nil
+    ) -> URL? {
+        var effectiveCallback = callbackURL
+        if let state, !state.isEmpty, var cbComponents = URLComponents(string: callbackURL) {
+            var items = cbComponents.queryItems ?? []
+            items.append(URLQueryItem(name: "state", value: state))
+            cbComponents.queryItems = items
+            if let built = cbComponents.string {
+                effectiveCallback = built
+            }
+        }
         var components = URLComponents(string: "https://openrouter.ai/auth")
         components?.queryItems = [
-            URLQueryItem(name: "callback_url", value: callbackURL),
+            URLQueryItem(name: "callback_url", value: effectiveCallback),
             URLQueryItem(name: "code_challenge", value: challenge),
             URLQueryItem(name: "code_challenge_method", value: "S256")
         ]
         return components?.url
     }
 
-    nonisolated static func extractAuthorizationCode(from callbackURL: URL) -> String? {
+    nonisolated static func extractAuthorizationCode(
+        from callbackURL: URL,
+        expectedState: String? = nil
+    ) -> String? {
         guard let components = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false) else { return nil }
+        guard components.scheme?.lowercased() == callbackScheme,
+              components.host?.lowercased() == "openrouter-oauth",
+              components.path.isEmpty || components.path == "/" else {
+            return nil
+        }
+        if let expectedState, !expectedState.isEmpty {
+            let returnedState = components.queryItems?.first(where: { $0.name == "state" })?.value
+            guard returnedState == expectedState else { return nil }
+        }
         let code = components.queryItems?.first(where: { $0.name == "code" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let code, !code.isEmpty else { return nil }
         return code
@@ -91,45 +123,88 @@ final class OpenRouterOAuthCoordinator: NSObject, ASWebAuthenticationPresentatio
         return cleaned
     }
 
+    private final class AuthContinuationGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<URL, Error>?
+
+        func install(_ continuation: CheckedContinuation<URL, Error>) {
+            lock.withLock { self.continuation = continuation }
+        }
+
+        func resume(with result: Result<URL, Error>) {
+            let cont = lock.withLock { () -> CheckedContinuation<URL, Error>? in
+                let c = continuation
+                continuation = nil
+                return c
+            }
+            cont?.resume(with: result)
+        }
+    }
+
+    private nonisolated static func makeEphemeralExchangeSession() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 20
+        return URLSession(configuration: config, delegate: SameOriginRedirectDelegate.shared, delegateQueue: nil)
+    }
+
     func authorize() async throws -> String {
+        activeSession?.cancel()
+        activeSession = nil
+
         let pkce = Self.generatePKCEPair()
-        guard let authURL = Self.buildAuthorizationURL(challenge: pkce.challenge) else {
+        let stateNonce = Self.generateStateNonce()
+        guard let authURL = Self.buildAuthorizationURL(challenge: pkce.challenge, state: stateNonce) else {
             throw OpenRouterOAuthError.invalidKeyResponse
         }
 
-        let callbackURL: URL = try await withCheckedThrowingContinuation { continuation in
-            let session = ASWebAuthenticationSession(
-                url: authURL,
-                callbackURLScheme: Self.callbackScheme
-            ) { [weak self] url, error in
-                Task { @MainActor in
-                    self?.activeSession = nil
-                    if let authErr = error as? ASWebAuthenticationSessionError,
-                       authErr.code == .canceledLogin {
-                        continuation.resume(throwing: OpenRouterOAuthError.cancelled)
-                        return
+        let gate = AuthContinuationGate()
+        let callbackURL: URL = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                gate.install(continuation)
+                let session = ASWebAuthenticationSession(
+                    url: authURL,
+                    callbackURLScheme: Self.callbackScheme
+                ) { [weak self] url, error in
+                    Task { @MainActor in
+                        self?.activeSession = nil
+                        if let authErr = error as? ASWebAuthenticationSessionError,
+                           authErr.code == .canceledLogin {
+                            gate.resume(with: .failure(OpenRouterOAuthError.cancelled))
+                            return
+                        }
+                        if let error {
+                            gate.resume(with: .failure(OpenRouterOAuthError.exchangeFailed(error.localizedDescription)))
+                            return
+                        }
+                        guard let url else {
+                            gate.resume(with: .failure(OpenRouterOAuthError.missingCallbackCode))
+                            return
+                        }
+                        gate.resume(with: .success(url))
                     }
-                    if let error {
-                        continuation.resume(throwing: OpenRouterOAuthError.exchangeFailed(error.localizedDescription))
-                        return
-                    }
-                    guard let url else {
-                        continuation.resume(throwing: OpenRouterOAuthError.missingCallbackCode)
-                        return
-                    }
-                    continuation.resume(returning: url)
+                }
+                session.presentationContextProvider = self
+                session.prefersEphemeralWebBrowserSession = false
+                self.activeSession = session
+                if !session.start() {
+                    self.activeSession = nil
+                    gate.resume(with: .failure(OpenRouterOAuthError.exchangeFailed("")))
                 }
             }
-            session.presentationContextProvider = self
-            session.prefersEphemeralWebBrowserSession = false
-            self.activeSession = session
-            if !session.start() {
-                self.activeSession = nil
-                continuation.resume(throwing: OpenRouterOAuthError.exchangeFailed(""))
+        } onCancel: {
+            gate.resume(with: .failure(CancellationError()))
+            Task { @MainActor [weak self] in
+                self?.activeSession?.cancel()
+                self?.activeSession = nil
             }
         }
 
-        guard let code = Self.extractAuthorizationCode(from: callbackURL) else {
+        guard let code = Self.extractAuthorizationCode(from: callbackURL, expectedState: stateNonce) else {
             throw OpenRouterOAuthError.missingCallbackCode
         }
         return try await Self.exchangeCodeForAPIKey(code: code, verifier: pkce.verifier)
@@ -138,9 +213,14 @@ final class OpenRouterOAuthCoordinator: NSObject, ASWebAuthenticationPresentatio
     nonisolated static func exchangeCodeForAPIKey(
         code: String,
         verifier: String,
-        session: URLSession = .shared
+        session suppliedSession: URLSession? = nil
     ) async throws -> String {
+        let ephemeralSession: URLSession? = (suppliedSession == nil) ? makeEphemeralExchangeSession() : nil
+        let session = suppliedSession ?? ephemeralSession!
+        defer { ephemeralSession?.finishTasksAndInvalidate() }
+
         var req = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/auth/keys")!)
+        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         req.httpMethod = "POST"
         req.timeoutInterval = 15
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -152,16 +232,26 @@ final class OpenRouterOAuthCoordinator: NSObject, ASWebAuthenticationPresentatio
         ]
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
-        let (data, response) = try await session.data(for: req)
+        let (bytes, response) = try await session.bytes(for: req, delegate: SameOriginRedirectDelegate.shared)
+        defer { bytes.task.cancel() }
         guard let http = response as? HTTPURLResponse else {
             throw OpenRouterOAuthError.exchangeFailed("")
+        }
+        var data = Data()
+        data.reserveCapacity(1024)
+        for try await byte in bytes {
+            try Task.checkCancellation()
+            if data.count >= 64 * 1024 {
+                throw OpenRouterOAuthError.invalidKeyResponse
+            }
+            data.append(byte)
         }
         guard (200...299).contains(http.statusCode) else {
             var detail = "HTTP \(http.statusCode)"
             if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                let err = obj["error"] as? [String: Any],
                let msg = err["message"] as? String, !msg.isEmpty {
-                detail = msg
+                detail = String(msg.prefix(300))
             }
             throw OpenRouterOAuthError.exchangeFailed(detail)
         }

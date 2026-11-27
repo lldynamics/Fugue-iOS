@@ -310,6 +310,8 @@ actor FullTextSearchIndex {
             if let handle { sqlite3_close_v2(handle) }
             if let databaseURL {
                 try? FileManager.default.removeItem(at: databaseURL)
+                try? FileManager.default.removeItem(atPath: databaseURL.path + "-wal")
+                try? FileManager.default.removeItem(atPath: databaseURL.path + "-shm")
                 var retryHandle: OpaquePointer?
                 guard sqlite3_open_v2(path, &retryHandle, flags, nil) == SQLITE_OK, let retried = retryHandle else {
                     if let retryHandle { sqlite3_close_v2(retryHandle) }
@@ -494,6 +496,29 @@ actor FullTextSearchIndex {
             conversationEpochs: convEpochs,
             messageAttachmentNames: msgTitles
         )
+    }
+
+    /// Removes all global-search and RAG index rows associated with `volumeID`.
+    func removeBookVolume(volumeID: UUID) {
+        try? invalidateBookVolume(volumeID)
+        try? removeRAGVolume(volumeID)
+    }
+
+    /// Removes all global-search rows (`conversation` + `message`) belonging to `conversationID`.
+    func removeConversation(_ conversationID: UUID) {
+        guard let handle = try? ensureOpen() else { return }
+        let parentKey = conversationID.uuidString
+        try? withTransaction(handle) {
+            let delFTS = try prepare(handle, "DELETE FROM search_docs WHERE parent_id = ?;")
+            defer { sqlite3_finalize(delFTS) }
+            bindText(delFTS, 1, parentKey)
+            try stepDone(handle, delFTS)
+
+            let delMeta = try prepare(handle, "DELETE FROM search_meta WHERE parent_id = ?;")
+            defer { sqlite3_finalize(delMeta) }
+            bindText(delMeta, 1, parentKey)
+            try stepDone(handle, delMeta)
+        }
     }
 
     /// Removes indexed global-search book chunks for `volumeID` so subsequent searches re-index updated chapters.
@@ -938,7 +963,9 @@ actor FullTextSearchIndex {
         guard !parsed.isEmpty else { return [] }
         let handle = try ensureOpen()
 
-        let placeholders = volumeIDs.map { _ in "?" }.joined(separator: ",")
+        let volumeClauses = volumeIDs.map { vid -> String in
+            chapterLimits[vid] != nil ? "(c.volume_id = ? AND c.section_index <= ?)" : "(c.volume_id = ?)"
+        }.joined(separator: " OR ")
         let sql = """
         SELECT
             c.chunk_id, c.volume_id, c.document_title, c.section_index, c.section_title,
@@ -947,7 +974,7 @@ actor FullTextSearchIndex {
         FROM rag_chunks_fts
         JOIN rag_chunks c ON c.chunk_id = rag_chunks_fts.chunk_id
         WHERE rag_chunks_fts MATCH ?
-          AND c.volume_id IN (\(placeholders))
+          AND (\(volumeClauses))
         ORDER BY rank_score ASC
         LIMIT ?;
         """
@@ -960,25 +987,35 @@ actor FullTextSearchIndex {
         for vid in volumeIDs {
             bindText(stmt, idx, vid.uuidString)
             idx += 1
+            if let cap = chapterLimits[vid] {
+                sqlite3_bind_int(stmt, idx, Int32(cap))
+                idx += 1
+            }
         }
-        sqlite3_bind_int(stmt, idx, Int32(max(1, limit * 2)))
+        sqlite3_bind_int(stmt, idx, Int32(max(1, limit)))
 
         var candidates: [RAGLexicalCandidate] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            guard let vid = UUID(uuidString: columnString(stmt, 1)) else { continue }
-            let secIdx = Int(sqlite3_column_int(stmt, 3))
-            if let cap = chapterLimits[vid], secIdx > cap { continue }
-            candidates.append(RAGLexicalCandidate(
-                chunkID: columnString(stmt, 0),
-                volumeID: vid,
-                documentTitle: columnString(stmt, 2),
-                sectionIndex: secIdx,
-                sectionTitle: columnString(stmt, 4),
-                utf16Offset: Int(sqlite3_column_int(stmt, 5)),
-                rawText: columnString(stmt, 6),
-                bm25Rank: sqlite3_column_double(stmt, 7)
-            ))
-            if candidates.count >= limit { break }
+        while true {
+            let rc = sqlite3_step(stmt)
+            if rc == SQLITE_ROW {
+                guard let vid = UUID(uuidString: columnString(stmt, 1)) else { continue }
+                let secIdx = Int(sqlite3_column_int(stmt, 3))
+                if let cap = chapterLimits[vid], secIdx > cap { continue }
+                candidates.append(RAGLexicalCandidate(
+                    chunkID: columnString(stmt, 0),
+                    volumeID: vid,
+                    documentTitle: columnString(stmt, 2),
+                    sectionIndex: secIdx,
+                    sectionTitle: columnString(stmt, 4),
+                    utf16Offset: Int(sqlite3_column_int(stmt, 5)),
+                    rawText: columnString(stmt, 6),
+                    bm25Rank: sqlite3_column_double(stmt, 7)
+                ))
+                if candidates.count >= limit { break }
+            } else {
+                try checkStepTerminal(handle, rc)
+                break
+            }
         }
         return candidates
     }
@@ -1119,29 +1156,63 @@ actor FullTextSearchIndex {
         }
     }
 
+    private func discardCorruptedDatabase(_ handle: OpaquePointer) {
+        if db == handle {
+            db = nil
+        }
+        sqlite3_close_v2(handle)
+        walBackupExclusionApplied = false
+        if let databaseURL {
+            try? FileManager.default.removeItem(at: databaseURL)
+            try? FileManager.default.removeItem(atPath: databaseURL.path + "-wal")
+            try? FileManager.default.removeItem(atPath: databaseURL.path + "-shm")
+        }
+    }
+
+    private func isCorruptionCode(_ rc: Int32) -> Bool {
+        let base = rc & 0xFF
+        return base == SQLITE_CORRUPT || base == SQLITE_NOTADB
+    }
+
+    private func checkStepTerminal(_ handle: OpaquePointer, _ rc: Int32) throws {
+        guard rc != SQLITE_DONE && rc != SQLITE_ROW else { return }
+        let message = lastErrorMessage(handle)
+        if isCorruptionCode(rc) {
+            discardCorruptedDatabase(handle)
+        }
+        throw FTSDatabaseError.executionFailed(message)
+    }
+
     private func exec(_ handle: OpaquePointer, _ sql: String) throws {
         var errPtr: UnsafeMutablePointer<CChar>?
         let rc = sqlite3_exec(handle, sql, nil, nil, &errPtr)
         if rc != SQLITE_OK {
             let msg = errPtr.map { String(cString: $0) } ?? lastErrorMessage(handle)
             sqlite3_free(errPtr)
+            if isCorruptionCode(rc) {
+                discardCorruptedDatabase(handle)
+            }
             throw FTSDatabaseError.executionFailed(msg)
         }
     }
 
     private func prepare(_ handle: OpaquePointer, _ sql: String) throws -> OpaquePointer {
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK, let prepared = stmt else {
-            throw FTSDatabaseError.statementFailed(lastErrorMessage(handle))
+        let rc = sqlite3_prepare_v2(handle, sql, -1, &stmt, nil)
+        guard rc == SQLITE_OK, let prepared = stmt else {
+            let msg = lastErrorMessage(handle)
+            if let stmt { sqlite3_finalize(stmt) }
+            if isCorruptionCode(rc) {
+                discardCorruptedDatabase(handle)
+            }
+            throw FTSDatabaseError.statementFailed(msg)
         }
         return prepared
     }
 
     private func stepDone(_ handle: OpaquePointer, _ stmt: OpaquePointer) throws {
         let rc = sqlite3_step(stmt)
-        guard rc == SQLITE_DONE || rc == SQLITE_ROW else {
-            throw FTSDatabaseError.executionFailed(lastErrorMessage(handle))
-        }
+        try checkStepTerminal(handle, rc)
     }
 
     private func querySingleInt32(_ handle: OpaquePointer, sql: String) -> Int32? {

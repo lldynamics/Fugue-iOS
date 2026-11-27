@@ -202,7 +202,7 @@ final class ReadingSession {
                     if !delta.isEmpty { record.observeOutput(reasoning: false, elapsedMs: ms); receipt?.answer += delta }
                 case .reasoningDelta(let delta):
                     if !delta.isEmpty { record.observeOutput(reasoning: true, elapsedMs: ms); receipt?.reasoning += delta }
-                case .usage, .cacheUsage: record.observe(event, elapsedMs: ms)
+                case .usage, .cacheUsage, .providerCost: record.observe(event, elapsedMs: ms)
                 case .attachmentDelta, .toolCall, .thinkingBlock, .groundingSource: break
                 case .finished(let reason): receipt?.finishReason = reason.rawValue
                 case .done: break

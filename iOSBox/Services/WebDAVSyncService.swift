@@ -353,6 +353,21 @@ enum WebDAVSyncService {
         return nil
     }
 
+    static func isStrongETag(_ raw: String?) -> Bool {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return false
+        }
+        return !trimmed.hasPrefix("W/") && !trimmed.hasPrefix("w/")
+    }
+
+    static func formatHTTPDate(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+        return formatter.string(from: date)
+    }
+
     static func metadata(from http: HTTPURLResponse, exists: Bool = true) -> WebDAVRemoteMetadata {
         let etag = http.value(forHTTPHeaderField: "ETag")?.trimmingCharacters(in: .whitespacesAndNewlines)
         let lastMod = http.value(forHTTPHeaderField: "Last-Modified").flatMap(parseHTTPDate)
@@ -402,6 +417,7 @@ enum WebDAVSyncService {
         username: String,
         password: String,
         ifMatchETag: String? = nil,
+        ifUnmodifiedSince: Date? = nil,
         ifNoneMatchStar: Bool = false,
         session: URLSession? = nil
     ) async throws -> WebDAVRemoteMetadata {
@@ -413,6 +429,7 @@ enum WebDAVSyncService {
             username: username,
             password: password,
             ifMatchETag: ifMatchETag,
+            ifUnmodifiedSince: ifUnmodifiedSince,
             ifNoneMatchStar: ifNoneMatchStar,
             session: session
         )
@@ -426,6 +443,7 @@ enum WebDAVSyncService {
         username: String,
         password: String,
         ifMatchETag: String? = nil,
+        ifUnmodifiedSince: Date? = nil,
         ifNoneMatchStar: Bool = false,
         session: URLSession? = nil
     ) async throws -> WebDAVRemoteMetadata {
@@ -437,6 +455,7 @@ enum WebDAVSyncService {
             username: username,
             password: password,
             ifMatchETag: ifMatchETag,
+            ifUnmodifiedSince: ifUnmodifiedSince,
             ifNoneMatchStar: ifNoneMatchStar,
             session: session
         )
@@ -451,6 +470,7 @@ enum WebDAVSyncService {
         username: String,
         password: String,
         ifMatchETag: String? = nil,
+        ifUnmodifiedSince: Date? = nil,
         ifNoneMatchStar: Bool = false,
         session: URLSession? = nil
     ) async throws -> WebDAVRemoteMetadata {
@@ -470,6 +490,7 @@ enum WebDAVSyncService {
             username: username,
             password: password,
             ifMatchETag: ifMatchETag,
+            ifUnmodifiedSince: ifUnmodifiedSince,
             ifNoneMatchStar: ifNoneMatchStar,
             session: session
         )
@@ -484,6 +505,7 @@ enum WebDAVSyncService {
         username: String,
         password: String,
         ifMatchETag: String? = nil,
+        ifUnmodifiedSince: Date? = nil,
         ifNoneMatchStar: Bool = false,
         session: URLSession? = nil
     ) async throws -> WebDAVRemoteMetadata {
@@ -524,10 +546,12 @@ enum WebDAVSyncService {
         put.setValue(auth, forHTTPHeaderField: "Authorization")
         put.setValue(contentType, forHTTPHeaderField: "Content-Type")
         put.setValue(String(fileSize), forHTTPHeaderField: "Content-Length")
-        if let etag = ifMatchETag?.trimmingCharacters(in: .whitespacesAndNewlines), !etag.isEmpty {
+        if let etag = ifMatchETag?.trimmingCharacters(in: .whitespacesAndNewlines), Self.isStrongETag(etag) {
             put.setValue(etag, forHTTPHeaderField: "If-Match")
         } else if ifNoneMatchStar {
             put.setValue("*", forHTTPHeaderField: "If-None-Match")
+        } else if let mod = ifUnmodifiedSince {
+            put.setValue(formatHTTPDate(mod), forHTTPHeaderField: "If-Unmodified-Since")
         }
 
         let (_, response) = try await activeSession.upload(for: put, fromFile: fileURL)
@@ -582,14 +606,14 @@ enum WebDAVSyncService {
         return (data, metadata(from: http, exists: true))
     }
 
-    static func downloadEncryptedData(
+    static func downloadEncryptedBackup(
         serverURL rawServerURL: String,
         remotePath: String,
         username: String,
         password: String,
         session: URLSession? = nil
-    ) async throws -> Data {
-        let (data, _) = try await downloadRawData(
+    ) async throws -> (Data, WebDAVRemoteMetadata) {
+        let (data, meta) = try await downloadRawData(
             serverURL: rawServerURL,
             remotePath: remotePath,
             username: username,
@@ -599,7 +623,23 @@ enum WebDAVSyncService {
         guard EncryptedBackupService.isEncryptedBackup(data) else {
             throw WebDAVSyncError.notEncryptedBackup
         }
-        return data
+        return (data, meta)
+    }
+
+    static func downloadEncryptedData(
+        serverURL rawServerURL: String,
+        remotePath: String,
+        username: String,
+        password: String,
+        session: URLSession? = nil
+    ) async throws -> Data {
+        try await downloadEncryptedBackup(
+            serverURL: rawServerURL,
+            remotePath: remotePath,
+            username: username,
+            password: password,
+            session: session
+        ).0
     }
 
     fileprivate static func validateStatusCode(_ code: Int, allow207: Bool) throws {

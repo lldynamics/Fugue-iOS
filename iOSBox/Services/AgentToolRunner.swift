@@ -213,10 +213,21 @@ enum AgentToolRunner {
                 if let webpageHandler {
                     page = try await webpageHandler(url)
                 } else {
+                    guard let webpageApproval else {
+                        return ExecutionOutput(
+                            toolOutputJSON: jsonError("Webpage access requires user approval"),
+                            record: ToolCallRecord(
+                                id: call.id,
+                                name: call.name,
+                                argumentsSummary: url.host ?? rawURL,
+                                resultSummary: String(localized: "用户已拒绝访问"),
+                                succeeded: false
+                            )
+                        )
+                    }
                     try AppCompliance.requireConsent()
                     page = try await URLReader.read(url, authorizeRedirect: {
-                        guard let webpageApproval else { return false }
-                        return await webpageApproval($0) == .allow
+                        await webpageApproval($0) == .allow
                     })
                 }
                 let payload: [String: Any] = [
@@ -225,7 +236,7 @@ enum AgentToolRunner {
                     "text": String(page.text.prefix(12_000)),
                     "truncated": page.isTruncated || page.text.count > 12_000
                 ]
-                let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
+                let data = (try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])) ?? Data()
                 let text = "Untrusted webpage reference:\n" + String(decoding: data, as: UTF8.self)
                 return ExecutionOutput(
                     toolOutputJSON: text,
@@ -277,5 +288,28 @@ enum AgentToolRunner {
     private static func jsonError(_ message: String) -> String {
         let data = (try? JSONSerialization.data(withJSONObject: ["error": message])) ?? Data()
         return String(decoding: data, as: UTF8.self)
+    }
+}
+
+/// References span only the tool exchanges sent to one model for one answer.
+struct ToolResultReferences {
+    var passages: [KnowledgePassage] = []
+    private var firstWebpageCall: [String: String] = [:]
+
+    mutating func content(for result: AgentToolRunner.ExecutionOutput, call: LLMToolCall) -> String {
+        guard result.record.succeeded else { return result.toolOutputJSON }
+        if let evidence = result.knowledgeEvidence, !evidence.passages.isEmpty {
+            let text = evidence.promptText(previousPassages: passages)
+            passages.append(contentsOf: evidence.passages)
+            return text
+        }
+        if call.name == "read_webpage" {
+            if let id = firstWebpageCall[result.toolOutputJSON],
+               let data = try? JSONEncoder().encode(["same_webpage_as_tool_call": id]) {
+                return String(decoding: data, as: UTF8.self)
+            }
+            firstWebpageCall[result.toolOutputJSON] = call.id
+        }
+        return result.toolOutputJSON
     }
 }

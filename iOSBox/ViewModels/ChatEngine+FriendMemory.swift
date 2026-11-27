@@ -9,23 +9,28 @@ extension ChatEngine {
         in conversation: Conversation,
         providers: [ProviderConfig]
     ) -> ResolvedModelTarget? {
+        if let utility = AppPreferences.shared.resolvedUtilityTarget(in: providers) {
+            return utility
+        }
         if conversation.isGroupMode {
             if let matchingMember = conversation.activeGroupMembers.first(where: {
+                FriendMemoryStore.SubjectMatch.matches(member: $0, subject: subject)
+            }) ?? conversation.groupMembers.first(where: {
                 FriendMemoryStore.SubjectMatch.matches(member: $0, subject: subject)
             }), let resolved = AssistancePolicy.resolve(matchingMember.target, providers: providers) {
                 return resolved
             }
+            return nil
         } else {
-            if let personaTarget = conversation.assistanceSettings.privatePersona?.target,
-               let resolved = AssistancePolicy.resolve(personaTarget, providers: providers) {
-                return resolved
+            if let privatePersona = conversation.assistanceSettings.privatePersona {
+                return AssistancePolicy.resolve(privatePersona.target, providers: providers)
             }
             if let primary = conversation.primaryTarget,
                let resolved = AssistancePolicy.resolve(primary, providers: providers) {
                 return resolved
             }
+            return nil
         }
-        return titleTarget(in: conversation, providers: providers)
     }
 
     /// Relevant messages in the active branch involving the user and this specific friend.
@@ -37,6 +42,7 @@ extension ChatEngine {
         let eligible = eligiblePromptContext(active).filter {
             !$0.isStreaming
                 && ($0.errorMessage?.isEmpty ?? true)
+                && !$0.assistanceMetadata.omittedMemory
                 && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
         guard conversation.isGroupMode else {
@@ -56,8 +62,8 @@ extension ChatEngine {
         return eligible.filter { msg in
             if msg.role == .user { return true }
             guard msg.role == .assistant else { return false }
-            if let mid = msg.assistanceMetadata.groupMemberID, targetMemberIDs.contains(mid) {
-                return true
+            if let mid = msg.assistanceMetadata.groupMemberID {
+                return targetMemberIDs.contains(mid)
             }
             if let mName = msg.assistanceMetadata.groupMemberName,
                FriendMemorySubject.normalizeCharacterName(mName) == FriendMemorySubject.normalizeCharacterName(subject.characterName) {
@@ -260,6 +266,10 @@ extension ChatEngine {
         \(transcript)
         """
 
+        let ledgerContext = context ?? conversation.modelContext
+        let spec = provider.enabledModels.first { $0.id == resolvedTarget.modelID }
+        let effectiveReasoning = (spec?.supportsReasoning == true) || ModelSpec.inferReasoningSupport(modelID: resolvedTarget.modelID)
+
         let convID = conversation.id
         var request = LLMChatRequest(
             providerName: provider.name,
@@ -269,12 +279,12 @@ extension ChatEngine {
             apiKeys: provider.extraAPIKeys,
             customHeaders: provider.resolvedCustomHeaders,
             modelID: resolvedTarget.modelID,
-            supportsReasoning: false,
+            supportsReasoning: effectiveReasoning,
             systemPrompt: systemPrompt,
             messages: [LLMPromptMessage(role: .user, content: userPayload)],
-            temperature: 0.2,
+            temperature: effectiveReasoning ? nil : 0.2,
             topP: 1.0,
-            maxOutputTokens: 600,
+            maxOutputTokens: effectiveReasoning ? 2048 : 600,
             enableThinking: false,
             thinkingBudgetTokens: 1024,
             enablePromptCaching: false,
@@ -288,9 +298,6 @@ extension ChatEngine {
                 throw AppCompliance.RequestChanged()
             }
         }
-
-        let ledgerContext = context ?? conversation.modelContext
-        let spec = provider.enabledModels.first { $0.id == resolvedTarget.modelID }
         var record: RequestRecord?
         var started = ContinuousClock.now
         var collected = ""
@@ -311,7 +318,7 @@ extension ChatEngine {
                     spec: spec,
                     conversationID: convID,
                     messageID: lastMessageID,
-                    kind: .synthesis
+                    kind: .friendMemoryExtraction
                 )
                 ledgerContext.insert(created)
                 do {
@@ -342,6 +349,9 @@ extension ChatEngine {
                     collected = ""
                     abnormalFinish = false
                 case .contentDelta(let delta):
+                    guard collected.utf8.count + delta.utf8.count <= 65_536 else {
+                        throw LLMError.interruptedStream
+                    }
                     collected += delta
                 case .finished:
                     abnormalFinish = true

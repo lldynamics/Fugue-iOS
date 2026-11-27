@@ -358,6 +358,21 @@ enum BackupService {
             remaining -= size
         }
 
+        mutating func countBytes(_ byteCount: Int) throws {
+            guard byteCount <= remaining else { throw BackupError.fileTooLarge }
+            remaining -= byteCount
+        }
+
+        mutating func countAttachment(_ attachment: MessageAttachment) throws {
+            try count(attachment.dataBase64)
+            try count(attachment.extractedText)
+            for version in attachment.editedVersions ?? [] {
+                try count(version.instruction)
+                let base64Estimate = (version.png.count / 3 + 1) * 4
+                try countBytes(base64Estimate)
+            }
+        }
+
         mutating func count(_ chat: ConversationBackup) throws {
             for message in chat.messages {
                 try count(message.content)
@@ -369,14 +384,19 @@ enum BackupService {
                     for answer in decision.answers {
                         try count(answer.content)
                         for attachment in answer.attachments {
-                            try count(attachment.dataBase64)
-                            try count(attachment.extractedText)
+                            try countAttachment(attachment)
                         }
                     }
                 }
+                for revision in message.assistanceMetadata?.revisions ?? [] {
+                    try count(revision.content)
+                    try count(revision.reasoningContent)
+                    for attachment in revision.attachments {
+                        try countAttachment(attachment)
+                    }
+                }
                 for attachment in message.attachments {
-                    try count(attachment.dataBase64)
-                    try count(attachment.extractedText)
+                    try countAttachment(attachment)
                 }
             }
         }
@@ -725,7 +745,7 @@ enum BackupService {
             Task {
                 await ProjectKnowledgeSearch.shared.invalidate(volumeID: bookID)
                 if isPersistent {
-                    try? await FullTextSearchIndex.shared.invalidateBookVolume(bookID)
+                    await FullTextSearchIndex.shared.removeBookVolume(volumeID: bookID)
                 }
             }
         }
@@ -743,6 +763,12 @@ enum BackupService {
         for convID in sidecars.deletedConversationIDs {
             try? ChatDraftStore.shared.remove(convID)
             SpotlightIndexService.shared.removeConversation(id: convID)
+            if isPersistent {
+                RollingContextSummaryStore.shared.remove(for: convID)
+                Task {
+                    await FullTextSearchIndex.shared.removeConversation(convID)
+                }
+            }
         }
         for account in sidecars.deletedKeychainAccounts {
             KeychainService.shared.deleteSecret(account: account)
@@ -756,13 +782,15 @@ enum BackupService {
            let targetFriendStore = friendMemoryStore ?? (isPersistent ? FriendMemoryStore.shared : nil) {
             let enforcing: Bool
             if case .enforce = tombstonePolicy { enforcing = true } else { enforcing = false }
+            let clearedSet = Set(sidecars.clearedTombstones)
+            let activeTombstoneKeys = sidecars.mergedTombstoneMap.keys.filter { !clearedSet.contains($0) }
             let deletedPersonaIDs = Set(
-                sidecars.mergedTombstoneMap.keys
+                activeTombstoneKeys
                     .filter { $0.kind == .personaProfile }
                     .map(\.id)
             )
             let deletedBookIDs = Set(sidecars.deletedBookIDs).union(
-                sidecars.mergedTombstoneMap.keys
+                activeTombstoneKeys
                     .filter { $0.kind == .book }
                     .map(\.id)
             )
@@ -942,8 +970,16 @@ enum BackupService {
                         summary.deleted += 1
                     }
                 }
+                let incomingConversationDates = Dictionary(
+                    archive.conversations.map { ($0.id, $0.updatedAt) },
+                    uniquingKeysWith: { max($0, $1) }
+                )
                 for (convID, localConv) in existingConversations {
-                    if isBlockedByTombstone(kind: .conversation, id: convID, timestamp: localConv.updatedAt) {
+                    let effectiveTimestamp = max(localConv.updatedAt, incomingConversationDates[convID] ?? .distantPast)
+                    if isBlockedByTombstone(kind: .conversation, id: convID, timestamp: effectiveTimestamp) {
+                        for msg in localConv.messages {
+                            existingMessages.removeValue(forKey: msg.id)
+                        }
                         txContext.delete(localConv)
                         existingConversations.removeValue(forKey: convID)
                         sidecars.deletedConversationIDs.append(convID)
@@ -999,6 +1035,7 @@ enum BackupService {
             let positions = archive.shelfPositions ?? []
             guard unique(profiles.map(\.id)), unique(positions.map(\.bookID)) else { throw BackupError.conflictingIDs }
             var linkedProfiles: [UUID: GroupMember] = [:]
+            var updatedProfileIDs = Set<UUID>()
             if !profiles.isEmpty || archive.conversations.contains(where: { chat in
                 chat.assistanceSettings?.privatePersona?.profileID != nil ||
                     chat.assistanceSettings?.groupMembers.contains { $0.profileID != nil } == true
@@ -1018,6 +1055,7 @@ enum BackupService {
                             existingSaved.name = portable.name
                             existingSaved.memberData = try JSONEncoder().encode(portable)
                             linkedProfiles[member.id] = portable
+                            updatedProfileIDs.insert(member.id)
                             summary.restoredProfiles += 1
                         }
                         continue
@@ -1026,8 +1064,34 @@ enum BackupService {
                     txContext.insert(saved)
                     savedProfilesByID[saved.id] = saved
                     linkedProfiles[saved.id] = portable
+                    updatedProfileIDs.insert(saved.id)
                     summary.restoredProfiles += 1
                     if !enforcingTombstones { sidecars.manuallyRestoredItems.append((.personaProfile, member.id)) }
+                }
+            }
+            if !updatedProfileIDs.isEmpty {
+                let archivedConvIDs = Set(archive.conversations.map(\.id))
+                for (convID, localConv) in existingConversations where !archivedConvIDs.contains(convID) {
+                    var settings = localConv.assistanceSettings
+                    var touched = false
+                    for i in settings.groupMembers.indices {
+                        let member = settings.groupMembers[i]
+                        if let pid = member.profileID, updatedProfileIDs.contains(pid), let updated = linkedProfiles[pid] {
+                            settings.groupMembers[i] = updated.inRoom(replacing: member)
+                            touched = true
+                        }
+                    }
+                    if let old = settings.privatePersona, let pid = old.profileID, updatedProfileIDs.contains(pid), let updated = linkedProfiles[pid] {
+                        var mergedPersona = updated.preservingFeedProgress(from: old, keepEnabled: true)
+                        mergedPersona.target = old.target
+                        settings.privatePersona = mergedPersona
+                        if localConv.title == old.name { localConv.title = updated.name }
+                        localConv.assistantEmoji = updated.avatarEmoji
+                        touched = true
+                    }
+                    if touched {
+                        localConv.assistanceSettings = settings
+                    }
                 }
             }
             for point in positions {
@@ -1122,11 +1186,17 @@ enum BackupService {
                 if isBlockedByTombstone(kind: .preset, id: p.id, timestamp: nil) { continue }
                 if existingPresets.contains(p.id) {
                     if enforcingTombstones,
-                       let local = localPresetsByID[p.id],
-                       mergeExistingPreset(p, into: local) {
-                        sidecars.updatedPresetKnowledgeBindings[p.id] = p.knowledgeVolumeIDs ?? []
-                        sidecars.updatedPresetMemoryBindings[p.id] = p.memoryIDs.map(Set.init)
-                        summary.presets += 1
+                       let local = localPresetsByID[p.id] {
+                        let scalarChanged = mergeExistingPreset(p, into: local)
+                        let incomingVols = p.knowledgeVolumeIDs ?? []
+                        let incomingMems = p.memoryIDs.map(Set.init)
+                        sidecars.updatedPresetKnowledgeBindings[p.id] = incomingVols
+                        sidecars.updatedPresetMemoryBindings[p.id] = incomingMems
+                        if scalarChanged {
+                            summary.presets += 1
+                        } else {
+                            summary.skipped += 1
+                        }
                     } else {
                         summary.skipped += 1
                     }
@@ -1464,15 +1534,28 @@ enum BackupService {
                 updatedModels[idx].priceCurrency = remoteSpec.priceCurrency
                 modelsMutated = true
             }
-            if updatedModels[idx].inputPricePerMillion == nil, let price = remoteSpec.inputPricePerMillion {
-                updatedModels[idx].inputPricePerMillion = price
-                updatedModels[idx].priceCurrency = remoteSpec.priceCurrency
-                modelsMutated = true
-            }
-            if updatedModels[idx].outputPricePerMillion == nil, let price = remoteSpec.outputPricePerMillion {
-                updatedModels[idx].outputPricePerMillion = price
-                updatedModels[idx].priceCurrency = remoteSpec.priceCurrency
-                modelsMutated = true
+            let sameOrEmptyCurrency = updatedModels[idx].priceCurrency == nil || updatedModels[idx].priceCurrency == remoteSpec.priceCurrency
+            if sameOrEmptyCurrency {
+                if updatedModels[idx].inputPricePerMillion == nil, let price = remoteSpec.inputPricePerMillion {
+                    updatedModels[idx].inputPricePerMillion = price
+                    updatedModels[idx].priceCurrency = remoteSpec.priceCurrency
+                    modelsMutated = true
+                }
+                if updatedModels[idx].outputPricePerMillion == nil, let price = remoteSpec.outputPricePerMillion {
+                    updatedModels[idx].outputPricePerMillion = price
+                    updatedModels[idx].priceCurrency = remoteSpec.priceCurrency
+                    modelsMutated = true
+                }
+                if updatedModels[idx].cacheReadPricePerMillion == nil, let price = remoteSpec.cacheReadPricePerMillion {
+                    updatedModels[idx].cacheReadPricePerMillion = price
+                    updatedModels[idx].priceCurrency = remoteSpec.priceCurrency
+                    modelsMutated = true
+                }
+                if updatedModels[idx].cacheWritePricePerMillion == nil, let price = remoteSpec.cacheWritePricePerMillion {
+                    updatedModels[idx].cacheWritePricePerMillion = price
+                    updatedModels[idx].priceCurrency = remoteSpec.priceCurrency
+                    modelsMutated = true
+                }
             }
         }
         if enforcingTombstones {
@@ -1514,7 +1597,7 @@ enum BackupService {
         guard BookVolume.Snapshot.isPDFManuscript(incoming.chapters) else { return nil }
         let existing = try JSONDecoder().decode([BookChapter].self, from: local.manuscript)
         guard BookVolume.Snapshot.isPDFManuscript(existing) else { return nil }
-        let prefersEnglish = existing.first.map { $0.title.hasPrefix("Page ") } ?? false
+        let localStyle = existing.first.flatMap { BackgroundPDFOCRQueue.PageTitleStyle.detect(from: $0.title) } ?? .simplifiedChinese
         var pages: [Int: BookChapter] = [:]
         for chapter in existing {
             if let page = BackgroundPDFOCRQueue.extractPageNumber(from: chapter.title), pages[page] == nil {
@@ -1525,7 +1608,7 @@ enum BackupService {
             guard let page = BackgroundPDFOCRQueue.extractPageNumber(from: chapter.title) else { continue }
             if pages[page] == nil {
                 var normalized = chapter
-                normalized.title = prefersEnglish ? "Page \(page)" : "第 \(page) 页"
+                normalized.title = localStyle.format(page: page)
                 pages[page] = normalized
             }
         }

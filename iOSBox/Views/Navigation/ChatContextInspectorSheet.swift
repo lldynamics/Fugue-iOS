@@ -14,7 +14,30 @@ struct ChatContextInspectorContent: View {
     let onOpenCitation: (ReadingCitation) -> Void
 
     @Query(sort: \BookVolume.importedAt, order: .reverse) private var books: [BookVolume]
+    @Query private var conversationRecords: [RequestRecord]
     @State private var preferences = AppPreferences.shared
+
+    init(
+        conversation: Conversation,
+        providers: [ProviderConfig],
+        omitKnowledgeOnce: Binding<Bool>,
+        onDismissIfModal: (() -> Void)? = nil,
+        onOpenModelPicker: @escaping () -> Void,
+        onOpenKnowledgePicker: @escaping () -> Void,
+        onOpenFullSettings: @escaping () -> Void,
+        onOpenCitation: @escaping (ReadingCitation) -> Void
+    ) {
+        self.conversation = conversation
+        self.providers = providers
+        self._omitKnowledgeOnce = omitKnowledgeOnce
+        self.onDismissIfModal = onDismissIfModal
+        self.onOpenModelPicker = onOpenModelPicker
+        self.onOpenKnowledgePicker = onOpenKnowledgePicker
+        self.onOpenFullSettings = onOpenFullSettings
+        self.onOpenCitation = onOpenCitation
+        let convID = conversation.id
+        _conversationRecords = Query(filter: #Predicate<RequestRecord> { $0.conversationID == convID })
+    }
 
     private var theme: DS.AccentTheme { preferences.accentTheme }
 
@@ -145,6 +168,13 @@ struct ChatContextInspectorContent: View {
                 LabeledContent("累计输出 Token", value: totalCompletionTokens.formatted())
                 if totalCachedTokens > 0 {
                     LabeledContent("累计缓存命中", value: totalCachedTokens.formatted())
+                }
+                if !conversationRecords.isEmpty {
+                    LabeledContent("累计发起请求数", value: "\(conversationRecords.count)")
+                    let sessionCosts = RequestLedger.costs(conversationRecords.filter { $0.kind != .webSearch })
+                    ForEach(RequestLedger.sortedCurrencies(sessionCosts), id: \.self) { currency in
+                        LabeledContent("本会话预估总费", value: RequestLedger.costText(sessionCosts[currency] ?? 0, currency: currency))
+                    }
                 }
             }
 

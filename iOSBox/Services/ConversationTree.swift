@@ -228,7 +228,18 @@ enum ConversationTree {
     static func detachBeforeDeleting(_ message: ChatMessage, in conversation: Conversation) {
         guard usesTree(conversation) else { return }
         let sorted = conversation.sortedMessages
-        let replacementParent = message.parentMessageID ?? virtualRootID
+        let byID = Dictionary(uniqueKeysWithValues: sorted.map { ($0.id, $0) })
+        var replacementParent = message.parentMessageID ?? virtualRootID
+        // Guard against corrupted parent cycles when detaching `message`.
+        var ancestorCheck = replacementParent
+        var seenAncestors: Set<UUID> = [message.id]
+        while ancestorCheck != virtualRootID {
+            if !seenAncestors.insert(ancestorCheck).inserted {
+                replacementParent = virtualRootID
+                break
+            }
+            ancestorCheck = byID[ancestorCheck]?.parentMessageID ?? virtualRootID
+        }
 
         // If deleting a member of an Arena group that still has other members, only re-parent
         // children onto the surviving winner.
@@ -239,7 +250,7 @@ enum ConversationTree {
                     nextAnchor.isSelectedInGroup = true
                 }
                 for child in sorted where child.parentMessageID == message.id {
-                    child.parentMessageID = nextAnchor.id
+                    child.parentMessageID = child.id == nextAnchor.id ? virtualRootID : nextAnchor.id
                 }
                 if conversation.activeLeafMessageID == message.id {
                     conversation.activeLeafMessageID = nextAnchor.id
@@ -249,7 +260,7 @@ enum ConversationTree {
         }
 
         for child in sorted where child.parentMessageID == message.id {
-            child.parentMessageID = replacementParent
+            child.parentMessageID = child.id == replacementParent ? virtualRootID : replacementParent
         }
         if conversation.activeLeafMessageID == message.id {
             if replacementParent != virtualRootID {

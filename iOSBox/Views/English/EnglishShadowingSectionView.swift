@@ -43,6 +43,13 @@ struct EnglishShadowingSectionView: View {
                 drillCard(drill, number: index + 1)
             }
         }
+        .onDisappear {
+            if speechCoach.isRecording {
+                speechCoach.stopRecording()
+            }
+            speechCoach.stopSpeaking()
+            recordingDrillID = nil
+        }
         .sheet(item: $manualPracticeDrill) { drill in
             NavigationStack {
                 Form {

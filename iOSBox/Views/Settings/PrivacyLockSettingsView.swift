@@ -22,7 +22,7 @@ struct PrivacyLockSettingsView: View {
                         }
                     )
                 )
-                .disabled(lockController.isAuthenticating || !canUseDeviceAuth)
+                .disabled(lockController.isAuthenticating || (!canUseDeviceAuth && !preferences.appLockEnabled))
 
                 if preferences.appLockEnabled {
                     Picker("切后台后自动锁定", selection: $preferences.appLockGracePeriod) {

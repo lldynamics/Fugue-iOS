@@ -461,6 +461,17 @@ struct ConversationListView: View {
                     SystemEntryRouter.shared.openOriginalForChatID = chat.id
                     openConversation(chat)
                 },
+                onOpenConversation: { chat in
+                    openConversation(chat)
+                },
+                onOpenBookmarks: {
+                    showBookmarksHub = true
+                },
+                onOpenSearch: {
+                    phoneTab = .conversation
+                    phonePath = [.archive]
+                    historySearchPresented = true
+                },
                 onOpenSettings: {
                     if let workspaceNavigation { workspaceNavigation.openSettings() }
                     else { selectSection?(2) }

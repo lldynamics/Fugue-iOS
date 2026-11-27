@@ -1,3 +1,4 @@
+import AVFAudio
 import Foundation
 import SwiftData
 
@@ -192,6 +193,8 @@ private enum AudioHTTPExecutor {
                 keyRouter.markHealthy(key: candidateKey, protocolType: .openAICompatible, baseURL: baseURL)
                 let contentType = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type")
                 return (data, contentType)
+            } catch let urlErr as URLError where urlErr.code == .cancelled {
+                throw CancellationError()
             } catch let err as LLMError {
                 if case .httpError(let status, _) = err,
                    [401, 402, 403, 429].contains(status),
@@ -337,6 +340,9 @@ enum AudioTranscriptionService {
         status: RequestStatus,
         httpStatus: Int? = nil,
         elapsedMs: Int,
+        usage: [String: Any]? = nil,
+        durationSeconds: Double? = nil,
+        characterCount: Int? = nil,
         context suppliedContext: ModelContext? = nil
     ) -> RequestRecord? {
         let context: ModelContext
@@ -374,6 +380,7 @@ enum AudioTranscriptionService {
         let providerName = matchedProvider?.name ?? (targetHost.isEmpty ? "OpenAI Audio" : targetHost)
         let protocolType = matchedProvider?.protocolType ?? .openAICompatible
         let spec = matchedProvider?.models.first(where: { $0.id == effectiveModel })
+        let kind: RequestKind = isSpeechSynthesis ? .speechSynthesis : .audioTranscription
 
         let target = ResolvedModelTarget(
             providerID: providerID,
@@ -393,13 +400,38 @@ enum AudioTranscriptionService {
             spec: spec,
             conversationID: UUID(),
             messageID: UUID(),
-            kind: .agentTool,
+            kind: kind,
             now: started
         )
         record.isStreamed = false
         record.httpStatus = httpStatus
         record.finish(status, elapsedMs: clampedMs, now: ended)
         context.insert(record)
+
+        let effectiveMeter: PracticeMeter? = {
+            if isSpeechSynthesis {
+                guard let chars = characterCount.flatMap(LLMUsage.valid) else { return nil }
+                return PracticeMeter(characters: chars, rates: spec?.audioRates)
+            }
+            if let usage {
+                let parsed = PracticeMeter(usage: usage, kind: kind, rates: spec?.audioRates)
+                if parsed.input != nil || parsed.output != nil || parsed.seconds != nil {
+                    return parsed
+                }
+            }
+            if let durationSeconds, durationSeconds.isFinite, durationSeconds > 0, durationSeconds <= 86_400 {
+                return PracticeMeter(seconds: durationSeconds, rates: spec?.audioRates)
+            }
+            return nil
+        }()
+        if let meter = effectiveMeter {
+            record.promptTokens = meter.input
+            record.completionTokens = meter.output
+            record.cachedTokens = meter.cached
+            if let row = try? PracticeMeterRecord(requestID: record.id, meter: meter) {
+                context.insert(row)
+            }
+        }
         try? context.save()
         return record
     }
@@ -479,6 +511,11 @@ enum AudioTranscriptionService {
         language: String
     ) -> Data {
         let safeFileName = sanitizeFileName(fileName)
+        let sanitizedMime = mimeType.filter { ch in
+            guard let ascii = ch.asciiValue else { return false }
+            return ascii >= 0x20 && ascii < 0x7F && ch != "\"" && ch != ";"
+        }.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveMime = sanitizedMime.isEmpty ? Self.mimeType(forFileName: safeFileName) : sanitizedMime
         let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveModel = cleanModel.isEmpty ? "whisper-1" : cleanModel
         let cleanLang = language.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -490,7 +527,7 @@ enum AudioTranscriptionService {
 
         appendString("--\(boundary)\r\n")
         appendString("Content-Disposition: form-data; name=\"file\"; filename=\"\(safeFileName)\"\r\n")
-        appendString("Content-Type: \(mimeType)\r\n\r\n")
+        appendString("Content-Type: \(effectiveMime)\r\n\r\n")
         body.append(audioData)
         appendString("\r\n")
 
@@ -509,7 +546,17 @@ enum AudioTranscriptionService {
         return body
     }
 
+    private struct TranscriptionPayload {
+        let text: String
+        let durationSeconds: Double?
+        let usage: [String: Any]?
+    }
+
     static func parseTranscriptionResponse(data: Data, contentType: String? = nil) throws -> String {
+        try parseTranscriptionPayload(data: data, contentType: contentType).text
+    }
+
+    private static func parseTranscriptionPayload(data: Data, contentType: String? = nil) throws -> TranscriptionPayload {
         guard let raw = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty else {
             throw LLMError.emptyResponse
@@ -524,21 +571,33 @@ enum AudioTranscriptionService {
                !errStr.isEmpty {
                 throw LLMError.apiError(errStr)
             }
+            let rawDuration = (json["duration"] as? NSNumber)?.doubleValue
+                ?? ((json["data"] as? [String: Any])?["duration"] as? NSNumber)?.doubleValue
+            let validDuration = (rawDuration.map { $0.isFinite && $0 > 0 && $0 <= 86_400 } == true) ? rawDuration : nil
+            let usage = (json["usage"] as? [String: Any]) ?? ((json["data"] as? [String: Any])?["usage"] as? [String: Any])
             if let text = (json["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                !text.isEmpty {
-                return text
+                return TranscriptionPayload(text: text, durationSeconds: validDuration, usage: usage)
             }
             if let nested = json["data"] as? [String: Any],
                let text = (nested["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                !text.isEmpty {
-                return text
+                return TranscriptionPayload(text: text, durationSeconds: validDuration, usage: usage)
             }
             throw LLMError.emptyResponse
         }
         if contentType?.lowercased().contains("application/json") == true {
             throw LLMError.emptyResponse
         }
-        return raw
+        return TranscriptionPayload(text: raw, durationSeconds: nil, usage: nil)
+    }
+
+    private static func measureAudioDurationSeconds(_ data: Data) -> Double? {
+        guard let player = try? AVAudioPlayer(data: data),
+              player.duration.isFinite, player.duration > 0, player.duration <= 86_400 else {
+            return nil
+        }
+        return player.duration
     }
 
     static func transcribe(
@@ -590,10 +649,12 @@ enum AudioTranscriptionService {
                 req.httpBody = body
                 return req
             }
-            let transcript = try parseTranscriptionResponse(data: data, contentType: contentType)
+            let payload = try parseTranscriptionPayload(data: data, contentType: contentType)
+            let resolvedDuration = payload.durationSeconds ?? measureAudioDurationSeconds(request.audioData)
             if shouldRecordLedger {
                 let d = startInstant.duration(to: .now)
                 let elapsedMs = Int(d.components.seconds * 1000) + Int(d.components.attoseconds / 1_000_000_000_000_000)
+                let usageSnapshot = payload.usage
                 await MainActor.run {
                     _ = recordAudioLedgerEntry(
                         baseURL: request.baseURL,
@@ -602,11 +663,13 @@ enum AudioTranscriptionService {
                         status: .succeeded,
                         httpStatus: 200,
                         elapsedMs: elapsedMs,
+                        usage: usageSnapshot,
+                        durationSeconds: resolvedDuration,
                         context: ledgerContainer?.mainContext
                     )
                 }
             }
-            return transcript
+            return payload.text
         } catch {
             if shouldRecordLedger, !(error is AppCompliance.ConsentRequired) {
                 let d = startInstant.duration(to: .now)
@@ -717,6 +780,7 @@ enum CloudSpeechSynthesizer {
                         status: .succeeded,
                         httpStatus: 200,
                         elapsedMs: elapsedMs,
+                        characterCount: prepared.count,
                         context: ledgerContainer?.mainContext
                     )
                 }

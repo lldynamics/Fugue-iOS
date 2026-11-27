@@ -10,6 +10,7 @@ enum ModelPricingCatalog {
         let outputPerMillion: Double
         let cacheReadPerMillion: Double?
         let cacheWritePerMillion: Double?
+        var audioRates: PracticeAudioRates? = nil
     }
 
     static var presets: [Preset] {
@@ -176,6 +177,91 @@ enum ModelPricingCatalog {
             outputPerMillion: 2.50,
             cacheReadPerMillion: 0.075,
             cacheWritePerMillion: nil
+        ),
+        Preset(
+            id: "gpt-realtime-mini",
+            label: "OpenAI Realtime Mini ($0.6 / $2.4 · Audio $10 / $20)",
+            matchPrefixes: ["gpt-realtime-mini", "gpt-4o-mini-realtime"],
+            currency: "USD",
+            inputPerMillion: 0.60,
+            outputPerMillion: 2.40,
+            cacheReadPerMillion: 0.30,
+            cacheWritePerMillion: nil,
+            audioRates: PracticeAudioRates(input: 10.0, output: 20.0, cachedInput: 0.30)
+        ),
+        Preset(
+            id: "gpt-realtime",
+            label: "OpenAI Realtime ($4 / $16 · Audio $32 / $64)",
+            matchPrefixes: ["gpt-realtime", "gpt-4o-realtime"],
+            currency: "USD",
+            inputPerMillion: 4.0,
+            outputPerMillion: 16.0,
+            cacheReadPerMillion: 0.40,
+            cacheWritePerMillion: nil,
+            audioRates: PracticeAudioRates(input: 32.0, output: 64.0, cachedInput: 0.40)
+        ),
+        Preset(
+            id: "gpt-4o-mini-transcribe",
+            label: "OpenAI GPT-4o mini Transcribe ($0.003/min)",
+            matchPrefixes: ["gpt-4o-mini-transcribe"],
+            currency: "USD",
+            inputPerMillion: 1.25,
+            outputPerMillion: 5.0,
+            cacheReadPerMillion: nil,
+            cacheWritePerMillion: nil,
+            audioRates: PracticeAudioRates(input: 3.0, perMinute: 0.003)
+        ),
+        Preset(
+            id: "gpt-4o-transcribe",
+            label: "OpenAI GPT-4o Transcribe ($0.006/min)",
+            matchPrefixes: ["gpt-4o-transcribe"],
+            currency: "USD",
+            inputPerMillion: 2.50,
+            outputPerMillion: 10.0,
+            cacheReadPerMillion: nil,
+            cacheWritePerMillion: nil,
+            audioRates: PracticeAudioRates(input: 6.0, perMinute: 0.006)
+        ),
+        Preset(
+            id: "whisper-1",
+            label: "OpenAI Whisper-1 ($0.006/min)",
+            matchPrefixes: ["whisper-1"],
+            currency: "USD",
+            inputPerMillion: 0.0,
+            outputPerMillion: 0.0,
+            cacheReadPerMillion: nil,
+            cacheWritePerMillion: nil,
+            audioRates: PracticeAudioRates(perMinute: 0.006)
+        ),
+        Preset(
+            id: "tts-1-hd",
+            label: "OpenAI TTS-1 HD ($30 / 1M chars)",
+            matchPrefixes: ["tts-1-hd"],
+            currency: "USD",
+            inputPerMillion: 30.0,
+            outputPerMillion: 0.0,
+            cacheReadPerMillion: nil,
+            cacheWritePerMillion: nil
+        ),
+        Preset(
+            id: "tts-1",
+            label: "OpenAI TTS-1 ($15 / 1M chars)",
+            matchPrefixes: ["tts-1"],
+            currency: "USD",
+            inputPerMillion: 15.0,
+            outputPerMillion: 0.0,
+            cacheReadPerMillion: nil,
+            cacheWritePerMillion: nil
+        ),
+        Preset(
+            id: "gpt-4o-mini-tts",
+            label: "OpenAI GPT-4o mini TTS ($12 / 1M chars)",
+            matchPrefixes: ["gpt-4o-mini-tts"],
+            currency: "USD",
+            inputPerMillion: 12.0,
+            outputPerMillion: 0.0,
+            cacheReadPerMillion: nil,
+            cacheWritePerMillion: nil
         )
         ]
     }
@@ -297,6 +383,9 @@ enum ModelPricingCatalog {
         spec.outputPricePerMillion = preset.outputPerMillion
         spec.cacheReadPricePerMillion = preset.cacheReadPerMillion
         spec.cacheWritePricePerMillion = preset.cacheWritePerMillion
+        if let audioRates = preset.audioRates {
+            spec.audioRates = audioRates
+        }
         spec.priceCurrency = preset.currency
         spec.priceSource = .manual
     }

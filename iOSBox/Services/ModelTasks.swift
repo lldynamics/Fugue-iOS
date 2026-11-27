@@ -53,7 +53,8 @@ struct TaskModel: Identifiable {
 
     func run(_ instruction: String, input: String, attachments: [MessageAttachment] = [],
              tools: [LLMToolDefinition] = [], schema: String? = nil, image: Bool = false,
-             limit: Int = 2048, conversationID: UUID = UUID(), kind: RequestKind = .modelTask) async throws -> ModelTaskOutput {
+             limit: Int = 2048, enablePromptCaching: Bool = false,
+             conversationID: UUID = UUID(), kind: RequestKind = .modelTask) async throws -> ModelTaskOutput {
         let check = recipientCheck
         try check()
         try AppCompliance.requireConsent()
@@ -63,30 +64,47 @@ struct TaskModel: Identifiable {
             customHeaders: provider.resolvedCustomHeaders, modelID: spec.id, supportsReasoning: spec.supportsReasoning,
             systemPrompt: instruction, messages: [.init(role: .user, content: input, attachments: attachments)],
             temperature: nil, topP: 1, maxOutputTokens: limit, enableThinking: false, thinkingBudgetTokens: 0,
-            idleTimeoutSeconds: provider.customIdleTimeout, tools: tools)
+            enablePromptCaching: enablePromptCaching, idleTimeoutSeconds: provider.customIdleTimeout, tools: tools)
         request.outputSchema = schema
         request.wantsImage = image
         request.validateBeforeSending = check
         var record = RequestRecord(target: provider.makeTarget(for: spec), spec: spec, conversationID: conversationID, messageID: UUID(), kind: kind)
         context.insert(record)
         try context.save()
-        var start = Date()
-        func elapsed() -> Int { Int(Date().timeIntervalSince(start) * 1000) }
+        var start = ContinuousClock.now
+        func elapsed() -> Int { LLMClient.elapsedMs(since: start) }
+        var abnormalFinish = false
         do {
             var output = ModelTaskOutput()
             for try await event in stream(request) {
                 try Task.checkCancellation()
                 if case .retrying(let status) = event {
                     record = record.startRetry(after: status, elapsedMs: elapsed(), target: provider.makeTarget(for: spec), spec: spec, in: context)
-                    start = Date()
+                    start = ContinuousClock.now
                     continue
                 }
                 record.observe(event, elapsedMs: elapsed())
                 switch event {
-                case .contentDelta(let text): output.text += text
-                case .toolCall(let call): output.calls.append(call)
-                case .attachmentDelta(let attachment): output.images.append(attachment)
-                case .finished(let reason): throw ModelTaskError.invalid(reason.rawValue)
+                case .contentDelta(let text):
+                    guard output.text.utf8.count + text.utf8.count <= 1_048_576 else {
+                        throw LLMError.interruptedStream
+                    }
+                    output.text += text
+                case .toolCall(let call):
+                    guard !tools.isEmpty,
+                          tools.contains(where: { $0.name == call.name }),
+                          output.calls.count < 32 else {
+                        throw LLMError.unavailableTool
+                    }
+                    output.calls.append(call)
+                case .attachmentDelta(let attachment):
+                    guard output.images.count < 8 else {
+                        throw LLMError.interruptedStream
+                    }
+                    output.images.append(attachment)
+                case .finished(let reason):
+                    abnormalFinish = true
+                    throw ModelTaskError.invalid(reason.rawValue)
                 default: break
                 }
             }
@@ -97,8 +115,14 @@ struct TaskModel: Identifiable {
             if let cost = record.estimatedCost, let currency = record.currency { output.cost = RequestLedger.costText(cost, currency: currency) }
             return output
         } catch {
-            record.finish(Task.isCancelled ? .cancelled : .failed, elapsedMs: elapsed())
-            try context.save()
+            if case let LLMError.httpError(code, _) = error {
+                record.httpStatus = code
+            }
+            let status: RequestStatus = (Task.isCancelled || error is CancellationError)
+                ? .cancelled
+                : (abnormalFinish ? .incomplete : .failed)
+            record.finish(status, elapsedMs: elapsed())
+            try? context.save()
             throw error
         }
     }
@@ -182,7 +206,18 @@ enum CapabilityProbe: String, CaseIterable, Identifiable {
             try Task.checkCancellation()
             UserDefaults.standard.set(try JSONEncoder().encode(Result(passed: pass, date: now, detail: pass ? "通过" : "返回值未通过校验", confirmedAt: now)), forKey: storageKey)
         } catch {
-            if !Task.isCancelled {
+            let skipPersistingResult: Bool = {
+                if Task.isCancelled || error is CancellationError || error is AppCompliance.ConsentRequired {
+                    return true
+                }
+                switch error {
+                case LLMError.unavailableModel, LLMError.missingAPIKey:
+                    return true
+                default:
+                    return false
+                }
+            }()
+            if !skipPersistingResult {
                 let previous = result(model)
                 let detail: String
                 switch error {
@@ -192,7 +227,9 @@ enum CapabilityProbe: String, CaseIterable, Identifiable {
                 default: detail = "error"
                 }
                 let attempt = Result(passed: previous?.passed, date: Date(), detail: detail, confirmedAt: previous?.confirmedAt)
-                UserDefaults.standard.set(try JSONEncoder().encode(attempt), forKey: storageKey)
+                if let encoded = try? JSONEncoder().encode(attempt) {
+                    UserDefaults.standard.set(encoded, forKey: storageKey)
+                }
             }
             throw error
         }

@@ -117,13 +117,14 @@ enum AttachmentProcessor {
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               CGImageSourceGetCount(source) > 0 else { return nil }
 
-        // In original mode, preserve untouched PNG/JPEG bytes when size is reasonable and dimensions fit.
+        // In original mode, preserve untouched PNG/JPEG bytes only when size/dimensions fit and no GPS/location metadata is embedded.
         if quality == .original && data.count <= maxOriginalPassthroughBytes {
             let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
             let w = (props?[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue ?? 0
             let h = (props?[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue ?? 0
             let orientation = (props?[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
-            if max(w, h) <= Double(quality.maxDimension) && orientation == 1 {
+            let hasSensitiveLocationMetadata = props?[kCGImagePropertyGPSDictionary] != nil
+            if w > 0, h > 0, max(w, h) <= Double(quality.maxDimension), orientation == 1, !hasSensitiveLocationMetadata {
                 let mime: String?
                 if data.starts(with: [0x89, 0x50, 0x4E, 0x47]) {
                     mime = "image/png"
@@ -251,6 +252,12 @@ enum AttachmentProcessor {
 
     static func extractPDFText(from data: Data) -> (text: String, coverage: AttachmentTextCoverage?) {
         guard let document = PDFDocument(data: data) else { return ("", nil) }
+        if document.isLocked {
+            return (
+                String(localized: "[此 PDF 文档已受密码保护，无法直接提取文字内容]"),
+                AttachmentTextCoverage(totalPages: document.pageCount, pagesWithText: 0, ocrPages: 0, isTruncated: false)
+            )
+        }
         let maxPages = maximumPDFPages
         let maxOCRPages = 60
         var pages: [String] = []
@@ -291,13 +298,18 @@ enum AttachmentProcessor {
     }
 
     private static func downscaleIfNeeded(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
-        let size = image.size
-        let longest = max(size.width, size.height)
-        guard longest > maxDimension, longest > 0 else {
+        let pixelWidth = image.size.width * image.scale
+        let pixelHeight = image.size.height * image.scale
+        let longest = max(pixelWidth, pixelHeight)
+        guard longest > 0 else { return image }
+        if longest <= maxDimension && image.scale == 1.0 && image.imageOrientation == .up {
             return image
         }
-        let scale = maxDimension / longest
-        let targetSize = CGSize(width: floor(size.width * scale), height: floor(size.height * scale))
+        let ratio = min(1.0, maxDimension / longest)
+        let targetSize = CGSize(
+            width: max(1, floor(pixelWidth * ratio)),
+            height: max(1, floor(pixelHeight * ratio))
+        )
         let format = UIGraphicsImageRendererFormat.default()
         format.scale = 1.0
         let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)

@@ -23,6 +23,7 @@ struct ConversationVoiceView<Timeline: View>: View {
     @State private var connectingAccount = false
     @State private var visible = false
     @State private var oldIdleTimer: Bool?
+    @State private var startTask: Task<Void, Never>?
 
     private var accounts: [ProviderConfig] {
         providers.filter { LiveVoiceSession.isOpenAI($0) && LiveVoiceSession.supports($0) }
@@ -63,7 +64,13 @@ struct ConversationVoiceView<Timeline: View>: View {
         }
         .aiConsentSheet(consent)
         .interactiveDismissDisabled(writer != nil)
-        .onAppear { visible = true }
+        .onAppear {
+            visible = true
+            let allowed = allowedMemories
+            let topic = ChatEngine.shared.bookQuestion(in: ConversationTree.activeMessages(in: chat))
+            let suggested = PersonalMemory.suggested(allowed, allowedIDs: chat.assistanceSettings.scopedMemoryIDs, topic: topic)
+            excluded = Set(allowed.map(\.id)).subtracting(suggested.map(\.id))
+        }
         .onChange(of: accounts.map(\.id), initial: true) { _, ids in
             guard writer == nil, !ids.contains(where: { $0 == providerID }) else { return }
             providerID = [UUID(uuidString: preferredID), chat.primaryTarget?.providerID, ids.first]
@@ -163,11 +170,18 @@ struct ConversationVoiceView<Timeline: View>: View {
                                                selectedMemoryIDs: selectedMemoryIDs, omitMemory: omitMemory)
             writer = sink
             voice.checkpoint = { lines in try sink.save(lines) }
-            SpeechService.shared.stopSpeaking()
-            SpeechService.shared.stopDictationIfActive()
-            Task {
+            SpeechService.shared.stopSpeaking(deactivateAudioSession: false)
+            SpeechService.shared.stopDictationIfActive(deactivateAudioSession: false)
+            startTask?.cancel()
+            startTask = Task {
                 guard visible, phase == .active, writer === sink else { return }
-                await voice.start(provider: provider, model: id, chatContext: prepared, isCurrent: current)
+                await voice.start(
+                    provider: provider,
+                    model: id,
+                    chatContext: prepared,
+                    ledgerConversationID: chat.id,
+                    isCurrent: current
+                )
             }
         }
     }
@@ -184,6 +198,8 @@ struct ConversationVoiceView<Timeline: View>: View {
     }
 
     private func stopImmediately() {
+        startTask?.cancel()
+        startTask = nil
         if voice.running { voice.stop() }
         saveAndReleaseAudio()
     }

@@ -80,7 +80,7 @@ enum BatchArchiveExporter {
         )
         let url = try exportDirectory()
             .appendingPathComponent("\(sanitizedFileName(resolvedTitle)).md")
-        try Data(markdown.utf8).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try Data(markdown.utf8).write(to: url, options: [.atomic, .completeFileProtection])
         return url
     }
 
@@ -108,7 +108,7 @@ enum BatchArchiveExporter {
         )
         let url = try exportDirectory()
             .appendingPathComponent("\(sanitizedFileName(resolvedTitle)).pdf")
-        try pdfData.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try pdfData.write(to: url, options: [.atomic, .completeFileProtection])
         return url
     }
 
@@ -138,7 +138,7 @@ enum BatchArchiveExporter {
                 markdown: body
             )
             let url = try exportDirectory().appendingPathComponent(fileName)
-            try pdfData.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            try pdfData.write(to: url, options: [.atomic, .completeFileProtection])
             return url
         }.value
     }
@@ -173,7 +173,8 @@ enum BatchArchiveExporter {
         lines.append("")
         for (index, conv) in sorted.enumerated() {
             let activeCount = ConversationTree.activeMessages(in: conv).filter {
-                !$0.assistanceMetadata.isContextDivider && (!$0.content.isEmpty || !$0.attachments.isEmpty)
+                !$0.assistanceMetadata.isContextDivider
+                    && (!$0.content.isEmpty || !AttachmentSearchMetadataCache.shared.fileNames(for: $0.id, data: $0.attachmentsData).isEmpty)
             }.count
             var details: [String] = []
             if let tag = conv.folderTag?.trimmingCharacters(in: .whitespacesAndNewlines), !tag.isEmpty {
@@ -213,7 +214,7 @@ enum BatchArchiveExporter {
         )
         let url = try exportDirectory()
             .appendingPathComponent("\(sanitizedFileName(resolvedTitle)).md")
-        try Data(markdown.utf8).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try Data(markdown.utf8).write(to: url, options: [.atomic, .completeFileProtection])
         return url
     }
 
@@ -239,7 +240,7 @@ enum BatchArchiveExporter {
         )
         let url = try exportDirectory()
             .appendingPathComponent("\(sanitizedFileName(resolvedTitle)).pdf")
-        try pdfData.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try pdfData.write(to: url, options: [.atomic, .completeFileProtection])
         return url
     }
 
@@ -268,7 +269,7 @@ enum BatchArchiveExporter {
                 markdown: body
             )
             let url = try exportDirectory().appendingPathComponent(fileName)
-            try pdfData.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            try pdfData.write(to: url, options: [.atomic, .completeFileProtection])
             return url
         }.value
     }

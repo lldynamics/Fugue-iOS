@@ -120,10 +120,20 @@ struct ModelInspectorSheet: View {
                             }
                         }
 
-                        if ModelPricingDisplay.configuredRates(for: spec) == nil,
-                           let preset = ModelPricingCatalog.match(modelID: spec.id) {
+                        if ModelPricingDisplay.configuredRates(for: spec) == nil && spec.audioRates == nil,
+                           let preset = ModelPricingCatalog.match(modelID: spec.id, baseURL: provider.baseURL) {
                             Button {
                                 persist { ModelPricingCatalog.apply(preset, to: &$0) }
+                                if let updatedSpec = currentSpec,
+                                   let records = try? modelContext.fetch(FetchDescriptor<RequestRecord>()) {
+                                    _ = RequestLedger.backfillUnpricedRecords(
+                                        in: records,
+                                        providerID: provider.id,
+                                        modelID: modelID,
+                                        spec: updatedSpec
+                                    )
+                                    try? modelContext.save()
+                                }
                             } label: {
                                 Label("一键填入主流参考价（\(preset.label)）", systemImage: "wand.and.stars")
                                     .font(.footnote)
@@ -218,9 +228,35 @@ struct ModelInspectorSheet: View {
                 supportsReasoning: supportsReasoning,
                 idleTimeoutSeconds: provider.customIdleTimeout
             )
+            recordProbeUsage(result, spec: currentSpec)
             pingBanner = (true, String(localized: "连通正常 · 首字 \(result.ttftMs) ms（总耗时 \(result.totalMs) ms）"))
         } catch {
             pingBanner = (false, ModelSetup.verificationAdvice(for: error, checkingModel: true))
         }
+    }
+
+    @MainActor
+    private func recordProbeUsage(_ result: LLMPingResult, spec: ModelSpec?) {
+        guard PersistenceController.canCommitUserData(in: modelContext),
+              !provider.isDeleted else { return }
+        let resolvedSpec = spec ?? ModelSpec(id: modelID, supportsReasoning: supportsReasoning)
+        let record = RequestRecord(
+            target: provider.makeTarget(for: resolvedSpec),
+            spec: resolvedSpec,
+            conversationID: UUID(),
+            messageID: UUID(),
+            kind: .connectivityProbe
+        )
+        record.isStreamed = false
+        record.promptTokens = result.promptTokens
+        record.completionTokens = result.completionTokens
+        record.cachedTokens = result.cachedTokens
+        record.cacheWriteTokens = result.cacheWriteTokens
+        if let cost = result.providerCostUSD {
+            record.observe(.providerCost(cost), elapsedMs: result.totalMs)
+        }
+        record.finish(.succeeded, elapsedMs: result.totalMs)
+        modelContext.insert(record)
+        try? modelContext.save()
     }
 }

@@ -163,12 +163,12 @@ enum ProviderBalanceService {
         if host == "api.siliconflow.cn" || host == "api.siliconflow.com" {
             let endpoint = URL(string: "\(scheme)://\(host)/v1/user/info")!
             let data = try await getJSONData(url: endpoint, apiKey: cleanKey, headers: customHeaders, session: session)
-            return try parseSiliconFlowBalance(data, now: now)
+            return try parseSiliconFlowBalance(data, currency: host.hasSuffix(".cn") ? "CNY" : "USD", now: now)
         }
         if host == "api.moonshot.cn" || host == "api.moonshot.ai" {
             let endpoint = URL(string: "\(scheme)://\(host)/v1/users/me/balance")!
             let data = try await getJSONData(url: endpoint, apiKey: cleanKey, headers: customHeaders, session: session)
-            return try parseMoonshotBalance(data, now: now)
+            return try parseMoonshotBalance(data, currency: host.hasSuffix(".cn") ? "CNY" : "USD", now: now)
         }
 
         return try await fetchOpenAICompatibleBilling(
@@ -196,6 +196,10 @@ enum ProviderBalanceService {
                 session: session
             )
             return try parseOpenRouterCredits(creditsData, now: now)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let urlErr as URLError where urlErr.code == .cancelled {
+            throw CancellationError()
         } catch {
             // Provisioned / scoped keys may forbid /credits but allow /api/v1/key
             let keyData = try await getJSONData(
@@ -257,7 +261,14 @@ enum ProviderBalanceService {
               !infos.isEmpty else {
             throw ProviderBalanceError.invalidResponse
         }
-        let preferred = infos.first { ($0["currency"] as? String)?.uppercased() == "CNY" } ?? infos[0]
+        let nonZeroCNY = infos.first {
+            ($0["currency"] as? String)?.uppercased() == "CNY" && (doubleValue($0["total_balance"]) ?? 0) > 0
+        }
+        let nonZeroAny = infos.first { (doubleValue($0["total_balance"]) ?? 0) > 0 }
+        let preferred = nonZeroCNY
+            ?? nonZeroAny
+            ?? infos.first { ($0["currency"] as? String)?.uppercased() == "CNY" }
+            ?? infos[0]
         let currency = ((preferred["currency"] as? String) ?? "CNY").uppercased()
         guard let totalBalance = doubleValue(preferred["total_balance"]) else {
             throw ProviderBalanceError.invalidResponse
@@ -281,7 +292,7 @@ enum ProviderBalanceService {
         )
     }
 
-    static func parseSiliconFlowBalance(_ data: Data, now: Date = Date()) throws -> ProviderBalanceSnapshot {
+    static func parseSiliconFlowBalance(_ data: Data, currency: String = "CNY", now: Date = Date()) throws -> ProviderBalanceSnapshot {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let payload = root["data"] as? [String: Any] else {
             throw ProviderBalanceError.invalidResponse
@@ -293,12 +304,13 @@ enum ProviderBalanceService {
         guard totalBalance != nil || giftBalance != nil || chargeBalance != nil else {
             throw ProviderBalanceError.invalidResponse
         }
+        let resolvedCurrency = ((payload["currency"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()).flatMap { $0.isEmpty ? nil : $0 } ?? currency
         var note: String? = nil
         if let giftBalance, giftBalance > 0, chargeBalance != nil {
-            note = String(localized: "含赠金 CNY \(giftBalance.formatted(.number.precision(.fractionLength(2))))")
+            note = String(localized: "含赠金 \(ProviderBalanceSnapshot.formatAmount(giftBalance, currency: resolvedCurrency))")
         }
         return ProviderBalanceSnapshot(
-            currency: "CNY",
+            currency: resolvedCurrency,
             available: resolvedAvailable,
             used: nil,
             total: nil,
@@ -309,18 +321,19 @@ enum ProviderBalanceService {
         )
     }
 
-    static func parseMoonshotBalance(_ data: Data, now: Date = Date()) throws -> ProviderBalanceSnapshot {
+    static func parseMoonshotBalance(_ data: Data, currency: String = "CNY", now: Date = Date()) throws -> ProviderBalanceSnapshot {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let payload = root["data"] as? [String: Any],
               let available = doubleValue(payload["available_balance"]) else {
             throw ProviderBalanceError.invalidResponse
         }
+        let resolvedCurrency = ((payload["currency"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()).flatMap { $0.isEmpty ? nil : $0 } ?? currency
         let voucher = doubleValue(payload["voucher_balance"])
         let note = (voucher ?? 0) > 0
-            ? String(localized: "含代金券 CNY \((voucher ?? 0).formatted(.number.precision(.fractionLength(2))))")
+            ? String(localized: "含赠金 \(ProviderBalanceSnapshot.formatAmount(voucher ?? 0, currency: resolvedCurrency))")
             : nil
         return ProviderBalanceSnapshot(
-            currency: "CNY",
+            currency: resolvedCurrency,
             available: available,
             used: nil,
             total: nil,
@@ -461,12 +474,13 @@ enum ProviderBalanceService {
     }
 
     private static func doubleValue(_ any: Any?) -> Double? {
-        if let d = any as? Double, d.isFinite { return d }
-        if let i = any as? Int { return Double(i) }
         if let n = any as? NSNumber {
+            guard CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
             let d = n.doubleValue
             return d.isFinite ? d : nil
         }
+        if let d = any as? Double, d.isFinite { return d }
+        if let i = any as? Int { return Double(i) }
         if let s = any as? String {
             let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
             if let d = Double(trimmed), d.isFinite { return d }
@@ -485,6 +499,7 @@ final class ProviderBalanceStore {
     private(set) var loadingIDs: Set<UUID> = []
     private(set) var errors: [UUID: String] = [:]
     @ObservationIgnored private var digests: [UUID: String] = [:]
+    @ObservationIgnored private var requestTokens: [UUID: UUID] = [:]
 
     private init() {}
 
@@ -504,11 +519,17 @@ final class ProviderBalanceStore {
 
     func refresh(provider: ProviderConfig, overrideKey: String? = nil) async {
         let id = provider.id
+        let token = UUID()
+        requestTokens[id] = token
         let key = LLMClient.sanitizedAPIKey(overrideKey ?? provider.apiKey)
         let digest = Self.credentialDigest(provider: provider, overrideKey: key)
         loadingIDs.insert(id)
         errors[id] = nil
-        defer { loadingIDs.remove(id) }
+        defer {
+            if requestTokens[id] == token {
+                loadingIDs.remove(id)
+            }
+        }
 
         do {
             let snap = try await ProviderBalanceService.fetchBalance(
@@ -517,17 +538,20 @@ final class ProviderBalanceStore {
                 apiKey: key,
                 customHeaders: provider.resolvedCustomHeaders
             )
+            guard requestTokens[id] == token else { return }
             digests[id] = digest
             snapshots[id] = snap
             errors[id] = nil
         } catch is CancellationError {
             return
         } catch {
+            guard requestTokens[id] == token else { return }
             errors[id] = error.localizedDescription
         }
     }
 
     func clear(for providerID: UUID) {
+        requestTokens.removeValue(forKey: providerID)
         snapshots.removeValue(forKey: providerID)
         loadingIDs.remove(providerID)
         errors.removeValue(forKey: providerID)

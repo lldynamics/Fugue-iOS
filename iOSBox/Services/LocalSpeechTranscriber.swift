@@ -44,11 +44,14 @@ enum LocalSpeechTranscriber {
             throw LLMError.apiError(String(localized: "请在系统设置中允许“语音识别”权限，或切换到 Whisper 云端接口。"))
         }
 
-        let cleanExt = fileExtension.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).lowercased()
-        let ext = cleanExt.isEmpty ? "m4a" : cleanExt
+        let sanitizedExt = fileExtension
+            .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+            .lowercased()
+            .filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
+        let ext = sanitizedExt.isEmpty ? "m4a" : String(sanitizedExt.prefix(8))
         let tempURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("fugue-local-asr-\(UUID().uuidString).\(ext)")
-        try audioData.write(to: tempURL, options: [.atomic])
+        try audioData.write(to: tempURL, options: [.atomic, .completeFileProtection])
         defer {
             try? FileManager.default.removeItem(at: tempURL)
         }
@@ -60,6 +63,9 @@ enum LocalSpeechTranscriber {
         guard recognizer.isAvailable else {
             throw LLMError.apiError(String(localized: "系统语音识别服务当前不可用，请稍后重试或改用 Whisper 接口。"))
         }
+        if !recognizer.supportsOnDeviceRecognition {
+            try AppCompliance.requireConsent()
+        }
 
         let request = SFSpeechURLRecognitionRequest(url: tempURL)
         configureRecognitionRequest(request, supportsOnDeviceRecognition: recognizer.supportsOnDeviceRecognition)
@@ -68,6 +74,7 @@ enum LocalSpeechTranscriber {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 let resumeBox = SingleResumeBox<String>(continuation)
+                taskBox.bindResumeBox(resumeBox)
                 let task = recognizer.recognitionTask(with: request) { result, error in
                     if let result {
                         let text = result.bestTranscription.formattedString
@@ -158,7 +165,18 @@ private final class SingleResumeBox<T: Sendable>: @unchecked Sendable {
 private final class RecognitionTaskBox: @unchecked Sendable {
     private let lock = NSLock()
     private var task: SFSpeechRecognitionTask?
+    private var resumeBox: SingleResumeBox<String>?
     private var isCancelled = false
+
+    func bindResumeBox(_ box: SingleResumeBox<String>) {
+        let shouldCancel: Bool = lock.withLock {
+            resumeBox = box
+            return isCancelled
+        }
+        if shouldCancel {
+            box.resume(with: .failure(CancellationError()))
+        }
+    }
 
     func setTask(_ newTask: SFSpeechRecognitionTask) {
         lock.lock()
@@ -174,7 +192,10 @@ private final class RecognitionTaskBox: @unchecked Sendable {
         lock.lock()
         isCancelled = true
         let current = task
+        let box = resumeBox
+        resumeBox = nil
         lock.unlock()
         current?.cancel()
+        box?.resume(with: .failure(CancellationError()))
     }
 }

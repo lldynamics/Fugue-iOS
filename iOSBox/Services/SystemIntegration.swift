@@ -248,6 +248,7 @@ final class SystemIntegration {
         }
 
         if allowed.isEmpty {
+            keychain.sweep(retaining: [])
             lastPublishedDigest = ""
             return
         }
@@ -266,8 +267,10 @@ final class SystemIntegration {
                 }
             }
             try store.saveModels(entries)
-            let oldRetainedIDs = Set(retainedPrevious.map(\.connectionID)).subtracting(newIDs)
+            let activeSet = Set(newIDs)
+            let oldRetainedIDs = Set(retainedPrevious.map(\.connectionID)).subtracting(activeSet)
             oldRetainedIDs.forEach(keychain.delete)
+            keychain.sweep(retaining: activeSet)
             lastPublishedDigest = currentDigest
         } catch {
             newIDs.forEach { keychain.delete(id: $0) }
@@ -366,6 +369,7 @@ enum ExternalReceiptImporter {
         }
         answer.promptTokens = answer.latestRequest?.promptTokens
         answer.completionTokens = answer.latestRequest?.completionTokens
+        answer.cachedTokens = answer.latestRequest?.cachedTokens
         answer.latencyMs = answer.latestRequest?.durationMs
         try context.save()
         return id
@@ -411,7 +415,7 @@ enum ExternalReceiptImporter {
                     let entry = try store.readDraft(url)
                     try importDraft(entry, context: context, drafts: .shared)
                 }
-                if durable { try FileManager.default.removeItem(at: url) }
+                if durable { store.removeDraftFiles(for: url) }
             } catch { failed = true }
         }
         if failed { throw SystemEntryError.importFailed }

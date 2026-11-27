@@ -71,6 +71,12 @@ struct ChatSettingsSheet: View {
                             }
                         }
                     }
+                    if conversation.assistanceSettings.enablePromptCaching,
+                       conversation.systemPrompt.contains("{{time}}") || conversation.systemPrompt.contains("{{datetime}}") {
+                        Label("已开启提示词缓存：{{time}} / {{datetime}} 每分钟变化会使缓存失效，建议改用 {{date}}。", systemImage: "exclamationmark.triangle")
+                            .font(.caption)
+                            .foregroundStyle(DS.StatusText.warning)
+                    }
                 } header: {
                     Text("系统提示词 (System Prompt)")
                 } footer: {
@@ -124,6 +130,11 @@ struct ChatSettingsSheet: View {
                         ForEach(ContextLimitOptions.values(including: conversation.contextMessageLimit), id: \.self) { value in
                             Text(ContextLimitOptions.label(for: value)).tag(value)
                         }
+                    }
+                    if conversation.contextMessageLimit > 0 && preferences.excerptHistoricalDocuments {
+                        Text("最近两次提问保留完整附件正文。更早的长附件文本只发送首尾摘录，选择「全部历史」可保留完整正文。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                     }
 
                     Toggle("长对话自动滚动摘要", isOn: $preferences.autoRollingSummaryEnabled)

@@ -29,35 +29,46 @@ struct WebDAVDraftConfig: Equatable {
             username: normalizedUsername,
             password: password,
             remotePath: normalizedRemotePath,
-            syncPassphrase: syncPassphrase
+            syncPassphrase: syncPassphrase.trimmingCharacters(in: .whitespacesAndNewlines)
         )
     }
 
+    var serverTargetValidationError: String? {
+        guard !normalizedServerURL.isEmpty else { return nil }
+        do {
+            _ = try WebDAVSyncService.resolvedTarget(serverURL: normalizedServerURL, remotePath: normalizedRemotePath)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
     var canAuthenticate: Bool {
-        !normalizedServerURL.isEmpty && !normalizedUsername.isEmpty && !password.isEmpty
+        !normalizedServerURL.isEmpty
+            && !normalizedUsername.isEmpty
+            && !password.isEmpty
+            && serverTargetValidationError == nil
     }
 
     var canSyncEncrypted: Bool {
-        canAuthenticate && EncryptedBackupService.isValidExportPassword(syncPassphrase)
+        let trimmedPass = syncPassphrase.trimmingCharacters(in: .whitespacesAndNewlines)
+        return canAuthenticate && EncryptedBackupService.isValidExportPassword(trimmedPass)
     }
 
     var hasAnyConfiguredValue: Bool {
         !normalizedServerURL.isEmpty
             || !normalizedUsername.isEmpty
             || !password.isEmpty
-            || !syncPassphrase.isEmpty
+            || !syncPassphrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || normalizedRemotePath != Self.defaultRemotePath
     }
 
     var validationError: String? {
-        if !normalizedServerURL.isEmpty {
-            do {
-                _ = try WebDAVSyncService.resolvedTarget(serverURL: normalizedServerURL, remotePath: normalizedRemotePath)
-            } catch {
-                return error.localizedDescription
-            }
+        if let targetError = serverTargetValidationError {
+            return targetError
         }
-        if !syncPassphrase.isEmpty && !EncryptedBackupService.isValidExportPassword(syncPassphrase) {
+        let trimmedPass = syncPassphrase.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !syncPassphrase.isEmpty && !EncryptedBackupService.isValidExportPassword(trimmedPass) {
             return String(localized: "同步加密密码至少需要 8 位字符。")
         }
         return nil
@@ -97,25 +108,30 @@ struct WebDAVDraftConfig: Equatable {
     }
 
     @MainActor
+    @discardableResult
     func persist(
         to preferences: AppPreferences,
         passwordAccount: String = WebDAVSyncService.webDAVPasswordAccount,
         passphraseAccount: String = WebDAVSyncService.webDAVPassphraseAccount
-    ) {
+    ) -> Bool {
         let clean = normalized
-        preferences.webDAVServerURL = clean.serverURL
-        preferences.webDAVUsername = clean.username
-        preferences.webDAVRemotePath = clean.remotePath
+        guard clean.validationError == nil else { return false }
+        var ok = true
         if clean.password.isEmpty {
             KeychainService.shared.deleteSecret(account: passwordAccount)
-        } else {
-            _ = KeychainService.shared.saveSecret(clean.password, account: passwordAccount)
+        } else if !KeychainService.shared.saveSecret(clean.password, account: passwordAccount) {
+            ok = false
         }
         if clean.syncPassphrase.isEmpty {
             KeychainService.shared.deleteSecret(account: passphraseAccount)
-        } else {
-            _ = KeychainService.shared.saveSecret(clean.syncPassphrase, account: passphraseAccount)
+        } else if !KeychainService.shared.saveSecret(clean.syncPassphrase, account: passphraseAccount) {
+            ok = false
         }
+        guard ok else { return false }
+        preferences.webDAVServerURL = clean.serverURL
+        preferences.webDAVUsername = clean.username
+        preferences.webDAVRemotePath = clean.remotePath
+        return true
     }
 }
 
@@ -204,9 +220,10 @@ struct WebDAVSyncView: View {
                 }
 
                 Button {
-                    saveConfig()
-                    statusMessage = String(localized: "已安全保存 WebDAV 配置与凭据。")
-                    statusIsError = false
+                    if saveConfig() {
+                        statusMessage = String(localized: "已安全保存 WebDAV 配置与凭据。")
+                        statusIsError = false
+                    }
                 } label: {
                     Label("保存配置", systemImage: "checkmark.shield")
                 }
@@ -228,7 +245,9 @@ struct WebDAVSyncView: View {
                 Toggle("开启自动静默同步", isOn: Binding(
                     get: { preferences.webDAVAutoSyncEnabled },
                     set: { enabled in
-                        if enabled { saveConfig() }
+                        if enabled {
+                            guard saveConfig() else { return }
+                        }
                         preferences.webDAVAutoSyncEnabled = enabled
                     }
                 ))
@@ -406,11 +425,17 @@ struct WebDAVSyncView: View {
         }
     }
 
-    private func saveConfig() {
+    @discardableResult
+    private func saveConfig() -> Bool {
         let clean = draft.normalized
-        clean.persist(to: preferences)
+        guard clean.persist(to: preferences) else {
+            statusIsError = true
+            statusMessage = clean.validationError ?? String(localized: "无法写入系统钥匙串，请解锁设备后重试。")
+            return false
+        }
         draft = clean
         savedDraft = clean
+        return true
     }
 
     private func clearAllCredentials() {
@@ -438,13 +463,20 @@ struct WebDAVSyncView: View {
                 username: candidate.username,
                 password: candidate.password
             )
-            if candidate.validationError == nil {
-                saveConfig()
+            if candidate.validationError == nil, candidate.persist(to: preferences) {
+                if draft.normalized == candidate {
+                    draft = candidate
+                }
+                savedDraft = candidate
                 statusMessage = String(localized: "WebDAV 连接验证成功，已保存当前配置。")
-            } else {
+                statusIsError = false
+            } else if candidate.validationError != nil {
                 statusMessage = String(localized: "WebDAV 服务器连接验证成功，请补全有效同步加密密码后保存。")
+                statusIsError = false
+            } else {
+                statusIsError = true
+                statusMessage = String(localized: "无法写入系统钥匙串，请解锁设备后重试。")
             }
-            statusIsError = false
         } catch {
             statusIsError = true
             statusMessage = error.localizedDescription
@@ -452,7 +484,7 @@ struct WebDAVSyncView: View {
     }
 
     private func runCheckRemoteStatus() async {
-        saveConfig()
+        guard saveConfig() else { return }
         isBusy = true
         statusMessage = nil
         defer { isBusy = false }
@@ -468,7 +500,7 @@ struct WebDAVSyncView: View {
     }
 
     private func runSmartBidirectionalSync() async {
-        saveConfig()
+        guard saveConfig() else { return }
         statusMessage = nil
         await coordinator.syncIfNeeded(trigger: .manualSmart, context: modelContext, preferences: preferences)
         if let err = coordinator.lastSyncError, !err.isEmpty {
@@ -481,38 +513,20 @@ struct WebDAVSyncView: View {
     }
 
     private func runEncryptedUpload() async {
-        saveConfig()
+        guard saveConfig() else { return }
         isBusy = true
         statusMessage = nil
         defer { isBusy = false }
         do {
-            let workspaceChangeID = preferences.webDAVWorkspaceChangeID
-            let payload = try EncryptedBackupService.makeExportPayload(
-                context: modelContext,
-                tombstoneStore: .shared
-            )
-            let pass = draft.syncPassphrase
-            let currentPassword = draft.password
-            let encryptedData = try await Task.detached(priority: .userInitiated) {
-                try EncryptedBackupService.encryptPayload(payload, password: pass)
-            }.value
-            let putMeta = try await WebDAVSyncService.uploadEncryptedData(
-                encryptedData,
+            try await coordinator.forceOverwriteRemote(
                 serverURL: preferences.webDAVServerURL,
                 remotePath: preferences.webDAVRemotePath,
                 username: preferences.webDAVUsername,
-                password: currentPassword
+                password: draft.password,
+                passphrase: draft.syncPassphrase,
+                context: modelContext,
+                preferences: preferences
             )
-            var finalMeta = putMeta
-            if finalMeta.etag == nil && finalMeta.lastModified == nil {
-                finalMeta = (try? await WebDAVSyncService.fetchRemoteMetadata(
-                    serverURL: preferences.webDAVServerURL,
-                    remotePath: preferences.webDAVRemotePath,
-                    username: preferences.webDAVUsername,
-                    password: currentPassword
-                )) ?? putMeta
-            }
-            coordinator.recordSyncedRemoteMetadata(finalMeta, uploadedWorkspaceChangeID: workspaceChangeID, preferences: preferences)
             statusIsError = false
             statusMessage = String(localized: "已加密上传完整备份到 \(preferences.webDAVRemotePath)。")
         } catch {
@@ -522,39 +536,24 @@ struct WebDAVSyncView: View {
     }
 
     private func runEncryptedDownloadAndMerge() async {
-        saveConfig()
+        guard saveConfig() else { return }
         isBusy = true
         statusMessage = nil
         defer { isBusy = false }
         do {
-            let currentPassword = draft.password
-            let currentPassphrase = draft.syncPassphrase
-            let meta = try? await WebDAVSyncService.fetchRemoteMetadata(
+            let summary = try await coordinator.forceDownloadAndMerge(
                 serverURL: preferences.webDAVServerURL,
                 remotePath: preferences.webDAVRemotePath,
                 username: preferences.webDAVUsername,
-                password: currentPassword
+                password: draft.password,
+                passphrase: draft.syncPassphrase,
+                context: modelContext,
+                preferences: preferences
             )
-            let data = try await WebDAVSyncService.downloadEncryptedData(
-                serverURL: preferences.webDAVServerURL,
-                remotePath: preferences.webDAVRemotePath,
-                username: preferences.webDAVUsername,
-                password: currentPassword
-            )
-            let summary = try await EncryptedBackupService.decryptAndApplyAsync(
-                data: data,
-                password: currentPassphrase,
-                to: modelContext,
-                tombstonePolicy: .enforce(.shared)
-            )
-            if let meta, meta.exists {
-                coordinator.recordSyncedRemoteMetadata(meta, preferences: preferences)
-            } else {
-                preferences.webDAVLastSyncAt = Date()
-            }
-            WidgetSnapshotService.shared.sync(context: modelContext, forceReload: true)
             statusIsError = summary.hasWarnings
             statusMessage = "\(summary.title)：\(summary.description)"
+        } catch is CancellationError {
+            return
         } catch {
             statusIsError = true
             statusMessage = error.localizedDescription

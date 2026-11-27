@@ -17,16 +17,22 @@ enum MathRenderer {
         init(_ value: Rendered?) { self.value = value }
     }
 
+    static let maximumInputCharacters = 2_000
+    private static let maximumCanvasWidth: CGFloat = 4_096
+    private static let maximumCanvasHeight: CGFloat = 2_048
+    private static let maximumCanvasArea: CGFloat = 2_000_000
+
     private static let cache: NSCache<NSString, Box> = {
         let cache = NSCache<NSString, Box>()
         cache.countLimit = 400
+        cache.totalCostLimit = 24 * 1024 * 1024
         return cache
     }()
 
-    /// Returns nil when the LaTeX can't be parsed, so callers can fall back to source text.
+    /// Returns nil when the LaTeX can't be parsed or exceeds safe layout bounds, so callers can fall back to source text.
     static func render(latex: String, fontSize: CGFloat, colorScheme: ColorScheme, displayStyle: Bool) -> Rendered? {
         let trimmed = latex.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
+        guard !trimmed.isEmpty, trimmed.count <= maximumInputCharacters else { return nil }
 
         let key = "\(displayStyle ? "D" : "T")|\(fontSize)|\(colorScheme == .dark ? "dark" : "light")|\(trimmed)" as NSString
         if let cached = cache.object(forKey: key) {
@@ -43,8 +49,14 @@ enum MathRenderer {
         label.latex = trimmed
 
         var rendered: Rendered?
+        var byteCost = 64
         let size = label.intrinsicContentSize
-        if label.error == nil, size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite {
+        if label.error == nil,
+           size.width > 0, size.height > 0,
+           size.width.isFinite, size.height.isFinite,
+           size.width <= maximumCanvasWidth,
+           size.height <= maximumCanvasHeight,
+           size.width * size.height <= maximumCanvasArea {
             label.frame = CGRect(origin: .zero, size: size)
             label.setNeedsLayout()
             label.layoutIfNeeded()
@@ -56,10 +68,12 @@ enum MathRenderer {
                     displayList.draw(context.cgContext)
                 }
                 rendered = Rendered(image: image, descent: displayList.descent)
+                let scale = max(1, image.scale)
+                byteCost = max(64, Int(size.width * scale * size.height * scale * 4))
             }
         }
 
-        cache.setObject(Box(rendered), forKey: key)
+        cache.setObject(Box(rendered), forKey: key, cost: byteCost)
         return rendered
     }
 }
@@ -148,11 +162,15 @@ enum InlineMathParser {
     }
 
     private static func find(_ pattern: [Character], in chars: [Character], from start: Int) -> Int? {
-        guard start <= chars.count - pattern.count else { return nil }
+        guard !pattern.isEmpty, start <= chars.count - pattern.count else { return nil }
+        let limit = chars.count - pattern.count
         var j = start
-        while j <= chars.count - pattern.count {
-            if Array(chars[j..<(j + pattern.count)]) == pattern { return j }
-            j += 1
+        outer: while j <= limit {
+            for k in 0..<pattern.count where chars[j + k] != pattern[k] {
+                j += 1
+                continue outer
+            }
+            return j
         }
         return nil
     }

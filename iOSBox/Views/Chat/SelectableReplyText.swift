@@ -74,7 +74,10 @@ struct SelectableReplyText: UIViewRepresentable {
             let renderedFont = font.fontDescriptor.withSymbolicTraits(traits).map { UIFont(descriptor: $0, size: size) } ?? font
             var attributes: [NSAttributedString.Key: Any] = [.font: renderedFont, .foregroundColor: color, .paragraphStyle: paragraph]
             if intent.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-            if let url = run.link { attributes[.link] = url }
+            if let url = run.link,
+               url.scheme?.lowercased() == ReadingReferences.linkScheme || ReadingReferences.isAllowedExternalLink(url) {
+                attributes[.link] = url
+            }
             styled.append(NSAttributedString(string: String(content[run.range].characters), attributes: attributes))
         }
         view.attributedText = styled
@@ -108,7 +111,23 @@ struct SelectableReplyText: UIViewRepresentable {
 
         func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
             guard case .link(let url) = textItem.content else { return defaultAction }
+            guard url.scheme?.lowercased() == ReadingReferences.linkScheme || ReadingReferences.isAllowedExternalLink(url) else {
+                return nil
+            }
             return UIAction { [weak self] _ in self?.parent.openURL(url) }
+        }
+
+        func textView(
+            _ textView: UITextView,
+            menuConfigurationFor textItem: UITextItem,
+            defaultMenu: UIMenu
+        ) -> UITextItem.MenuConfiguration? {
+            if case .link(let url) = textItem.content {
+                guard ReadingReferences.isAllowedExternalLink(url) else {
+                    return nil
+                }
+            }
+            return .init(menu: defaultMenu)
         }
     }
 }

@@ -2,19 +2,16 @@ import SwiftUI
 import SwiftData
 
 struct PersonaDirectorySection: View {
+    let profiles: [PersonaProfile]
     let invite: (GroupMember) -> Void
     let allowsGroupInvitations: Bool
     var searchQuery: String = ""
-    var triggerCreateCounter: Int = 0
     var onOpenMemory: ((FriendMemorySubject) -> Void)? = nil
     @Environment(\.modelContext) private var context
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Query(sort: \PersonaProfile.name) private var profiles: [PersonaProfile]
-    @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
     @State private var editing: GroupMember?
     @State private var fallbackMemorySubject: FriendMemorySubject?
     @State private var removing: PersonaProfile?
-    @State private var connecting = false
     @State private var error: String?
     @State private var memoryStore = FriendMemoryStore.shared
 
@@ -30,47 +27,40 @@ struct PersonaDirectorySection: View {
     }
 
     var body: some View {
-        Section("人物档案") {
-            Button(action: startCreatingPersona) {
-                Label("新建人物档案", systemImage: "person.crop.circle.badge.plus")
-            }
-
-            ForEach(filteredProfiles) { profile in
-                let member = try? profile.member()
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Button { openPrivateChat(profile) } label: {
-                            HStack {
-                                if let member { PersonaAvatar(identity: PersonaByline(member), size: 38) }
-                                VStack(alignment: .leading) {
-                                    Text(verbatim: profile.name).font(.headline)
-                                    if let title = member?.title, !title.isEmpty {
-                                        Text(verbatim: title).font(.subheadline).foregroundStyle(.secondary)
-                                    }
+        friendDirectorySection("人物档案", items: filteredProfiles) { profile in
+            let member = try? profile.member()
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Button { openPrivateChat(profile) } label: {
+                        HStack {
+                            if let member { PersonaAvatar(identity: PersonaByline(member), size: 38) }
+                            VStack(alignment: .leading) {
+                                Text(verbatim: profile.name).font(.headline)
+                                if let title = member?.title, !title.isEmpty {
+                                    Text(verbatim: title).font(.subheadline).foregroundStyle(.secondary)
                                 }
                             }
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(Text(verbatim: profile.name))
-                        .accessibilityHint("私聊")
-                        Spacer()
-                        Menu {
-                            Button("好友记忆") { presentMemory(.persona(profile)) }
-                            Button("编辑人物档案") { do { editing = try profile.member() } catch { self.error = error.localizedDescription } }
-                            Button("删除人物档案", role: .destructive) { removing = profile }
-                        } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }
-                        .accessibilityLabel(Text("\(profile.name) 的人物操作"))
                     }
-                    let layout = dynamicTypeSize.isAccessibilitySize
-                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-                        : AnyLayout(HStackLayout(spacing: 8))
-                    layout { actions(for: profile) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text(verbatim: profile.name))
+                    .accessibilityHint("私聊")
+                    Spacer()
+                    Menu {
+                        Button("好友记忆") { presentMemory(.persona(profile)) }
+                        Button("编辑人物档案") { do { editing = try profile.member() } catch { self.error = error.localizedDescription } }
+                        Button("删除人物档案", role: .destructive) { removing = profile }
+                    } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }
+                    .accessibilityLabel(Text("\(profile.name) 的人物操作"))
                 }
+                let layout = dynamicTypeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                    : AnyLayout(HStackLayout(spacing: 8))
+                layout { actions(for: profile) }
             }
         }
         .sheet(item: $editing) { PersonaProfileEditor(draft: $0) }
         .sheet(item: $fallbackMemorySubject) { subject in FriendMemorySheet(subjects: [subject]) }
-        .sheet(isPresented: $connecting) { FirstModelSetupSheet { target in connecting = false; create(using: target) } }
         .confirmationDialog("删除人物档案？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { profile in
             Button("删除人物档案", role: .destructive) {
                 do {
@@ -87,19 +77,6 @@ struct PersonaDirectorySection: View {
         .alert("人物档案", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("好", role: .cancel) {}
         } message: { Text(verbatim: error ?? "") }
-        .onChange(of: triggerCreateCounter) { _, _ in
-            startCreatingPersona()
-        }
-    }
-
-    private func startCreatingPersona() {
-        let ready = ProviderConfig.readyTargets(in: providers)
-        if let target = AppPreferences.shared.initialTarget(from: ready) ?? ready.first { create(using: target) }
-        else { connecting = true }
-    }
-
-    private func create(using target: ResolvedModelTarget) {
-        editing = GroupMember(name: "", rolePrompt: "", target: target)
     }
 
     private func openPrivateChat(_ profile: PersonaProfile) {

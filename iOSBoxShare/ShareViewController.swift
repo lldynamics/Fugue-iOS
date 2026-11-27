@@ -1,3 +1,4 @@
+import LocalAuthentication
 import UIKit
 import SwiftUI
 
@@ -7,6 +8,11 @@ final class ShareViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
+        startShareFlow()
+    }
+
+    private func startShareFlow() {
+        loadTask?.cancel()
         presentContent(AnyView(NavigationStack {
             ProgressView(String(localized: "正在读取分享内容…"))
                 .toolbar {
@@ -20,6 +26,21 @@ final class ShareViewController: UIViewController {
         loadTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
+                if SystemEntryLocation.isSharedAppLockEnabled {
+                    let context = LAContext()
+                    var policyError: NSError?
+                    if context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &policyError) {
+                        let unlocked = try await context.evaluatePolicy(
+                            .deviceOwnerAuthentication,
+                            localizedReason: String(localized: "解锁「夜奔」以查看你的私人对话与记忆")
+                        )
+                        guard unlocked else {
+                            self.presentLockedView()
+                            return
+                        }
+                    }
+                }
+                try Task.checkCancellation()
                 let input = try await ShareInputLoader.load(extensionContext?.inputItems as? [NSExtensionItem] ?? [])
                 try Task.checkCancellation()
                 let store = try SystemEntryStore()
@@ -33,6 +54,8 @@ final class ShareViewController: UIViewController {
                 })))
             } catch is CancellationError {
                 return
+            } catch let laError as LAError where laError.code == .userCancel || laError.code == .systemCancel || laError.code == .appCancel {
+                presentLockedView()
             } catch {
                 presentContent(AnyView(NavigationStack {
                     ContentUnavailableView(String(localized: "无法处理分享"), systemImage: "exclamationmark.triangle",
@@ -41,6 +64,24 @@ final class ShareViewController: UIViewController {
                 }))
             }
         }
+    }
+
+    private func presentLockedView() {
+        presentContent(AnyView(NavigationStack {
+            ContentUnavailableView {
+                Label("夜奔已锁定", systemImage: "lock.fill")
+            } description: {
+                Text("身份验证已取消，轻点下方按钮重试。")
+            } actions: {
+                Button("重试") { [weak self] in self?.startShareFlow() }
+                    .buttonStyle(.borderedProminent)
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { [weak self] in self?.cancelRequest() }
+                }
+            }
+        }))
     }
 
     private func cancelRequest() {

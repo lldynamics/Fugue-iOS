@@ -1,3 +1,4 @@
+import SwiftData
 import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
@@ -463,15 +464,24 @@ struct ComposerBarView: View {
         .photosPicker(
             isPresented: $showPhotoPicker,
             selection: $selectedPhotoItems,
-            maxSelectionCount: 4,
+            maxSelectionCount: max(1, AttachmentProcessor.maximumAttachmentCount - draft.attachments.count),
             matching: .images
         )
         .onChange(of: selectedPhotoItems) { _, newItems in
             guard !newItems.isEmpty else { return }
+            let remainingSlots = max(0, AttachmentProcessor.maximumAttachmentCount - draft.attachments.count)
+            let limitedItems = Array(newItems.prefix(remainingSlots))
+            if limitedItems.count < newItems.count {
+                draft.attachmentError = AttachmentError.limit.localizedDescription
+            }
+            guard !limitedItems.isEmpty else {
+                selectedPhotoItems.removeAll()
+                return
+            }
             draft.processingAttachments += 1
             Task {
                 defer { draft.processingAttachments -= 1 }
-                for item in newItems {
+                for item in limitedItems {
                     if let imported = try? await item.loadTransferable(type: ImportedPhoto.self) {
                         let attachment = imported.attachment
                         await MainActor.run {
@@ -534,7 +544,7 @@ struct ComposerBarView: View {
         ) { result in
             switch result {
             case .success(let urls):
-                if urls.count > AttachmentProcessor.maximumAttachmentCount {
+                if draft.attachments.count + urls.count > AttachmentProcessor.maximumAttachmentCount {
                     draft.attachmentError = AttachmentError.limit.localizedDescription
                     return
                 }
@@ -1060,7 +1070,7 @@ struct ComposerBarView: View {
 
     @ViewBuilder private var draftStatus: some View {
         if hasDraftContent && draft.persistenceError == nil {
-            Text(draft.savedText == draft.text ? String(localized: "草稿已保存在本机") : String(localized: "正在保存草稿…"))
+            Text(draft.isSaved ? String(localized: "草稿已保存在本机") : String(localized: "正在保存草稿…"))
                 .font(.footnote).foregroundStyle(.secondary)
         }
     }

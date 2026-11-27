@@ -60,8 +60,12 @@ enum ConversationExporter {
                     lines.append("")
                     lines.append("> \(quote.replacingOccurrences(of: "\n", with: "\n> "))")
                 }
-                if !msg.attachments.isEmpty {
-                    let names = msg.attachments.map(\.fileName).joined(separator: ", ")
+                let attachmentFileNames = AttachmentSearchMetadataCache.shared.fileNames(
+                    for: msg.id,
+                    data: msg.attachmentsData
+                )
+                if !attachmentFileNames.isEmpty {
+                    let names = attachmentFileNames.joined(separator: ", ")
                     lines.append("")
                     lines.append("*\(String(localized: "附件：\(names)"))*")
                 }
@@ -186,7 +190,10 @@ enum ConversationExporter {
                 self.message = message
                 var body = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
                 if body.isEmpty {
-                    let names = message.attachments.map(\.fileName).joined(separator: ", ")
+                    let names = AttachmentSearchMetadataCache.shared.fileNames(
+                        for: message.id,
+                        data: message.attachmentsData
+                    ).joined(separator: ", ")
                     body = names.isEmpty ? String(localized: "[附件消息]") : String(localized: "附件：\(names)")
                 }
                 let prefix = body.prefix(shareCardCharacterCap)
@@ -218,9 +225,9 @@ enum ConversationExporter {
                 if let chosen = group.first(where: \.isSelectedInGroup) ?? group.first {
                     collapsed.append(chosen)
                 }
-            } else if msg.role == .user && (!msg.content.isEmpty || !msg.attachments.isEmpty) {
+            } else if msg.role == .user && (!msg.content.isEmpty || !AttachmentSearchMetadataCache.shared.fileNames(for: msg.id, data: msg.attachmentsData).isEmpty) {
                 collapsed.append(msg)
-            } else if (msg.role == .assistant || msg.assistanceMetadata.sourceNotice != nil) && (!msg.content.isEmpty || !msg.attachments.isEmpty) {
+            } else if (msg.role == .assistant || msg.assistanceMetadata.sourceNotice != nil) && (!msg.content.isEmpty || !AttachmentSearchMetadataCache.shared.fileNames(for: msg.id, data: msg.attachmentsData).isEmpty) {
                 collapsed.append(msg)
             }
         }

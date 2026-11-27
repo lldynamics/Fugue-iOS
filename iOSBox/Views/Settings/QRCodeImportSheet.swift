@@ -88,12 +88,15 @@ struct QRCodeImportSheet: View {
         .presentationDetents([.medium, .large])
     }
 
-    private func handleDecoded(_ raw: String) {
+    @discardableResult
+    private func handleDecoded(_ raw: String) -> Bool {
         if onDecodedPayload(raw) {
             errorMessage = nil
             dismiss()
+            return true
         } else {
             errorMessage = String(localized: "二维码中未识别到有效的服务商地址或 API Key。")
+            return false
         }
     }
 
@@ -133,7 +136,7 @@ struct QRCodeImportSheet: View {
 }
 
 private struct LiveQRCodeScannerRepresentable: UIViewControllerRepresentable {
-    let onScanned: (String) -> Void
+    let onScanned: (String) -> Bool
 
     func makeCoordinator() -> Coordinator {
         Coordinator(onScanned: onScanned)
@@ -153,7 +156,8 @@ private struct LiveQRCodeScannerRepresentable: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: DataScannerViewController, context: Context) {
-        if !uiViewController.isScanning {
+        context.coordinator.onScanned = onScanned
+        if !context.coordinator.hasDelivered && !uiViewController.isScanning {
             try? uiViewController.startScanning()
         }
     }
@@ -163,10 +167,11 @@ private struct LiveQRCodeScannerRepresentable: UIViewControllerRepresentable {
     }
 
     final class Coordinator: NSObject, DataScannerViewControllerDelegate {
-        let onScanned: (String) -> Void
-        private var hasDelivered = false
+        var onScanned: (String) -> Bool
+        private(set) var hasDelivered = false
+        private var lastRejectedPayload: String?
 
-        init(onScanned: @escaping (String) -> Void) {
+        init(onScanned: @escaping (String) -> Bool) {
             self.onScanned = onScanned
         }
 
@@ -175,6 +180,7 @@ private struct LiveQRCodeScannerRepresentable: UIViewControllerRepresentable {
         }
 
         func dataScanner(_ dataScanner: DataScannerViewController, didTapOn item: RecognizedItem) {
+            lastRejectedPayload = nil
             deliverFirst(from: [item], scanner: dataScanner)
         }
 
@@ -184,10 +190,14 @@ private struct LiveQRCodeScannerRepresentable: UIViewControllerRepresentable {
                 if case .barcode(let barcode) = item,
                    let payload = barcode.payloadStringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
                    !payload.isEmpty {
-                    hasDelivered = true
-                    scanner.stopScanning()
-                    onScanned(payload)
-                    return
+                    guard payload != lastRejectedPayload else { continue }
+                    if onScanned(payload) {
+                        hasDelivered = true
+                        scanner.stopScanning()
+                        return
+                    } else {
+                        lastRejectedPayload = payload
+                    }
                 }
             }
         }

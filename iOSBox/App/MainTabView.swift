@@ -206,7 +206,8 @@ struct MainTabView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .fugueSwitchPadSpace)) { notification in
-            guard UIDevice.current.userInterfaceIdiom != .phone,
+            guard !AppLockController.shared.effectiveIsLocked(),
+                  UIDevice.current.userInterfaceIdiom != .phone,
                   let raw = notification.object as? String,
                   let space = WorkspaceNavigation.PadSpace(rawValue: raw) else { return }
             switch space {
@@ -220,25 +221,39 @@ struct MainTabView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .fugueOpenCommandPalette)) { _ in
-            guard UIDevice.current.userInterfaceIdiom != .phone else { return }
+            guard !AppLockController.shared.effectiveIsLocked(),
+                  UIDevice.current.userInterfaceIdiom != .phone else { return }
             navigation.isCommandPalettePresented.toggle()
         }
         .onAppear {
             guard hasPersistentStore else { return }
             DataSeeder.seedIfNeeded(context: modelContext)
-            refreshSystemEntries()
+            if !AppLockController.shared.effectiveIsLocked() {
+                refreshSystemEntries()
+            }
             if activeStartupNotice != nil {
                 showStartupNotice = true
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { refreshSystemEntries() }
+            if phase == .active, !AppLockController.shared.effectiveIsLocked() {
+                refreshSystemEntries()
+            }
+        }
+        .onChange(of: AppLockController.shared.isLocked) { wasLocked, isLocked in
+            if wasLocked && !isLocked {
+                refreshSystemEntries()
+            }
         }
         .onChange(of: SystemIntegration.fingerprint(providers)) { _, _ in
-            if hasPersistentStore { integration.refresh(context: modelContext) }
+            if hasPersistentStore && !AppLockController.shared.effectiveIsLocked() {
+                integration.refresh(context: modelContext)
+            }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .init("IOSBoxCredentialsChanged"))) { _ in
-            if hasPersistentStore { integration.refresh(context: modelContext) }
+        .onReceive(NotificationCenter.default.publisher(for: .init("IOSBoxCredentialsChanged")).receive(on: DispatchQueue.main)) { _ in
+            if hasPersistentStore && !AppLockController.shared.effectiveIsLocked() {
+                integration.refresh(context: modelContext)
+            }
         }
         .onChange(of: entryRouter.conversationID) { _, _ in openRoutedConversation() }
         .onChange(of: entryRouter.pendingQuickAction, initial: true) { _, action in
@@ -265,6 +280,7 @@ struct MainTabView: View {
     }
 
     private func refreshSystemEntries() {
+        guard !AppLockController.shared.effectiveIsLocked() else { return }
         entryRouter.drainPendingInbox()
         if entryRouter.pendingQuickAction != nil {
             navigation.openChat()
@@ -283,7 +299,8 @@ struct MainTabView: View {
     }
 
     private func openRoutedConversation() {
-        guard let id = entryRouter.conversationID else { return }
+        guard !AppLockController.shared.effectiveIsLocked(),
+              let id = entryRouter.conversationID else { return }
         let targetMsgID = entryRouter.messageID
         let descriptor = FetchDescriptor<Conversation>(predicate: #Predicate { $0.id == id })
         if let conversation = try? modelContext.fetch(descriptor).first {
@@ -293,6 +310,9 @@ struct MainTabView: View {
             } else {
                 pendingConversationToOpen = conversation
             }
+            entryRouter.conversationID = nil
+            entryRouter.messageID = nil
+        } else if hasPersistentStore {
             entryRouter.conversationID = nil
             entryRouter.messageID = nil
         }

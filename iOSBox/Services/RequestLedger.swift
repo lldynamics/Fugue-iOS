@@ -39,7 +39,7 @@ enum RequestLedger {
             let rhsAmount = max(0, totals[rhs] ?? 0)
             let lhsUSD = lhsAmount * approximateUSDMultiplier(for: lhs)
             let rhsUSD = rhsAmount * approximateUSDMultiplier(for: rhs)
-            if abs(lhsUSD - rhsUSD) > 1e-12 {
+            if lhsUSD != rhsUSD {
                 return lhsUSD > rhsUSD
             }
             if lhsAmount != rhsAmount {
@@ -172,22 +172,72 @@ enum RequestLedger {
         modelID: String,
         spec: ModelSpec
     ) -> Int {
-        guard let inPrice = RequestRecord.validPrice(spec.inputPricePerMillion),
-              let outPrice = RequestRecord.validPrice(spec.outputPricePerMillion),
-              let currency = spec.priceCurrency,
+        guard let currency = spec.priceCurrency,
               RequestRecord.currencies.contains(currency) else { return 0 }
+        let inPrice = RequestRecord.validPrice(spec.inputPricePerMillion)
+        let outPrice = RequestRecord.validPrice(spec.outputPricePerMillion)
+        let hasTextPricing = inPrice != nil && outPrice != nil
+        let hasAudioPricing = spec.audioRates != nil || inPrice != nil
+        guard hasTextPricing || hasAudioPricing else { return 0 }
+
         let readPrice = RequestRecord.validPrice(spec.cacheReadPricePerMillion)
         let writePrice = RequestRecord.validPrice(spec.cacheWritePricePerMillion)
+        let lcIn = RequestRecord.validPrice(spec.longContextInputPricePerMillion)
+        let lcOut = RequestRecord.validPrice(spec.longContextOutputPricePerMillion)
+        let lcCached = RequestRecord.validPrice(spec.longContextCachedInputPricePerMillion)
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
         var updatedCount = 0
         var cacheBatch: [UUID: CachePriceSnapshotStore.Pair] = [:]
-        for record in records where record.providerID == providerID && record.modelID == modelID && record.kind != .webSearch && !record.kind.usesAudioPricing && !record.hasModelPricing {
-            record.inputPricePerMillion = inPrice
-            record.outputPricePerMillion = outPrice
-            record.currency = currency
-            if readPrice != nil || writePrice != nil {
-                cacheBatch[record.id] = .init(read: readPrice, write: writePrice)
+
+        for record in records where record.providerID == providerID && record.modelID == modelID && record.kind != .webSearch && !record.hasModelPricing {
+            if record.kind.usesAudioPricing {
+                guard let context = record.modelContext,
+                      let meterRow = try? PracticeMeterRecord.find(record.id, in: context),
+                      var meter = try? decoder.decode(PracticeMeter.self, from: meterRow.data) else {
+                    continue
+                }
+                if meter.rates == nil, let rates = spec.audioRates {
+                    meter.rates = rates
+                    if let encoded = try? encoder.encode(meter) {
+                        meterRow.data = encoded
+                    }
+                }
+                record.currency = currency
+                if let inPrice { record.inputPricePerMillion = inPrice }
+                if let outPrice { record.outputPricePerMillion = outPrice }
+                if readPrice != nil || writePrice != nil || spec.priceSource != nil || lcIn != nil || lcOut != nil || lcCached != nil {
+                    let pair = CachePriceSnapshotStore.Pair(
+                        read: readPrice,
+                        write: writePrice,
+                        priceSource: spec.priceSource,
+                        longContextInput: lcIn,
+                        longContextOutput: lcOut,
+                        longContextCachedInput: lcCached
+                    )
+                    cacheBatch[record.id] = pair
+                    CachePriceSnapshotStore.shared.setBatch([record.id: pair])
+                }
+                // Only count as backfilled when the record actually becomes priceable now.
+                if record.hasModelPricing {
+                    updatedCount += 1
+                }
+            } else if let inPrice, let outPrice {
+                record.inputPricePerMillion = inPrice
+                record.outputPricePerMillion = outPrice
+                record.currency = currency
+                if readPrice != nil || writePrice != nil || spec.priceSource != nil || lcIn != nil || lcOut != nil || lcCached != nil {
+                    cacheBatch[record.id] = .init(
+                        read: readPrice,
+                        write: writePrice,
+                        priceSource: spec.priceSource,
+                        longContextInput: lcIn,
+                        longContextOutput: lcOut,
+                        longContextCachedInput: lcCached
+                    )
+                }
+                updatedCount += 1
             }
-            updatedCount += 1
         }
         if !cacheBatch.isEmpty {
             CachePriceSnapshotStore.shared.setBatch(cacheBatch)

@@ -8,8 +8,12 @@ enum EPUBBookReader {
         do { archive = try Archive(data: data, accessMode: .read) }
         catch { throw BookImportError.invalidBook }
         var entries: [String: Entry] = [:]
-        for entry in archive where entry.type == .file {
-            guard entries.count < 40_000, entries.updateValue(entry, forKey: entry.path) == nil else { throw BookImportError.invalidBook }
+        var seenEntries = 0
+        for entry in archive {
+            seenEntries += 1
+            guard seenEntries <= 40_000 else { throw BookImportError.invalidBook }
+            guard entry.type == .file else { continue }
+            guard entries.updateValue(entry, forKey: entry.path) == nil else { throw BookImportError.invalidBook }
         }
         var expanded = 0
         func bytes(_ path: String, limit: Int) throws -> Data {
@@ -138,7 +142,14 @@ private final class EPUBXML: NSObject, XMLParserDelegate {
     func parser(_ parser: XMLParser, foundCharacters string: String) {
         guard suppressed == 0 else { return }
         if captureDepth != nil, capture.utf8.count < 1_200 { capture += string.prefix(300) }
-        if bodyDepth != nil { body += string }
+        if bodyDepth != nil {
+            guard body.utf8.count + string.utf8.count <= BookManuscript.maximumTextBytes else {
+                aborted = true
+                parser.abortParsing()
+                return
+            }
+            body += string
+        }
     }
     func parser(_ parser: XMLParser, foundCDATA data: Data) { self.parser(parser, foundCharacters: String(decoding: data, as: UTF8.self)) }
     func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {

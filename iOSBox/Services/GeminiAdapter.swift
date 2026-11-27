@@ -233,7 +233,10 @@ enum GeminiAdapter {
             }
 
             if let usage = obj["usageMetadata"] as? [String: Any] {
-                let promptTok = LLMUsage.valid(usage["promptTokenCount"] as? Int)
+                let promptTok = LLMUsage.combined(
+                    usage["promptTokenCount"] as? Int,
+                    usage["toolUsePromptTokenCount"] as? Int
+                )
                 let candTok = usage["candidatesTokenCount"] as? Int
                 let thoughtTok = usage["thoughtsTokenCount"] as? Int
                 // Thinking tokens are billed as output, so include them.

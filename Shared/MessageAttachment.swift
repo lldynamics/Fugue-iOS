@@ -58,9 +58,9 @@ struct MessageAttachment: Codable, Hashable, Identifiable {
 
     private static let maximumEncodedImageBytes = 20 * 1024 * 1024
 
-    private static func boundedImageSource(_ base64: String) -> CGImageSource? {
-        guard base64.utf8.count <= maximumEncodedImageBytes,
-              let data = Data(base64Encoded: base64),
+    private static func boundedImageSource(data: Data) -> CGImageSource? {
+        guard !data.isEmpty,
+              data.count <= maximumEncodedImageBytes,
               let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = info[kCGImagePropertyPixelWidth] as? Int,
@@ -69,11 +69,21 @@ struct MessageAttachment: Codable, Hashable, Identifiable {
         return source
     }
 
+    private static func boundedImageSource(_ base64: String) -> CGImageSource? {
+        guard base64.utf8.count <= maximumEncodedImageBytes,
+              let data = Data(base64Encoded: base64) else { return nil }
+        return boundedImageSource(data: data)
+    }
+
     var withBoundedImagePayload: Self {
-        guard kind == .image, let base64 = dataBase64,
-              Self.boundedImageSource(base64) == nil else { return self }
         var sanitized = self
-        sanitized.dataBase64 = nil
+        if kind == .image, let base64 = dataBase64, Self.boundedImageSource(base64) == nil {
+            sanitized.dataBase64 = nil
+        }
+        if let versions = editedVersions {
+            let validVersions = versions.prefix(16).filter { Self.boundedImageSource(data: $0.png) != nil }
+            sanitized.editedVersions = validVersions.isEmpty ? nil : Array(validVersions)
+        }
         return sanitized
     }
 

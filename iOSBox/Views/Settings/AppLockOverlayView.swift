@@ -36,6 +36,10 @@ struct AppLockOverlayView: View {
 
     var body: some View {
         ZStack {
+            if controller.isLocked {
+                Color(uiColor: .systemBackground)
+                    .ignoresSafeArea()
+            }
             Rectangle()
                 .fill(.ultraThinMaterial)
                 .ignoresSafeArea()

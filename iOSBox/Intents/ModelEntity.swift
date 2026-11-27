@@ -27,6 +27,7 @@ struct ModelEntityQuery: EntityStringQuery {
     func suggestedEntities() async throws -> [ModelEntity] { try await all() }
 
     @MainActor private func all() throws -> [ModelEntity] {
+        guard !ShortcutService.isAppLocked() else { return [] }
         let context = AppRuntime.persistence.container.mainContext
         DataSeeder.seedIfNeeded(context: context)
         let providers = try context.fetch(FetchDescriptor<ProviderConfig>(sortBy: [SortDescriptor(\.sortOrder)]))

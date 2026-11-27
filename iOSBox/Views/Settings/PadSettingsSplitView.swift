@@ -14,6 +14,7 @@ struct PadSettingsSplitView: View {
         case liveVoice
         case lab(LabMode)
         case usageLedger
+        case tokenSavings
         case webSearch
         case personalMemory
         case knowledgeSearch
@@ -249,6 +250,7 @@ struct PadSettingsSplitView: View {
             }
 
             Section {
+                navRow(.tokenSavings, title: "Token 用量与节省", symbol: "slider.horizontal.3")
                 navRow(.usageLedger, title: "用量与费用账本", symbol: "chart.bar.xaxis")
                 navRow(.webSearch, title: "联网搜索", symbol: "globe")
             } header: {
@@ -387,6 +389,8 @@ struct PadSettingsSplitView: View {
             return String(localized: "实时语音")
         case .lab(let mode):
             return mode.title
+        case .tokenSavings:
+            return String(localized: "Token 用量与节省")
         case .usageLedger:
             return String(localized: "用量与测速")
         case .webSearch:
@@ -430,6 +434,8 @@ struct PadSettingsSplitView: View {
         case .lab(let mode):
             ModelWorkshop(mode: mode)
                 .id(mode)
+        case .tokenSavings:
+            TokenSavingsSettingsView()
         case .usageLedger:
             RequestLedgerView(onClose: nil)
         case .webSearch:

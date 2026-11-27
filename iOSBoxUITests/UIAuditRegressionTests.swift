@@ -11,6 +11,26 @@ final class UIAuditRegressionTests: XCTestCase {
         return app
     }
 
+    func testOpenTokenSavingsSettings() {
+        let app = launch()
+        app.openWorkspaceSettings()
+        let entry = app.buttons["Token 用量与节省"].firstMatch
+        for _ in 0..<6 where !entry.isHittable {
+            let list = app.collectionViews.containing(.button, identifier: "阅读与交互偏好").firstMatch
+            if list.exists { list.swipeUp() } else { app.swipeUp() }
+        }
+        XCTAssertTrue(entry.isHittable, app.debugDescription)
+        entry.tap()
+        let row = app.switches["重复工具结果只发引用"]
+        XCTAssertTrue(row.waitForExistence(timeout: 6), app.debugDescription)
+        let control = row.switches.firstMatch.exists ? row.switches.firstMatch : row
+        let before = control.value as? String
+        control.tap()
+        XCTAssertNotEqual(control.value as? String, before)
+        control.tap()
+        XCTAssertEqual(control.value as? String, before)
+    }
+
     private func capture(_ name: String, app: XCUIApplication) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name

@@ -3,11 +3,19 @@ import Foundation
 enum OpenAICompatibleAdapter {
     private struct WireOptions: Sendable {
         var useUsageOption: Bool
+        var usePromptCaching: Bool
         var useNativeSearch: Bool
         var useReasoningContent: Bool
         var useReasoningParams: Bool
         var useMaxCompletionTokens: Bool
         var useSamplingParams: Bool
+        var hasToggledMaxTokensField = false
+    }
+
+    static func isAnthropicModel(_ modelID: String) -> Bool {
+        let lower = modelID.lowercased()
+        let base = baseModelName(lower)
+        return lower.hasPrefix("anthropic/") || base.hasPrefix("claude")
     }
 
     static func streamChat(
@@ -37,10 +45,17 @@ enum OpenAICompatibleAdapter {
         let hasAssistantReasoningContent = !directOpenAIHost
             && (!isOpenAIReasoning || viaOpenRouter)
             && request.messages.contains { $0.role == .assistant && !$0.toolCalls.isEmpty && !$0.reasoningContent.isEmpty }
+        let usesOpenRouterAnthropicCache = viaOpenRouter && isAnthropicModel(request.modelID)
 
         let initial = WireOptions(
             useUsageOption: !capabilityCache.isUnsupported(
                 .streamOptions,
+                protocolType: .openAICompatible,
+                baseURL: request.baseURL,
+                modelID: request.modelID
+            ),
+            usePromptCaching: request.enablePromptCaching && usesOpenRouterAnthropicCache && !capabilityCache.isUnsupported(
+                .promptCaching,
                 protocolType: .openAICompatible,
                 baseURL: request.baseURL,
                 modelID: request.modelID
@@ -94,6 +109,7 @@ enum OpenAICompatibleAdapter {
                 let payload = buildRequestBody(
                     request,
                     includeUsageOption: state.useUsageOption,
+                    includePromptCaching: state.usePromptCaching,
                     includeNativeSearch: state.useNativeSearch,
                     includeReasoningContent: state.useReasoningContent,
                     includeReasoningParams: state.useReasoningParams,
@@ -107,6 +123,11 @@ enum OpenAICompatibleAdapter {
                 let lower = detail.lowercased()
                 if LLMClient.isUnrecoverable400(lower) {
                     return false
+                }
+                if state.usePromptCaching && lower.contains("cache_control") {
+                    state.usePromptCaching = false
+                    newlyDisabled.insert(.promptCaching)
+                    return true
                 }
                 if state.useUsageOption && (lower.contains("stream_options") || lower.contains("include_usage")) {
                     state.useUsageOption = false
@@ -126,14 +147,16 @@ enum OpenAICompatibleAdapter {
                     newlyDisabled.insert(.reasoningParams)
                     return true
                 }
-                if hasMaxTokens && state.useMaxCompletionTokens && lower.contains("max_completion_tokens") {
+                if hasMaxTokens && !state.hasToggledMaxTokensField && state.useMaxCompletionTokens && lower.contains("max_completion_tokens") {
                     state.useMaxCompletionTokens = false
+                    state.hasToggledMaxTokensField = true
                     newlyDisabled.insert(.maxCompletionTokens)
                     return true
                 }
-                if hasMaxTokens && !state.useMaxCompletionTokens && lower.contains("max_tokens")
+                if hasMaxTokens && !state.hasToggledMaxTokensField && !state.useMaxCompletionTokens && lower.contains("max_tokens")
                     && (lower.contains("max_completion_tokens") || lower.contains("unsupported") || lower.contains("not supported") || lower.contains("not allowed")) {
                     state.useMaxCompletionTokens = true
+                    state.hasToggledMaxTokensField = true
                     newlyDisabled.insert(.requiresMaxCompletionTokens)
                     return true
                 }
@@ -149,6 +172,11 @@ enum OpenAICompatibleAdapter {
                 }
                 // Generic fallback when a gateway rejects extra/unknown fields without naming the exact key.
                 if LLMClient.isGenericParameterRejection400(lower) {
+                    if state.usePromptCaching {
+                        state.usePromptCaching = false
+                        newlyDisabled.insert(.promptCaching)
+                        return true
+                    }
                     if state.useNativeSearch {
                         state.useNativeSearch = false
                         newlyDisabled.insert(.nativeSearch)
@@ -169,8 +197,9 @@ enum OpenAICompatibleAdapter {
                         newlyDisabled.insert(.reasoningContent)
                         return true
                     }
-                    if hasMaxTokens && state.useMaxCompletionTokens {
+                    if hasMaxTokens && !state.hasToggledMaxTokensField && state.useMaxCompletionTokens {
                         state.useMaxCompletionTokens = false
+                        state.hasToggledMaxTokensField = true
                         newlyDisabled.insert(.maxCompletionTokens)
                         return true
                     }
@@ -181,6 +210,7 @@ enum OpenAICompatibleAdapter {
                 try await consumeAcceptedResponse(
                     bytes: bytes,
                     response: response,
+                    viaOpenRouter: viaOpenRouter,
                     onActivity: touch,
                     continuation: continuation
                 )
@@ -191,6 +221,7 @@ enum OpenAICompatibleAdapter {
     private static func consumeAcceptedResponse(
         bytes: URLSession.AsyncBytes,
         response: URLResponse,
+        viaOpenRouter: Bool,
         onActivity: @escaping @Sendable () -> Void,
         continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
     ) async throws {
@@ -216,7 +247,7 @@ enum OpenAICompatibleAdapter {
                 }
             }
             onActivity()
-            try emitNonStreamingJSON(fullData, continuation: continuation)
+            try emitNonStreamingJSON(fullData, viaOpenRouter: viaOpenRouter, continuation: continuation)
             return
         }
 
@@ -238,16 +269,7 @@ enum OpenAICompatibleAdapter {
             }
 
             if let usage = obj["usage"] as? [String: Any] {
-                let prompt = LLMUsage.valid(usage["prompt_tokens"] as? Int)
-                let completion = LLMUsage.valid(usage["completion_tokens"] as? Int)
-                if prompt != nil || completion != nil {
-                    continuation.yield(.usage(promptTokens: prompt, completionTokens: completion))
-                }
-                let cached = ((usage["prompt_tokens_details"] as? [String: Any])?["cached_tokens"] as? Int)
-                    ?? (usage["prompt_cache_hit_tokens"] as? Int)
-                if let cached = LLMUsage.valid(cached), cached > 0 {
-                    continuation.yield(.cacheUsage(cachedTokens: cached, cacheWriteTokens: nil))
-                }
+                emitUsageEvents(from: usage, viaOpenRouter: viaOpenRouter, to: continuation)
             }
 
             guard let choices = obj["choices"] as? [[String: Any]],
@@ -260,7 +282,10 @@ enum OpenAICompatibleAdapter {
 
             if let reasoning = (delta["reasoning_content"] as? String) ?? (delta["reasoning"] as? String),
                !reasoning.isEmpty {
-                receivedNativeReasoning = true
+                if !receivedNativeReasoning {
+                    emit(thinkParser.finish(), to: continuation)
+                    receivedNativeReasoning = true
+                }
                 continuation.yield(.reasoningDelta(reasoning))
             }
 
@@ -355,6 +380,7 @@ enum OpenAICompatibleAdapter {
     static func buildRequestBody(
         _ request: LLMChatRequest,
         includeUsageOption: Bool = true,
+        includePromptCaching: Bool? = nil,
         includeNativeSearch: Bool? = nil,
         includeReasoningContent: Bool = true,
         includeReasoningParams: Bool = true,
@@ -366,15 +392,29 @@ enum OpenAICompatibleAdapter {
         var wireMessages: [[String: Any]] = []
         let baseModel = baseModelName(request.modelID)
         let viaOpenRouter = isOpenRouter(request.baseURL)
+        let useAnthropicRouterCache = (includePromptCaching ?? request.enablePromptCaching)
+            && viaOpenRouter
+            && isAnthropicModel(request.modelID)
         let isOpenAIReasoning = isOpenAIReasoningModel(baseModel)
         let directOpenAIHost = isDirectOpenAIHost(request.baseURL)
 
         let trimmedSystem = request.systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedSystem.isEmpty {
-            wireMessages.append([
-                "role": "system",
-                "content": trimmedSystem
-            ])
+            if useAnthropicRouterCache {
+                wireMessages.append([
+                    "role": "system",
+                    "content": [[
+                        "type": "text",
+                        "text": trimmedSystem,
+                        "cache_control": ["type": "ephemeral"]
+                    ]]
+                ])
+            } else {
+                wireMessages.append([
+                    "role": "system",
+                    "content": trimmedSystem
+                ])
+            }
         }
 
         for msg in sanitizedMessages {
@@ -483,6 +523,20 @@ enum OpenAICompatibleAdapter {
             ], at: firstNonSystem)
         }
 
+        if useAnthropicRouterCache {
+            let candidateIndices = wireMessages.indices.filter { idx in
+                let role = (wireMessages[idx]["role"] as? String) ?? ""
+                return role != "system" && wireMessages[idx]["tool_calls"] == nil
+            }
+            for idx in candidateIndices.suffix(2) {
+                var parts = asContentParts(wireMessages[idx]["content"])
+                if let lastTextIdx = parts.lastIndex(where: { ($0["type"] as? String) == "text" }) ?? (parts.isEmpty ? nil : parts.count - 1) {
+                    parts[lastTextIdx]["cache_control"] = ["type": "ephemeral"]
+                    wireMessages[idx]["content"] = parts
+                }
+            }
+        }
+
         var body: [String: Any] = [
             "model": request.modelID,
             "messages": wireMessages,
@@ -555,7 +609,7 @@ enum OpenAICompatibleAdapter {
             return ["reasoning_effort": effort]
         }
 
-        if URLComponents(string: request.baseURL)?.host?.lowercased() == "api.deepseek.com",
+        if URLComponents(string: request.baseURL.trimmingCharacters(in: .whitespacesAndNewlines))?.host?.lowercased() == "api.deepseek.com",
            baseModel == "deepseek-flash" || baseModel.hasPrefix("deepseek-v4") {
             return ["thinking": ["type": request.enableThinking ? "enabled" : "disabled"]]
         }
@@ -602,8 +656,49 @@ enum OpenAICompatibleAdapter {
         return host == "api.openai.com" || host.hasSuffix(".openai.com")
     }
 
+    private static func emitUsageEvents(
+        from usage: [String: Any],
+        viaOpenRouter: Bool,
+        to continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
+    ) {
+        let prompt = LLMUsage.valid(usage["prompt_tokens"] as? Int)
+        let completion = LLMUsage.valid(usage["completion_tokens"] as? Int)
+        if prompt != nil || completion != nil {
+            continuation.yield(.usage(promptTokens: prompt, completionTokens: completion))
+        }
+        let details = usage["prompt_tokens_details"] as? [String: Any]
+        let cached = LLMUsage.valid(
+            (details?["cached_tokens"] as? Int)
+                ?? (usage["prompt_cache_hit_tokens"] as? Int)
+                ?? (usage["cache_read_input_tokens"] as? Int)
+        )
+        let cacheWrite = LLMUsage.valid(
+            (details?["cache_write_tokens"] as? Int)
+                ?? (details?["cache_creation_tokens"] as? Int)
+                ?? (usage["cache_creation_input_tokens"] as? Int)
+        )
+        let validRead = (cached ?? 0) > 0 ? cached : nil
+        let validWrite = (cacheWrite ?? 0) > 0 ? cacheWrite : nil
+        if validRead != nil || validWrite != nil {
+            continuation.yield(.cacheUsage(cachedTokens: validRead, cacheWriteTokens: validWrite))
+        }
+        if viaOpenRouter {
+            let rawCost: Double? = {
+                if let str = usage["cost"] as? String { return Double(str) }
+                if let num = usage["cost"] as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() {
+                    return num.doubleValue
+                }
+                return nil
+            }()
+            if let validCost = RequestRecord.validPrice(rawCost) {
+                continuation.yield(.providerCost(validCost))
+            }
+        }
+    }
+
     private static func emitNonStreamingJSON(
         _ data: Data,
+        viaOpenRouter: Bool = false,
         continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
     ) throws {
         guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -613,13 +708,21 @@ enum OpenAICompatibleAdapter {
             let errMsg = LLMClient.extractReadableErrorMessage(from: data)
             throw LLMError.apiError(errMsg)
         }
+        let hasNativeReasoning: Bool
         if let reasoning = (message["reasoning_content"] as? String) ?? (message["reasoning"] as? String),
            !reasoning.isEmpty {
+            hasNativeReasoning = true
             continuation.yield(.reasoningDelta(reasoning))
+        } else {
+            hasNativeReasoning = false
         }
         if let content = message["content"] as? String, !content.isEmpty {
-            var parser = ThinkTagStreamParser()
-            emit(parser.feed(content) + parser.finish(), to: continuation)
+            if hasNativeReasoning {
+                continuation.yield(.contentDelta(content))
+            } else {
+                var parser = ThinkTagStreamParser()
+                emit(parser.feed(content) + parser.finish(), to: continuation)
+            }
         }
         if let annotations = message["annotations"] as? [[String: Any]] {
             for ann in annotations where (ann["type"] as? String) == "url_citation" {
@@ -632,7 +735,8 @@ enum OpenAICompatibleAdapter {
         }
         if let toolCalls = message["tool_calls"] as? [[String: Any]] {
             for tc in toolCalls {
-                let tcID = (tc["id"] as? String) ?? UUID().uuidString
+                let rawID = (tc["id"] as? String) ?? ""
+                let tcID = rawID.isEmpty ? UUID().uuidString : rawID
                 if let fn = tc["function"] as? [String: Any],
                    let name = fn["name"] as? String, !name.isEmpty {
                     let args = (fn["arguments"] as? String) ?? "{}"
@@ -641,15 +745,7 @@ enum OpenAICompatibleAdapter {
             }
         }
         if let usage = obj["usage"] as? [String: Any] {
-            continuation.yield(.usage(
-                promptTokens: LLMUsage.valid(usage["prompt_tokens"] as? Int),
-                completionTokens: LLMUsage.valid(usage["completion_tokens"] as? Int)
-            ))
-            let cached = ((usage["prompt_tokens_details"] as? [String: Any])?["cached_tokens"] as? Int)
-                ?? (usage["prompt_cache_hit_tokens"] as? Int)
-            if let cached = LLMUsage.valid(cached), cached > 0 {
-                continuation.yield(.cacheUsage(cachedTokens: cached, cacheWriteTokens: nil))
-            }
+            emitUsageEvents(from: usage, viaOpenRouter: viaOpenRouter, to: continuation)
         }
         if let reason = LLMFinishReason.fromProviderValue(first["finish_reason"] as? String) {
             continuation.yield(.finished(reason))

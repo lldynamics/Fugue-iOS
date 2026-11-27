@@ -140,12 +140,25 @@ extension ChatEngine {
         in conversation: Conversation,
         context: ModelContext
     ) {
+        guard PersistenceController.canCommitUserData(in: context) else { return }
+        let active = ConversationTree.activeMessages(in: conversation)
+        var inheritedMeta = AssistanceMetadata()
+        if let lastUserIdx = active.lastIndex(where: { $0.role == .user }) {
+            let prevUserMeta = active[lastUserIdx].assistanceMetadata
+            let answers = active[lastUserIdx...].filter { $0.role == .assistant }.map(\.assistanceMetadata)
+            inheritedMeta.selectedMemoryIDs = prevUserMeta.selectedMemoryIDs ?? answers.compactMap(\.selectedMemoryIDs).first
+            inheritedMeta.omittedMemory = prevUserMeta.omittedMemory || answers.contains(where: \.omittedMemory)
+            inheritedMeta.omittedKnowledge = prevUserMeta.omittedKnowledge || answers.contains(where: \.omittedKnowledge)
+        }
         let shouldUseTree = ConversationTree.usesTree(conversation)
         let parentID = shouldUseTree
             ? (ConversationTree.currentAnchorID(in: conversation) ?? ConversationTree.virtualRootID)
             : nil
         let nextSort = conversation.nextMessageSortIndex()
         let msg = ChatMessage(role: .user, content: content, sortIndex: nextSort)
+        if inheritedMeta.hasPersistedContent {
+            msg.assistanceMetadata = inheritedMeta
+        }
         msg.parentMessageID = parentID
         msg.conversation = conversation
         conversation.messages.append(msg)
@@ -318,7 +331,9 @@ extension ChatEngine {
             case .continueDiscussion, .groupVote, .summarize:
                 omitMemory = sourceOptions?.omittedMemory ?? false
                 memoryInfo = self.prepareMemory(conversation: conversation, omitMemory: omitMemory,
-                                                selectedIDs: sourceOptions?.selectedMemoryIDs, context: context)
+                                                selectedIDs: sourceOptions?.selectedMemoryIDs,
+                                                topic: self.bookQuestion(in: ConversationTree.activeMessages(in: conversation)),
+                                                context: context)
             }
 
             if Task.isCancelled || !Self.isAlive(conversation) {
@@ -506,7 +521,14 @@ extension ChatEngine {
                     }
                     return prompt.text
                 }()
-                let combinedBaseSystemPrompt = [memoryInfo.systemPrompt, friendMemoryPrompt]
+                let roomSpoilerPrompt: String? = {
+                    guard step.member.bookFriend == nil, !limits.isEmpty else { return nil }
+                    let minChapter = limits.values.min() ?? 0
+                    return englishPreferred
+                        ? "[Reading progress boundary: the host has read up to section \(minChapter + 1). Do not reveal or speculate about later plot twists or unmentioned future events.]"
+                        : "【防剧透边界】群主当前仅读至第 \(minChapter + 1) 节，讨论时严禁剧透或提及后续章节未发生的情节。"
+                }()
+                let combinedBaseSystemPrompt = [memoryInfo.systemPrompt, friendMemoryPrompt, roomSpoilerPrompt]
                     .compactMap { $0 }
                     .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                     .filter { !$0.isEmpty }
@@ -607,12 +629,14 @@ extension ChatEngine {
                 }
 
                 let fullTextForRouting = replyMsg.content
-                let burstParts = GroupDiscussionCoordinator.splitShortBubbles(
-                    fullTextForRouting,
-                    style: settings.groupSpeechStyle,
-                    enabled: settings.groupSplitShortBubbles,
-                    intent: step.intent
-                )
+                let burstParts = replyMsg.errorMessage == nil
+                    ? GroupDiscussionCoordinator.splitShortBubbles(
+                        fullTextForRouting,
+                        style: settings.groupSpeechStyle,
+                        enabled: settings.groupSplitShortBubbles,
+                        intent: step.intent
+                    )
+                    : [fullTextForRouting]
                 if burstParts.count > 1 {
                     replyMsg.content = burstParts[0]
                     try? context.save()

@@ -129,6 +129,9 @@ struct ModelSpec: Codable, Hashable, Identifiable {
     var outputPricePerMillion: Double?
     var cacheReadPricePerMillion: Double?
     var cacheWritePricePerMillion: Double?
+    var longContextInputPricePerMillion: Double?
+    var longContextOutputPricePerMillion: Double?
+    var longContextCachedInputPricePerMillion: Double?
     var priceCurrency: String?
     var audioRates: PracticeAudioRates?
     var priceSource: ModelPriceSource?

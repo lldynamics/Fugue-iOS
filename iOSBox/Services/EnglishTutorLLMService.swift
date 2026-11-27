@@ -307,6 +307,8 @@ enum EnglishTutorLLMService {
             throw LLMError.missingAPIKey(provider.name)
         }
         let validateTarget = provider.transmissionCheck(for: target.modelID)
+        try validateTarget()
+        try AppCompliance.requireConsent()
 
         var request = LLMChatRequest(
             providerName: provider.name,
@@ -324,10 +326,12 @@ enum EnglishTutorLLMService {
             maxOutputTokens: maxTokens,
             enableThinking: false,
             thinkingBudgetTokens: 1024,
+            enablePromptCaching: true,
             idleTimeoutSeconds: provider.customIdleTimeout
         )
         request.validateBeforeSending = {
             try validateTarget()
+            try AppCompliance.requireConsent()
         }
 
         var start = ContinuousClock.now
@@ -341,10 +345,11 @@ enum EnglishTutorLLMService {
         context.insert(record)
 
         var collected = ""
+        var abnormalFinish = false
         do {
             for try await event in LLMClient.streamChat(request) {
-                let elapsed = Int(start.duration(to: .now).components.seconds * 1000)
-                    + Int(start.duration(to: .now).components.attoseconds / 1_000_000_000_000_000)
+                try Task.checkCancellation()
+                let elapsed = LLMClient.elapsedMs(since: start)
                 if case .retrying(let status) = event {
                     record = record.startRetry(
                         after: status,
@@ -354,29 +359,43 @@ enum EnglishTutorLLMService {
                         in: context
                     )
                     collected = ""
+                    abnormalFinish = false
                     start = .now
                     continue
                 }
                 record.observe(event, elapsedMs: max(0, elapsed))
-                if case .contentDelta(let delta) = event {
+                switch event {
+                case .contentDelta(let delta):
+                    guard collected.utf8.count + delta.utf8.count <= 1_048_576 else {
+                        throw LLMError.interruptedStream
+                    }
                     collected += delta
+                case .finished:
+                    abnormalFinish = true
+                default:
+                    break
                 }
             }
-            let totalMs = max(1, Int(start.duration(to: .now).components.seconds * 1000)
-                + Int(start.duration(to: .now).components.attoseconds / 1_000_000_000_000_000))
+            let totalMs = max(1, LLMClient.elapsedMs(since: start))
+            guard !collected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                record.finish(abnormalFinish ? .incomplete : .failed, elapsedMs: totalMs)
+                try? context.save()
+                throw LLMError.emptyResponse
+            }
             record.finish(.succeeded, elapsedMs: totalMs)
             try? context.save()
             return collected
         } catch {
-            let totalMs = max(1, Int(start.duration(to: .now).components.seconds * 1000)
-                + Int(start.duration(to: .now).components.attoseconds / 1_000_000_000_000_000))
-            if error is CancellationError || (error as NSError).code == NSURLErrorCancelled {
+            let totalMs = max(1, LLMClient.elapsedMs(since: start))
+            if Task.isCancelled || error is CancellationError || (error as NSError).code == NSURLErrorCancelled {
                 record.finish(.cancelled, elapsedMs: totalMs)
             } else {
                 if case LLMError.httpError(let status, _) = error {
                     record.httpStatus = status
                 }
-                record.finish(.failed, elapsedMs: totalMs)
+                if record.status == .running {
+                    record.finish(abnormalFinish ? .incomplete : .failed, elapsedMs: totalMs)
+                }
             }
             try? context.save()
             throw error
@@ -480,7 +499,7 @@ enum EnglishTutorLLMService {
                 withTemplate: ""
             ).trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        if let fenceRegex = try? NSRegularExpression(pattern: #"(?is)```(?:json)?\s*(\{.*\})\s*```"#),
+        if let fenceRegex = try? NSRegularExpression(pattern: #"(?is)```(?:json)?\s*(\{.*?\})\s*```"#),
            let match = fenceRegex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
            let range = Range(match.range(at: 1), in: text) {
             return String(text[range])

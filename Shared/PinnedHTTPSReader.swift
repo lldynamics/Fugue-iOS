@@ -47,30 +47,87 @@ enum PinnedHTTPSReader {
         return nil
     }
 
-    private static func resolve(_ host: String) async throws -> [NWEndpoint.Host] {
-        let result = try await Task.detached(priority: .userInitiated) {
-            var hints = addrinfo()
-            hints.ai_socktype = SOCK_STREAM
-            hints.ai_family = AF_UNSPEC
-            var results: UnsafeMutablePointer<addrinfo>?
-            guard getaddrinfo(host, nil, &hints, &results) == 0, let head = results else { throw URLReaderError.unsafeURL }
-            defer { freeaddrinfo(head) }
-            var addresses: [NWEndpoint.Host] = []
-            var current: UnsafeMutablePointer<addrinfo>? = head
-            var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-            while let info = current {
-                defer { current = info.pointee.ai_next }
-                guard [AF_INET, AF_INET6].contains(info.pointee.ai_family) else { continue }
-                let status = getnameinfo(info.pointee.ai_addr, info.pointee.ai_addrlen, &buffer,
-                                         socklen_t(buffer.count), nil, 0, NI_NUMERICHOST)
-                guard status == 0, let address = publicEndpoint(String(cString: buffer)) else {
-                    throw URLReaderError.unsafeURL
-                }
-                if !addresses.contains(address) { addresses.append(address) }
+    private static let dnsQueue = DispatchQueue(label: "com.iosbox.public-https.dns", attributes: .concurrent)
+
+    private final class DNSLookupGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<[NWEndpoint.Host], Error>?
+
+        func install(_ continuation: CheckedContinuation<[NWEndpoint.Host], Error>) {
+            lock.withLock { self.continuation = continuation }
+        }
+
+        func resume(with result: Result<[NWEndpoint.Host], Error>) {
+            let cont = lock.withLock { () -> CheckedContinuation<[NWEndpoint.Host], Error>? in
+                let current = continuation
+                continuation = nil
+                return current
             }
-            guard !addresses.isEmpty else { throw URLReaderError.unsafeURL }
-            return addresses
-        }.value
+            cont?.resume(with: result)
+        }
+    }
+
+    private static func interleaveAddressFamilies(_ addresses: [NWEndpoint.Host]) -> [NWEndpoint.Host] {
+        var v6: [NWEndpoint.Host] = []
+        var v4: [NWEndpoint.Host] = []
+        for addr in addresses {
+            switch addr {
+            case .ipv6: v6.append(addr)
+            default: v4.append(addr)
+            }
+        }
+        var interleaved: [NWEndpoint.Host] = []
+        let count = max(v6.count, v4.count)
+        for i in 0..<count {
+            if i < v6.count { interleaved.append(v6[i]) }
+            if i < v4.count { interleaved.append(v4[i]) }
+        }
+        return interleaved
+    }
+
+    private static func resolve(_ host: String) async throws -> [NWEndpoint.Host] {
+        try Task.checkCancellation()
+        let gate = DNSLookupGate()
+        let result = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[NWEndpoint.Host], Error>) in
+                gate.install(continuation)
+                dnsQueue.asyncAfter(deadline: .now() + 10) {
+                    gate.resume(with: .failure(URLError(.timedOut)))
+                }
+                dnsQueue.async {
+                    var hints = addrinfo()
+                    hints.ai_socktype = SOCK_STREAM
+                    hints.ai_family = AF_UNSPEC
+                    var results: UnsafeMutablePointer<addrinfo>?
+                    guard getaddrinfo(host, nil, &hints, &results) == 0, let head = results else {
+                        gate.resume(with: .failure(URLReaderError.unsafeURL))
+                        return
+                    }
+                    defer { freeaddrinfo(head) }
+                    var addresses: [NWEndpoint.Host] = []
+                    var current: UnsafeMutablePointer<addrinfo>? = head
+                    var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                    while let info = current {
+                        defer { current = info.pointee.ai_next }
+                        guard [AF_INET, AF_INET6].contains(info.pointee.ai_family) else { continue }
+                        let status = getnameinfo(info.pointee.ai_addr, info.pointee.ai_addrlen, &buffer,
+                                                 socklen_t(buffer.count), nil, 0, NI_NUMERICHOST)
+                        guard status == 0, let address = publicEndpoint(String(cString: buffer)) else {
+                            gate.resume(with: .failure(URLReaderError.unsafeURL))
+                            return
+                        }
+                        if !addresses.contains(address) { addresses.append(address) }
+                    }
+                    guard !addresses.isEmpty else {
+                        gate.resume(with: .failure(URLReaderError.unsafeURL))
+                        return
+                    }
+                    gate.resume(with: .success(interleaveAddressFamilies(addresses)))
+                }
+            }
+        } onCancel: {
+            gate.resume(with: .failure(CancellationError()))
+        }
         try Task.checkCancellation()
         return result
     }
@@ -124,8 +181,8 @@ enum PinnedHTTPSReader {
                 complete(SecTrustEvaluateWithError(trust, nil))
             }, queue)
             let parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
+            parameters.preferNoProxies = true
             let privacy = NWParameters.PrivacyContext(description: "Fugue public HTTPS")
-            privacy.proxyConfigurations = []
             parameters.setPrivacyContext(privacy)
             connection = NWConnection(host: endpoint, port: .https, using: parameters)
         }

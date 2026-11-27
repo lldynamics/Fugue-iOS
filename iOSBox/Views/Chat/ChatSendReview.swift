@@ -5,7 +5,6 @@ struct ChatSendReview: Identifiable {
     let answerRecipients: [String]
     let titleRecipient: String?
     let attachmentCount: Int
-    let memoryCount: Int
     let knowledgeCount: Int
     let searchRecipient: String?
     let searchQuery: String?
@@ -16,9 +15,10 @@ struct ChatSendReview: Identifiable {
     var memories: [MemoryItem] = []
     let send: (Set<UUID>?) -> Void
 
-    struct MemoryItem: Identifiable {
+    struct MemoryItem: Identifiable, Equatable {
         let id: UUID
         let content: String
+        var included = true
     }
 
     struct InputEstimate: Identifiable {
@@ -34,6 +34,12 @@ struct ChatSendReviewSheet: View {
     @State private var excluded = Set<UUID>()
     @Environment(\.dismiss) private var dismiss
 
+    init(review: ChatSendReview, confirm: @escaping (Set<UUID>?) -> Void) {
+        self.review = review
+        self.confirm = confirm
+        _excluded = State(initialValue: Set(review.memories.filter { !$0.included }.map(\.id)))
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -43,12 +49,12 @@ struct ChatSendReviewSheet: View {
                         LabeledContent("生成标题的模型", value: recipient)
                     }
                 }
-                if review.attachmentCount > 0 || review.memoryCount > 0 || review.knowledgeCount > 0 {
+                if review.attachmentCount > 0 || !review.memories.isEmpty || review.knowledgeCount > 0 {
                     Section("随对话请求发送") {
                         if review.attachmentCount > 0 {
                             LabeledContent("本条附件", value: String(review.attachmentCount))
                         }
-                        if review.memoryCount > 0 {
+                        if !review.memories.isEmpty {
                             DisclosureGroup {
                                 ForEach(review.memories) { item in
                                     Toggle(item.content, isOn: Binding(get: { !excluded.contains(item.id) }, set: { included in

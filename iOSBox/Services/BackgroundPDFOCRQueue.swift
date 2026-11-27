@@ -1,7 +1,21 @@
 import Foundation
 import Observation
+import os
 import PDFKit
 import SwiftData
+
+private final class PDFOCRCancellationToken: @unchecked Sendable {
+    private let state = OSAllocatedUnfairLock(initialState: false)
+    var isCancelled: Bool { state.withLock { $0 } }
+    func cancel() { state.withLock { $0 = true } }
+}
+
+private final class SendablePDFBox: @unchecked Sendable {
+    let document: PDFDocument?
+    init(data: Data) {
+        self.document = PDFDocument(data: data)
+    }
+}
 
 struct PDFOCRJobProgress: Identifiable, Equatable, Sendable {
     let id: UUID
@@ -27,6 +41,9 @@ final class BackgroundPDFOCRQueue {
 
     private(set) var activeJobs: [UUID: PDFOCRJobProgress] = [:]
     @ObservationIgnored private var runningTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var cancellationTokens: [UUID: PDFOCRCancellationToken] = [:]
+    @ObservationIgnored private var jobTokens: [UUID: UUID] = [:]
+    @ObservationIgnored private var serialWorkerTail: Task<Void, Never>?
 
     var orderedJobs: [PDFOCRJobProgress] {
         activeJobs.values.sorted { $0.bookTitle < $1.bookTitle }
@@ -44,6 +61,11 @@ final class BackgroundPDFOCRQueue {
         guard !remainingPageIndices.isEmpty else { return }
         cancel(bookID: bookID)
 
+        let jobToken = UUID()
+        let cancelToken = PDFOCRCancellationToken()
+        jobTokens[bookID] = jobToken
+        cancellationTokens[bookID] = cancelToken
+
         let alreadyDone = max(0, totalPDFPages - remainingPageIndices.count)
         activeJobs[bookID] = PDFOCRJobProgress(
             id: bookID,
@@ -55,20 +77,39 @@ final class BackgroundPDFOCRQueue {
 
         let safeBatch = max(1, batchSize)
         let container = modelContext.container
+        let previousTail = serialWorkerTail
 
         let task = Task { [weak self] in
+            if let previousTail {
+                await previousTail.value
+            }
+            guard !Task.isCancelled && !cancelToken.isCancelled else {
+                await MainActor.run { [weak self] in
+                    guard let self, self.jobTokens[bookID] == jobToken else { return }
+                    self.runningTasks.removeValue(forKey: bookID)
+                    self.cancellationTokens.removeValue(forKey: bookID)
+                    self.jobTokens.removeValue(forKey: bookID)
+                    self.activeJobs.removeValue(forKey: bookID)
+                }
+                return
+            }
+
+            let pdfBox = await Task.detached(priority: .utility) {
+                SendablePDFBox(data: pdfData)
+            }.value
+
             var pendingIndex = 0
             while pendingIndex < remainingPageIndices.count {
-                if Task.isCancelled { break }
+                if Task.isCancelled || cancelToken.isCancelled { break }
                 let end = min(pendingIndex + safeBatch, remainingPageIndices.count)
                 let slice = Array(remainingPageIndices[pendingIndex..<end])
                 pendingIndex = end
 
                 let recognized: [BookChapter] = await Task.detached(priority: .utility) {
-                    guard let pdf = PDFDocument(data: pdfData) else { return [] }
+                    guard !cancelToken.isCancelled, let pdf = pdfBox.document, !pdf.isLocked else { return [] }
                     var found: [BookChapter] = []
                     for pageIndex in slice {
-                        if Task.isCancelled { break }
+                        if Task.isCancelled || cancelToken.isCancelled { break }
                         let text: String = autoreleasepool {
                             guard let page = pdf.page(at: pageIndex) else { return "" }
                             return PDFOCRService.recognizeText(on: page)
@@ -83,10 +124,10 @@ final class BackgroundPDFOCRQueue {
                     return found
                 }.value
 
-                if Task.isCancelled { break }
+                if Task.isCancelled || cancelToken.isCancelled { break }
 
                 await MainActor.run { [weak self] in
-                    guard let self else { return }
+                    guard let self, self.jobTokens[bookID] == jobToken else { return }
                     if !recognized.isEmpty {
                         self.mergeIntoStoredBook(bookID: bookID, additions: recognized, container: container)
                     }
@@ -99,9 +140,11 @@ final class BackgroundPDFOCRQueue {
             }
 
             await MainActor.run { [weak self] in
-                guard let self else { return }
+                guard let self, self.jobTokens[bookID] == jobToken else { return }
                 self.runningTasks.removeValue(forKey: bookID)
-                guard !Task.isCancelled else {
+                self.cancellationTokens.removeValue(forKey: bookID)
+                guard !Task.isCancelled && !cancelToken.isCancelled else {
+                    self.jobTokens.removeValue(forKey: bookID)
                     self.activeJobs.removeValue(forKey: bookID)
                     return
                 }
@@ -112,23 +155,29 @@ final class BackgroundPDFOCRQueue {
                 }
                 Task { @MainActor [weak self] in
                     try? await Task.sleep(for: .seconds(5))
-                    if self?.activeJobs[bookID]?.isFinished == true {
-                        self?.activeJobs.removeValue(forKey: bookID)
+                    guard let self, self.jobTokens[bookID] == jobToken else { return }
+                    if self.activeJobs[bookID]?.isFinished == true {
+                        self.activeJobs.removeValue(forKey: bookID)
+                        self.jobTokens.removeValue(forKey: bookID)
                     }
                 }
             }
         }
         runningTasks[bookID] = task
+        serialWorkerTail = task
     }
 
     func cancel(bookID: UUID) {
+        cancellationTokens.removeValue(forKey: bookID)?.cancel()
         runningTasks.removeValue(forKey: bookID)?.cancel()
+        jobTokens.removeValue(forKey: bookID)
         activeJobs.removeValue(forKey: bookID)
     }
 
     func dismissFinished(bookID: UUID) {
         if activeJobs[bookID]?.isFinished == true {
             activeJobs.removeValue(forKey: bookID)
+            jobTokens.removeValue(forKey: bookID)
         }
     }
 
@@ -146,6 +195,9 @@ final class BackgroundPDFOCRQueue {
         book.chapterTitles = merged.map(\.title)
         book.manuscriptByteCount = encoded.count
         try? ctx.save()
+        if isPersistent {
+            WebDAVAutoSyncCoordinator.shared.markLocalDataChanged()
+        }
         Task {
             await ProjectKnowledgeSearch.shared.invalidate(volumeID: bookID)
             await BookReferenceSearch.shared.invalidate(bookID: bookID)
@@ -160,13 +212,38 @@ final class BackgroundPDFOCRQueue {
         }
     }
 
+    enum PageTitleStyle: Sendable {
+        case english
+        case simplifiedChinese
+        case traditionalChinese
+        case japanese
+
+        func format(page: Int) -> String {
+            switch self {
+            case .english: return "Page \(page)"
+            case .simplifiedChinese: return "第 \(page) 页"
+            case .traditionalChinese: return "第 \(page) 頁"
+            case .japanese: return "\(page) ページ"
+            }
+        }
+
+        static func detect(from title: String) -> PageTitleStyle? {
+            guard let page = BackgroundPDFOCRQueue.extractPageNumber(from: title) else { return nil }
+            if title == "Page \(page)" { return .english }
+            if title == "第 \(page) 页" { return .simplifiedChinese }
+            if title == "第 \(page) 頁" { return .traditionalChinese }
+            if title == "\(page) ページ" { return .japanese }
+            return nil
+        }
+    }
+
     /// Merges newly recognized PDF page chapters into existing chapters while maintaining ascending page order
-    /// and deduplicating by 1-based page index across UI locales (`"第 5 页"` vs `"Page 5"`).
+    /// and deduplicating by 1-based page index across UI locales (`"第 5 页"`, `"第 5 頁"`, `"5 ページ"`, `"Page 5"`).
     nonisolated static func mergeChaptersInPageOrder(
         existing: [BookChapter],
         additions: [BookChapter]
     ) -> [BookChapter] {
-        let prefersEnglish = existing.first.map { $0.title.hasPrefix("Page ") }
+        let preferredStyle = existing.first.flatMap { PageTitleStyle.detect(from: $0.title) }
         var seenPages = Set<Int>()
         var seenTitles = Set<String>()
         var ordered: [BookChapter] = []
@@ -182,9 +259,8 @@ final class BackgroundPDFOCRQueue {
         for var add in additions {
             if let page = extractPageNumber(from: add.title) {
                 guard seenPages.insert(page).inserted else { continue }
-                if let prefersEnglish,
-                   add.title == "Page \(page)" || add.title == "第 \(page) 页" {
-                    add.title = prefersEnglish ? "Page \(page)" : "第 \(page) 页"
+                if let preferredStyle, PageTitleStyle.detect(from: add.title) != nil {
+                    add.title = preferredStyle.format(page: page)
                 }
             } else {
                 guard seenTitles.insert(add.title).inserted else { continue }

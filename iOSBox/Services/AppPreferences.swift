@@ -67,6 +67,7 @@ final class AppPreferences {
         static let autoCollapseReasoning = "iosbox.pref.autoCollapseReasoning"
         static let defaultTarget = "iosbox.pref.defaultTarget"
         static let defaultFallbackTarget = "iosbox.pref.defaultFallbackTarget"
+        static let defaultUtilityTarget = "iosbox.pref.defaultUtilityTarget"
         static let defaultAssistant = "iosbox.pref.defaultAssistant"
         static let recentModelIDs = "iosbox.pref.recentModelIDs"
         static let customGroupTemplates = "iosbox.pref.customGroupTemplates"
@@ -104,6 +105,22 @@ final class AppPreferences {
     }
 
     @ObservationIgnored private let defaults: UserDefaults
+
+    var historyTextBudget: Int {
+        didSet { defaults.set(historyTextBudget, forKey: "iosbox.pref.historyTextBudget") }
+    }
+    var relevantMemoryOnly: Bool {
+        didSet { defaults.set(relevantMemoryOnly, forKey: "iosbox.pref.relevantMemoryOnly") }
+    }
+    var deduplicateToolResults: Bool {
+        didSet { defaults.set(deduplicateToolResults, forKey: "iosbox.pref.deduplicateToolResults") }
+    }
+    var batchRollingSummaries: Bool {
+        didSet { defaults.set(batchRollingSummaries, forKey: "iosbox.pref.batchRollingSummaries") }
+    }
+    var excerptHistoricalDocuments: Bool {
+        didSet { defaults.set(excerptHistoricalDocuments, forKey: "iosbox.pref.excerptHistoricalDocuments") }
+    }
 
     var simpleDailyMode: Bool {
         didSet { defaults.set(simpleDailyMode, forKey: Keys.simpleDailyMode) }
@@ -279,8 +296,17 @@ final class AppPreferences {
         didSet { defaults.set(defaultFallbackTargetID, forKey: Keys.defaultFallbackTarget) }
     }
 
+    var defaultUtilityTargetID: String? {
+        didSet { defaults.set(defaultUtilityTargetID, forKey: Keys.defaultUtilityTarget) }
+    }
+
     var defaultAssistantID: UUID? {
         didSet { defaults.set(defaultAssistantID?.uuidString, forKey: Keys.defaultAssistant) }
+    }
+
+    func resolvedUtilityTarget(in providers: [ProviderConfig]) -> ResolvedModelTarget? {
+        guard let id = defaultUtilityTargetID else { return nil }
+        return ProviderConfig.readyTargets(in: providers).first { $0.id == id }
     }
 
     func initialTarget(from ready: [ResolvedModelTarget]) -> ResolvedModelTarget? {
@@ -357,6 +383,7 @@ final class AppPreferences {
         self.defaults = defaults
         self.defaultTargetID = defaults.string(forKey: Keys.defaultTarget)
         self.defaultFallbackTargetID = defaults.string(forKey: Keys.defaultFallbackTarget)
+        self.defaultUtilityTargetID = defaults.string(forKey: Keys.defaultUtilityTarget)
         self.defaultAssistantID = defaults.string(forKey: Keys.defaultAssistant).flatMap(UUID.init(uuidString:))
         self.audioTranscriptionProviderID = defaults.string(forKey: Keys.audioTranscriptionProviderID).flatMap(UUID.init(uuidString:))
         let storedASRModel = defaults.string(forKey: Keys.audioTranscriptionModel)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -434,6 +461,12 @@ final class AppPreferences {
             self.appLockGracePeriod = .immediately
         }
         self.privacyBlurOnBackground = defaults.bool(forKey: Keys.privacyBlurOnBackground)
+        let budget = defaults.integer(forKey: "iosbox.pref.historyTextBudget")
+        historyTextBudget = [2048, 8192, 16384].contains(budget) ? budget : 0
+        relevantMemoryOnly = defaults.bool(forKey: "iosbox.pref.relevantMemoryOnly")
+        deduplicateToolResults = defaults.bool(forKey: "iosbox.pref.deduplicateToolResults")
+        batchRollingSummaries = defaults.bool(forKey: "iosbox.pref.batchRollingSummaries")
+        excerptHistoricalDocuments = defaults.object(forKey: "iosbox.pref.excerptHistoricalDocuments") as? Bool ?? true
         self.autoRollingSummaryEnabled = defaults.bool(forKey: Keys.autoRollingSummaryEnabled)
         // Persist the initial choice once, before a fresh install gets its first-launch seed flag.
         for key in [Keys.moduleGroupChatEnabled, Keys.moduleEnglishCoachEnabled] where defaults.object(forKey: key) == nil {

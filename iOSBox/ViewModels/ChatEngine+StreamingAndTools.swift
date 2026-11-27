@@ -404,7 +404,7 @@ extension ChatEngine {
                 }
                 return RollingContextSummaryStore.promptBlock(for: summary)
             }()
-            let rawSystemPrompt = [slot.systemPromptOverride ?? conversation.systemPrompt, rollingSummaryBlock, identity, slot.bookTurn?.friend.systemInstruction(preferEnglish: preferEnglishBookPrompt), privateFriendMemoryBlock].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+            let rawSystemPrompt = [slot.systemPromptOverride ?? conversation.systemPrompt, identity, slot.bookTurn?.friend.systemInstruction(preferEnglish: preferEnglishBookPrompt), privateFriendMemoryBlock, rollingSummaryBlock].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
             let renderedSystemPrompt = PromptTemplateEngine.render(rawSystemPrompt, target: target)
             let shouldEnableCache = conversation.assistanceSettings.enablePromptCaching
                 && slot.kind != .synthesis
@@ -427,6 +427,14 @@ extension ChatEngine {
                         workingHistory[i] = LLMPromptMessage(role: .user, content: turn.content + "\n\n" + references, attachments: turn.attachments)
                         message.assistanceMetadata.appendPersonaExcerpts(samples)
                     }
+                }
+            }
+            var toolReferences = ToolResultReferences()
+            if AppPreferences.shared.deduplicateToolResults, let evidence = message.assistanceMetadata.knowledgeEvidence,
+               !evidence.passages.isEmpty {
+                let evidenceText = evidence.promptText()
+                if workingHistory.contains(where: { $0.content.contains(evidenceText) }) {
+                    toolReferences.passages = evidence.passages
                 }
             }
             var toolRound = 0
@@ -554,7 +562,8 @@ extension ChatEngine {
                             }
                             workingHistory.append(LLMPromptMessage(
                                 role: .tool,
-                                content: exec.toolOutputJSON,
+                                content: AppPreferences.shared.deduplicateToolResults
+                                    ? toolReferences.content(for: exec, call: call) : exec.toolOutputJSON,
                                 toolCallID: call.id,
                                 toolName: call.name
                             ))
@@ -572,6 +581,21 @@ extension ChatEngine {
                             message.content.append("\n\n")
                         }
                         toolRound += 1
+                        if !shouldEnableCache && toolRound >= 2,
+                           let latestAssistantIdx = workingHistory.lastIndex(where: { $0.role == .assistant }) {
+                            for idx in workingHistory[..<latestAssistantIdx].indices where workingHistory[idx].role == .tool {
+                                let existing = workingHistory[idx].content
+                                if existing.count > 4_000 {
+                                    let compacted = String(existing.prefix(4_000)) + "\n…[earlier tool output truncated]"
+                                    workingHistory[idx] = LLMPromptMessage(
+                                        role: .tool,
+                                        content: compacted,
+                                        toolCallID: workingHistory[idx].toolCallID,
+                                        toolName: workingHistory[idx].toolName
+                                    )
+                                }
+                            }
+                        }
                         attemptNumber += 1
                         continue roundLoop
                     }
@@ -969,6 +993,9 @@ extension ChatEngine {
                         message.cachedTokens = totalCached
                     }
 
+                case .providerCost:
+                    break
+
                 case .finished(let reason):
                     finishReason = reason
 
@@ -1103,9 +1130,12 @@ extension ChatEngine {
         } else {
             newDroppedSlice = dropped
         }
-        guard !newDroppedSlice.isEmpty else { return }
+        let minimum = AppPreferences.shared.batchRollingSummaries ? PromptHistoryWindow.summaryBatchSize : 1
+        guard newDroppedSlice.count >= minimum else { return }
 
-        guard let target = conversation.primaryTarget,
+        let utilityTarget = AppPreferences.shared.resolvedUtilityTarget(in: providers)
+        let usedUtilityID = utilityTarget?.id
+        guard let target = utilityTarget ?? conversation.primaryTarget,
               let provider = providers.first(where: { $0.id == target.providerID && $0.isEnabled && !$0.isDeleted }),
               let spec = provider.enabledModels.first(where: { $0.id == target.modelID }),
               provider.hasAuthentication || NetworkLocation.isLocalOrPrivate(baseURL: provider.baseURL) else {
@@ -1124,7 +1154,7 @@ extension ChatEngine {
             previousSummary: validExisting?.summaryText,
             newlyTruncatedMessages: newDroppedSlice.map { ($0.role, $0.content) }
         )
-        let effectiveReasoning = ModelSpec.inferReasoningSupport(modelID: resolvedTarget.modelID)
+        let effectiveReasoning = spec.supportsReasoning || ModelSpec.inferReasoningSupport(modelID: resolvedTarget.modelID)
         var request = LLMChatRequest(
             providerName: provider.name,
             protocolType: provider.protocolType,
@@ -1149,7 +1179,8 @@ extension ChatEngine {
             guard let self, let conversation, Self.isAlive(conversation),
                   AppPreferences.shared.autoRollingSummaryEnabled,
                   conversation.contextMessageLimit == contextLimit,
-                  conversation.primaryTarget?.id == target.id,
+                  AppPreferences.shared.defaultUtilityTargetID == usedUtilityID,
+                  usedUtilityID != nil || conversation.primaryTarget?.id == target.id,
                   !conversation.isArenaMode, !conversation.isGroupMode else {
                 throw AppCompliance.RequestChanged()
             }
@@ -1193,7 +1224,7 @@ extension ChatEngine {
                         spec: spec,
                         conversationID: convID,
                         messageID: lastID,
-                        kind: .synthesis
+                        kind: .rollingSummary
                     )
                     ledgerContext.insert(created)
                     do {

@@ -10,7 +10,7 @@
 </dict>
 <dict>
 <key>NSPrivacyAccessedAPIType</key><string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
-<key>NSPrivacyAccessedAPITypeReasons</key><array><string>C617.1</string><string>DDA9.1</string></array>
+<key>NSPrivacyAccessedAPITypeReasons</key><array><string>C617.1</string></array>
 </dict>
 </array>
 </dict></plist>

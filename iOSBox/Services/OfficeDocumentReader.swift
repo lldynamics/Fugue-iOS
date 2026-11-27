@@ -54,9 +54,15 @@ enum OfficeDocumentReader {
         }
 
         var entries: [String: Entry] = [:]
-        for entry in archive where entry.type == .file {
+        var totalEntriesSeen = 0
+        for entry in archive {
             try Task.checkCancellation()
-            guard entries.count < maxEntryCount, entries.updateValue(entry, forKey: entry.path) == nil else {
+            totalEntriesSeen += 1
+            guard totalEntriesSeen <= maxEntryCount else {
+                throw BookImportError.invalidBook
+            }
+            guard entry.type == .file else { continue }
+            guard entries.updateValue(entry, forKey: entry.path) == nil else {
                 throw BookImportError.invalidBook
             }
         }
@@ -252,10 +258,12 @@ enum OfficeDocumentReader {
                 try parseRels(data, basePart: slidePath).first {
                     $0.type.lowercased().hasSuffix("/notesslide")
                 }?.target
-            } ?? "ppt/notesSlides/notesSlide\(index + 1).xml"
+            }
 
-            let notesText = try readOptional(noteTarget, xmlEntryLimit).map {
-                try parsePresentationTextXML($0, ignoreSlideNumbers: true)
+            let notesText = try noteTarget.flatMap { target in
+                try readOptional(target, xmlEntryLimit).map {
+                    try parsePresentationTextXML($0, ignoreSlideNumbers: true)
+                }
             } ?? ""
 
             var combined = slideBody
@@ -339,25 +347,22 @@ enum OfficeDocumentReader {
     private static func parseWordXML(_ data: Data) throws -> String {
         var lines: [String] = []
         var tableDepth = 0
-        var cellDepth = 0
         var inParagraph = false
         var inTextRun = false
         var headingLevel = 0
         var paragraphBuf = ""
-        var currentRowCells: [String]?
-        var currentCellBuf = ""
+        var rowCellsStack: [[String]] = []
+        var cellBufStack: [String] = []
 
         try parseXML(
             data,
             onStart: { name, attrs in
                 switch name {
                 case "tbl": tableDepth += 1
-                case "tr": if tableDepth > 0 { currentRowCells = [] }
+                case "tr":
+                    if tableDepth > 0 { rowCellsStack.append([]) }
                 case "tc":
-                    if tableDepth > 0 {
-                        cellDepth += 1
-                        if cellDepth == 1 { currentCellBuf = "" }
-                    }
+                    if tableDepth > 0 { cellBufStack.append("") }
                 case "p":
                     inParagraph = true
                     headingLevel = 0
@@ -385,9 +390,10 @@ enum OfficeDocumentReader {
                     let rawPara = paragraphBuf.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !rawPara.isEmpty {
                         let collapsed = rawPara.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-                        if cellDepth > 0 {
-                            if !currentCellBuf.isEmpty { currentCellBuf += "; " }
-                            currentCellBuf += collapsed
+                        if !cellBufStack.isEmpty {
+                            let idx = cellBufStack.count - 1
+                            if !cellBufStack[idx].isEmpty { cellBufStack[idx] += "; " }
+                            cellBufStack[idx] += collapsed
                         } else if (1...6).contains(headingLevel) {
                             let hashes = String(repeating: "#", count: min(headingLevel, 4))
                             lines.append("\(hashes) \(collapsed)")
@@ -399,18 +405,23 @@ enum OfficeDocumentReader {
                     inTextRun = false
                     paragraphBuf = ""
                 case "tc":
-                    if cellDepth > 0 {
-                        cellDepth -= 1
-                        if cellDepth == 0 {
-                            currentRowCells?.append(currentCellBuf.trimmingCharacters(in: .whitespacesAndNewlines))
-                            currentCellBuf = ""
+                    if let finishedCell = cellBufStack.popLast() {
+                        let cleanCell = finishedCell.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !rowCellsStack.isEmpty {
+                            rowCellsStack[rowCellsStack.count - 1].append(cleanCell)
                         }
                     }
                 case "tr":
-                    if let row = currentRowCells, row.contains(where: { !$0.isEmpty }) {
-                        lines.append(row.joined(separator: " | "))
+                    if let row = rowCellsStack.popLast(), row.contains(where: { !$0.isEmpty }) {
+                        let formattedRow = row.joined(separator: " | ")
+                        if !cellBufStack.isEmpty {
+                            let parentIdx = cellBufStack.count - 1
+                            if !cellBufStack[parentIdx].isEmpty { cellBufStack[parentIdx] += "; " }
+                            cellBufStack[parentIdx] += formattedRow
+                        } else {
+                            lines.append(formattedRow)
+                        }
                     }
-                    currentRowCells = nil
                 case "tbl":
                     if tableDepth > 0 { tableDepth -= 1 }
                 default: break
@@ -521,7 +532,7 @@ enum OfficeDocumentReader {
                     if inRow {
                         inCell = true
                         cellCol = parseColumnIndex(attr(attrs, "r")) ?? nextCol
-                        nextCol = cellCol + 1
+                        nextCol = min(cellCol + 1, maxColsPerRow + 1)
                         cellType = (attr(attrs, "t") ?? "").lowercased()
                         valBuf = ""
                     }
@@ -685,10 +696,14 @@ enum OfficeDocumentReader {
             let v = scalar.value
             if v >= 65 && v <= 90 {
                 hasLetter = true
-                acc = acc * 26 + Int(v - 64)
+                if acc <= maxColsPerRow {
+                    acc = acc * 26 + Int(v - 64)
+                }
             } else if v >= 97 && v <= 122 {
                 hasLetter = true
-                acc = acc * 26 + Int(v - 96)
+                if acc <= maxColsPerRow {
+                    acc = acc * 26 + Int(v - 96)
+                }
             } else {
                 break
             }

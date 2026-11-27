@@ -43,6 +43,8 @@ final class SubscriptionFeedParser: NSObject, XMLParserDelegate {
         return delegate.items
     }
 
+    static let maximumParsedItems = 100
+
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
                 qualifiedName qName: String?, attributes attrs: [String: String]) {
         let name = elementName.split(separator: ":").last?.lowercased() ?? ""
@@ -51,6 +53,7 @@ final class SubscriptionFeedParser: NSObject, XMLParserDelegate {
         bases.append(attrs["xml:base"].flatMap { URL(string: $0, relativeTo: parentURL)?.absoluteURL } ?? parentURL)
         if stack.count == 1 { recognized = ["rss", "feed", "rdf"].contains(name) }
         guard recognized, stack.count < 100 else { parser.abortParsing(); return }
+        guard items.count < Self.maximumParsedItems else { return }
         if sourceDepth == nil, stack == ["rss", "channel", "item"] || stack == ["feed", "entry"] || stack == ["rdf", "item"] {
             sourceDepth = stack.count
             fields = [:]

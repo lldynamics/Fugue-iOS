@@ -112,7 +112,7 @@ final class ChatDraftStore {
 
     private nonisolated static func writeDraftToDisk(_ draft: ChatDraft, directory: URL, url: URL) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        if draft.text.isEmpty && draft.attachments.isEmpty && draft.quotedText == nil {
+        if draft.isEmpty {
             if FileManager.default.fileExists(atPath: url.path) {
                 try FileManager.default.removeItem(at: url)
             }
@@ -356,6 +356,10 @@ final class ChatDraftState {
     var canSend: Bool {
         isLoaded && !isDeleted && processingAttachments == 0
             && (!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
+    }
+
+    var isSaved: Bool {
+        isLoaded && !isDeleted && persistenceError == nil && currentDraft == lastSavedDraft
     }
 
     fileprivate var currentDraft: ChatDraft? {

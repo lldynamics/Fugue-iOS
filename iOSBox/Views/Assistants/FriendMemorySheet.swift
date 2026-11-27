@@ -4,7 +4,7 @@ import SwiftUI
 struct FriendMemorySheet: View {
     let subjects: [FriendMemorySubject]
     let conversation: Conversation?
-    var store: FriendMemoryStore = .shared
+    var store: FriendMemoryStore
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
@@ -29,11 +29,11 @@ struct FriendMemorySheet: View {
         subjects: [FriendMemorySubject],
         initialSubject: FriendMemorySubject? = nil,
         conversation: Conversation? = nil,
-        store: FriendMemoryStore = .shared
+        store: FriendMemoryStore? = nil
     ) {
         self.subjects = subjects
         self.conversation = conversation
-        self.store = store
+        self.store = store ?? .shared
         let firstKey = initialSubject?.friendKey ?? subjects.first?.friendKey ?? ""
         _selectedFriendKey = State(initialValue: firstKey)
     }
@@ -305,12 +305,21 @@ struct FriendMemorySheet: View {
     }
 
     private func summaryEditorSheet(for subject: FriendMemorySubject) -> some View {
-        NavigationStack {
+        let record = store.record(for: subject)
+        let hasHiddenFutureSummary = !record.relationshipSummary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && store.visibleSummary(for: subject) == nil
+        return NavigationStack {
             Form {
-                Section("关系与近况小结") {
+                Section {
                     TextField("例如：常一起讨论产品设计与读书心得，近期正在筹备新项目…", text: $editingSummaryText, axis: .vertical)
                         .lineLimit(3...8)
                         .accessibilityIdentifier("friendMemory.summaryInput")
+                } header: {
+                    Text("关系与近况小结")
+                } footer: {
+                    if hasHiddenFutureSummary {
+                        Text("提示：存在一段后续阅读进度生成的关系小结当前已按防剧透范围隐藏；在此保存将更新为当前进度下的小结。")
+                    }
                 }
                 if !editingSummaryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Section {

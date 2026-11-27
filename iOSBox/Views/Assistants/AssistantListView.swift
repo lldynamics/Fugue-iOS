@@ -31,7 +31,7 @@ struct AssistantListView: View {
     @Query(sort: \AssistantPreset.sortOrder) private var presets: [AssistantPreset]
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
     @Query(sort: \Conversation.updatedAt, order: .reverse) private var conversations: [Conversation]
-    @Query private var profiles: [PersonaProfile]
+    @Query(sort: \PersonaProfile.name) private var profiles: [PersonaProfile]
     @Query(sort: \BookVolume.importedAt, order: .reverse) private var books: [BookVolume]
     @Query private var readingStates: [ShelfReadingState]
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -98,7 +98,12 @@ struct AssistantListView: View {
                 }
                 switch activeSection {
                 case .friends:
+                    if EmptyFriendsView.isNeeded(profiles: profiles, conversations: conversations, showsGroupChat: preferences.showsGroupChat) {
+                        EmptyFriendsView()
+                            .listRowBackground(Color.clear)
+                    }
                     PersonaDirectorySection(
+                        profiles: profiles,
                         invite: { invitedProfile = $0 },
                         allowsGroupInvitations: preferences.showsGroupChat,
                         onOpenMemory: { activeMemorySubject = $0 }
@@ -148,15 +153,21 @@ struct AssistantListView: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     switch activeSection {
-                    case .friends: EmptyView()
+                    case .friends:
+                        FriendsAddMenu(
+                            providers: providers,
+                            onCreateBookFriend: {
+                                preselectedBookID = books.first?.id
+                                showBookFriends = true
+                            },
+                            onCreateGroup: preferences.showsGroupChat ? { showGroupSetup = true } : nil
+                        )
                     case .presets:
                         Button { showCreateSheet = true } label: { Label("新建助手", systemImage: "plus") }
-                    case .roundtables:
-                        Button { showGroupSetup = true } label: { Label("发起圆桌群聊", systemImage: "plus") }
                     case .books:
                         Button { pickingBookFile = true } label: { Label("从文件导入书籍", systemImage: "plus") }
                             .disabled(importingBook)
-                    case .study:
+                    case .roundtables, .study:
                         EmptyView()
                     }
                 }
@@ -468,10 +479,6 @@ struct AssistantListView: View {
             conversations: conversations,
             books: books,
             allowsGroupInvitations: preferences.showsGroupChat,
-            onCreateBookFriend: {
-                preselectedBookID = books.first?.id
-                showBookFriends = true
-            },
             onInviteBookFriend: { inviting = $0 },
             onOpenMemory: { activeMemorySubject = $0 }
         )

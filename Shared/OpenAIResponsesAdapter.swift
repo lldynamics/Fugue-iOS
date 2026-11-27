@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Native adapter for the OpenAI Responses API (`/v1/responses`), supporting SSE text deltas,
@@ -367,7 +368,8 @@ enum OpenAIResponsesAdapter {
 
         if contentType.contains("application/json") && !contentType.contains("event-stream") {
             continuation.yield(.nonStreamingResponse)
-            let fullData = try await readNonStreamingData(bytes, onActivity: onActivity)
+            let maxBytes = expectsImage ? 20 * 1024 * 1024 : 16 * 1024 * 1024
+            let fullData = try await readNonStreamingData(bytes, maximumBytes: maxBytes, onActivity: onActivity)
             try emitNonStreamingJSON(fullData, continuation: continuation)
             return
         }
@@ -393,13 +395,20 @@ enum OpenAIResponsesAdapter {
     private static func generatedImage(_ item: [String: Any], state: inout StreamParserState) -> LLMStreamEvent? {
         guard item["type"] as? String == "image_generation_call",
               let encoded = item["result"] as? String, !encoded.isEmpty else { return nil }
-        let id = item["id"] as? String
-        if let id, state.emittedImageIDs.contains(id) { return nil }
+        let rawID = (item["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let dedupKey: String
+        if !rawID.isEmpty {
+            dedupKey = rawID
+        } else {
+            let digest = SHA256.hash(data: Data(encoded.utf8))
+            dedupKey = "sha256:" + digest.map { String(format: "%02x", $0) }.joined()
+        }
+        if state.emittedImageIDs.contains(dedupKey) { return nil }
         let padding = encoded.hasSuffix("==") ? 2 : (encoded.hasSuffix("=") ? 1 : 0)
         let attachment = MessageAttachment(kind: .image, fileName: "edited.png", mimeType: "image/png",
             dataBase64: encoded, extractedText: nil, byteSize: max(0, encoded.utf8.count / 4 * 3 - padding)).withBoundedImagePayload
         guard attachment.dataBase64 != nil else { return nil }
-        if let id { state.emittedImageIDs.insert(id) }
+        state.emittedImageIDs.insert(dedupKey)
         return .attachmentDelta(attachment)
     }
 
@@ -420,6 +429,13 @@ enum OpenAIResponsesAdapter {
             if let delta = obj["delta"] as? String, !delta.isEmpty {
                 state.emittedVisibleText = true
                 emitted.append(.contentDelta(delta))
+            }
+
+        case "response.output_text.done":
+            if !state.emittedVisibleText,
+               let text = obj["text"] as? String, !text.isEmpty {
+                state.emittedVisibleText = true
+                emitted.append(.contentDelta(text))
             }
 
         case "response.refusal.done":
@@ -448,6 +464,9 @@ enum OpenAIResponsesAdapter {
             let itemID = (obj["item_id"] as? String) ?? ""
             let delta = (obj["delta"] as? String) ?? ""
             if !itemID.isEmpty, var entry = state.activeFunctionCalls[itemID] {
+                guard entry.arguments.utf8.count + delta.utf8.count <= 64 * 1024 else {
+                    throw LLMError.unavailableTool
+                }
                 entry.arguments += delta
                 state.activeFunctionCalls[itemID] = entry
             }
@@ -456,7 +475,10 @@ enum OpenAIResponsesAdapter {
             let itemID = (obj["item_id"] as? String) ?? ""
             let finalArgs = (obj["arguments"] as? String)
             if var entry = state.activeFunctionCalls[itemID] {
-                if let finalArgs { entry.arguments = finalArgs }
+                if let finalArgs {
+                    guard finalArgs.utf8.count <= 64 * 1024 else { throw LLMError.unavailableTool }
+                    entry.arguments = finalArgs
+                }
                 state.activeFunctionCalls[itemID] = entry
                 if !entry.name.isEmpty && state.emittedToolCallIDs.insert(entry.callID).inserted {
                     emitted.append(.toolCall(LLMToolCall(
@@ -471,10 +493,11 @@ enum OpenAIResponsesAdapter {
             if let item = obj["item"] as? [String: Any], let image = generatedImage(item, state: &state) { emitted.append(image) }
             if let item = obj["item"] as? [String: Any],
                (item["type"] as? String) == "function_call" {
-                let itemID = (item["id"] as? String) ?? ""
-                let callID = (item["call_id"] as? String) ?? itemID
+                let itemID = (item["id"] as? String) ?? (item["call_id"] as? String) ?? ""
+                let callID = (item["call_id"] as? String) ?? state.activeFunctionCalls[itemID]?.callID ?? itemID
                 let name = (item["name"] as? String) ?? state.activeFunctionCalls[itemID]?.name ?? ""
                 let args = (item["arguments"] as? String) ?? state.activeFunctionCalls[itemID]?.arguments ?? "{}"
+                guard args.utf8.count <= 64 * 1024 else { throw LLMError.unavailableTool }
                 if !name.isEmpty && !callID.isEmpty && state.emittedToolCallIDs.insert(callID).inserted {
                     emitted.append(.toolCall(LLMToolCall(
                         id: callID,
@@ -487,23 +510,37 @@ enum OpenAIResponsesAdapter {
         case "response.completed", "response.incomplete":
             state.completed = true
             if let resp = obj["response"] as? [String: Any] {
-                for item in resp["output"] as? [[String: Any]] ?? [] {
+                let outputs = resp["output"] as? [[String: Any]] ?? []
+                let allowTextFallback = !state.emittedVisibleText
+                for item in outputs {
                     if let image = generatedImage(item, state: &state) { emitted.append(image) }
-                }
-                if !state.emittedVisibleText, let outputs = resp["output"] as? [[String: Any]] {
-                    for item in outputs {
-                        let kind = item["type"] as? String ?? ""
-                        if kind == "message", let content = item["content"] as? [[String: Any]] {
-                            for part in content where (part["type"] as? String) == "refusal" {
-                                if let refusal = part["refusal"] as? String, !refusal.isEmpty {
-                                    state.emittedVisibleText = true
-                                    emitted.append(.contentDelta(refusal))
-                                }
-                            }
-                        } else if kind == "refusal", let refusal = item["refusal"] as? String, !refusal.isEmpty {
-                            state.emittedVisibleText = true
-                            emitted.append(.contentDelta(refusal))
+                    let kind = item["type"] as? String ?? ""
+                    if kind == "function_call" {
+                        let itemID = (item["id"] as? String) ?? (item["call_id"] as? String) ?? ""
+                        let callID = (item["call_id"] as? String) ?? state.activeFunctionCalls[itemID]?.callID ?? (itemID.isEmpty ? UUID().uuidString : itemID)
+                        let name = (item["name"] as? String) ?? state.activeFunctionCalls[itemID]?.name ?? ""
+                        let args = (item["arguments"] as? String) ?? state.activeFunctionCalls[itemID]?.arguments ?? "{}"
+                        if !name.isEmpty && args.utf8.count <= 64 * 1024 && state.emittedToolCallIDs.insert(callID).inserted {
+                            emitted.append(.toolCall(LLMToolCall(
+                                id: callID,
+                                name: name,
+                                argumentsJSON: args.isEmpty ? "{}" : args
+                            )))
                         }
+                    } else if allowTextFallback && kind == "message", let content = item["content"] as? [[String: Any]] {
+                        for part in content {
+                            let partType = part["type"] as? String ?? ""
+                            if partType == "refusal", let refusal = part["refusal"] as? String, !refusal.isEmpty {
+                                state.emittedVisibleText = true
+                                emitted.append(.contentDelta(refusal))
+                            } else if let text = part["text"] as? String, !text.isEmpty {
+                                state.emittedVisibleText = true
+                                emitted.append(.contentDelta(text))
+                            }
+                        }
+                    } else if allowTextFallback && kind == "refusal", let refusal = item["refusal"] as? String, !refusal.isEmpty {
+                        state.emittedVisibleText = true
+                        emitted.append(.contentDelta(refusal))
                     }
                 }
                 emitted.append(contentsOf: extractUsageAndFinishEvents(from: resp, state: &state))

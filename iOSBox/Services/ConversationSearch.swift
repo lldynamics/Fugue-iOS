@@ -396,8 +396,6 @@ private actor ModelContainerFTSExtractor {
             }
 
             let chatDocKey = "chat:\(chat.id.uuidString)"
-            let chatUnchangedInIndex = indexedSyncState?.conversationEpochs[chatDocKey]
-                .map { abs($0 - chat.updatedAt.timeIntervalSince1970) < 0.000_5 } ?? false
 
             let memberLabels = chat.groupMembers.map(\.displayLabel).joined(separator: " ")
             let convAux = [cleanTag ?? "", memberLabels].filter { !$0.isEmpty }.joined(separator: " ")
@@ -444,7 +442,6 @@ private actor ModelContainerFTSExtractor {
                 let msgDocKey = "msg:\(msg.id.uuidString)"
                 let attachmentNames: String
                 if !msg.isStreaming,
-                   (chatUnchangedInIndex || msg.role == .user),
                    let alreadyIndexedNames = indexedSyncState?.messageAttachmentNames[msgDocKey] {
                     // Avoid faulting `@Attribute(.externalStorage) var attachmentsData` from disk!
                     attachmentNames = alreadyIndexedNames

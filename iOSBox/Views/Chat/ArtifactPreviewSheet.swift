@@ -36,59 +36,13 @@ enum ArtifactDocumentBuilder {
         language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "svg"
     }
 
-    /// Strips active script blocks, embedded HTML/object containers, XML processing/entity directives,
-    /// SMIL mutation tags (`<set>`, `<animate attributeName="on*|href">`), external CSS `@import`/`url(...)`,
-    /// inline event handlers (`on*=`), and non-fragment `href`/`xlink:href` URLs from SVG markup so
-    /// previewed or exported `.svg` files cannot execute scripts or fetch remote resources.
+    /// Parses SVG markup in a single O(N) pass and re-serializes only allowlisted static SVG elements,
+    /// safe presentation/geometry attributes, local `#id` fragment references, and sanitized CSS rules.
+    /// Defends against dotted/Unicode XML namespace prefixes (`s.1:script`), foreign XHTML namespaces,
+    /// XML numeric/named character entity decoding inside SMIL/CSS (`&#x68;ref`, `&#64;import`),
+    /// CSS backslash/comment escapes, whitespace-less attributes (`<svg/onload=...>`), and nested tag reconstitution.
     static func sanitizedSVG(_ rawSVG: String) -> String {
-        var sanitized = rawSVG
-        let removalPatterns: [String] = [
-            // XML declarations that can pull external DTDs or stylesheets
-            #"(?is)<!DOCTYPE\b[\s\S]*?(?:\[[\s\S]*?\]\s*)?>"#,
-            #"(?is)<!ENTITY\b[\s\S]*?>"#,
-            #"(?is)<\?xml-stylesheet\b[\s\S]*?\?>"#,
-            // Executable, container, or SMIL <set> tags (including optional XML namespace prefix)
-            #"(?is)<(?:[a-z0-9_-]+:)?(?:script|foreignObject|iframe|object|embed|applet|set)\b[^>]*>[\s\S]*?</(?:[a-z0-9_-]+:)?(?:script|foreignObject|iframe|object|embed|applet|set)\s*>"#,
-            #"(?is)</?(?:[a-z0-9_-]+:)?(?:script|foreignObject|iframe|object|embed|applet|set)\b[^>]*>"#,
-            // SMIL <animate*> mutating href / xlink:href / on* event attributes
-            #"(?is)<(?:[a-z0-9_-]+:)?animate[a-z0-9_-]*\b[^>]*\battributeName\s*=\s*(?:"\s*(?:[a-z0-9_-]+:)?(?:href|on[a-z0-9_-]+)[^"]*"|'\s*(?:[a-z0-9_-]+:)?(?:href|on[a-z0-9_-]+)[^']*'|(?:\s*)(?:[a-z0-9_-]+:)?(?:href|on[a-z0-9_-]+)\b)[^>]*>[\s\S]*?</(?:[a-z0-9_-]+:)?animate[a-z0-9_-]*\s*>"#,
-            #"(?is)<(?:[a-z0-9_-]+:)?animate[a-z0-9_-]*\b[^>]*\battributeName\s*=\s*(?:"\s*(?:[a-z0-9_-]+:)?(?:href|on[a-z0-9_-]+)[^"]*"|'\s*(?:[a-z0-9_-]+:)?(?:href|on[a-z0-9_-]+)[^']*'|(?:\s*)(?:[a-z0-9_-]+:)?(?:href|on[a-z0-9_-]+)\b)[^>]*>"#,
-            // External CSS @import rules and remote/executable url(...) references (preserves local url(#id))
-            #"(?is)@import\b[^;{}<>]*(?:;|$)"#,
-            #"(?is)url\(\s*['"]?\s*(?:https?:|ftp:|//|javascript:|vbscript:|data:\s*text/html)[^)]*\)"#
-        ]
-        let spaceAttributePatterns: [String] = [
-            // Inline DOM event handler attributes even without leading whitespace (e.g. <svg/onload=...> or "x"onload="...")
-            #"(?is)(?:[\s/]+|(?<=["']))on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*?(?=/?>|\s|$))"#,
-            // Non-fragment href / xlink:href even without leading whitespace (blocks javascript:, data:text/html, vbscript:, external URLs; keeps local #id refs)
-            #"(?is)(?:[\s/]+|(?<=["']))(?:[a-z0-9_-]+:)?href\s*=\s*(?:"\s*(?!#)[^"]*"|'\s*(?!#)[^']*'|(?![#"'\s>])(?:[^\s/>]|/(?!>))+)"#
-        ]
-
-        for _ in 0..<8 {
-            let previous = sanitized
-            for pattern in removalPatterns {
-                if let regex = try? NSRegularExpression(pattern: pattern) {
-                    sanitized = regex.stringByReplacingMatches(
-                        in: sanitized,
-                        range: NSRange(sanitized.startIndex..., in: sanitized),
-                        withTemplate: ""
-                    )
-                }
-            }
-            for pattern in spaceAttributePatterns {
-                if let regex = try? NSRegularExpression(pattern: pattern) {
-                    sanitized = regex.stringByReplacingMatches(
-                        in: sanitized,
-                        range: NSRange(sanitized.startIndex..., in: sanitized),
-                        withTemplate: " "
-                    )
-                }
-            }
-            if sanitized == previous {
-                break
-            }
-        }
-        return sanitized
+        SVGSafeAllowlistSanitizer.sanitize(rawSVG)
     }
 
     /// Prepends `<head>` policy right after an optional leading `<!doctype html>` while stripping
@@ -344,7 +298,7 @@ enum ArtifactDocumentBuilder {
                   nodes.push(node);
                 }
                 if (!nodes.length) { renderFallback(); return; }
-                const root = nodes[0];
+                let roots = nodes.filter(n => !n.parent);
                 let leafY = 0;
                 const rowGap = 36, colGap = 150, pad = 24;
                 function layout(n) {
@@ -358,7 +312,7 @@ enum ArtifactDocumentBuilder {
                   n.w = Math.max(76, Math.min(136, measureTextWidth(n.text) + 22));
                   n.x = pad + n.depth * colGap;
                 }
-                layout(root);
+                roots.forEach(layout);
                 const maxDepth = Math.max(...nodes.map(n => n.depth));
                 const width = pad * 2 + (maxDepth + 1) * colGap;
                 const height = Math.max(120, pad * 2 + Math.max(1, leafY) * rowGap);
@@ -654,8 +608,829 @@ enum ArtifactDocumentBuilder {
             """
 
         default:
-            return code
+            let escaped = code
+                .replacingOccurrences(of: "&", with: "&amp;")
+                .replacingOccurrences(of: "<", with: "&lt;")
+                .replacingOccurrences(of: ">", with: "&gt;")
+            return """
+            <!doctype html>
+            <html>
+            <head>
+            \(noScriptCSP)
+            <meta name="viewport" content="width=device-width, initial-scale=1.0">
+            </head>
+            <body><pre>\(escaped)</pre></body>
+            </html>
+            """
         }
+    }
+}
+
+private enum SVGSafeAllowlistSanitizer {
+    private static let svgNS = "http://www.w3.org/2000/svg"
+    private static let xlinkNS = "http://www.w3.org/1999/xlink"
+    private static let maxInputUTF8Bytes = 2 * 1024 * 1024
+
+    private static let allowedElements: [String: String] = {
+        let names = [
+            "svg", "g", "defs", "symbol", "use", "a", "title", "desc", "metadata", "style", "switch",
+            "path", "rect", "circle", "ellipse", "line", "polyline", "polygon",
+            "text", "tspan", "textPath",
+            "linearGradient", "radialGradient", "stop", "pattern", "clipPath", "mask", "marker",
+            "filter", "feBlend", "feColorMatrix", "feComponentTransfer", "feComposite",
+            "feConvolveMatrix", "feDiffuseLighting", "feDisplacementMap", "feDropShadow",
+            "feFlood", "feFuncA", "feFuncB", "feFuncG", "feFuncR", "feGaussianBlur",
+            "feMerge", "feMergeNode", "feMorphology", "feOffset", "fePointLight",
+            "feSpecularLighting", "feSpotLight", "feTile", "feTurbulence"
+        ]
+        return Dictionary(uniqueKeysWithValues: names.map { ($0.lowercased(), $0) })
+    }()
+
+    private static let allowedAttributes: [String: String] = {
+        let names = [
+            "id", "class", "version", "viewBox", "preserveAspectRatio",
+            "width", "height", "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry",
+            "d", "points", "transform", "pathLength",
+            "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-linecap",
+            "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset",
+            "stroke-opacity", "opacity", "color", "stop-color", "stop-opacity", "offset",
+            "gradientUnits", "gradientTransform", "spreadMethod", "fx", "fy", "fr",
+            "patternUnits", "patternContentUnits", "patternTransform",
+            "clipPathUnits", "clip-path", "clip-rule", "mask", "maskUnits", "maskContentUnits",
+            "marker-start", "marker-mid", "marker-end", "markerWidth", "markerHeight",
+            "markerUnits", "refX", "refY", "orient",
+            "filter", "filterUnits", "primitiveUnits", "in", "in2", "result", "stdDeviation",
+            "dx", "dy", "flood-color", "flood-opacity", "lighting-color", "mode", "type",
+            "operator", "k1", "k2", "k3", "k4", "scale", "xChannelSelector", "yChannelSelector",
+            "surfaceScale", "specularConstant", "specularExponent", "diffuseConstant",
+            "azimuth", "elevation", "pointsAtX", "pointsAtY", "pointsAtZ", "limitingConeAngle",
+            "baseFrequency", "numOctaves", "seed", "stitchTiles", "tableValues", "slope",
+            "intercept", "amplitude", "exponent", "order", "kernelMatrix", "divisor", "bias",
+            "targetX", "targetY", "edgeMode", "preserveAlpha", "radius",
+            "font-family", "font-size", "font-weight", "font-style", "font-variant",
+            "text-anchor", "dominant-baseline", "alignment-baseline", "baseline-shift",
+            "letter-spacing", "word-spacing", "text-decoration", "writing-mode", "direction",
+            "unicode-bidi", "textLength", "lengthAdjust", "startOffset",
+            "display", "visibility", "overflow", "vector-effect", "paint-order",
+            "shape-rendering", "text-rendering", "image-rendering",
+            "color-interpolation", "color-interpolation-filters",
+            "role", "aria-label", "aria-hidden", "focusable", "style"
+        ]
+        return Dictionary(uniqueKeysWithValues: names.map { ($0.lowercased(), $0) })
+    }()
+
+    private struct NamespaceFrame {
+        var defaultNS: String
+        var prefixes: [String: String]
+        let canonicalElement: String?
+    }
+
+    static func sanitize(_ rawSVG: String) -> String {
+        let boundedInput: String
+        if rawSVG.utf8.count > maxInputUTF8Bytes {
+            let prefixBytes = rawSVG.utf8.prefix(maxInputUTF8Bytes)
+            boundedInput = String(decoding: prefixBytes, as: UTF8.self)
+        } else {
+            boundedInput = rawSVG
+        }
+
+        let chars = Array(boundedInput.unicodeScalars)
+        let n = chars.count
+        var idx = 0
+        var out = ""
+        out.reserveCapacity(min(boundedInput.utf8.count, 65_536))
+
+        var nsStack: [NamespaceFrame] = [
+            NamespaceFrame(defaultNS: svgNS, prefixes: ["svg": svgNS, "xlink": xlinkNS], canonicalElement: nil)
+        ]
+        var skipDepth = 0
+        var insideStyleDepth = 0
+        var styleBuffer = ""
+        var emittedXMLHeader = false
+
+        while idx < n {
+            if chars[idx] == "<" {
+                if startsWith(chars, at: idx, literal: "<!--") {
+                    idx = advancePast(chars, from: idx + 4, literal: "-->")
+                    continue
+                }
+                if startsWithCaseInsensitive(chars, at: idx, literal: "<![cdata[") {
+                    let start = idx + 9
+                    let end = findLiteral(chars, from: start, literal: "]]>")
+                    let content = String(String.UnicodeScalarView(chars[start..<(end ?? n)]))
+                    if skipDepth == 0 {
+                        if insideStyleDepth > 0 {
+                            styleBuffer.append(content)
+                        } else {
+                            out.append(escapeXMLText(content))
+                        }
+                    }
+                    idx = end.map { $0 + 3 } ?? n
+                    continue
+                }
+                if startsWith(chars, at: idx, literal: "<?") {
+                    let start = idx + 2
+                    let end = findLiteral(chars, from: start, literal: "?>")
+                    let piBody = String(String.UnicodeScalarView(chars[start..<(end ?? n)])).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !emittedXMLHeader, out.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                       piBody.lowercased().hasPrefix("xml ") || piBody.lowercased() == "xml" {
+                        out.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+                        emittedXMLHeader = true
+                    }
+                    idx = end.map { $0 + 2 } ?? n
+                    continue
+                }
+                if idx + 1 < n && chars[idx + 1] == "!" {
+                    idx = skipBangDirective(chars, from: idx)
+                    continue
+                }
+
+                guard let parsed = parseTag(chars, from: idx) else {
+                    if skipDepth == 0 && insideStyleDepth == 0 {
+                        out.append("&lt;")
+                    }
+                    idx += 1
+                    continue
+                }
+                idx = parsed.nextIndex
+
+                if parsed.isClosing {
+                    if insideStyleDepth > 0 {
+                        let (_, local) = splitQName(parsed.rawName)
+                        if local.lowercased() == "style" {
+                            insideStyleDepth -= 1
+                            if insideStyleDepth == 0 {
+                                let cleanCSS = sanitizeCSSBlock(styleBuffer)
+                                styleBuffer.removeAll(keepingCapacity: true)
+                                out.append(escapeXMLText(cleanCSS))
+                                out.append("</style>")
+                                if nsStack.count > 1 { _ = nsStack.popLast() }
+                            }
+                        }
+                        continue
+                    }
+                    if skipDepth > 0 {
+                        skipDepth -= 1
+                        continue
+                    }
+                    if nsStack.count > 1, let openTag = nsStack.last?.canonicalElement {
+                        let (_, closeLocal) = splitQName(parsed.rawName)
+                        if allowedElements[closeLocal.lowercased()] == openTag {
+                            _ = nsStack.popLast()
+                            out.append("</\(openTag)>")
+                        }
+                    }
+                    continue
+                }
+
+                if insideStyleDepth > 0 {
+                    continue
+                }
+                if skipDepth > 0 {
+                    if !parsed.isSelfClosing {
+                        skipDepth += 1
+                    }
+                    continue
+                }
+
+                var frame = nsStack[nsStack.count - 1]
+                for (attrName, rawVal) in parsed.attributes {
+                    let decoded = decodeEntities(rawVal).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let lowerName = attrName.lowercased()
+                    if lowerName == "xmlns" {
+                        frame.defaultNS = decoded
+                    } else if lowerName.hasPrefix("xmlns:") {
+                        let pfx = String(lowerName.dropFirst(6))
+                        if !pfx.isEmpty {
+                            frame.prefixes[pfx] = decoded
+                        }
+                    }
+                }
+
+                let (elemPrefix, elemLocal) = splitQName(parsed.rawName)
+                let resolvedNS: String?
+                if let pfx = elemPrefix {
+                    resolvedNS = frame.prefixes[pfx.lowercased()]
+                } else {
+                    resolvedNS = frame.defaultNS.isEmpty ? svgNS : frame.defaultNS
+                }
+
+                guard resolvedNS == svgNS,
+                      let canonicalTag = allowedElements[elemLocal.lowercased()] else {
+                    if !parsed.isSelfClosing {
+                        skipDepth += 1
+                    }
+                    continue
+                }
+
+                if canonicalTag == "style" {
+                    if parsed.isSelfClosing {
+                        continue
+                    }
+                    out.append("<style>")
+                    nsStack.append(NamespaceFrame(defaultNS: frame.defaultNS, prefixes: frame.prefixes, canonicalElement: "style"))
+                    insideStyleDepth = 1
+                    styleBuffer.removeAll(keepingCapacity: true)
+                    continue
+                }
+
+                var sanitizedAttrs: [(String, String)] = []
+                var seenAttrNames = Set<String>()
+                var usesXlink = false
+
+                if canonicalTag == "svg" {
+                    sanitizedAttrs.append(("xmlns", svgNS))
+                    seenAttrNames.insert("xmlns")
+                }
+
+                for (rawAttrName, rawAttrVal) in parsed.attributes {
+                    let decodedVal = decodeEntities(rawAttrVal)
+                    let lowerFull = rawAttrName.lowercased()
+                    if lowerFull == "xmlns" || lowerFull.hasPrefix("xmlns:") {
+                        if canonicalTag == "svg" && lowerFull == "xmlns:xlink" && decodedVal.trimmingCharacters(in: .whitespacesAndNewlines) == xlinkNS {
+                            usesXlink = true
+                        }
+                        continue
+                    }
+
+                    let (attrPrefix, attrLocal) = splitQName(rawAttrName)
+                    let lowerLocal = attrLocal.lowercased()
+                    if lowerFull.hasPrefix("on") || lowerLocal.hasPrefix("on") {
+                        continue
+                    }
+
+                    if lowerLocal == "href" {
+                        let pfxLower = attrPrefix?.lowercased()
+                        guard pfxLower == nil || (pfxLower == "xlink" && (frame.prefixes["xlink"] ?? xlinkNS) == xlinkNS) else {
+                            continue
+                        }
+                        guard let safeFrag = sanitizeLocalFragment(decodedVal) else { continue }
+                        let outAttr = (pfxLower == "xlink") ? "xlink:href" : "href"
+                        if pfxLower == "xlink" { usesXlink = true }
+                        if seenAttrNames.insert(outAttr).inserted {
+                            sanitizedAttrs.append((outAttr, safeFrag))
+                        }
+                        continue
+                    }
+
+                    if let pfx = attrPrefix?.lowercased() {
+                        if pfx == "xml" && lowerLocal == "space" {
+                            let cleanSpace = decodedVal.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if (cleanSpace == "preserve" || cleanSpace == "default"),
+                               seenAttrNames.insert("xml:space").inserted {
+                                sanitizedAttrs.append(("xml:space", cleanSpace))
+                            }
+                        }
+                        continue
+                    }
+
+                    guard let canonicalAttr = allowedAttributes[lowerLocal] else { continue }
+                    let finalValue: String
+                    if canonicalAttr == "style" {
+                        finalValue = sanitizeCSSDeclarations(decodedVal)
+                        if finalValue.isEmpty { continue }
+                    } else {
+                        guard let cleanAttrVal = sanitizeAttributeValue(decodedVal) else { continue }
+                        finalValue = cleanAttrVal
+                    }
+                    if seenAttrNames.insert(canonicalAttr).inserted {
+                        sanitizedAttrs.append((canonicalAttr, finalValue))
+                    }
+                }
+
+                if usesXlink && canonicalTag == "svg" && seenAttrNames.insert("xmlns:xlink").inserted {
+                    sanitizedAttrs.insert(("xmlns:xlink", xlinkNS), at: 1)
+                } else if usesXlink && !out.contains("xmlns:xlink=") {
+                    if seenAttrNames.insert("xmlns:xlink").inserted {
+                        sanitizedAttrs.insert(("xmlns:xlink", xlinkNS), at: 0)
+                    }
+                }
+
+                out.append("<\(canonicalTag)")
+                for (k, v) in sanitizedAttrs {
+                    out.append(" \(k)=\"\(escapeXMLAttribute(v))\"")
+                }
+                if parsed.isSelfClosing {
+                    out.append("/>")
+                } else {
+                    out.append(">")
+                    nsStack.append(NamespaceFrame(defaultNS: frame.defaultNS, prefixes: frame.prefixes, canonicalElement: canonicalTag))
+                }
+            } else {
+                let textStart = idx
+                while idx < n && chars[idx] != "<" {
+                    idx += 1
+                }
+                if skipDepth == 0 {
+                    let rawChunk = String(String.UnicodeScalarView(chars[textStart..<idx]))
+                    if insideStyleDepth > 0 {
+                        styleBuffer.append(rawChunk)
+                    } else {
+                        out.append(escapeXMLText(decodeEntities(rawChunk)))
+                    }
+                }
+            }
+        }
+
+        if insideStyleDepth > 0 {
+            let cleanCSS = sanitizeCSSBlock(styleBuffer)
+            out.append(escapeXMLText(cleanCSS))
+            out.append("</style>")
+            if nsStack.count > 1 { _ = nsStack.popLast() }
+        }
+        while nsStack.count > 1 {
+            if let openTag = nsStack.popLast()?.canonicalElement {
+                out.append("</\(openTag)>")
+            }
+        }
+        return out
+    }
+
+    private struct ParsedTag {
+        let isClosing: Bool
+        let isSelfClosing: Bool
+        let rawName: String
+        let attributes: [(String, String)]
+        let nextIndex: Int
+    }
+
+    private static func parseTag(_ chars: [UnicodeScalar], from start: Int) -> ParsedTag? {
+        let n = chars.count
+        var i = start + 1
+        guard i < n else { return nil }
+
+        var isClosing = false
+        if chars[i] == "/" {
+            isClosing = true
+            i += 1
+        }
+        guard i < n, isNameStartChar(chars[i]) else { return nil }
+        let nameStart = i
+        while i < n && isNameChar(chars[i]) {
+            i += 1
+        }
+        let rawName = String(String.UnicodeScalarView(chars[nameStart..<i]))
+
+        var attrs: [(String, String)] = []
+        var isSelfClosing = false
+
+        while i < n {
+            let c = chars[i]
+            if isXMLWhitespace(c) {
+                i += 1
+                continue
+            }
+            if c == ">" {
+                return ParsedTag(isClosing: isClosing, isSelfClosing: isSelfClosing, rawName: rawName, attributes: attrs, nextIndex: i + 1)
+            }
+            if c == "/" {
+                i += 1
+                if i < n && chars[i] == ">" {
+                    isSelfClosing = true
+                    return ParsedTag(isClosing: isClosing, isSelfClosing: true, rawName: rawName, attributes: attrs, nextIndex: i + 1)
+                }
+                continue
+            }
+            if c == "\"" || c == "'" {
+                let quote = c
+                i += 1
+                while i < n && chars[i] != quote && chars[i] != ">" {
+                    i += 1
+                }
+                if i < n && chars[i] == quote { i += 1 }
+                continue
+            }
+            if !isNameStartChar(c) {
+                i += 1
+                continue
+            }
+
+            let attrStart = i
+            while i < n && isNameChar(chars[i]) {
+                i += 1
+            }
+            let attrName = String(String.UnicodeScalarView(chars[attrStart..<i]))
+            while i < n && isXMLWhitespace(chars[i]) {
+                i += 1
+            }
+            if i < n && chars[i] == "=" {
+                i += 1
+                while i < n && isXMLWhitespace(chars[i]) {
+                    i += 1
+                }
+                if i < n && (chars[i] == "\"" || chars[i] == "'") {
+                    let quote = chars[i]
+                    i += 1
+                    let valStart = i
+                    while i < n && chars[i] != quote {
+                        i += 1
+                    }
+                    let val = String(String.UnicodeScalarView(chars[valStart..<i]))
+                    if i < n && chars[i] == quote { i += 1 }
+                    attrs.append((attrName, val))
+                } else {
+                    let valStart = i
+                    while i < n && !isXMLWhitespace(chars[i]) && chars[i] != ">" {
+                        if chars[i] == "/" && i + 1 < n && chars[i + 1] == ">" {
+                            break
+                        }
+                        i += 1
+                    }
+                    let val = String(String.UnicodeScalarView(chars[valStart..<i]))
+                    attrs.append((attrName, val))
+                }
+            } else {
+                attrs.append((attrName, ""))
+            }
+        }
+        return nil
+    }
+
+    private static func skipBangDirective(_ chars: [UnicodeScalar], from start: Int) -> Int {
+        let n = chars.count
+        var i = start + 2
+        var bracketDepth = 0
+        var activeQuote: UnicodeScalar?
+        while i < n {
+            let c = chars[i]
+            if let q = activeQuote {
+                if c == q { activeQuote = nil }
+                i += 1
+                continue
+            }
+            if c == "\"" || c == "'" {
+                activeQuote = c
+            } else if c == "[" {
+                bracketDepth += 1
+            } else if c == "]" && bracketDepth > 0 {
+                bracketDepth -= 1
+            } else if c == ">" && bracketDepth == 0 {
+                return i + 1
+            }
+            i += 1
+        }
+        return n
+    }
+
+    private static func sanitizeLocalFragment(_ value: String) -> String? {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines.union(.controlCharacters))
+        guard trimmed.hasPrefix("#"), trimmed.count >= 2 else { return nil }
+        for scalar in trimmed.dropFirst().unicodeScalars {
+            let v = scalar.value
+            let ok = (v >= 48 && v <= 57) || (v >= 65 && v <= 90) || (v >= 97 && v <= 122)
+                || scalar == "_" || scalar == "-" || scalar == "." || scalar == ":"
+            if !ok { return nil }
+        }
+        return trimmed
+    }
+
+    private static func sanitizeAttributeValue(_ value: String) -> String? {
+        let unescapedCSS = decodeCSSBackslashEscapes(stripCSSComments(value))
+        let lower = unescapedCSS.lowercased()
+        if lower.contains("javascript:") || lower.contains("vbscript:") || lower.contains("data:") || lower.contains("@import") || lower.contains("expression(") {
+            return nil
+        }
+        return rewriteUnsafeCSSURLs(in: unescapedCSS)
+    }
+
+    private static func sanitizeCSSDeclarations(_ raw: String) -> String {
+        let cleaned = sanitizeCSSCore(raw)
+        return cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func sanitizeCSSBlock(_ raw: String) -> String {
+        let decoded = decodeEntities(raw)
+        return sanitizeCSSCore(decoded)
+    }
+
+    private static func sanitizeCSSCore(_ input: String) -> String {
+        let withoutComments = stripCSSComments(input)
+        let unescaped = decodeCSSBackslashEscapes(withoutComments)
+        let strippedAtRules = stripDangerousAtRules(unescaped)
+        let rewrittenURLs = rewriteUnsafeCSSURLs(in: strippedAtRules)
+        let lower = rewrittenURLs.lowercased()
+        if lower.contains("expression(") || lower.contains("javascript:") || lower.contains("vbscript:") || lower.contains("-moz-binding") || lower.contains("behavior:") {
+            return ""
+        }
+        return rewrittenURLs
+    }
+
+    private static func stripCSSComments(_ css: String) -> String {
+        let scalars = Array(css.unicodeScalars)
+        var out = String.UnicodeScalarView()
+        out.reserveCapacity(scalars.count)
+        var i = 0
+        while i < scalars.count {
+            if i + 1 < scalars.count && scalars[i] == "/" && scalars[i + 1] == "*" {
+                i += 2
+                while i + 1 < scalars.count && !(scalars[i] == "*" && scalars[i + 1] == "/") {
+                    i += 1
+                }
+                i += 2
+            } else {
+                out.append(scalars[i])
+                i += 1
+            }
+        }
+        return String(out)
+    }
+
+    private static func decodeCSSBackslashEscapes(_ css: String) -> String {
+        guard css.contains("\\") else { return css }
+        let scalars = Array(css.unicodeScalars)
+        var out = String.UnicodeScalarView()
+        out.reserveCapacity(scalars.count)
+        var i = 0
+        while i < scalars.count {
+            if scalars[i] == "\\" && i + 1 < scalars.count {
+                i += 1
+                if scalars[i] == "\n" || scalars[i] == "\r" {
+                    if scalars[i] == "\r" && i + 1 < scalars.count && scalars[i + 1] == "\n" {
+                        i += 1
+                    }
+                    i += 1
+                    continue
+                }
+                var hexVal: UInt32 = 0
+                var hexDigits = 0
+                while i < scalars.count && hexDigits < 6, let digit = hexDigitValue(scalars[i]) {
+                    hexVal = (hexVal << 4) | digit
+                    hexDigits += 1
+                    i += 1
+                }
+                if hexDigits > 0 {
+                    if i < scalars.count && isXMLWhitespace(scalars[i]) {
+                        if scalars[i] == "\r" && i + 1 < scalars.count && scalars[i + 1] == "\n" {
+                            i += 1
+                        }
+                        i += 1
+                    }
+                    if let decoded = UnicodeScalar(hexVal), decoded.value >= 0x20 {
+                        out.append(decoded)
+                    }
+                } else {
+                    out.append(scalars[i])
+                    i += 1
+                }
+            } else {
+                out.append(scalars[i])
+                i += 1
+            }
+        }
+        return String(out)
+    }
+
+    private static func stripDangerousAtRules(_ css: String) -> String {
+        guard css.contains("@") else { return css }
+        let scalars = Array(css.unicodeScalars)
+        var out = String.UnicodeScalarView()
+        out.reserveCapacity(scalars.count)
+        var i = 0
+        while i < scalars.count {
+            if scalars[i] == "@" {
+                var j = i + 1
+                var keyword = ""
+                while j < scalars.count && isASCIIAlphaHyphen(scalars[j]) {
+                    keyword.unicodeScalars.append(scalars[j])
+                    j += 1
+                }
+                let lowerKW = keyword.lowercased()
+                if lowerKW != "media" && lowerKW != "supports" && lowerKW != "keyframes" && lowerKW != "-webkit-keyframes" {
+                    var braceDepth = 0
+                    var quote: UnicodeScalar?
+                    while j < scalars.count {
+                        let c = scalars[j]
+                        if let q = quote {
+                            if c == q { quote = nil }
+                            j += 1
+                            continue
+                        }
+                        if c == "\"" || c == "'" {
+                            quote = c
+                        } else if c == ";" && braceDepth == 0 {
+                            j += 1
+                            break
+                        } else if c == "{" {
+                            braceDepth += 1
+                        } else if c == "}" && braceDepth > 0 {
+                            braceDepth -= 1
+                            if braceDepth == 0 {
+                                j += 1
+                                break
+                            }
+                        }
+                        j += 1
+                    }
+                    i = j
+                    continue
+                }
+            }
+            out.append(scalars[i])
+            i += 1
+        }
+        return String(out)
+    }
+
+    private static func rewriteUnsafeCSSURLs(in text: String) -> String {
+        let lowerScalars = Array(text.lowercased().unicodeScalars)
+        guard text.lowercased().contains("url(") || text.lowercased().contains("image-set(") else { return text }
+        let origScalars = Array(text.unicodeScalars)
+        let n = origScalars.count
+        var out = String.UnicodeScalarView()
+        out.reserveCapacity(n)
+        var i = 0
+
+        while i < n {
+            if matchesWordFunction(lowerScalars, at: i, word: "url") {
+                var j = i + 3
+                while j < n && isXMLWhitespace(origScalars[j]) { j += 1 }
+                if j < n && origScalars[j] == "(" {
+                    var k = j + 1
+                    var quote: UnicodeScalar?
+                    while k < n {
+                        let c = origScalars[k]
+                        if let q = quote {
+                            if c == q { quote = nil }
+                        } else if c == "\"" || c == "'" {
+                            quote = c
+                        } else if c == ")" {
+                            break
+                        }
+                        k += 1
+                    }
+                    let rawInner = String(String.UnicodeScalarView(origScalars[(j + 1)..<min(k, n)]))
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    let unquoted = rawInner.trimmingCharacters(in: CharacterSet(charactersIn: "\"'")).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if let safeFrag = sanitizeLocalFragment(unquoted) {
+                        for s in "url(\(safeFrag))".unicodeScalars { out.append(s) }
+                    } else {
+                        for s in "none".unicodeScalars { out.append(s) }
+                    }
+                    i = min(k + 1, n)
+                    continue
+                }
+            }
+            out.append(origScalars[i])
+            i += 1
+        }
+        return String(out)
+    }
+
+    private static func matchesWordFunction(_ lower: [UnicodeScalar], at index: Int, word: String) -> Bool {
+        if index > 0 {
+            let prev = lower[index - 1]
+            if isASCIIAlphaHyphen(prev) || (prev.value >= 48 && prev.value <= 57) {
+                return false
+            }
+        }
+        return startsWith(lower, at: index, literal: word)
+    }
+
+    private static func decodeEntities(_ text: String) -> String {
+        guard text.contains("&") else { return text }
+        let scalars = Array(text.unicodeScalars)
+        let n = scalars.count
+        var out = String.UnicodeScalarView()
+        out.reserveCapacity(n)
+        var i = 0
+        while i < n {
+            if scalars[i] == "&" {
+                var j = i + 1
+                while j < n && j - i <= 16 && scalars[j] != ";" && scalars[j] != "&" && !isXMLWhitespace(scalars[j]) {
+                    j += 1
+                }
+                if j < n && scalars[j] == ";" {
+                    let entity = String(String.UnicodeScalarView(scalars[(i + 1)..<j]))
+                    if let decoded = resolveEntity(entity) {
+                        out.append(decoded)
+                        i = j + 1
+                        continue
+                    }
+                }
+            }
+            out.append(scalars[i])
+            i += 1
+        }
+        return String(out)
+    }
+
+    private static func resolveEntity(_ entity: String) -> UnicodeScalar? {
+        let lower = entity.lowercased()
+        switch lower {
+        case "amp": return "&"
+        case "lt": return "<"
+        case "gt": return ">"
+        case "quot": return "\""
+        case "apos": return "'"
+        case "colon": return ":"
+        case "tab": return "\t"
+        case "newline": return "\n"
+        default:
+            if lower.hasPrefix("#x") {
+                if let code = UInt32(lower.dropFirst(2), radix: 16), let s = UnicodeScalar(code), code > 0 {
+                    return s
+                }
+            } else if lower.hasPrefix("#") {
+                if let code = UInt32(lower.dropFirst(), radix: 10), let s = UnicodeScalar(code), code > 0 {
+                    return s
+                }
+            }
+            return nil
+        }
+    }
+
+    private static func splitQName(_ raw: String) -> (String?, String) {
+        if let colon = raw.firstIndex(of: ":") {
+            let prefix = String(raw[..<colon])
+            let local = String(raw[raw.index(after: colon)...])
+            return (prefix.isEmpty ? nil : prefix, local)
+        }
+        return (nil, raw)
+    }
+
+    private static func escapeXMLText(_ s: String) -> String {
+        s.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+    }
+
+    private static func escapeXMLAttribute(_ s: String) -> String {
+        escapeXMLText(s)
+            .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "'", with: "&#39;")
+    }
+
+    private static func isXMLWhitespace(_ s: UnicodeScalar) -> Bool {
+        s == " " || s == "\t" || s == "\n" || s == "\r" || s.value == 0x0C
+    }
+
+    private static func isNameStartChar(_ s: UnicodeScalar) -> Bool {
+        let v = s.value
+        return (v >= 65 && v <= 90) || (v >= 97 && v <= 122) || s == "_" || s == ":" || v >= 0x80
+    }
+
+    private static func isNameChar(_ s: UnicodeScalar) -> Bool {
+        let v = s.value
+        return isNameStartChar(s) || (v >= 48 && v <= 57) || s == "-" || s == "."
+    }
+
+    private static func isASCIIAlphaHyphen(_ s: UnicodeScalar) -> Bool {
+        let v = s.value
+        return (v >= 65 && v <= 90) || (v >= 97 && v <= 122) || s == "-" || s == "_"
+    }
+
+    private static func hexDigitValue(_ s: UnicodeScalar) -> UInt32? {
+        let v = s.value
+        if v >= 48 && v <= 57 { return v - 48 }
+        if v >= 65 && v <= 70 { return v - 55 }
+        if v >= 97 && v <= 102 { return v - 87 }
+        return nil
+    }
+
+    private static func startsWith(_ chars: [UnicodeScalar], at index: Int, literal: String) -> Bool {
+        let lit = Array(literal.unicodeScalars)
+        guard index + lit.count <= chars.count else { return false }
+        for offset in 0..<lit.count where chars[index + offset] != lit[offset] {
+            return false
+        }
+        return true
+    }
+
+    private static func startsWithCaseInsensitive(_ chars: [UnicodeScalar], at index: Int, literal: String) -> Bool {
+        let lit = Array(literal.lowercased().unicodeScalars)
+        guard index + lit.count <= chars.count else { return false }
+        for offset in 0..<lit.count {
+            let v = chars[index + offset].value
+            let lowerV = (v >= 65 && v <= 90) ? (v + 32) : v
+            if lowerV != lit[offset].value {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func findLiteral(_ chars: [UnicodeScalar], from start: Int, literal: String) -> Int? {
+        let lit = Array(literal.unicodeScalars)
+        guard !lit.isEmpty, start + lit.count <= chars.count else { return nil }
+        var i = start
+        let limit = chars.count - lit.count
+        while i <= limit {
+            var matched = true
+            for offset in 0..<lit.count where chars[i + offset] != lit[offset] {
+                matched = false
+                break
+            }
+            if matched { return i }
+            i += 1
+        }
+        return nil
+    }
+
+    private static func advancePast(_ chars: [UnicodeScalar], from start: Int, literal: String) -> Int {
+        if let pos = findLiteral(chars, from: start, literal: literal) {
+            return pos + literal.unicodeScalars.count
+        }
+        return chars.count
     }
 }
 
@@ -672,7 +1447,7 @@ struct ArtifactPreviewSheet: View {
             VStack(spacing: 0) {
                 if showSource {
                     ScrollView([.horizontal, .vertical]) {
-                        Text(SyntaxHighlighter.highlight(code: code, cacheable: false))
+                        Text(SyntaxHighlighter.highlight(code: code, cacheable: true))
                             .font(.footnote.monospaced())
                             .padding(14)
                             .textSelection(.enabled)
@@ -682,8 +1457,18 @@ struct ArtifactPreviewSheet: View {
                     SandboxedArtifactWebView(
                         html: ArtifactDocumentBuilder.htmlDocument(language: language, code: code),
                         allowsJavaScript: ArtifactDocumentBuilder.allowsJavaScript(for: language),
-                        onSnapshotURL: { url in snapshotFileURL = url },
-                        onSVGExportURL: normalizedLang == "mermaid" ? { url in svgExportURL = url } : nil
+                        onSnapshotURL: { url in
+                            if let old = snapshotFileURL, old != url {
+                                try? FileManager.default.removeItem(at: old)
+                            }
+                            snapshotFileURL = url
+                        },
+                        onSVGExportURL: normalizedLang == "mermaid" ? { url in
+                            if let old = svgExportURL, old != url {
+                                try? FileManager.default.removeItem(at: old)
+                            }
+                            svgExportURL = url
+                        } : nil
                     )
                 }
             }
@@ -692,10 +1477,21 @@ struct ArtifactPreviewSheet: View {
             .onAppear {
                 if language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "svg",
                    let data = ArtifactDocumentBuilder.sanitizedSVG(code).data(using: .utf8) {
+                    if let old = svgExportURL {
+                        try? FileManager.default.removeItem(at: old)
+                    }
                     let url = FileManager.default.temporaryDirectory
                         .appendingPathComponent("Fugue-Artifact-\(UUID().uuidString.prefix(8)).svg")
-                    try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                    try? data.write(to: url, options: [.atomic, .completeFileProtection])
                     svgExportURL = url
+                }
+            }
+            .onDisappear {
+                if let snapshotFileURL {
+                    try? FileManager.default.removeItem(at: snapshotFileURL)
+                }
+                if let svgExportURL {
+                    try? FileManager.default.removeItem(at: svgExportURL)
                 }
             }
             .toolbar {
@@ -734,6 +1530,55 @@ struct ArtifactPreviewSheet: View {
     }
 }
 
+@MainActor
+private enum ArtifactContentRuleListProvider {
+    private static let identifier = "iOSBoxOfflineArtifactRules"
+    private static let blockRules = """
+    [{"trigger":{"url-filter":"^(https?|wss?|ftp)://"},"action":{"type":"block"}}]
+    """
+    private static var cached: WKContentRuleList?
+    private static var waiters: [(WKContentRuleList?) -> Void] = []
+    private static var isLoading = false
+
+    static func load(completion: @escaping @MainActor (WKContentRuleList?) -> Void) {
+        if let cached {
+            completion(cached)
+            return
+        }
+        waiters.append(completion)
+        guard !isLoading else { return }
+        isLoading = true
+
+        guard let store = WKContentRuleListStore.default() else {
+            finish(with: nil)
+            return
+        }
+        store.lookUpContentRuleList(forIdentifier: identifier) { existing, _ in
+            Task { @MainActor in
+                if let existing {
+                    finish(with: existing)
+                    return
+                }
+                let compiled = try? await store.compileContentRuleList(
+                    forIdentifier: identifier,
+                    encodedContentRuleList: blockRules
+                )
+                finish(with: compiled)
+            }
+        }
+    }
+
+    private static func finish(with list: WKContentRuleList?) {
+        cached = list
+        isLoading = false
+        let pending = waiters
+        waiters.removeAll()
+        for waiter in pending {
+            waiter(list)
+        }
+    }
+}
+
 struct SandboxedArtifactWebView: UIViewRepresentable {
     let html: String
     let allowsJavaScript: Bool
@@ -760,30 +1605,24 @@ struct SandboxedArtifactWebView: UIViewRepresentable {
         webView.isOpaque = false
         webView.backgroundColor = .clear
 
-        let blockRules = """
-        [{"trigger":{"url-filter":"^(https?|wss?|ftp)://"},"action":{"type":"block"}}]
-        """
         let coordinator = context.coordinator
         let initialHTML = html
-        WKContentRuleListStore.default().compileContentRuleList(
-            forIdentifier: "iOSBoxOfflineArtifactRules",
-            encodedContentRuleList: blockRules
-        ) { list, _ in
-            Task { @MainActor in
-                // Fail closed: never load untrusted markup without the network-blocking rule list.
-                guard let list else { return }
-                webView.configuration.userContentController.add(list)
-                coordinator.ruleListInstalled = true
-                let targetHTML = coordinator.pendingHTML ?? initialHTML
-                coordinator.loadedHTML = targetHTML
-                coordinator.allowNextLoadHTML = true
-                webView.loadHTMLString(targetHTML, baseURL: nil)
-            }
+        ArtifactContentRuleListProvider.load { list in
+            // Fail closed: never load untrusted markup without the network-blocking rule list.
+            guard let list else { return }
+            webView.configuration.userContentController.add(list)
+            coordinator.ruleListInstalled = true
+            let targetHTML = coordinator.pendingHTML ?? initialHTML
+            coordinator.loadedHTML = targetHTML
+            coordinator.allowNextLoadHTML = true
+            webView.loadHTMLString(targetHTML, baseURL: nil)
         }
         return webView
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
+        context.coordinator.onSnapshotURL = onSnapshotURL
+        context.coordinator.onSVGExportURL = onSVGExportURL
         uiView.allowsLinkPreview = false
         uiView.configuration.defaultWebpagePreferences.allowsContentJavaScript = allowsJavaScript
         if context.coordinator.ruleListInstalled {
@@ -798,8 +1637,8 @@ struct SandboxedArtifactWebView: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate {
-        let onSnapshotURL: ((URL?) -> Void)?
-        let onSVGExportURL: ((URL?) -> Void)?
+        var onSnapshotURL: ((URL?) -> Void)?
+        var onSVGExportURL: ((URL?) -> Void)?
         var ruleListInstalled = false
         var loadedHTML: String?
         var pendingHTML: String?

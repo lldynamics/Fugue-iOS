@@ -28,11 +28,15 @@ struct ConversationDeletionUndo: Identifiable {
                                     providers: [], presets: [], conversations: snapshots)
         try BackupService.apply(.full(archive), to: context)
         let ids = Set(snapshots.map(\.id))
-        for chat in try context.fetch(FetchDescriptor<Conversation>()) where ids.contains(chat.id) {
+        let restoredChats = try context.fetch(FetchDescriptor<Conversation>()).filter { ids.contains($0.id) }
+        for chat in restoredChats {
             if !existing.contains(chat.id) { chat.assistanceSettingsData = settings[chat.id] }
             chat.updatedAt = Date()
         }
         try context.save()
+        for chat in restoredChats {
+            SpotlightIndexService.shared.indexConversation(chat)
+        }
         for summary in summaries where summaryStore.summary(for: summary.conversationID) == nil { summaryStore.save(summary) }
         for (id, draft) in drafts { _ = try store.restoreIfEmpty(draft, for: id) }
         WebDAVAutoSyncCoordinator.shared.markWorkspaceChanged(in: context)

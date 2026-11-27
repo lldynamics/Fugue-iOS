@@ -136,6 +136,8 @@ actor BookReferenceSearch {
                     let body = chunk.trimmingCharacters(in: .whitespacesAndNewlines)
                     let range = NSRange(body.startIndex..., in: body)
                     if mentioned.firstMatch(in: body, range: range) != nil {
+                        let leadingUTF16 = chunk.range(of: body).map { chunk[..<$0.lowerBound].utf16.count }
+                            ?? chunk.prefix(while: \.isWhitespace).utf16.count
                         var excerpt = body
                         if complete, body.count < 230, i + 1 < lines.count {
                             let next = lines[i + 1].trimmingCharacters(in: .whitespaces)
@@ -147,7 +149,7 @@ actor BookReferenceSearch {
                                 chapter: chapter.title,
                                 text: excerpt,
                                 chapterIndex: chapterIndex,
-                                utf16Offset: offset + chunk.prefix(while: \.isWhitespace).utf16.count
+                                utf16Offset: offset + leadingUTF16
                             ),
                             voiced: speech.firstMatch(in: body, range: range) != nil,
                             chapterIndex: chapterIndex,

@@ -10,17 +10,19 @@ enum ShortcutService {
     }
 
     static func isAppLocked(
-        preferences: AppPreferences = .shared,
-        lockController: AppLockController = .shared
+        preferences suppliedPreferences: AppPreferences? = nil,
+        lockController suppliedLockController: AppLockController? = nil
     ) -> Bool {
-        preferences.appLockEnabled && lockController.isLocked
+        let preferences = suppliedPreferences ?? .shared
+        let lockController = suppliedLockController ?? .shared
+        return lockController.effectiveIsLocked(preferences: preferences)
     }
 
     static func requireUnlocked(
-        preferences: AppPreferences = .shared,
-        lockController: AppLockController = .shared
+        preferences suppliedPreferences: AppPreferences? = nil,
+        lockController suppliedLockController: AppLockController? = nil
     ) throws {
-        if isAppLocked(preferences: preferences, lockController: lockController) {
+        if isAppLocked(preferences: suppliedPreferences, lockController: suppliedLockController) {
             throw AppLockedError()
         }
     }
@@ -37,9 +39,9 @@ enum ShortcutService {
                       context suppliedContext: ModelContext? = nil,
                       engine suppliedEngine: ChatEngine? = nil,
                       consentDefaults: UserDefaults = AppCompliance.consentDefaults,
-                      preferences: AppPreferences = .shared,
-                      lockController: AppLockController = .shared) throws -> Conversation {
-        try requireUnlocked(preferences: preferences, lockController: lockController)
+                      preferences suppliedPreferences: AppPreferences? = nil,
+                      lockController suppliedLockController: AppLockController? = nil) throws -> Conversation {
+        try requireUnlocked(preferences: suppliedPreferences, lockController: suppliedLockController)
         let context = suppliedContext ?? AppRuntime.persistence.container.mainContext
         let engine = suppliedEngine ?? .shared
         let providers = try context.fetch(FetchDescriptor<ProviderConfig>(sortBy: [SortDescriptor(\.sortOrder)]))
@@ -107,10 +109,10 @@ enum ShortcutService {
         context suppliedContext: ModelContext? = nil,
         engine suppliedEngine: ChatEngine? = nil,
         consentDefaults: UserDefaults = AppCompliance.consentDefaults,
-        preferences: AppPreferences = .shared,
-        lockController: AppLockController = .shared
+        preferences suppliedPreferences: AppPreferences? = nil,
+        lockController suppliedLockController: AppLockController? = nil
     ) throws -> Conversation {
-        try requireUnlocked(preferences: preferences, lockController: lockController)
+        try requireUnlocked(preferences: suppliedPreferences, lockController: suppliedLockController)
         let context = suppliedContext ?? AppRuntime.persistence.container.mainContext
         let engine = suppliedEngine ?? .shared
         let providers = try context.fetch(FetchDescriptor<ProviderConfig>(sortBy: [SortDescriptor(\.sortOrder)]))
@@ -122,6 +124,9 @@ enum ShortcutService {
         }
 
         let trimmedInput = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedInput.isEmpty || image != nil else {
+            throw SystemEntryError.invalidInput
+        }
         let composedText: String
         if !skill.userPrefix.isEmpty {
             composedText = trimmedInput.isEmpty ? skill.userPrefix : (skill.userPrefix + trimmedInput)

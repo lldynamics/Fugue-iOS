@@ -22,6 +22,10 @@ enum SystemEntryLocation {
         Bundle.main.object(forInfoDictionaryKey: "IOSBoxAppGroup") as? String ?? "group.com.iosbox.app"
     }
 
+    static var isSharedAppLockEnabled: Bool {
+        UserDefaults(suiteName: groupID)?.bool(forKey: "com.iosbox.sharedAppLockEnabled.v1") == true
+    }
+
     static func sharedDirectory() throws -> URL {
         guard let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID) else {
             throw SystemEntryError.unavailable
@@ -114,6 +118,25 @@ struct SharedConnectionKeychain {
     }
 
     func delete(id: UUID) { SecItemDelete(query(id) as CFDictionary) }
+
+    func sweep(retaining activeIDs: Set<UUID>) {
+        let q: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccessGroup as String: groupID,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(q as CFDictionary, &result)
+        guard status == errSecSuccess, let rows = result as? [[String: Any]] else { return }
+        for row in rows {
+            guard let account = row[kSecAttrAccount as String] as? String,
+                  let uuid = UUID(uuidString: account),
+                  !activeIDs.contains(uuid) else { continue }
+            delete(id: uuid)
+        }
+    }
 }
 
 /// A local hand-off from the share extension. Its ID also identifies the resulting draft.
@@ -125,11 +148,34 @@ struct SharedDraftEntry: Codable {
     let attachments: [MessageAttachment]
 
     init(input: ReadingInput, link: String, question: String) throws {
-        let parts = [question, link, input.text].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let cleanLink = Self.sanitizeSharedLink(link)
+        let parts = [question, cleanLink, input.text].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         text = parts.filter { !$0.isEmpty }.joined(separator: "\n\n")
         attachments = input.attachments
         guard !text.isEmpty || !attachments.isEmpty else { throw SystemEntryError.invalidInput }
         title = String(input.title.prefix(300))
+    }
+
+    fileprivate init(id: UUID, createdAt: Date, title: String, text: String, attachments: [MessageAttachment]) {
+        self.id = id
+        self.createdAt = createdAt
+        self.title = title
+        self.text = text
+        self.attachments = attachments
+    }
+
+    static func sanitizeSharedLink(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              var components = URLComponents(string: trimmed),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            return trimmed
+        }
+        components.user = nil
+        components.password = nil
+        components.fragment = nil
+        return components.string ?? trimmed
     }
 }
 
@@ -150,12 +196,50 @@ struct SystemEntryStore {
 
     private var draftInbox: URL { directory.appendingPathComponent("PendingDrafts", isDirectory: true) }
 
+    private func sidecarURL(draftID: UUID, attachmentID: UUID) -> URL {
+        draftInbox.appendingPathComponent("\(draftID.uuidString)-\(attachmentID.uuidString).blob")
+    }
+
+    func removeDraftFiles(for draftFile: URL) {
+        let stem = draftFile.deletingPathExtension().lastPathComponent
+        try? FileManager.default.removeItem(at: draftFile)
+        guard let all = try? FileManager.default.contentsOfDirectory(at: draftInbox, includingPropertiesForKeys: nil) else { return }
+        for candidate in all where candidate.pathExtension == "blob" && candidate.lastPathComponent.hasPrefix(stem + "-") {
+            try? FileManager.default.removeItem(at: candidate)
+        }
+    }
+
     func saveDraft(_ draft: SharedDraftEntry) throws {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.withoutEscapingSlashes]
-        let data = try encoder.encode(draft)
-        guard data.count <= 32 * 1024 * 1024 else { throw SystemEntryError.storage }
-        try write(data, to: draftInbox.appendingPathComponent(draft.id.uuidString + ".json"))
+        var slimAttachments: [MessageAttachment] = []
+        var writtenSidecars: [URL] = []
+        do {
+            for var att in draft.attachments {
+                if let b64 = att.dataBase64, b64.utf8.count > 512 * 1024,
+                   let rawBytes = autoreleasepool(invoking: { Data(base64Encoded: b64) }) {
+                    guard rawBytes.count <= ShareInputLoader.maximumSharedPDFBytes else { throw SystemEntryError.storage }
+                    let blobURL = sidecarURL(draftID: draft.id, attachmentID: att.id)
+                    try write(rawBytes, to: blobURL)
+                    writtenSidecars.append(blobURL)
+                    att.dataBase64 = "__SIDECAR__:\(att.id.uuidString)"
+                }
+                slimAttachments.append(att)
+            }
+            let slimDraft = SharedDraftEntry(
+                id: draft.id,
+                createdAt: draft.createdAt,
+                title: draft.title,
+                text: draft.text,
+                attachments: slimAttachments
+            )
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.withoutEscapingSlashes]
+            let data = try encoder.encode(slimDraft)
+            guard data.count <= 32 * 1024 * 1024 else { throw SystemEntryError.storage }
+            try write(data, to: draftInbox.appendingPathComponent(draft.id.uuidString + ".json"))
+        } catch {
+            writtenSidecars.forEach { try? FileManager.default.removeItem(at: $0) }
+            throw error
+        }
     }
 
     func draftFiles() throws -> [URL] {
@@ -167,7 +251,24 @@ struct SystemEntryStore {
     func readDraft(_ file: URL) throws -> SharedDraftEntry {
         let entry = try JSONDecoder().decode(SharedDraftEntry.self, from: boundedData(file, limit: 32 * 1024 * 1024))
         guard file.deletingPathExtension().lastPathComponent == entry.id.uuidString else { throw SystemEntryError.importFailed }
-        return entry
+        var hydrated: [MessageAttachment] = []
+        for var att in entry.attachments {
+            if let marker = att.dataBase64, marker.hasPrefix("__SIDECAR__:") {
+                let rawID = String(marker.dropFirst("__SIDECAR__:".count))
+                guard let attID = UUID(uuidString: rawID), attID == att.id else { throw SystemEntryError.importFailed }
+                let blobURL = sidecarURL(draftID: entry.id, attachmentID: attID)
+                let bytes = try boundedData(blobURL, limit: ShareInputLoader.maximumSharedPDFBytes)
+                att.dataBase64 = autoreleasepool { bytes.base64EncodedString() }
+            }
+            hydrated.append(att)
+        }
+        return SharedDraftEntry(
+            id: entry.id,
+            createdAt: entry.createdAt,
+            title: entry.title,
+            text: entry.text,
+            attachments: hydrated
+        )
     }
 
     func save(_ receipt: ExternalRunReceipt) throws {

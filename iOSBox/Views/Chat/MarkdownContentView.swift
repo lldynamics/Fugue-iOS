@@ -44,14 +44,16 @@ struct MarkdownContentView: View {
         .textSelection(.enabled)
         .environment(\.replySelection, replySelection)
         .environment(\.readingReferences, references)
-        .environment(\.openURL, onOpenCitation.map { open in
-            OpenURLAction { url in
-                guard url.scheme == ReadingReferences.linkScheme else { openURL(url); return .handled }
-                guard let source = references.source(for: url) else { return .discarded }
-                open(source)
+        .environment(\.openURL, OpenURLAction { url in
+            if url.scheme?.lowercased() == ReadingReferences.linkScheme {
+                guard let onOpenCitation, let source = references.source(for: url) else { return .discarded }
+                onOpenCitation(source)
                 return .handled
             }
-        } ?? openURL)
+            guard ReadingReferences.isAllowedExternalLink(url) else { return .discarded }
+            openURL(url)
+            return .handled
+        })
     }
 }
 
@@ -203,7 +205,7 @@ private struct InlineMarkdownText: View {
             case .text(let text):
                 return partial + markdownText(text)
             case .math(let tex, let display):
-                if let rendered = MathRenderer.render(latex: tex, fontSize: fontSize, colorScheme: colorScheme, displayStyle: display) {
+                if cacheable, let rendered = MathRenderer.render(latex: tex, fontSize: fontSize, colorScheme: colorScheme, displayStyle: display) {
                     return partial + Text(Image(uiImage: rendered.image)).baselineOffset(-rendered.descent)
                 }
                 return partial + Text(verbatim: display ? "$$\(tex)$$" : "$\(tex)$")
@@ -217,7 +219,9 @@ private struct InlineMarkdownText: View {
 
     private func attributedText(_ raw: String) -> AttributedString {
         let attributed = InlineMarkdownCache.attributedString(for: raw, cacheable: cacheable) ?? AttributedString(raw)
-        return references.sources.isEmpty ? attributed : references.linkingMarkers(in: attributed)
+        return references.sources.isEmpty
+            ? ReadingReferences.sanitizingLinks(in: attributed)
+            : references.linkingMarkers(in: attributed)
     }
 }
 

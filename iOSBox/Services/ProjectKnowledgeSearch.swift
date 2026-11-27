@@ -28,16 +28,24 @@ struct KnowledgeEvidence: Codable, Equatable, Sendable {
         Set(passages.map(\.volumeID)).count
     }
 
-    func promptText() -> String {
+    func promptText(previousPassages: [KnowledgePassage] = []) -> String {
         guard !passages.isEmpty else { return "" }
         let items: [[String: Any]] = passages.map { p in
-            [
+            var item: [String: Any] = [
                 "citation_id": p.id,
                 "citation": ReadingCitation(p).marker,
                 "document": p.documentTitle,
                 "section": p.sectionTitle,
                 "excerpt": p.excerpt
             ]
+            if previousPassages.contains(where: {
+                $0.volumeID == p.volumeID && $0.chapterIndex == p.chapterIndex && $0.utf16Offset == p.utf16Offset
+                    && $0.documentTitle == p.documentTitle && $0.sectionTitle == p.sectionTitle && $0.excerpt == p.excerpt
+            }) {
+                item.removeValue(forKey: "excerpt")
+                item["excerpt_previously_supplied"] = true
+            }
+            return item
         }
         let jsonData = (try? JSONSerialization.data(withJSONObject: items, options: [.sortedKeys])) ?? Data()
         let jsonString = String(decoding: jsonData, as: UTF8.self)
@@ -107,6 +115,8 @@ actor ProjectKnowledgeSearch {
     private var cacheOrder: [UUID] = []
     private var cachedByteCountByVolume: [UUID: Int] = [:]
     private var totalCachedBytes = 0
+    private var invalidationEpoch: UInt64 = 0
+    private var volumeEpochs: [UUID: UInt64] = [:]
     private nonisolated let cachedIDs = OSAllocatedUnfairLock(initialState: Set<UUID>())
     private nonisolated(unsafe) var memoryWarningObserver: NSObjectProtocol?
 
@@ -140,6 +150,7 @@ actor ProjectKnowledgeSearch {
     }
 
     func evictAllCachedChunks() {
+        invalidationEpoch &+= 1
         chunkCache.removeAll(keepingCapacity: false)
         cacheOrder.removeAll(keepingCapacity: false)
         cachedByteCountByVolume.removeAll(keepingCapacity: false)
@@ -148,6 +159,8 @@ actor ProjectKnowledgeSearch {
     }
 
     func invalidate(volumeID: UUID) async {
+        invalidationEpoch &+= 1
+        volumeEpochs[volumeID, default: 0] &+= 1
         chunkCache.removeValue(forKey: volumeID)
         cacheOrder.removeAll { $0 == volumeID }
         if let removedBytes = cachedByteCountByVolume.removeValue(forKey: volumeID) {
@@ -207,16 +220,19 @@ actor ProjectKnowledgeSearch {
         var allChunks: [Chunk] = []
         var missingIDs: [UUID] = []
         var activeVolumeIDs: [UUID] = []
+        var seenDocIDs = Set<UUID>()
 
-        for doc in documents {
+        for doc in documents where seenDocIDs.insert(doc.id).inserted {
             try Task.checkCancellation()
             let chunks: [Chunk]
+            let startAllEpoch = invalidationEpoch
+            let startVolEpoch = volumeEpochs[doc.id, default: 0]
             if let cached = chunkCache[doc.id] {
                 touchCacheKey(doc.id)
                 chunks = cached
             } else if (try? await storage.hasRAGVolume(doc.id)) == true, doc.manuscript == nil {
                 let stored = (try? await storage.fetchRAGChunks(volumeIDs: [doc.id])) ?? []
-                if stored.isEmpty {
+                if stored.isEmpty || volumeEpochs[doc.id, default: 0] != startVolEpoch {
                     missingIDs.append(doc.id)
                     continue
                 }
@@ -231,11 +247,15 @@ actor ProjectKnowledgeSearch {
                         utf16Offset: $0.utf16Offset
                     )
                 }
-                storeInCache(restored, for: doc.id)
+                if invalidationEpoch == startAllEpoch && volumeEpochs[doc.id, default: 0] == startVolEpoch {
+                    storeInCache(restored, for: doc.id)
+                }
                 chunks = restored
             } else if let manuscript = doc.manuscript {
                 let built = try await ensurePersistedChunks(for: doc, manuscript: manuscript)
-                storeInCache(built, for: doc.id)
+                if invalidationEpoch == startAllEpoch && volumeEpochs[doc.id, default: 0] == startVolEpoch {
+                    storeInCache(built, for: doc.id)
+                }
                 chunks = built
             } else {
                 missingIDs.append(doc.id)
@@ -254,11 +274,11 @@ actor ProjectKnowledgeSearch {
             return (KnowledgeEvidence(query: cleanQuery, passages: []), missingIDs)
         }
 
-        let chunkByID = Dictionary(uniqueKeysWithValues: allChunks.map { ($0.chunkID, $0) })
+        let chunkByID = Dictionary(allChunks.map { ($0.chunkID, $0) }, uniquingKeysWith: { first, _ in first })
         let searchText = String(cleanQuery.suffix(450))
         let phrase = String(cleanQuery.suffix(120)).trimmingCharacters(in: .whitespacesAndNewlines)
 
-        // 2. Strict identifier fast-path (product codes / error codes like XK-9042).
+        // 2. Strict identifier fast-path (product codes / error codes like XK-9042, QXJ7349).
         if let identifiers = Self.identifierPattern(in: searchText) {
             let scored = try scoreByExactIdentifiers(
                 chunks: allChunks,
@@ -624,12 +644,35 @@ actor ProjectKnowledgeSearch {
         return window.endIndex
     }
 
+    private static let nonIdentifierAlphanumerics: Set<String> = [
+        "2d", "3d", "4k", "8k", "5g", "4g", "mp3", "mp4", "m4a", "wav", "pdf",
+        "a4", "b2b", "b2c", "p2p", "o2o", "i18n", "l10n", "a11y", "utf8", "utf16",
+        "base64", "sha256", "h264", "h265", "x86", "arm64", "ios16", "ios17", "ios18",
+        "ios26", "gpt4", "gpt4o"
+    ]
+
+    private static func isStrictIdentifierToken(_ raw: String) -> Bool {
+        guard raw.contains(where: \.isLetter), raw.contains(where: \.isNumber) else { return false }
+        let lower = raw.lowercased()
+        if nonIdentifierAlphanumerics.contains(lower) { return false }
+        let hasCodeSeparator = raw.contains("-") || raw.contains("_")
+        if !hasCodeSeparator {
+            // Quantities/units (e.g. "4.75V", "100MB", "60fps") start with a digit.
+            if raw.first?.isNumber == true { return false }
+            // Version tags like "v1", "v2.0" are not product/model identifiers.
+            if lower.hasPrefix("v"), lower.dropFirst().allSatisfy({ $0.isNumber || $0 == "." }) {
+                return false
+            }
+        }
+        return true
+    }
+
     // Match product numbers as complete identifiers even inside a natural-language question.
     private static func identifierPattern(in query: String) -> NSRegularExpression? {
         let separators = CharacterSet(charactersIn: "-_.")
         let tokens = query.split { !($0.isASCII && ($0.isLetter || $0.isNumber || "-_.".contains($0))) }
         let patterns = tokens.map { String($0).trimmingCharacters(in: separators) }
-            .filter { $0.contains(where: \.isLetter) && $0.contains(where: \.isNumber) }
+            .filter(isStrictIdentifierToken)
             .map(NSRegularExpression.escapedPattern(for:))
         guard !patterns.isEmpty else { return nil }
         let pattern = "(?<![a-z0-9])(?<![a-z0-9][-_.])(?:" + patterns.joined(separator: "|") + ")(?![a-z0-9]|[-_.][a-z0-9])"

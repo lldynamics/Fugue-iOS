@@ -399,7 +399,7 @@ struct ProviderDetailView: View {
                                 .background(Color.secondary.opacity(0.12), in: Capsule())
                         }
                         .buttonStyle(.plain)
-                        .disabled(isPinging)
+                        .disabled(isPinging || catalog.isLoading || mismatchedIssuer != nil)
                     }
                 }
             }
@@ -544,14 +544,27 @@ struct ProviderDetailView: View {
                         Divider()
                         Button("自动匹配主流参考单价") {
                             var matchedCount = 0
+                            var updatedSpecs: [ModelSpec] = []
                             provider.models = provider.models.map { spec in
                                 var copy = spec
-                                if copy.inputPricePerMillion == nil,
-                                   let preset = ModelPricingCatalog.match(modelID: copy.id) {
+                                if copy.inputPricePerMillion == nil && copy.audioRates == nil,
+                                   let preset = ModelPricingCatalog.match(modelID: copy.id, baseURL: provider.baseURL) {
                                     ModelPricingCatalog.apply(preset, to: &copy)
+                                    updatedSpecs.append(copy)
                                     matchedCount += 1
                                 }
                                 return copy
+                            }
+                            if !updatedSpecs.isEmpty,
+                               let existingRecords = try? modelContext.fetch(FetchDescriptor<RequestRecord>()) {
+                                for spec in updatedSpecs {
+                                    _ = RequestLedger.backfillUnpricedRecords(
+                                        in: existingRecords,
+                                        providerID: provider.id,
+                                        modelID: spec.id,
+                                        spec: spec
+                                    )
+                                }
                             }
                             try? modelContext.save()
                             fetchBannerIsError = false
@@ -637,12 +650,13 @@ struct ProviderDetailView: View {
                 Toggle("允许系统分享使用此服务商", isOn: Binding(
                     get: { shareAccessEnabled },
                     set: { enabled in
-                        flushPendingAPIKey()
+                        _ = flushPendingAPIKey()
                         shareAccessEnabled = enabled
                         do {
                             try SystemIntegration.shared.setEnabled(enabled, provider: provider, context: modelContext)
                             shareAccessError = nil
                         } catch {
+                            shareAccessEnabled = SystemIntegration.shared.isEnabled(provider)
                             shareAccessError = error.localizedDescription
                         }
                     }
@@ -1449,9 +1463,11 @@ struct ProviderDetailView: View {
 
         if let editingID = editingHeaderID,
            let existingIdx = provider.customHeaders.firstIndex(where: { $0.id == editingID }) {
-            var headers = provider.customHeaders
+            let oldHeaders = provider.customHeaders
+            var headers = oldHeaders
             let previous = headers[existingIdx]
             let account = KeychainService.headerAccount(providerID: provider.credentialID, headerID: editingID)
+            let previousSecret = previous.isSecret ? KeychainService.shared.loadSecret(account: account) : nil
             if newHeaderIsSecret {
                 if !newHeaderValue.isEmpty {
                     guard KeychainService.shared.saveSecret(newHeaderValue, account: account) else {
@@ -1466,17 +1482,25 @@ struct ProviderDetailView: View {
                 }
                 headers[existingIdx] = CustomHeader(id: editingID, key: k, value: "", isEnabled: previous.isEnabled, isSecret: true)
             } else {
-                if previous.isSecret {
-                    KeychainService.shared.deleteSecret(account: account)
-                }
-                headers[existingIdx] = CustomHeader(id: editingID, key: k, value: newHeaderValue, isEnabled: previous.isEnabled, isSecret: false)
+                let resolvedPlain = (previous.isSecret && newHeaderValue.isEmpty) ? (previousSecret ?? "") : newHeaderValue
+                headers[existingIdx] = CustomHeader(id: editingID, key: k, value: resolvedPlain, isEnabled: previous.isEnabled, isSecret: false)
             }
             provider.customHeaders = headers
             do {
                 try modelContext.save()
+                if previous.isSecret && !newHeaderIsSecret {
+                    KeychainService.shared.deleteSecret(account: account)
+                }
+                newHeaderValue = ""
                 saveError = nil
                 showHeaderEditorSheet = false
             } catch {
+                provider.customHeaders = oldHeaders
+                if let previousSecret, previous.isSecret {
+                    _ = KeychainService.shared.saveSecret(previousSecret, account: account)
+                } else if !previous.isSecret && newHeaderIsSecret {
+                    KeychainService.shared.deleteSecret(account: account)
+                }
                 saveError = error.localizedDescription
             }
             return
@@ -1494,6 +1518,7 @@ struct ProviderDetailView: View {
             saveError = error.localizedDescription
             return
         }
+        newHeaderValue = ""
         saveError = nil
         showHeaderEditorSheet = false
     }
@@ -1532,7 +1557,10 @@ struct ProviderDetailView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { showAddExtraKeySheet = false }
+                    Button("取消") {
+                        newExtraKeyInput = ""
+                        showAddExtraKeySheet = false
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
@@ -1541,12 +1569,19 @@ struct ProviderDetailView: View {
                             .map { LLMClient.sanitizedAPIKey($0) }
                             .filter { !$0.isEmpty }
                         guard !candidates.isEmpty else { return }
-                        flushPendingAPIKey()
+                        if let mismatch = candidates.compactMap({ ProviderTemplate.mismatchedIssuer(apiKey: $0, baseURL: provider.baseURL) }).first {
+                            saveError = String(localized: "这把密钥的格式属于「\(mismatch.setupName)」，不会发送给当前服务商。")
+                            return
+                        }
+                        _ = flushPendingAPIKey()
                         var remaining = candidates
                         var primaryTrimmed = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
                         if primaryTrimmed.isEmpty, let first = remaining.first {
+                            guard flushPendingAPIKey(overrideValue: first) else {
+                                saveError = String(localized: "保存失败，请保留输入并重试。")
+                                return
+                            }
                             apiKeyInput = first
-                            flushPendingAPIKey(overrideValue: first)
                             primaryTrimmed = first
                             remaining.removeFirst()
                         }
@@ -1561,6 +1596,7 @@ struct ProviderDetailView: View {
                             }
                             extraAPIKeys = updated
                         }
+                        newExtraKeyInput = ""
                         keySaved = !primaryTrimmed.isEmpty || !extraAPIKeys.isEmpty
                         saveError = nil
                         showAddExtraKeySheet = false
@@ -1575,16 +1611,25 @@ struct ProviderDetailView: View {
 
     private func promoteExtraKeyToPrimary(at index: Int) {
         guard extraAPIKeys.indices.contains(index) else { return }
-        flushPendingAPIKey()
+        _ = flushPendingAPIKey()
         let promoted = extraAPIKeys[index]
+        guard ProviderTemplate.mismatchedIssuer(apiKey: promoted, baseURL: provider.baseURL) == nil else {
+            saveError = String(localized: "保存失败，请保留输入并重试。")
+            return
+        }
+        let previousExtras = extraAPIKeys
         let oldPrimary = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
         var updatedExtras = extraAPIKeys
         updatedExtras.remove(at: index)
         if !oldPrimary.isEmpty && !updatedExtras.contains(oldPrimary) {
             updatedExtras.insert(oldPrimary, at: 0)
         }
-        guard KeychainService.shared.saveAPIKey(promoted, for: provider.credentialID),
-              KeychainService.shared.saveExtraAPIKeys(updatedExtras, for: provider.credentialID) else {
+        guard KeychainService.shared.saveExtraAPIKeys(updatedExtras, for: provider.credentialID) else {
+            saveError = String(localized: "保存失败，请保留输入并重试。")
+            return
+        }
+        guard KeychainService.shared.saveAPIKey(promoted, for: provider.credentialID) else {
+            _ = KeychainService.shared.saveExtraAPIKeys(previousExtras, for: provider.credentialID)
             saveError = String(localized: "保存失败，请保留输入并重试。")
             return
         }
@@ -1695,6 +1740,7 @@ struct ProviderDetailView: View {
     private func pingSpecificKey(_ rawKey: String) async {
         guard let spec = activeProbeSpec else { return }
         let clean = LLMClient.sanitizedAPIKey(rawKey)
+        guard ProviderTemplate.mismatchedIssuer(apiKey: clean, baseURL: provider.baseURL) == nil else { return }
         let digest = ProviderConnectionSettingsStore.keyDigest(for: clean)
         guard !clean.isEmpty, !digest.isEmpty else { return }
         probingKeyDigest = digest
@@ -1711,6 +1757,7 @@ struct ProviderDetailView: View {
                 supportsReasoning: spec.supportsReasoning,
                 idleTimeoutSeconds: provider.customIdleTimeout
             )
+            recordProbeUsage(result, spec: spec)
             APIKeyPoolRouter.shared.markHealthy(key: clean, protocolType: provider.protocolType, baseURL: provider.baseURL)
             keyProbeStatus[digest] = (true, "\(result.ttftMs) ms")
         } catch {
@@ -1719,7 +1766,8 @@ struct ProviderDetailView: View {
     }
 
     private func pingProviderModel(_ spec: ModelSpec) async {
-        flushPendingAPIKey()
+        guard mismatchedIssuer == nil else { return }
+        _ = flushPendingAPIKey()
         isPinging = true
         fetchBannerMessage = nil
         defer { isPinging = false }
@@ -1736,12 +1784,37 @@ struct ProviderDetailView: View {
                 supportsReasoning: spec.supportsReasoning,
                 idleTimeoutSeconds: provider.customIdleTimeout
             )
+            recordProbeUsage(ping, spec: spec)
             fetchBannerIsError = false
             fetchBannerMessage = String(localized: "连通正常 · 首字响应 \(ping.ttftMs) ms（总耗时 \(ping.totalMs) ms）")
         } catch {
             fetchBannerIsError = true
             fetchBannerMessage = "[\(spec.id)] \(error.localizedDescription)"
         }
+    }
+
+    @MainActor
+    private func recordProbeUsage(_ ping: LLMPingResult, spec: ModelSpec) {
+        guard PersistenceController.canCommitUserData(in: modelContext),
+              !provider.isDeleted else { return }
+        let record = RequestRecord(
+            target: provider.makeTarget(for: spec),
+            spec: spec,
+            conversationID: UUID(),
+            messageID: UUID(),
+            kind: .connectivityProbe
+        )
+        record.isStreamed = false
+        record.promptTokens = ping.promptTokens
+        record.completionTokens = ping.completionTokens
+        record.cachedTokens = ping.cachedTokens
+        record.cacheWriteTokens = ping.cacheWriteTokens
+        if let cost = ping.providerCostUSD {
+            record.observe(.providerCost(cost), elapsedMs: ping.totalMs)
+        }
+        record.finish(.succeeded, elapsedMs: ping.totalMs)
+        modelContext.insert(record)
+        try? modelContext.save()
     }
 
     @discardableResult
@@ -1765,12 +1838,13 @@ struct ProviderDetailView: View {
         return coordinator
     }
 
-    private func flushPendingAPIKey(overrideValue: String? = nil) {
+    @discardableResult
+    private func flushPendingAPIKey(overrideValue: String? = nil) -> Bool {
         let coordinator = ensureKeyCoordinator()
         if ProviderTemplate.mismatchedIssuer(apiKey: overrideValue ?? apiKeyInput, baseURL: provider.baseURL) != nil {
             coordinator.resetInitial(coordinator.lastSavedValue)
-            return
+            return false
         }
-        _ = coordinator.flushNow(overrideValue: overrideValue)
+        return coordinator.flushNow(overrideValue: overrideValue) != false
     }
 }

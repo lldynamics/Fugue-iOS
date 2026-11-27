@@ -22,7 +22,6 @@ struct PadFriendsWorkspaceView: View {
     @State private var searchText = ""
     @State private var selection: Selection?
     @State private var editingMember: GroupMember?
-    @State private var connectingModelForNewPersona = false
     @State private var removingProfile: PersonaProfile?
     @State private var showBookFriends = false
     @State private var preselectedBookID: UUID?
@@ -73,55 +72,50 @@ struct PadFriendsWorkspaceView: View {
     var body: some View {
         GeometryReader { geometry in
             if geometry.size.width >= 700 {
+                wideWorkspace(width: geometry.size.width)
+            } else {
+                PhoneFriendsView()
+            }
+        }
+    }
+
+    private func wideWorkspace(width: CGFloat) -> some View {
+        Group {
+            if EmptyFriendsView.isNeeded(profiles: profiles, conversations: conversations, showsGroupChat: preferences.showsGroupChat) {
+                EmptyFriendsView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(DS.Surface.canvas)
+            } else {
                 HStack(spacing: 0) {
                     directoryColumn
-                        .frame(width: min(320, max(255, geometry.size.width * 0.34)))
+                        .frame(width: min(320, max(255, width * 0.34)))
                         .background(DS.Surface.grouped)
                     Divider()
                     detailColumn
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(DS.Surface.canvas)
                 }
-            } else {
-                PhoneFriendsView()
             }
         }
         .navigationTitle("好友")
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "搜索好友或书名")
+        .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索好友或书名")
         .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Menu {
-                    Button { startCreatingPersona() } label: {
-                        Label("新建人物档案", systemImage: "person.crop.circle.badge.plus")
-                    }
-                    Button {
+            ToolbarItem(placement: .topBarTrailing) {
+                FriendsAddMenu(
+                    providers: providers,
+                    onCreateBookFriend: {
                         preselectedBookID = books.first?.id
                         showBookFriends = true
-                    } label: {
-                        Label("从书中创建好友", systemImage: "book.pages")
-                    }
-                    if preferences.showsGroupChat {
-                        Button { showGroupSetup = true } label: {
-                            Label("发起圆桌群聊", systemImage: "person.3")
-                        }
-                    }
-                } label: {
-                    Label("添加好友", systemImage: "plus")
-                }
-                .accessibilityIdentifier("friends.addMenu")
+                    },
+                    onCreateGroup: preferences.showsGroupChat ? { showGroupSetup = true } : nil
+                )
             }
         }
         .onAppear { ensureSelection() }
         .onChange(of: profiles.count) { ensureSelection() }
         .onChange(of: conversations.count) { ensureSelection() }
         .sheet(item: $editingMember) { PersonaProfileEditor(draft: $0) }
-        .sheet(isPresented: $connectingModelForNewPersona) {
-            FirstModelSetupSheet { target in
-                connectingModelForNewPersona = false
-                editingMember = GroupMember(name: "", rolePrompt: "", target: target)
-            }
-        }
         .sheet(isPresented: $showBookFriends, onDismiss: routeCreatedChatIfNeeded) {
             BookFriendSetupSheet(initialBookID: preselectedBookID) { chat in
                 createdChatID = chat.id
@@ -166,78 +160,95 @@ struct PadFriendsWorkspaceView: View {
 
     private var directoryColumn: some View {
         List {
-            Section("人物档案") {
-                Button(action: startCreatingPersona) {
-                    Label("新建人物档案", systemImage: "person.crop.circle.badge.plus")
-                }
+            friendDirectorySection("人物档案", items: filteredProfiles) { profile in
+                let member = try? profile.member()
+                let isSelected = selection == .persona(profile.id)
+                let subject = FriendMemorySubject.persona(profile)
+                let memCount = memoryStore.activeVisibleEntryCount(for: subject)
 
-                ForEach(filteredProfiles) { profile in
-                    let member = try? profile.member()
-                    let isSelected = selection == .persona(profile.id)
-                    let subject = FriendMemorySubject.persona(profile)
-                    let memCount = memoryStore.activeVisibleEntryCount(for: subject)
-
-                    Button {
-                        selection = .persona(profile.id)
-                    } label: {
-                        HStack(spacing: DS.Spacing.sm) {
-                            if let member {
-                                PersonaAvatar(identity: PersonaByline(member), size: 36)
-                            }
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(verbatim: profile.name)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                                if let title = member?.title, !title.isEmpty {
-                                    Text(verbatim: title)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                } else if memCount > 0 {
-                                    Text("\(memCount) 条共同记忆")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            Spacer(minLength: 0)
+                Button {
+                    selection = .persona(profile.id)
+                } label: {
+                    HStack(spacing: DS.Spacing.sm) {
+                        if let member {
+                            PersonaAvatar(identity: PersonaByline(member), size: 36)
                         }
-                        .padding(.vertical, 2)
-                        .frame(minHeight: DS.TouchTarget.minimum)
-                        .contentShape(Rectangle())
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: profile.name)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                            if let title = member?.title, !title.isEmpty {
+                                Text(verbatim: title)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            } else if memCount > 0 {
+                                Text("\(memCount) 条共同记忆")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer(minLength: 0)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text(verbatim: profile.name))
-                    .listRowBackground(
-                        RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
-                            .fill(isSelected ? theme.softFill : DS.Surface.card)
-                            .padding(.vertical, 1)
-                    )
+                    .padding(.vertical, 2)
+                    .frame(minHeight: DS.TouchTarget.minimum)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(verbatim: profile.name))
+                .listRowBackground(
+                    RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
+                        .fill(isSelected ? theme.softFill : DS.Surface.card)
+                        .padding(.vertical, 1)
+                )
             }
 
-            Section("书中好友") {
+            friendDirectorySection("书中好友", items: filteredBookFriends) { history in
+                let friend = history.friend
+                let book = books.first { $0.id == friend.bookID }
+                let isSelected = selection == .bookFriend(history.id)
+
                 Button {
-                    preselectedBookID = books.first?.id
-                    showBookFriends = true
+                    selection = .bookFriend(history.id)
                 } label: {
-                    Label("从书中创建好友", systemImage: "book.pages")
+                    HStack(spacing: DS.Spacing.sm) {
+                        DSIconTile(systemImage: "book.pages", tint: theme.readableText, size: 36, cornerRadius: DS.Radius.sm)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: friend.name)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                            Text("《\(friend.bookTitle)》 · \(friend.progressLabel(in: book))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.vertical, 2)
+                    .frame(minHeight: DS.TouchTarget.minimum)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .listRowBackground(
+                    RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
+                        .fill(isSelected ? theme.softFill : DS.Surface.card)
+                        .padding(.vertical, 1)
+                )
+            }
 
-                ForEach(filteredBookFriends) { history in
-                    let friend = history.friend
-                    let book = books.first { $0.id == friend.bookID }
-                    let isSelected = selection == .bookFriend(history.id)
-
+            if preferences.showsGroupChat {
+                friendDirectorySection("圆桌群聊", items: filteredGroups) { group in
+                    let isSelected = selection == .group(group.id)
                     Button {
-                        selection = .bookFriend(history.id)
+                        selection = .group(group.id)
                     } label: {
                         HStack(spacing: DS.Spacing.sm) {
-                            DSIconTile(systemImage: "book.pages", tint: theme.readableText, size: 36, cornerRadius: DS.Radius.sm)
+                            DSIconTile(systemImage: "person.3", tint: .indigo, size: 36, cornerRadius: DS.Radius.sm)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(verbatim: friend.name)
+                                Text(verbatim: group.title)
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.primary)
-                                Text("《\(friend.bookTitle)》 · \(friend.progressLabel(in: book))")
+                                Text(group.groupMembers.map(\.name).joined(separator: " · "))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
@@ -254,44 +265,6 @@ struct PadFriendsWorkspaceView: View {
                             .fill(isSelected ? theme.softFill : DS.Surface.card)
                             .padding(.vertical, 1)
                     )
-                }
-            }
-
-            if preferences.showsGroupChat {
-                Section("圆桌群聊") {
-                    Button { showGroupSetup = true } label: {
-                        Label("发起圆桌群聊", systemImage: "person.3")
-                    }
-
-                    ForEach(filteredGroups) { group in
-                        let isSelected = selection == .group(group.id)
-                        Button {
-                            selection = .group(group.id)
-                        } label: {
-                            HStack(spacing: DS.Spacing.sm) {
-                                DSIconTile(systemImage: "person.3", tint: .indigo, size: 36, cornerRadius: DS.Radius.sm)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(verbatim: group.title)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(.primary)
-                                    Text(group.groupMembers.map(\.name).joined(separator: " · "))
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.vertical, 2)
-                            .frame(minHeight: DS.TouchTarget.minimum)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .listRowBackground(
-                            RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
-                                .fill(isSelected ? theme.softFill : DS.Surface.card)
-                                .padding(.vertical, 1)
-                        )
-                    }
                 }
             }
         }
@@ -636,16 +609,6 @@ struct PadFriendsWorkspaceView: View {
             Label("选择一位好友或创建角色", systemImage: "person.2")
         } description: {
             Text("创建独立人物档案，或从书架书籍中生成按阅读进度防剧透的书中好友，并支持邀请加入圆桌群聊。")
-        } actions: {
-            HStack(spacing: DS.Spacing.md) {
-                Button("新建人物档案", action: startCreatingPersona)
-                    .buttonStyle(.borderedProminent)
-                Button("从书中创建好友") {
-                    preselectedBookID = books.first?.id
-                    showBookFriends = true
-                }
-                .buttonStyle(.bordered)
-            }
         }
     }
 
@@ -666,15 +629,6 @@ struct PadFriendsWorkspaceView: View {
             selection = .group(firstGroup.id)
         } else {
             selection = nil
-        }
-    }
-
-    private func startCreatingPersona() {
-        let ready = ProviderConfig.readyTargets(in: providers)
-        if let target = AppPreferences.shared.initialTarget(from: ready) ?? ready.first {
-            editingMember = GroupMember(name: "", rolePrompt: "", target: target)
-        } else {
-            connectingModelForNewPersona = true
         }
     }
 

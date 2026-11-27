@@ -85,7 +85,7 @@ enum TokenEstimator {
                 history = GroupDiscussionCoordinator.buildPromptHistory(messages: messages, for: member,
                                                                          limit: conversation.contextMessageLimit)
             } else {
-                history = ChatEngine.shared.buildPromptHistory(messages: messages, limit: conversation.contextMessageLimit)
+                history = ChatEngine.shared.buildPromptHistory(messages: messages, limit: conversation.contextMessageLimit, conversation: conversation)
             }
             return history.reduce(0) { $0 + estimateTokens(for: $1.content, attachments: $1.attachments) + 4 }
                 - estimateTokens(for: sampleText, attachments: sampleMedia)
@@ -117,6 +117,9 @@ enum TokenEstimator {
             case .document:
                 if let extracted = att.extractedText {
                     total += Double(estimateTokens(for: extracted))
+                } else if att.mimeType == "application/pdf" {
+                    let pages = att.textCoverage?.totalPages ?? max(1, att.byteSize / 45_000)
+                    total += Double(max(400, min(pages, 120) * 1_500))
                 } else {
                     total += 400
                 }
@@ -147,10 +150,36 @@ enum TokenEstimator {
         }
         if conversation.isGroupMode, let firstMember = conversation.activeGroupMembers.first {
             tokens += estimateTokens(for: firstMember.rolePrompt) + 180
+        } else if !conversation.isArenaMode, let persona = conversation.assistanceSettings.privatePersona {
+            tokens += estimateTokens(for: persona.rolePrompt)
+            if !omitMemory, let pid = persona.profileID,
+               let friendMem = FriendMemoryStore.shared.promptBlock(
+                for: .persona(profileID: pid, name: persona.name, emoji: persona.avatarEmoji)
+               ) {
+                tokens += estimateTokens(for: friendMem.text)
+            }
+        }
+        if let bf = conversation.activeBookFriend, !conversation.isGroupMode, !omitMemory,
+           let friendMem = FriendMemoryStore.shared.promptBlock(for: .bookFriend(bf)) {
+            tokens += estimateTokens(for: friendMem.text)
+        }
+        if AppPreferences.shared.autoRollingSummaryEnabled,
+           conversation.contextMessageLimit > 0,
+           !conversation.isGroupMode, !conversation.isArenaMode,
+           let summary = RollingContextSummaryStore.shared.summary(for: conversation.id) {
+            let active = ConversationTree.activeMessages(in: conversation)
+            let dividerID = active.last(where: { $0.assistanceMetadata.isContextDivider })?.id
+            let dropped = RollingContextSummaryStore.droppedMessages(
+                from: ChatEngine.shared.eligiblePromptContext(active),
+                limit: conversation.contextMessageLimit
+            )
+            if RollingContextSummaryStore.isSummaryValid(summary, dropped: dropped, latestContextDividerID: dividerID) {
+                tokens += estimateTokens(for: RollingContextSummaryStore.promptBlock(for: summary))
+            }
         }
         if conversation.assistanceSettings.usePersonalMemory && !omitMemory,
            let ctx = conversation.modelContext,
-           let mem = try? PersonalMemory.prompt(in: ctx, allowedIDs: conversation.assistanceSettings.scopedMemoryIDs),
+           let mem = try? PersonalMemory.prompt(in: ctx, allowedIDs: conversation.assistanceSettings.scopedMemoryIDs, topic: draftText),
            mem.count > 0 {
             tokens += estimateTokens(for: mem.text)
         }

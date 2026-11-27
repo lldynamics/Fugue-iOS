@@ -25,17 +25,17 @@ var ExtensionPreprocessingJS = {
                     var ariaHidden = el.getAttribute("aria-hidden");
                     if (ariaHidden && String(ariaHidden).toLowerCase() === "true") return true;
                     var inlineStyle = el.getAttribute("style");
-                    if (inlineStyle && /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b/i.test(inlineStyle)) {
+                    if (inlineStyle && /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0+)?\s*(?:;|$)|font-size\s*:\s*0(?:px|pt|em|rem|%)?\s*(?:;|$))/i.test(inlineStyle)) {
                         return true;
                     }
                 }
-                if (el.style && (el.style.display === "none" || el.style.visibility === "hidden")) {
+                if (el.style && (el.style.display === "none" || el.style.visibility === "hidden" || el.style.opacity === "0")) {
                     return true;
                 }
                 if (typeof window !== "undefined" && window.getComputedStyle) {
                     try {
                         var cs = window.getComputedStyle(el);
-                        if (cs && (cs.display === "none" || cs.visibility === "hidden")) {
+                        if (cs && (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0" || parseFloat(cs.fontSize) === 0)) {
                             return true;
                         }
                     } catch (_) {}
@@ -54,11 +54,15 @@ var ExtensionPreprocessingJS = {
                 return false;
             }
 
-            function hasAncestorInSet(el, list) {
+            function hasAncestorInSet(el, lookupSet, fallbackList) {
                 var cur = el ? (el.parentElement || el.parentNode) : null;
                 while (cur) {
-                    for (var i = 0; i < list.length; i++) {
-                        if (list[i] === cur) return true;
+                    if (lookupSet) {
+                        if (lookupSet.has(cur)) return true;
+                    } else {
+                        for (var i = 0; i < fallbackList.length; i++) {
+                            if (fallbackList[i] === cur) return true;
+                        }
                     }
                     cur = cur.parentElement || cur.parentNode;
                 }
@@ -120,6 +124,8 @@ var ExtensionPreprocessingJS = {
 
                 var segments = [];
                 var totalLen = 0;
+                var visitedNodes = 0;
+                var maxVisitedNodes = 20000;
                 var hitLimit = false;
                 var rootIsPre = tagNameOf(rootNode) === "PRE";
                 var rootIsCode = tagNameOf(rootNode) === "CODE";
@@ -139,6 +145,11 @@ var ExtensionPreprocessingJS = {
                     }
                     var node = item.node;
                     if (!node) continue;
+                    visitedNodes++;
+                    if (visitedNodes > maxVisitedNodes) {
+                        hitLimit = true;
+                        break;
+                    }
 
                     if (node.nodeType === 3) {
                         var val = node.nodeValue || "";
@@ -224,14 +235,16 @@ var ExtensionPreprocessingJS = {
                         visibleArticles.push(art);
                     }
                 }
+                var visibleSet = (typeof Set !== "undefined") ? new Set(visibleArticles) : null;
                 var topArticles = [];
                 for (var t = 0; t < visibleArticles.length; t++) {
-                    if (!hasAncestorInSet(visibleArticles[t], visibleArticles)) {
+                    if (!hasAncestorInSet(visibleArticles[t], visibleSet, visibleArticles)) {
                         topArticles.push(visibleArticles[t]);
                     }
                 }
 
                 var substantiveTexts = [];
+                var cumulativeSubstantiveLen = 0;
                 var bestArticleText = "";
                 var articleTruncated = false;
                 for (var m = 0; m < topArticles.length; m++) {
@@ -242,6 +255,11 @@ var ExtensionPreprocessingJS = {
                     }
                     if (extracted.text.length >= 120) {
                         substantiveTexts.push(extracted.text);
+                        cumulativeSubstantiveLen += extracted.text.length;
+                        if (cumulativeSubstantiveLen > maxChars + 8192) {
+                            articleTruncated = true;
+                            break;
+                        }
                     }
                 }
 

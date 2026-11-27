@@ -48,22 +48,35 @@ enum PromptTemplateEngine {
             ?? locale.language.languageCode?.identifier
             ?? "en"
 
-        var rendered = template
-        let replacements: [(String, String)] = [
-            ("{{date}}", dateFormatter.string(from: now)),
-            ("{{time}}", timeFormatter.string(from: now)),
-            ("{{datetime}}", datetimeFormatter.string(from: now)),
-            ("{{weekday}}", weekdayFormatter.string(from: now)),
-            ("{{model}}", target?.modelDisplayName ?? ""),
-            ("{{model_id}}", target?.modelID ?? ""),
-            ("{{provider}}", target?.providerName ?? ""),
-            ("{{language}}", languageCode)
+        let replacements: [String: String] = [
+            "{{date}}": dateFormatter.string(from: now),
+            "{{time}}": timeFormatter.string(from: now),
+            "{{datetime}}": datetimeFormatter.string(from: now),
+            "{{weekday}}": weekdayFormatter.string(from: now),
+            "{{model}}": target?.modelDisplayName ?? "",
+            "{{model_id}}": target?.modelID ?? "",
+            "{{provider}}": target?.providerName ?? "",
+            "{{language}}": languageCode
         ]
 
-        for (token, value) in replacements {
-            rendered = rendered.replacingOccurrences(of: token, with: value)
+        var out = ""
+        out.reserveCapacity(template.utf8.count)
+        var cursor = template.startIndex
+        while let openRange = template.range(of: "{{", range: cursor..<template.endIndex) {
+            out.append(contentsOf: template[cursor..<openRange.lowerBound])
+            if let closeRange = template.range(of: "}}", range: openRange.upperBound..<template.endIndex) {
+                let candidate = String(template[openRange.lowerBound..<closeRange.upperBound])
+                if let value = replacements[candidate] {
+                    out.append(value)
+                    cursor = closeRange.upperBound
+                    continue
+                }
+            }
+            out.append("{{")
+            cursor = openRange.upperBound
         }
-        return rendered
+        out.append(contentsOf: template[cursor..<template.endIndex])
+        return out
     }
 }
 

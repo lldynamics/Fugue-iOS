@@ -517,9 +517,14 @@ final class FriendMemoryStore {
                     canOverwriteSummary = true
                 }
                 if canOverwriteSummary && rec.relationshipSummary != boundedSummary {
+                    let previousSummaryWasEmpty = rec.relationshipSummary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     rec.relationshipSummary = boundedSummary
                     rec.summaryThroughChapter = subject.kind == .bookFriend
-                        ? Self.maxSpoilerChapter(rec.summaryThroughChapter, subject.currentThroughChapter, allowRestrictingFromNil: rec.summaryUpdatedAt == nil)
+                        ? Self.maxSpoilerChapter(
+                            rec.summaryThroughChapter,
+                            subject.currentThroughChapter,
+                            allowRestrictingFromNil: previousSummaryWasEmpty
+                        )
                         : nil
                     rec.summaryUpdatedAt = now
                     didChangeContent = true

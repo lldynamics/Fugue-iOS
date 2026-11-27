@@ -32,6 +32,11 @@ enum BiometryKind: Equatable, Sendable {
 @Observable
 final class AppLockController {
     static let shared = AppLockController()
+    nonisolated static let sharedAppLockFlagKey = "com.iosbox.sharedAppLockEnabled.v1"
+
+    nonisolated static func syncSharedAppLockState(_ enabled: Bool) {
+        UserDefaults(suiteName: SystemEntryLocation.groupID)?.set(enabled, forKey: sharedAppLockFlagKey)
+    }
 
     private(set) var isLocked = false
     private(set) var isAuthenticating = false
@@ -73,8 +78,44 @@ final class AppLockController {
         return now.timeIntervalSince(backgroundedAt) >= max(0, graceSeconds)
     }
 
+    func effectiveIsLocked(
+        preferences suppliedPreferences: AppPreferences? = nil,
+        now: Date = Date()
+    ) -> Bool {
+        let preferences = suppliedPreferences ?? .shared
+        guard preferences.appLockEnabled else { return false }
+        if isLocked { return true }
+        if let backgroundedAt {
+            return Self.shouldLock(
+                lockEnabled: true,
+                backgroundedAt: backgroundedAt,
+                now: now,
+                graceSeconds: TimeInterval(preferences.appLockGracePeriod.rawValue)
+            )
+        }
+        return false
+    }
+
+    @discardableResult
+    func evaluatePendingLockIfNeeded(
+        preferences suppliedPreferences: AppPreferences? = nil,
+        now: Date = Date()
+    ) -> Bool {
+        let preferences = suppliedPreferences ?? .shared
+        guard preferences.appLockEnabled else {
+            isLocked = false
+            return false
+        }
+        if !isLocked, effectiveIsLocked(preferences: preferences, now: now) {
+            isLocked = true
+            isPrivacyShieldVisible = true
+        }
+        return isLocked
+    }
+
     func handleLaunch(preferences suppliedPreferences: AppPreferences? = nil) {
         let preferences = suppliedPreferences ?? .shared
+        Self.syncSharedAppLockState(preferences.appLockEnabled)
         guard preferences.appLockEnabled else {
             isLocked = false
             isPrivacyShieldVisible = false
@@ -94,6 +135,7 @@ final class AppLockController {
         autoAuthenticate: Bool = true
     ) {
         let preferences = suppliedPreferences ?? .shared
+        Self.syncSharedAppLockState(preferences.appLockEnabled)
         switch newPhase {
         case .inactive:
             if !suppressNextInactiveShield && (preferences.appLockEnabled || preferences.privacyBlurOnBackground) {
@@ -104,6 +146,9 @@ final class AppLockController {
             if preferences.appLockEnabled {
                 if backgroundedAt == nil && !isLocked {
                     backgroundedAt = now
+                }
+                if preferences.appLockGracePeriod.rawValue <= 0 {
+                    isLocked = true
                 }
                 didCancelCurrentLock = false
                 isPrivacyShieldVisible = true
@@ -169,7 +214,7 @@ final class AppLockController {
 
         defer {
             isAuthenticating = false
-            if usesCustomAuthenticator {
+            if usesCustomAuthenticator || !isLocked {
                 suppressNextInactiveShield = false
             } else {
                 suppressResetTask = Task { @MainActor [weak self] in
@@ -201,6 +246,16 @@ final class AppLockController {
                 return false
             }
         } catch let laError as LAError {
+            if laError.code == .passcodeNotSet && !usesCustomAuthenticator {
+                AppPreferences.shared.appLockEnabled = false
+                Self.syncSharedAppLockState(false)
+                isLocked = false
+                isPrivacyShieldVisible = false
+                backgroundedAt = nil
+                didCancelCurrentLock = false
+                lastError = String(localized: "当前设备未设置密码或生物识别，请先在系统「设置」中配置锁屏密码。")
+                return true
+            }
             didCancelCurrentLock = true
             switch laError.code {
             case .userCancel, .systemCancel, .appCancel:
@@ -228,20 +283,33 @@ final class AppLockController {
                 reason: String(localized: "验证身份以开启「夜奔」隐私锁"),
                 authenticator: authenticator
             )
-            if ok {
+            if ok && (authenticator != nil || Self.canAuthenticateDeviceOwner()) {
                 preferences.appLockEnabled = true
+                Self.syncSharedAppLockState(true)
                 isLocked = false
                 isPrivacyShieldVisible = false
                 backgroundedAt = nil
+                return true
             }
-            return ok
+            return false
         } else {
+            if authenticator == nil && !Self.canAuthenticateDeviceOwner() {
+                preferences.appLockEnabled = false
+                Self.syncSharedAppLockState(false)
+                isLocked = false
+                isPrivacyShieldVisible = false
+                backgroundedAt = nil
+                didCancelCurrentLock = false
+                lastError = nil
+                return true
+            }
             let ok = await authenticate(
                 reason: String(localized: "验证身份以关闭「夜奔」隐私锁"),
                 authenticator: authenticator
             )
             if ok {
                 preferences.appLockEnabled = false
+                Self.syncSharedAppLockState(false)
                 isLocked = false
                 isPrivacyShieldVisible = false
                 backgroundedAt = nil

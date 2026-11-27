@@ -83,7 +83,7 @@ enum PersistenceController {
             if isExplicitCorruptionOrMigrationError(current) {
                 sawExplicitCorruptionOrMigration = true
             } else if current.domain.contains("SwiftData")
-                || (current.domain == NSCocoaErrorDomain && current.code == 134080) {
+                || (current.domain == NSCocoaErrorDomain && [134060, 134070, 134080, 134180].contains(current.code)) {
                 needsOnDiskIntegrityVerification = true
             }
         }
@@ -97,10 +97,25 @@ enum PersistenceController {
         return false
     }
 
+    private static let transientSQLiteBaseCodes: Set<Int> = [
+        Int(SQLITE_PERM),      // 3
+        Int(SQLITE_ABORT),     // 4
+        Int(SQLITE_BUSY),      // 5
+        Int(SQLITE_LOCKED),    // 6
+        Int(SQLITE_NOMEM),     // 7
+        Int(SQLITE_READONLY),  // 8
+        Int(SQLITE_INTERRUPT), // 9
+        Int(SQLITE_IOERR),     // 10
+        Int(SQLITE_FULL),      // 13
+        Int(SQLITE_CANTOPEN),  // 14
+        Int(SQLITE_PROTOCOL),  // 15
+        Int(SQLITE_AUTH)       // 23
+    ]
+
     private static func isTransientOrEnvironmentalError(_ nsError: NSError) -> Bool {
         if let embeddedSQLite = (nsError.userInfo["NSSQLiteErrorDomain"] as? NSNumber)?.intValue {
             let baseCode = embeddedSQLite & 0xFF
-            if [Int(SQLITE_BUSY), Int(SQLITE_LOCKED), Int(SQLITE_IOERR), Int(SQLITE_FULL), Int(SQLITE_CANTOPEN), Int(SQLITE_AUTH)].contains(baseCode) {
+            if transientSQLiteBaseCodes.contains(baseCode) {
                 return true
             }
         }
@@ -113,13 +128,15 @@ enum PersistenceController {
                 NSFileWriteNoPermissionError,        // 513
                 NSFileWriteOutOfSpaceError,          // 640
                 NSFileWriteVolumeReadOnlyError,      // 642
-                134090                               // NSPersistentStoreTimeoutError
+                134090,                              // NSPersistentStoreTimeoutError
+                134120                               // NSMigrationCancelledError
             ]
             if transientCodes.contains(nsError.code) { return true }
         case NSPOSIXErrorDomain:
             let transientPOSIX: Set<Int> = [
                 Int(EPERM),   // 1
                 Int(EIO),     // 5
+                Int(ENOMEM),  // 12
                 Int(EACCES),  // 13
                 Int(EBUSY),   // 16
                 Int(ENOSPC),  // 28
@@ -129,9 +146,7 @@ enum PersistenceController {
             if transientPOSIX.contains(nsError.code) { return true }
         case "NSSQLiteErrorDomain":
             let baseCode = nsError.code & 0xFF
-            // 5 = SQLITE_BUSY, 6 = SQLITE_LOCKED, 10 = SQLITE_IOERR, 13 = SQLITE_FULL, 14 = SQLITE_CANTOPEN, 23 = SQLITE_AUTH
-            let transientSQLite: Set<Int> = [5, 6, 10, 13, 14, 23]
-            if transientSQLite.contains(baseCode) { return true }
+            if transientSQLiteBaseCodes.contains(baseCode) { return true }
         default:
             break
         }
@@ -142,7 +157,8 @@ enum PersistenceController {
             "database table is locked",
             "database or disk is full",
             "no space left on device",
-            "out of space"
+            "out of space",
+            "attempt to write a readonly database"
         ]
         if transientPhrases.contains(where: { combinedMessage.contains($0) }) {
             return true
@@ -163,9 +179,21 @@ enum PersistenceController {
             if baseCode == 11 || baseCode == 26 { return true }
         }
         if nsError.domain == NSCocoaErrorDomain {
-            // CoreData / SwiftData corrupt store or migration error range (excluding generic open 134080 and timeout 134090)
-            if nsError.code == NSFileReadCorruptFileError
-                || ((134000...134200).contains(nsError.code) && nsError.code != 134080 && nsError.code != 134090) {
+            // Explicit CoreData / SwiftData corrupt store or schema/migration incompatibility codes
+            // (generic 134060/134070/134080/134180 must pass through on-disk SQLite integrity verification).
+            let explicitCocoaCodes: Set<Int> = [
+                NSFileReadCorruptFileError, // 259
+                134020,                     // NSPersistentStoreInvalidTypeError / metadata mismatch
+                134100,                     // NSPersistentStoreIncompatibleVersionHashError
+                134110,                     // NSMigrationError
+                134130,                     // NSMigrationMissingSourceModelError
+                134140,                     // NSMigrationMissingMappingModelError
+                134150,                     // NSMigrationManagerSourceStoreError
+                134160,                     // NSMigrationManagerDestinationStoreError
+                134170,                     // NSEntityMigrationPolicyError
+                134190                      // inferred mapping model creation error
+            ]
+            if explicitCocoaCodes.contains(nsError.code) {
                 return true
             }
         }
@@ -309,12 +337,14 @@ enum PersistenceController {
             )
         }
 
+        let location = String(localized: "已将旧数据库完整备份到 App 的 Application Support/\(backupFolder.lastPathComponent) 目录。")
+        let notice = String(localized: "本地数据库结构损坏无法读取，已为你创建新的数据库。\(location)")
+        DataSeeder.resetSeedFlagsForRebuiltStore(in: defaults)
+        WebDAVAutoSyncCoordinator.resetSyncMetadataForRebuiltStore(in: defaults)
+        defaults.set(notice, forKey: pendingRebuildNoticeKey)
+
         do {
             let container = try open(schema: schema, configuration: configuration)
-            DataSeeder.resetSeedFlagsForRebuiltStore(in: defaults)
-            let location = String(localized: "已将旧数据库完整备份到 App 的 Application Support/\(backupFolder.lastPathComponent) 目录。")
-            let notice = String(localized: "本地数据库结构损坏无法读取，已为你创建新的数据库。\(location)")
-            defaults.set(notice, forKey: pendingRebuildNoticeKey)
             return Result(container: container, startupNotice: notice)
         } catch {
             logger.fault("Failed to recreate store: \(String(describing: error), privacy: .public)")
@@ -322,7 +352,7 @@ enum PersistenceController {
 
         return fallbackRecoveryResult(
             schema: schema,
-            notice: String(localized: "无法打开本地数据库。请检查设备存储空间后重试。")
+            notice: notice
         )
     }
 

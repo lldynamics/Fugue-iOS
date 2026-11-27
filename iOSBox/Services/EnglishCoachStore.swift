@@ -24,7 +24,11 @@ final class EnglishCoachStore {
 
     private(set) var hasCompletedOnboarding: Bool = false
     var profile: EnglishLearnerProfile = EnglishLearnerProfile() {
-        didSet { save() }
+        didSet {
+            if !suppressAutosave {
+                save()
+            }
+        }
     }
     private(set) var memory: EnglishLearnerMemory = EnglishLearnerMemory()
     private(set) var activeLesson: EnglishDailyLesson? = nil
@@ -33,6 +37,7 @@ final class EnglishCoachStore {
     var storageError: String?
 
     @ObservationIgnored private let fileURL: URL?
+    @ObservationIgnored private var suppressAutosave = false
 
     init(fileURL: URL? = EnglishCoachStore.defaultFileURL()) {
         self.fileURL = fileURL
@@ -85,6 +90,8 @@ final class EnglishCoachStore {
 
     func reload() {
         guard let fileURL else { return }
+        suppressAutosave = true
+        defer { suppressAutosave = false }
         do {
             let data = try Data(contentsOf: fileURL)
             let decoder = JSONDecoder()
@@ -125,14 +132,19 @@ final class EnglishCoachStore {
             )
             try data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             storageError = nil
+            if fileURL == Self.defaultFileURL() {
+                WebDAVAutoSyncCoordinator.shared.markLocalDataChanged()
+            }
         } catch {
             storageError = error.localizedDescription
         }
     }
 
     func completeOnboarding(with updatedProfile: EnglishLearnerProfile) {
+        suppressAutosave = true
         self.profile = updatedProfile
         self.hasCompletedOnboarding = true
+        suppressAutosave = false
         save()
     }
 
@@ -332,14 +344,16 @@ final class EnglishCoachStore {
         modelReported: [String]
     ) -> [String] {
         let lowerText = text.lowercased()
-        var matched = Set(modelReported)
+        var matchedLower = Set(modelReported.map { $0.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) })
         for chunk in lessonChunks {
             let cleanPhrase = chunk.phrase.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
             if !cleanPhrase.isEmpty && lowerText.contains(cleanPhrase) {
-                matched.insert(chunk.phrase)
+                matchedLower.insert(cleanPhrase)
             }
         }
-        return lessonChunks.map(\.phrase).filter { matched.contains($0) }
+        return lessonChunks.map(\.phrase).filter {
+            matchedLower.contains($0.lowercased().trimmingCharacters(in: .whitespacesAndNewlines))
+        }
     }
 
     func recordGrammarBlindspot(pattern: String, userExample: String, nativeFix: String) {
@@ -442,6 +456,7 @@ final class EnglishCoachStore {
     }
 
     func mergeImported(_ incoming: PersistedState) {
+        suppressAutosave = true
         if incoming.hasCompletedOnboarding && !hasCompletedOnboarding {
             profile = incoming.profile
             hasCompletedOnboarding = true
@@ -452,14 +467,23 @@ final class EnglishCoachStore {
         for w in incoming.memory.weakWords where !memory.weakWords.contains(where: { $0.word.caseInsensitiveCompare(w.word) == .orderedSame }) {
             memory.weakWords.append(w)
         }
+        if memory.weakWords.count > 50 {
+            memory.weakWords = Array(memory.weakWords.prefix(50))
+        }
         for g in incoming.memory.grammarBlindspots where !memory.grammarBlindspots.contains(where: { $0.pattern.caseInsensitiveCompare(g.pattern) == .orderedSame }) {
             memory.grammarBlindspots.append(g)
+        }
+        if memory.grammarBlindspots.count > 40 {
+            memory.grammarBlindspots = Array(memory.grammarBlindspots.prefix(40))
         }
         for c in incoming.memory.masteredChunks where !memory.masteredChunks.contains(where: { $0.phrase.caseInsensitiveCompare(c.phrase) == .orderedSame }) {
             memory.masteredChunks.append(c)
         }
+        if memory.masteredChunks.count > 120 {
+            memory.masteredChunks = Array(memory.masteredChunks.prefix(120))
+        }
         if memory.tutorNotes.isEmpty && !incoming.memory.tutorNotes.isEmpty {
-            memory.tutorNotes = incoming.memory.tutorNotes
+            memory.tutorNotes = String(incoming.memory.tutorNotes.prefix(600))
         }
         let existingIDs = Set(journalEntries.map(\.id))
         let existingLessons = Set(journalEntries.map(\.lessonID))
@@ -470,6 +494,10 @@ final class EnglishCoachStore {
         for title in incoming.recentTopicTitles where !recentTopicTitles.contains(title) {
             recentTopicTitles.append(title)
         }
+        if recentTopicTitles.count > 20 {
+            recentTopicTitles = Array(recentTopicTitles.prefix(20))
+        }
+        suppressAutosave = false
         save()
     }
 }

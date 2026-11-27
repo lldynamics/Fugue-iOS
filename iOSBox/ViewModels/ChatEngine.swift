@@ -129,6 +129,13 @@ final class ChatEngine {
         activeTitleTasks[conversationID]?.cancel()
         activeSummaryTokens.removeValue(forKey: conversationID)
         activeSummaryTasks.removeValue(forKey: conversationID)?.cancel()
+        let prefix = "\(conversationID.uuidString):"
+        for key in activeFriendMemoryTasks.keys where key.hasPrefix(prefix) {
+            activeFriendMemoryTokens.removeValue(forKey: key)
+            activeFriendMemoryTasks.removeValue(forKey: key)?.cancel()
+            let friendKey = String(key.dropFirst(prefix.count))
+            extractingFriendKeys.remove(friendKey)
+        }
         updateBackgroundExecution()
     }
 
@@ -146,6 +153,20 @@ final class ChatEngine {
         if let summaryTask = activeSummaryTasks.removeValue(forKey: conversationID) {
             summaryTask.cancel()
             await summaryTask.value
+        }
+        let prefix = "\(conversationID.uuidString):"
+        let friendKeys = activeFriendMemoryTasks.keys.filter { $0.hasPrefix(prefix) }
+        var tasksToAwait: [Task<Void, Never>] = []
+        for key in friendKeys {
+            activeFriendMemoryTokens.removeValue(forKey: key)
+            if let task = activeFriendMemoryTasks.removeValue(forKey: key) {
+                task.cancel()
+                tasksToAwait.append(task)
+            }
+            extractingFriendKeys.remove(String(key.dropFirst(prefix.count)))
+        }
+        for task in tasksToAwait {
+            await task.value
         }
         updateBackgroundExecution()
     }
@@ -410,7 +431,7 @@ final class ChatEngine {
 
         let historySnapshot = buildPromptHistory(
             messages: priorBranchMessages + [userMsg],
-            limit: conversation.contextMessageLimit
+            limit: conversation.contextMessageLimit, conversation: conversation
         )
         if original != nil {
             invalidateStaleRollingSummaryIfNeeded(in: conversation, branchMessages: priorBranchMessages + [userMsg])
@@ -420,6 +441,7 @@ final class ChatEngine {
             conversation: conversation,
             omitMemory: options.omitMemory,
             selectedIDs: options.selectedMemoryIDs,
+            topic: trimmed,
             context: context
         )
 
@@ -538,7 +560,8 @@ final class ChatEngine {
     }
 
     func insertContextDivider(in conversation: Conversation, context: ModelContext) {
-        guard !isGenerating(in: conversation.id) else { return }
+        guard !isGenerating(in: conversation.id),
+              PersistenceController.canCommitUserData(in: context) else { return }
         activeSummaryTokens.removeValue(forKey: conversation.id)
         activeSummaryTasks.removeValue(forKey: conversation.id)?.cancel()
         RollingContextSummaryStore.shared.clear(for: conversation.id)
@@ -715,6 +738,9 @@ final class ChatEngine {
     }
 
     func titleTarget(in conversation: Conversation, providers: [ProviderConfig]) -> ResolvedModelTarget? {
+        if let utility = AppPreferences.shared.resolvedUtilityTarget(in: providers) {
+            return utility
+        }
         let target = conversation.primaryTarget
             ?? conversation.activeGroupMembers.first?.target
             ?? conversation.arenaTargets.first
@@ -738,7 +764,8 @@ final class ChatEngine {
         providers: [ProviderConfig],
         context: ModelContext
     ) {
-        guard !isGenerating(in: conversation.id) else { return }
+        guard !isGenerating(in: conversation.id),
+              PersistenceController.canCommitUserData(in: context) else { return }
         let requested = overrideTarget ?? replyTarget(assistantMessage, in: conversation, providers: providers)
         guard let requested, let resolvedTarget = AssistancePolicy.resolve(requested, providers: providers) else { return }
         if assistantMessage.isSynthesis, let gid = assistantMessage.comparisonGroupID {
@@ -785,7 +812,7 @@ final class ChatEngine {
         } else {
             historySnapshot = buildPromptHistory(
                 messages: cutoffMessages,
-                limit: conversation.contextMessageLimit
+                limit: conversation.contextMessageLimit, conversation: conversation
             )
         }
         guard !historySnapshot.isEmpty else { return }
@@ -800,6 +827,7 @@ final class ChatEngine {
             conversation: conversation,
             omitMemory: prevMeta.omittedMemory,
             selectedIDs: prevMeta.selectedMemoryIDs,
+            topic: bookQuestion(in: cutoffMessages),
             context: context
         )
 
@@ -923,6 +951,7 @@ final class ChatEngine {
         context: ModelContext
     ) {
         guard !isGenerating(in: conversation.id),
+              PersistenceController.canCommitUserData(in: context),
               !assistantMessage.isStreaming,
               !assistantMessage.content.isEmpty else {
             return
@@ -961,7 +990,7 @@ final class ChatEngine {
         } else {
             var built = buildPromptHistory(
                 messages: upToMessage,
-                limit: conversation.contextMessageLimit
+                limit: conversation.contextMessageLimit, conversation: conversation
             )
             guard !built.isEmpty else { return }
             built.append(LLMPromptMessage(
@@ -977,6 +1006,7 @@ final class ChatEngine {
             conversation: conversation,
             omitMemory: prevMeta.omittedMemory,
             selectedIDs: prevMeta.selectedMemoryIDs,
+            topic: bookQuestion(in: upToMessage),
             context: context
         )
 
@@ -1085,6 +1115,7 @@ final class ChatEngine {
         forked.assistanceSettings = conversation.assistanceSettings
         forked.assistanceSettings.voicePractice = nil
         forked.folderTag = conversation.folderTag
+        guard PersistenceController.canCommitUserData(in: context) else { return forked }
         context.insert(forked)
 
         for (index, src) in prefixSlice.enumerated() {
@@ -1232,6 +1263,7 @@ final class ChatEngine {
         conversation: Conversation,
         omitMemory: Bool,
         selectedIDs: Set<UUID>? = nil,
+        topic: String = "",
         context: ModelContext
     ) -> (systemPrompt: String, count: Int) {
         let base = conversation.systemPrompt
@@ -1240,7 +1272,7 @@ final class ChatEngine {
         }
         let scope = conversation.assistanceSettings.scopedMemoryIDs
         let allowed = selectedIDs.map { selection in scope.map(selection.intersection) ?? selection } ?? scope
-        guard let prompt = try? PersonalMemory.prompt(in: context, allowedIDs: allowed), prompt.count > 0 else {
+        guard let prompt = try? PersonalMemory.prompt(in: context, allowedIDs: allowed, topic: topic), prompt.count > 0 else {
             return (base, 0)
         }
         let trimmedBase = base.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1312,26 +1344,15 @@ final class ChatEngine {
         return collapsed
     }
 
-    func buildPromptHistory(messages: [ChatMessage], limit: Int) -> [LLMPromptMessage] {
+    func buildPromptHistory(messages: [ChatMessage], limit: Int, conversation: Conversation? = nil) -> [LLMPromptMessage] {
         let collapsed = eligiblePromptContext(messages)
-        let sliced: ArraySlice<ChatMessage>
-        if limit > 0 && collapsed.count > limit {
-            sliced = collapsed.suffix(limit)
-        } else {
-            sliced = collapsed[...]
-        }
+        let sliced = PromptHistoryWindow.messages(collapsed, limit: limit, conversation: conversation,
+                                                 dividerID: messages.last(where: { $0.assistanceMetadata.isContextDivider })?.id)
 
-        var mediaTurnsKept = 0
+        var attachmentWindow = PromptHistoryAttachments(contextLimit: limit)
         var history: [LLMPromptMessage] = []
         for msg in sliced.reversed() {
-            var attachments = msg.attachments
-            if attachments.contains(where: { $0.dataBase64 != nil }) {
-                if mediaTurnsKept < Self.mediaTurnsToKeep {
-                    mediaTurnsKept += 1
-                } else {
-                    attachments = attachments.map(Self.textOnlyVersion)
-                }
-            }
+            let attachments = attachmentWindow.attachments(for: msg)
             let effectiveContent = Self.promptContent(msg.content, quotedExcerpt: msg.role == .user ? msg.assistanceMetadata.quotedExcerpt : nil)
             history.append(LLMPromptMessage(role: msg.role, content: effectiveContent, attachments: attachments))
         }
@@ -1359,5 +1380,39 @@ final class ChatEngine {
             return first.kind == .image ? String(localized: "识图：\(first.fileName)") : String(localized: "文档：\(first.fileName)")
         }
         return Conversation.defaultTitle
+    }
+}
+
+/// Used newest-first, after branch selection, exclusions and the history limit have been applied.
+@MainActor
+struct PromptHistoryAttachments {
+    let contextLimit: Int
+    private var laterUserMessages = 0
+    private var mediaTurnsKept = 0
+
+    init(contextLimit: Int) {
+        self.contextLimit = contextLimit
+    }
+
+    mutating func attachments(for message: ChatMessage) -> [MessageAttachment] {
+        var attachments = message.attachments
+        if attachments.contains(where: { $0.dataBase64 != nil }) {
+            if mediaTurnsKept < ChatEngine.mediaTurnsToKeep {
+                mediaTurnsKept += 1
+            } else {
+                attachments = attachments.map(ChatEngine.textOnlyVersion)
+            }
+        }
+
+        guard message.role == .user else { return attachments }
+        defer { laterUserMessages += 1 }
+        guard AppPreferences.shared.excerptHistoricalDocuments, contextLimit > 0, laterUserMessages >= 2 else { return attachments }
+        return attachments.map { attachment in
+            guard attachment.kind == .document, let text = attachment.extractedText,
+                  text.utf8.count > 8_000, text.count > 8_000 else { return attachment }
+            var excerpt = attachment
+            excerpt.extractedText = text.prefix(3_000) + "\n\n[… historical attachment excerpt; middle omitted …]\n\n" + text.suffix(1_000)
+            return excerpt
+        }
     }
 }

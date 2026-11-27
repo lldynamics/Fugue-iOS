@@ -9,6 +9,13 @@ struct PracticeMicrophoneGate {
     private var lookback: [Data] = []
     private var lookbackFrames = 0
 
+    mutating func reset() {
+        evidenceFrames = 0
+        holdFrames = 0
+        lookback.removeAll(keepingCapacity: true)
+        lookbackFrames = 0
+    }
+
     mutating func process(_ packet: Data, speakerAudible: Bool) -> Data? {
         let frames = packet.count / 2
         guard frames > 0 else { return nil }

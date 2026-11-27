@@ -114,6 +114,7 @@ struct ProviderListView: View {
                 }
 
                 Section("用量与联网") {
+                    NavigationLink { TokenSavingsSettingsView() } label: { Label("Token 用量与节省", systemImage: "slider.horizontal.3") }
                     NavigationLink { RequestLedgerView() } label: { Label("用量与费用账本", systemImage: "chart.bar.xaxis") }
                     NavigationLink { SearchSettingsView() } label: { Label("联网搜索", systemImage: "globe") }
                 }

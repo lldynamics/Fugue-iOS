@@ -35,6 +35,7 @@ struct ModelCatalogRequest: Equatable {
 @MainActor @Observable
 final class ProviderModelCatalog {
     private(set) var lastRequest: ModelCatalogRequest?
+    private(set) var lastSucceededAt: Date?
     private(set) var models: [ModelSpec]?
     private(set) var isLoading = false
     private(set) var error: String?
@@ -44,9 +45,16 @@ final class ProviderModelCatalog {
         task?.cancel()
         task = nil
         lastRequest = nil
+        lastSucceededAt = nil
         models = nil
         isLoading = false
         error = nil
+    }
+
+    func cancelInFlight() {
+        task?.cancel()
+        task = nil
+        isLoading = false
     }
 
     @discardableResult
@@ -63,6 +71,7 @@ final class ProviderModelCatalog {
                 try Task.checkCancellation()
                 try onSuccess(fetched)
                 models = fetched
+                lastSucceededAt = Date()
             } catch {
                 guard !Task.isCancelled else { return }
                 self.error = error.localizedDescription
@@ -101,6 +110,9 @@ final class ProviderModelCatalog {
                 item.outputPricePerMillion = discovered.outputPricePerMillion
                 item.cacheReadPricePerMillion = discovered.cacheReadPricePerMillion
                 item.cacheWritePricePerMillion = discovered.cacheWritePricePerMillion
+                item.longContextInputPricePerMillion = discovered.longContextInputPricePerMillion
+                item.longContextOutputPricePerMillion = discovered.longContextOutputPricePerMillion
+                item.longContextCachedInputPricePerMillion = discovered.longContextCachedInputPricePerMillion
             }
             return item
         }
@@ -155,14 +167,24 @@ final class ProviderModelCatalog {
 final class ChatModelDirectory {
     private(set) var catalogs: [UUID: ProviderModelCatalog] = [:]
 
+    private static let autoRefreshTTL: TimeInterval = 10 * 60
+
     func update(configured providers: [ProviderConfig], automaticIDs: Set<UUID>? = nil, in context: ModelContext) {
         let available = providers.filter(\.hasConfiguredChatAPI)
         let ids = Set(available.map(\.id))
         for id in Array(catalogs.keys) where !ids.contains(id) { catalogs.removeValue(forKey: id)?.reset() }
+        let now = Date()
         for provider in available {
             let request = ModelCatalogRequest.saved(for: provider)
-            guard catalogs[provider.id]?.lastRequest != request else { continue }
-            catalogs.removeValue(forKey: provider.id)?.reset()
+            if let existing = catalogs[provider.id], existing.lastRequest == request {
+                if existing.isLoading { continue }
+                if let succeededAt = existing.lastSucceededAt, now.timeIntervalSince(succeededAt) < Self.autoRefreshTTL {
+                    continue
+                }
+            }
+            if catalogs[provider.id]?.lastRequest != request {
+                catalogs.removeValue(forKey: provider.id)?.reset()
+            }
             guard automaticIDs?.contains(provider.id) != false else { continue }
             let models = provider.models
             // Explicit deployments also work with gateways without a directory endpoint.
@@ -185,6 +207,10 @@ final class ChatModelDirectory {
                   ModelCatalogRequest.saved(for: provider) == request else { throw CancellationError() }
             try ProviderModelCatalog.save(models, to: provider, in: context)
         })
+    }
+
+    func cancelInFlight() {
+        for catalog in catalogs.values { catalog.cancelInFlight() }
     }
 
     func reset() {

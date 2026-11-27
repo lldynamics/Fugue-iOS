@@ -73,10 +73,10 @@ struct SkillPresetEntityQuery: EntityStringQuery {
     @MainActor
     func all(
         context suppliedContext: ModelContext? = nil,
-        preferences: AppPreferences = .shared,
-        lockController: AppLockController = .shared
+        preferences suppliedPreferences: AppPreferences? = nil,
+        lockController suppliedLockController: AppLockController? = nil
     ) throws -> [SkillPresetEntity] {
-        if ShortcutService.isAppLocked(preferences: preferences, lockController: lockController) {
+        if ShortcutService.isAppLocked(preferences: suppliedPreferences, lockController: suppliedLockController) {
             return SkillPresetEntity.builtInWorkflowSkills
         }
         let context = suppliedContext ?? AppRuntime.persistence.container.mainContext
@@ -179,7 +179,10 @@ struct RunSkillIntent: AppIntent {
             #else
             try await requestToContinueInForeground("模型仍在生成，请在「夜奔」中继续。")
             #endif
-            SystemEntryRouter.shared.conversationID = conversation.id
+            if let routeURL = URL(string: "iosbox://conversation/\(conversation.id.uuidString)") {
+                _ = SystemEntryRouter.shared.route(routeURL)
+            }
+            try ShortcutService.requireUnlocked()
             guard let answer = try await ShortcutService.answer(for: conversation, within: .seconds(300)) else {
                 throw LLMError.apiError(String(localized: "请求耗时过长，已保留部分结果，请在对话中重答。"))
             }

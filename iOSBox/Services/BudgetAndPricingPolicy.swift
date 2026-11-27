@@ -19,16 +19,64 @@ struct MonthlyBudgetEvaluation: Equatable {
 }
 
 enum MonthlyBudgetEvaluator {
+    static func formatInputAmount(_ value: Double) -> String {
+        guard value.isFinite, value > 0 else { return "" }
+        return value.formatted(
+            .number
+                .grouping(.never)
+                .precision(.fractionLength(0...4))
+                .locale(Locale(identifier: "en_US_POSIX"))
+        )
+    }
+
+    static func parseInputAmount(_ raw: String) -> Double {
+        let allowed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .filter { $0.isASCII && ($0.isNumber || $0 == "." || $0 == ",") }
+        guard !allowed.isEmpty else { return 0 }
+
+        let normalized: String
+        let hasComma = allowed.contains(",")
+        let hasDot = allowed.contains(".")
+        if hasComma && hasDot {
+            let lastComma = allowed.lastIndex(of: ",")!
+            let lastDot = allowed.lastIndex(of: ".")!
+            if lastDot > lastComma {
+                // e.g. "1,000.50" -> "1000.50"
+                normalized = allowed.replacingOccurrences(of: ",", with: "")
+            } else {
+                // e.g. "1.000,50" -> "1000.50"
+                normalized = allowed.replacingOccurrences(of: ".", with: "").replacingOccurrences(of: ",", with: ".")
+            }
+        } else if hasComma {
+            if allowed.wholeMatch(of: #/\d{1,3}(?:,\d{3})+/#) != nil {
+                // Thousands grouping such as "1,000" or "12,500"
+                normalized = allowed.replacingOccurrences(of: ",", with: "")
+            } else if allowed.filter({ $0 == "," }).count == 1 {
+                // European decimal such as "12,5"
+                normalized = allowed.replacingOccurrences(of: ",", with: ".")
+            } else {
+                normalized = allowed.replacingOccurrences(of: ",", with: "")
+            }
+        } else {
+            normalized = allowed
+        }
+
+        guard let parsed = Double(normalized), parsed.isFinite, parsed > 0 else { return 0 }
+        return parsed
+    }
+
     static func evaluate(
         spentByCurrency: [String: Double],
         limit: Double,
         currency: String,
         alertRatio: Double = 0.8
     ) -> MonthlyBudgetEvaluation {
-        let normalizedCurrency = currency.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "USD"
-            : currency.trimmingCharacters(in: .whitespacesAndNewlines)
-        let spent = max(0, spentByCurrency[normalizedCurrency] ?? 0)
+        let trimmedCurrency = currency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let normalizedCurrency = trimmedCurrency.isEmpty ? "USD" : trimmedCurrency
+        let matchedSpent = spentByCurrency[normalizedCurrency]
+            ?? spentByCurrency.first(where: { $0.key.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == normalizedCurrency })?.value
+            ?? 0
+        let spent = max(0, matchedSpent)
         let cleanAlertRatio = min(max(alertRatio.isFinite ? alertRatio : 0.8, 0.5), 0.95)
 
         guard limit.isFinite, limit > 0 else {

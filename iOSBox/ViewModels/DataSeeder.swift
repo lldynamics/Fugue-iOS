@@ -15,6 +15,8 @@ enum DataSeeder {
 
     static func seedIfNeeded(context: ModelContext) {
         let canPersistFlags = PersistenceController.canCommitUserData(in: context)
+        var didSeedInitial = false
+        var didSeedDaily = false
 
         // Seed presets once per install, so deleting all of them doesn't bring them back.
         if !UserDefaults.standard.bool(forKey: presetsSeededKey) {
@@ -24,10 +26,8 @@ enum DataSeeder {
                     context.insert(preset)
                 }
             }
-            if canPersistFlags {
-                UserDefaults.standard.set(true, forKey: presetsSeededKey)
-                UserDefaults.standard.set(true, forKey: dailyPresetsSeededKey)
-            }
+            didSeedInitial = true
+            didSeedDaily = true
         } else if !UserDefaults.standard.bool(forKey: dailyPresetsSeededKey) {
             // Additive migration for existing installs upgrading to Stage C everyday presets.
             let existing = (try? context.fetch(FetchDescriptor<AssistantPreset>())) ?? []
@@ -38,9 +38,7 @@ enum DataSeeder {
                     context.insert(preset)
                 }
             }
-            if canPersistFlags {
-                UserDefaults.standard.set(true, forKey: dailyPresetsSeededKey)
-            }
+            didSeedDaily = true
         }
 
         // Provider templates live in the setup picker. Accounts are created by the user.
@@ -49,7 +47,19 @@ enum DataSeeder {
             provider.moveSensitiveHeadersToKeychain()
             updateStarterModels(in: provider)
         }
-        try? context.save()
+        do {
+            try context.save()
+            if canPersistFlags {
+                if didSeedInitial {
+                    UserDefaults.standard.set(true, forKey: presetsSeededKey)
+                }
+                if didSeedDaily {
+                    UserDefaults.standard.set(true, forKey: dailyPresetsSeededKey)
+                }
+            }
+        } catch {
+            context.rollback()
+        }
     }
 
     static func updateStarterModels(in provider: ProviderConfig) {

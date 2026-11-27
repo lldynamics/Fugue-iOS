@@ -38,18 +38,52 @@ final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlay
     @ObservationIgnored private var currentFileURL: URL?
     @ObservationIgnored private var timerTask: Task<Void, Never>?
     @ObservationIgnored private var activeSubticks = 0
+    @ObservationIgnored private var startToken: UUID?
+    @ObservationIgnored private var interruptionObserver: NSObjectProtocol?
+
+    override init() {
+        super.init()
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let info = notification.userInfo,
+                  let typeRaw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  AVAudioSession.InterruptionType(rawValue: typeRaw) == .began else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.isRecording && !self.isPaused {
+                    self.pauseRecording()
+                }
+                if self.isPlayingPreview {
+                    self.stopPreviewPlayback()
+                }
+            }
+        }
+    }
+
+    deinit {
+        if let interruptionObserver {
+            NotificationCenter.default.removeObserver(interruptionObserver)
+        }
+    }
 
     func startRecording() {
-        guard !isRecording else { return }
+        guard !isRecording, startToken == nil else { return }
         errorMessage = nil
         stopPreviewPlayback()
-        SpeechService.shared.stopDictation()
-        SpeechService.shared.stopSpeaking()
+        SpeechService.shared.stopDictation(deactivateAudioSession: false)
+        SpeechService.shared.stopSpeaking(deactivateAudioSession: false)
+        let token = UUID()
+        startToken = token
 
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.startToken == token else { return }
             let granted = await AVAudioApplication.requestRecordPermission()
+            guard self.startToken == token else { return }
             guard granted else {
+                self.startToken = nil
                 self.errorMessage = String(localized: "请在系统设置中允许麦克风权限后再录音。")
                 return
             }
@@ -116,7 +150,12 @@ final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlay
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fugue-audio", isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? FileManager.default.setAttributes(
+                [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+                ofItemAtPath: dir.path
+            )
         } catch {
+            startToken = nil
             errorMessage = error.localizedDescription
             return
         }
@@ -158,6 +197,7 @@ final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlay
                 }
             }
         } catch {
+            startToken = nil
             try? FileManager.default.removeItem(at: fileURL)
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             errorMessage = error.localizedDescription
@@ -178,6 +218,7 @@ final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlay
     }
 
     func stopRecording() -> URL? {
+        startToken = nil
         timerTask?.cancel()
         timerTask = nil
         guard let activeRecorder = recorder else {
@@ -203,10 +244,15 @@ final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlay
             errorMessage = String(localized: "录音时间太短，未录到有效声音。")
             return nil
         }
+        try? FileManager.default.setAttributes(
+            [.protectionKey: FileProtectionType.complete],
+            ofItemAtPath: url.path
+        )
         return url
     }
 
     func cancelAndDelete() {
+        startToken = nil
         timerTask?.cancel()
         timerTask = nil
         recorder?.stop()

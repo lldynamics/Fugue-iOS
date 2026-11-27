@@ -88,7 +88,7 @@ struct RequestLedgerView: View {
     private func autoMatchAndBackfillUnpriced(targets: [PricingTarget]) {
         var matchedModels = 0
         var backfilledRecords = 0
-        for item in targets where !item.usesAudioPricing {
+        for item in targets {
             guard let preset = ModelPricingCatalog.match(modelID: item.modelID, baseURL: item.provider.baseURL) else { continue }
             var models = item.provider.models
             if let idx = models.firstIndex(where: { $0.id == item.modelID }) {
@@ -410,7 +410,7 @@ struct RequestLedgerView: View {
             .onChange(of: period) { _, _ in visibleLimit = 50; autoPriceFeedback = nil }
             .onChange(of: modelID) { _, _ in visibleLimit = 50; autoPriceFeedback = nil }
             .sheet(item: $pricingTarget) { target in
-                ModelPricingSheet(provider: target.provider, modelID: target.modelID, defaultBackfill: !target.usesAudioPricing, showsAudioRates: target.usesAudioPricing)
+                ModelPricingSheet(provider: target.provider, modelID: target.modelID, defaultBackfill: true, showsAudioRates: target.usesAudioPricing)
             }
             .sheet(isPresented: $showBudgetSheet) {
                 NavigationStack {
@@ -444,11 +444,7 @@ struct RequestLedgerView: View {
                         }
                         ToolbarItem(placement: .confirmationAction) {
                             Button("保存") {
-                                let normalized = budgetLimitInput
-                                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                                    .replacingOccurrences(of: ",", with: ".")
-                                let parsed = Double(normalized) ?? 0
-                                preferences.monthlyBudgetLimit = (parsed.isFinite && parsed > 0) ? parsed : 0
+                                preferences.monthlyBudgetLimit = MonthlyBudgetEvaluator.parseInputAmount(budgetLimitInput)
                                 preferences.monthlyBudgetCurrency = budgetCurrencyInput
                                 preferences.monthlyBudgetAlertRatio = budgetAlertRatioInput
                                 showBudgetSheet = false
@@ -551,9 +547,7 @@ struct RequestLedgerView: View {
     }
 
     private func openBudgetEditor() {
-        budgetLimitInput = preferences.monthlyBudgetLimit > 0
-            ? preferences.monthlyBudgetLimit.formatted(.number.precision(.fractionLength(0...4)))
-            : ""
+        budgetLimitInput = MonthlyBudgetEvaluator.formatInputAmount(preferences.monthlyBudgetLimit)
         budgetCurrencyInput = preferences.monthlyBudgetCurrency
         let currentRatio = preferences.monthlyBudgetAlertRatio
         if abs(currentRatio - 0.7) < 0.05 {
@@ -613,6 +607,7 @@ struct RequestRecordDetailView: View {
                         if let n = meter.audioInput { LabeledContent("其中音频输入 Token", value: n.formatted()) }
                         if let n = meter.audioOutput { LabeledContent("其中音频输出 Token", value: n.formatted()) }
                         if let seconds = meter.seconds { LabeledContent("转写时长", value: Duration.seconds(seconds).formatted()) }
+                        if let chars = meter.characters { LabeledContent("合成字符数", value: chars.formatted()) }
                     }
                     if let cached = record.cachedTokens, cached > 0 {
                         LabeledContent("缓存命中 Token", value: String(cached))
@@ -660,7 +655,7 @@ struct RequestRecordDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showPricingSheet) {
             if let provider {
-                ModelPricingSheet(provider: provider, modelID: record.modelID, defaultBackfill: !record.kind.usesAudioPricing, showsAudioRates: record.kind.usesAudioPricing)
+                ModelPricingSheet(provider: provider, modelID: record.modelID, defaultBackfill: true, showsAudioRates: record.kind.usesAudioPricing)
             }
         }
     }

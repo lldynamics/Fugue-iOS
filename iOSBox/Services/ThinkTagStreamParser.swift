@@ -28,6 +28,7 @@ struct ThinkTagStreamParser: Sendable {
         ("<think>", "</think>"),
         ("<thinking>", "</thinking>")
     ]
+    private static let maxLeadingWhitespaceUTF8Bytes = 256
 
     private var phase: Phase = .detecting
     private var buffer = ""
@@ -66,12 +67,18 @@ struct ThinkTagStreamParser: Sendable {
         buffer.append(chunk)
         let leading = buffer.drop(while: \.isWhitespace)
         if leading.isEmpty {
-            return [] // only whitespace so far
+            if buffer.utf8.count >= Self.maxLeadingWhitespaceUTF8Bytes {
+                phase = .passthrough
+                let output = buffer
+                buffer = ""
+                return [.content(output)]
+            }
+            return [] // only bounded whitespace so far
         }
 
         for pair in Self.tagPairs where leading.hasPrefix(pair.open) {
             var rest = String(leading.dropFirst(pair.open.count))
-            if rest.hasPrefix("\n") {
+            if rest.hasPrefix("\r\n") || rest.hasPrefix("\n") || rest.hasPrefix("\r") {
                 rest.removeFirst()
             }
             buffer = ""
@@ -118,7 +125,7 @@ struct ThinkTagStreamParser: Sendable {
     }
 
     private mutating func consumeAfterThink(_ chunk: String) -> [Segment] {
-        let trimmed = chunk.drop(while: { $0 == "\n" || $0 == "\r" })
+        let trimmed = chunk.drop(while: { $0 == "\n" || $0 == "\r" || $0 == "\r\n" })
         guard !trimmed.isEmpty else { return [] }
         phase = .passthrough
         return [.content(String(trimmed))]

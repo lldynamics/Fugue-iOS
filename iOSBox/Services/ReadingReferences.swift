@@ -39,8 +39,38 @@ struct ReadingReferences: Equatable, Sendable {
         marker.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
+    static func isAllowedExternalLink(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        switch scheme {
+        case "https", "http":
+            return url.host?.isEmpty == false
+        case "mailto":
+            return true
+        default:
+            return false
+        }
+    }
+
+    static func sanitizingLinks(in original: AttributedString) -> AttributedString {
+        var result = AttributedString()
+        for run in original.runs {
+            let slice = original[run.range]
+            if let url = run.link {
+                let isInternalScheme = url.scheme?.lowercased() == Self.linkScheme
+                if isInternalScheme || !isAllowedExternalLink(url) {
+                    var unlinked = AttributedString(slice)
+                    unlinked.link = nil
+                    result += unlinked
+                    continue
+                }
+            }
+            result += AttributedString(slice)
+        }
+        return result
+    }
+
     func source(for url: URL) -> ReadingCitation? {
-        guard url.scheme == Self.linkScheme, url.host == "passage",
+        guard url.scheme?.lowercased() == Self.linkScheme, url.host?.lowercased() == "passage",
               let index = Int(url.lastPathComponent), sources.indices.contains(index) else { return nil }
         return sources[index]
     }
@@ -59,15 +89,17 @@ struct ReadingReferences: Equatable, Sendable {
     }
 
     func linkingMarkers(in original: AttributedString) -> AttributedString {
-        guard !sources.isEmpty else { return original }
+        guard !sources.isEmpty else { return Self.sanitizingLinks(in: original) }
         var result = AttributedString()
         for run in original.runs {
             let slice = original[run.range]
-            if run.link?.scheme == Self.linkScheme {
-                var unlinked = AttributedString(slice)
-                unlinked.link = nil
-                result += unlinked
-                continue
+            if let url = run.link {
+                if url.scheme?.lowercased() == Self.linkScheme || !Self.isAllowedExternalLink(url) {
+                    var unlinked = AttributedString(slice)
+                    unlinked.link = nil
+                    result += unlinked
+                    continue
+                }
             }
             guard run.link == nil, run.inlinePresentationIntent?.contains(.code) != true,
                   slice.characters.contains("[") else {

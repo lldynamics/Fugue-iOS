@@ -71,7 +71,11 @@ import SwiftData
             context.insert(message)
             message.conversation = chat
             written.insert(line.id)
-            lesson.voiceMessageIDs?.append(line.id)
+            if lesson.voiceMessageIDs != nil {
+                lesson.voiceMessageIDs?.append(line.id)
+            } else {
+                lesson.voiceMessageIDs = [line.id]
+            }
             if line.role == .user { lesson.learnerTurnIDs.append(line.id) }
         }
         if let connectedAt { lesson.callSeconds = previousDuration + max(0, (stoppedAt ?? now).timeIntervalSince(connectedAt)) }
@@ -117,13 +121,13 @@ import SwiftData
     }
 
     func close(_ voice: LiveVoiceSession, completed: Bool, now: Date = .now) throws {
+        defer { Self.active.remove(chat.id) }
         if stoppedAt == nil { stoppedAt = now }
         for request in requests.values where request.status == .running {
             request.finish(.interrupted, elapsedMs: max(0, Int(now.timeIntervalSince(request.startedAt) * 1000)), now: now)
         }
         try checkpoint(voice.lines, incomplete: voice.incompleteTranscript, tapToTalk: voice.speakerRequiresTapTurns ? nil : voice.usesTapTurns, interrupted: voice.interruptedTutorLines, now: now)
         if completed { try LanguagePractice.update(chat) { $0.isResumable = false } }
-        Self.active.remove(chat.id)
     }
 
     static func finishPaused(_ chat: Conversation) throws {

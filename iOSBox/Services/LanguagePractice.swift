@@ -106,9 +106,9 @@ enum LanguagePractice {
     }
 
     static func saveTranscript(_ lines: [LiveVoiceSession.Line], model: String, lesson: PracticeLesson? = nil,
-                               target: ResolvedModelTarget? = nil, in context: ModelContext) throws -> Conversation {
+                               target: ResolvedModelTarget? = nil, id: UUID = UUID(), in context: ModelContext) throws -> Conversation {
         let title = lesson.map { String(localized: "口语练习 · \($0.profile.trimmedScene)") } ?? String(localized: "实时语音 · \(model)")
-        let chat = Conversation(title: title, primaryTarget: target)
+        let chat = Conversation(id: id, title: title, primaryTarget: target)
         context.insert(chat)
         if var lesson {
             lesson.learnerTurnIDs = lines.filter { $0.role == .user }.map(\.id)
