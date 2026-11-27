@@ -36,11 +36,11 @@
    - **AI 圆桌群聊、独立人物档案与好友持续记忆**：支持配置多角色群聊、人物参考资料片段、公开博客 / RSS / Atom 订阅动态、「从书中创建好友」按阅读进度防剧透伴读，以及跨一对一私聊与圆桌群聊共享的好友持续记忆（关系小结 + 最多 25 条共同记忆，严格按角色模型与章节防剧透隔离，并随备份与 WebDAV 加密同步）。
 
 3. **本地书架与 FTS5 全文知识库检索**
-   - 导入本地 `TXT` / `MD`（Markdown）/ `EPUB` / `PDF`（支持扫描件本地 `Vision` 离线 OCR）/ `DOCX` / `XLSX` / `PPTX`，按会话或助手预设绑定最多 12 本参考书目。
-   - 使用本地持久化 **SQLite FTS5 BM25** 索引执行毫秒级全历史消息检索与知识库引用检索，无需外部向量 API，回答附带可跳转原文的精确章节/页码摘录。
+   - 导入本地 `TXT` / `MD`（Markdown）/ `EPUB` / `PDF`（支持扫描件本地 `Vision` 离线 OCR）/ `DOCX` / `XLSX` / `PPTX`，按章节分片存储于本地 CAS 文件仓并按需读取；按会话或助手预设绑定最多 12 本参考书目。
+   - 使用事件驱动后台增量索引与 **Contentless-Delete SQLite FTS5**（`content='', contentless_delete=1`）执行毫秒级 BM25 全历史消息及知识库检索，不冗余复制原文列，仅对命中结果回源切片定位精确章节/页码摘录。
 
 4. **推理思考、多模态附件、文档扫描与语音纪要**
-   - 原生解析思考链与流式 `<think>` 标签；Markdown 支持表格、嵌套列表、代码高亮与 [SwiftMath](https://github.com/mgriebling/SwiftMath) LaTeX 公式渲染；`html` / `svg` / `mermaid` 支持离线沙盒 `WKWebView` 实时预览与截图导出。
+   - 原生解析思考链与流式 `<think>` 标签；Markdown 支持表格、嵌套列表、代码高亮与 [SwiftMath](https://github.com/mgriebling/SwiftMath) 后台 CoreGraphics 异步 LaTeX 公式排版；`html` / `svg` / `mermaid` 支持离线沙盒 `WKWebView` 实时预览与按需截图导出。
    - 支持相机拍照、文档扫描（`VNDocumentCameraViewController` + 本地 `Vision` OCR 一键转 `.txt` 省识图 Token）、`DOCX` / `XLSX` / `PPTX` / `PDF` 离线文本提取。
    - 录音面板支持实时波形、暂停续录、Whisper 云端转写与 iOS `SFSpeechRecognizer` 本地免费兜底，以及云端 / 系统语音朗读（TTS）。
 
@@ -55,12 +55,12 @@
    - 「用量与测速」账本统计输入/输出/缓存 Token、中位输出速率（`tok/s`）、首段/正文延迟与月度预算预警。
 
 7. **纯本地直连、开放数据导出与未来跨平台互通**
-   - 无任何第三方中间服务器；API Key 与敏感请求头存入 iOS **Keychain**，本地数据存储于 **SwiftData**（支持 V1 至 V10 自动迁移）。
+   - **纯本地存储与内容寻址文件仓（CAS）**：无任何第三方中间服务器；API Key 与敏感请求头存入 iOS **Keychain**，轻量结构化索引存储于 **SwiftData**（全新 `SchemaV1` 基线），附件原件、预生成缩略图、长文本提取与书籍分片章节统一按 `SHA-256` 去重存储于 App Group 内容寻址文件仓（CAS）。
    - **多样化数据导出**：支持单条/单会话/批量导出 **Markdown**、分页 **PDF** 与 **PNG** 分享长图。
-   - **双模备份 + 单文件 WebDAV 加密云同步**：
-     - **普通 JSON 备份（v8）**：包含对话、分支树、附件、书架、摘录、记忆、预设、人物档案与用量账本，自动剥离 API Key 与敏感凭据。
-     - **密码加密完整备份（`IOSBOX_ENCRYPTED_BACKUP_V1`）**：本地采用 `PBKDF2-HMAC-SHA256`（600,000 次）+ `AES-256-GCM` 端到端加密，完整打包数据与钥匙串凭据，可选带走未发送草稿，恢复前可按资料类别预览和选择。
-     - **单文件 WebDAV 加密同步**：与手工加密备份采用**完全一致的单文件加密格式**（默认 `Fugue/fugue-sync.enc.json`），结合删除墓碑（`SyncTombstone`）与 `ETag` / `Last-Modified` 检测实现双向合并，并为未来其他平台客户端预留开放互通契约，详见 [docs/data-interoperability.md](docs/data-interoperability.md)。
+   - **流式 `.fuguebackup` 双模备份 + WebDAV `Fugue/v2/` 端到端加密增量同步**：
+     - **普通无密备份（`.fuguebackup`，`isEncrypted = false`）**：流式 ZIP 容器（`blobs/` 大对象去重 + 压缩状态清单），包含对话、分支树、附件、书架、摘录、记忆、预设、人物档案与用量账本，强制剥离所有 API Key、敏感请求头与非标准凭据路径（同时兼容导入 JSON 备份归档）。
+     - **密码加密完整备份（`.fuguebackup`，`isEncrypted = true`）**：采用 `PBKDF2-HMAC-SHA256`（默认 600,000 次）+ `LZFSE` 压缩 + 逐条目独立随机 Nonce `AES-256-GCM`（绑定 AAD）后台流式打包（峰值堆内存 `< 25 MB`），完整携带数据与钥匙串凭据，可选带走未发送草稿，恢复前可按资料类别预览和选择（同时兼容导入旧版加密备份文件）。
+     - **WebDAV `Fugue/v2/` 冷热分包加密同步**：远端采用与 `.fuguebackup` 同构的 `Fugue/v2/` 目录结构（`kdf.json`、`manifest.enc`、`blobs/<sha256>.enc`、`hot-state.enc` 近 30 天活跃状态、`cold-archive.enc` 历史归档），大对象全局去重永不重传，日常发消息仅增量更新几十 KB 热状态包，并通过 `If-Match` / WebDAV `LOCK` 结合删除墓碑（`SyncTombstone`）实现多端安全合并，详见 [docs/data-interoperability.md](docs/data-interoperability.md)。
 
 ---
 
@@ -68,7 +68,7 @@
 
 ### 环境要求
 
-- **Xcode 16.4+ 或 Xcode 26+**（Swift 6；`AppIntents` 前台续接模式已通过 `#if compiler(>=6.2)` 兼容 Xcode 16.4 与 Xcode 26+ 工具链）
+- **Xcode 16.4+ 或 Xcode 26+**（Swift 6；全工程及核心本地包 `Packages/FugueKit` — 含 `FugueCore`、`FugueLLM`、`FuguePersistence`、`FugueExtensionShared` — 均已启用 Swift 6 严格并发模式，`AppIntents` 前台续接模式已通过 `#if compiler(>=6.2)` 兼容 Xcode 16.4 与 Xcode 26+ 工具链）
 - **iOS 18.0 / iPadOS 18.0 及以上系统**（Deployment Target `18.0`）
 - 打开工程文件 `iOSBox.xcodeproj`
 
@@ -81,15 +81,23 @@
 ### 命令行构建与单元测试
 
 ```bash
+swift test --package-path Packages/FugueKit
+
 xcodebuild build-for-testing \
   -project iOSBox.xcodeproj \
   -scheme iOSBox \
-  -destination 'platform=iOS Simulator,name=iPhone 16 Pro'
+  -derivedDataPath build/ci-derived-data \
+  -destination 'platform=iOS Simulator,name=iPhone 18 Pro'
+
+python3 scripts/generate_string_catalogs.py \
+  --extract-from build/ci-derived-data/Build/Intermediates.noindex \
+  --verify-synced
 
 xcodebuild test-without-building \
   -project iOSBox.xcodeproj \
   -scheme iOSBox \
-  -destination 'platform=iOS Simulator,name=iPhone 16 Pro' \
+  -derivedDataPath build/ci-derived-data \
+  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
   -parallel-testing-enabled NO \
   -only-testing:iOSBoxTests
 ```

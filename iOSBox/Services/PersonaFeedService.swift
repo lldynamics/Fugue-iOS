@@ -147,7 +147,10 @@ final class PersonaFeedService {
             }
         }
         chat.assistanceSettings = settings
-        if !added.isEmpty { chat.updatedAt = now }
+        if !added.isEmpty {
+            chat.updatedAt = now
+            chat.recomputeSummary()
+        }
         do { try context.save() } catch {
             for message in added { context.delete(message) }
             (chat.assistanceSettingsData, chat.activeLeafMessageID, chat.updatedAt) = previous
@@ -168,6 +171,10 @@ final class PersonaFeedService {
 
 @MainActor
 final class PersonaRefreshDelegate: NSObject, UIApplicationDelegate {
+    private struct UncheckedBGTask: @unchecked Sendable {
+        let rawValue: BGTask
+    }
+
     static let identifier = (Bundle.main.bundleIdentifier ?? "com.iosbox.app") + ".persona-refresh"
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
@@ -185,16 +192,15 @@ final class PersonaRefreshDelegate: NSObject, UIApplicationDelegate {
             QuickEntryInbox.shared.enqueue(action)
         }
         BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.identifier, using: .main) { task in
-            let completed = OSAllocatedUnfairLock(initialState: false)
+            let pendingTask = OSAllocatedUnfairLock<UncheckedBGTask?>(
+                initialState: UncheckedBGTask(rawValue: task)
+            )
             let completeOnce: @Sendable (Bool) -> Void = { success in
-                let shouldFinish = completed.withLock { done -> Bool in
-                    guard !done else { return false }
-                    done = true
-                    return true
-                }
-                if shouldFinish {
-                    task.setTaskCompleted(success: success)
-                }
+                guard let claimed = pendingTask.withLock({ current -> UncheckedBGTask? in
+                    defer { current = nil }
+                    return current
+                }) else { return }
+                claimed.rawValue.setTaskCompleted(success: success)
             }
             let worker = Task { @MainActor in
                 let context = AppRuntime.persistence.container.mainContext
