@@ -464,15 +464,33 @@ final class EnglishCoachStore {
         if activeLesson == nil, let lesson = incoming.activeLesson {
             activeLesson = lesson
         }
-        for w in incoming.memory.weakWords where !memory.weakWords.contains(where: { $0.word.caseInsensitiveCompare(w.word) == .orderedSame }) {
-            memory.weakWords.append(w)
+        for w in incoming.memory.weakWords {
+            if let idx = memory.weakWords.firstIndex(where: { $0.word.caseInsensitiveCompare(w.word) == .orderedSame }) {
+                memory.weakWords[idx].missCount = max(memory.weakWords[idx].missCount, w.missCount)
+                if w.lastMissedAt > memory.weakWords[idx].lastMissedAt {
+                    memory.weakWords[idx].lastMissedAt = w.lastMissedAt
+                }
+            } else {
+                memory.weakWords.append(w)
+            }
         }
+        memory.weakWords.sort { $0.lastMissedAt > $1.lastMissedAt }
         if memory.weakWords.count > 50 {
             memory.weakWords = Array(memory.weakWords.prefix(50))
         }
-        for g in incoming.memory.grammarBlindspots where !memory.grammarBlindspots.contains(where: { $0.pattern.caseInsensitiveCompare(g.pattern) == .orderedSame }) {
-            memory.grammarBlindspots.append(g)
+        for g in incoming.memory.grammarBlindspots {
+            if let idx = memory.grammarBlindspots.firstIndex(where: { $0.pattern.caseInsensitiveCompare(g.pattern) == .orderedSame }) {
+                memory.grammarBlindspots[idx].occurrences = max(memory.grammarBlindspots[idx].occurrences, g.occurrences)
+                if g.updatedAt > memory.grammarBlindspots[idx].updatedAt {
+                    memory.grammarBlindspots[idx].updatedAt = g.updatedAt
+                    memory.grammarBlindspots[idx].userExample = g.userExample
+                    memory.grammarBlindspots[idx].nativeFix = g.nativeFix
+                }
+            } else {
+                memory.grammarBlindspots.append(g)
+            }
         }
+        memory.grammarBlindspots.sort { $0.updatedAt > $1.updatedAt }
         if memory.grammarBlindspots.count > 40 {
             memory.grammarBlindspots = Array(memory.grammarBlindspots.prefix(40))
         }

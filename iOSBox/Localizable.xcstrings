@@ -1871,6 +1871,40 @@
         }
       }
     },
+    "%lld 轮": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld rounds"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld rounds"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld ラウンド"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 轮"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 輪"
+          }
+        }
+      }
+    },
     "%lld 项已降级": {
       "localizations": {
         "en": {
@@ -10915,6 +10949,40 @@
         }
       }
     },
+    "仅发送本次附件": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Current message only"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Current message only"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今回の添付のみ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅发送本次附件"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "僅傳送本次附件"
+          }
+        }
+      }
+    },
     "仅合计服务商已报告的 token。旧记录中的滚动摘要和好友记忆提取仍归在「裁判汇总」。": {
       "localizations": {
         "en": {
@@ -11047,6 +11115,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "僅填入輸入框"
+          }
+        }
+      }
+    },
+    "仅手动": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manual only"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manual only"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手動のみ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅手动"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "僅手動"
           }
         }
       }
@@ -26103,6 +26205,40 @@
         }
       }
     },
+    "图片和 PDF 原件": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Image and PDF originals"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Image and PDF originals"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像とPDFの元ファイル"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图片和 PDF 原件"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "圖片和 PDF 原始檔"
+          }
+        }
+      }
+    },
     "图片无效，无法执行文字识别。": {
       "localizations": {
         "en": {
@@ -30077,6 +30213,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "好友記憶擷取"
+          }
+        }
+      }
+    },
+    "好友记忆提取频率": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Friend memory update frequency"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Friend memory update frequency"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "フレンドの記憶の更新頻度"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "好友记忆提取频率"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "好友記憶擷取頻率"
           }
         }
       }
@@ -41743,6 +41913,40 @@
         }
       }
     },
+    "快捷设置": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick settings"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick settings"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クイック設定"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快捷设置"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快速設定"
+          }
+        }
+      }
+    },
     "快速跳转": {
       "localizations": {
         "en": {
@@ -53235,6 +53439,74 @@
         }
       }
     },
+    "最近 1 条附件消息": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Latest message with attachments"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Latest message with attachments"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添付のある直近1件"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近 1 条附件消息"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近 1 則含附件的訊息"
+          }
+        }
+      }
+    },
+    "最近 2 条附件消息": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Latest 2 messages with attachments"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Latest 2 messages with attachments"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添付のある直近2件"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近 2 条附件消息"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近 2 則含附件的訊息"
+          }
+        }
+      }
+    },
     "最近两次提问保留完整附件正文。更早的长附件文本只发送首尾摘录，选择「全部历史」可保留完整正文。": {
       "localizations": {
         "en": {
@@ -58335,6 +58607,40 @@
         }
       }
     },
+    "标准模式自动引用最多 4 段，工具每次最多检索 5 段；精简模式每次最多 2 段。较早的附件仍可携带已提取的文本。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Standard uses up to 4 excerpts automatically and up to 5 per tool search. Compact uses up to 2 each time. Older attachments can still include extracted text."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Standard uses up to 4 excerpts automatically and up to 5 per tool search. Compact uses up to 2 each time. Older attachments can still include extracted text."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "標準では自動引用は最大4件、ツール検索は1回につき最大5件です。少なめではどちらも最大2件です。古い添付から抽出したテキストは引き続き送信できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标准模式自动引用最多 4 段，工具每次最多检索 5 段；精简模式每次最多 2 段。较早的附件仍可携带已提取的文本。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "標準模式自動引用最多 4 段，工具每次最多檢索 5 段；精簡模式每次最多 2 段。較早的附件仍可附上已擷取的文字。"
+          }
+        }
+      }
+    },
     "标准（1600px · 省流量）": {
       "localizations": {
         "en": {
@@ -61293,6 +61599,74 @@
         }
       }
     },
+    "每 4 条新消息": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Every 4 new messages"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Every 4 new messages"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新着メッセージ4件ごと"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每 4 条新消息"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每 4 則新訊息"
+          }
+        }
+      }
+    },
+    "每 8 条新消息": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Every 8 new messages"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Every 8 new messages"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新着メッセージ8件ごと"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每 8 条新消息"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每 8 則新訊息"
+          }
+        }
+      }
+    },
     "每天自动排课 · 逐词跟读对照 · 情景陪练 · 持续学情记忆": {
       "localizations": {
         "en": {
@@ -61425,6 +61799,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "每次可分享一個 PDF，原檔案上限為 16 MB。"
+          }
+        }
+      }
+    },
+    "每次回答的工具轮数": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tool rounds per answer"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tool rounds per answer"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回答ごとのツール実行ラウンド数"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每次回答的工具轮数"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每次回答的工具輪數"
           }
         }
       }
@@ -66291,6 +66699,40 @@
         }
       }
     },
+    "知识库引用量": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Knowledge base excerpts"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Knowledge base excerpts"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ナレッジベースの引用量"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "知识库引用量"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "知識庫引用量"
+          }
+        }
+      }
+    },
     "知识沉淀": {
       "localizations": {
         "en": {
@@ -68667,6 +69109,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "精煉寫作與潤飾"
+          }
+        }
+      }
+    },
+    "精简": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compact"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compact"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "少なめ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "精简"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "精簡"
           }
         }
       }
@@ -73009,6 +73485,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "自動拆分為連發短氣泡"
+          }
+        }
+      }
+    },
+    "自动提取仅对已开启自动提炼的好友生效。达到工具轮数上限后，模型会使用已有结果回答。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only friends with automatic updates enabled are included. After the last tool round, the model answers using the results it already has."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only friends with automatic updates enabled are included. After the last tool round, the model answers using the results it already has."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動更新を有効にしたフレンドだけが対象です。ツールの実行回数が上限に達すると、モデルはそれまでの結果を使って回答します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动提取仅对已开启自动提炼的好友生效。达到工具轮数上限后，模型会使用已有结果回答。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動擷取僅適用於已開啟自動提煉的好友。達到工具輪數上限後，模型會使用已有結果回答。"
           }
         }
       }

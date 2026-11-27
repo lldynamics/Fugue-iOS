@@ -27,6 +27,26 @@ enum ShortcutService {
         }
     }
 
+    static func completeForegroundHandoff(to conversationID: UUID) async throws {
+        let lock = AppLockController.shared
+        SystemEntryRouter.shared.setLocked(lock.evaluatePendingLockIfNeeded())
+        if isAppLocked(lockController: lock) {
+            if !lock.isAuthenticating {
+                _ = await lock.authenticate()
+            } else {
+                while lock.isAuthenticating {
+                    try Task.checkCancellation()
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+            }
+        }
+        SystemEntryRouter.shared.setLocked(lock.isLocked)
+        try requireUnlocked(lockController: lock)
+        if let routeURL = URL(string: "iosbox://conversation/\(conversationID.uuidString)") {
+            _ = SystemEntryRouter.shared.route(routeURL)
+        }
+    }
+
     static func recipient(for modelID: String, context suppliedContext: ModelContext? = nil) throws -> String {
         let context = suppliedContext ?? AppRuntime.persistence.container.mainContext
         let providers = try context.fetch(FetchDescriptor<ProviderConfig>(sortBy: [SortDescriptor(\.sortOrder)]))

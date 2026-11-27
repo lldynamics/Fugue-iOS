@@ -167,13 +167,24 @@ struct FriendPersistentMemoryTests {
         }
         engine.friendMemoryStore = store
 
-        // 1. Two exchanges (4 relevant messages) in 1-on-1 private chat trigger automatic background memory extraction
+        let prefs = AppPreferences.shared
+        let previousInterval = prefs.friendMemoryInterval
+        defer { prefs.friendMemoryInterval = previousInterval }
+        prefs.friendMemoryInterval = 8
+        // Four messages do not reach the eight-message interval.
         #expect(engine.sendUserMessage(text: "你好，最近我想聊聊江南老宅修缮。", attachments: [], in: privateChat, providers: [providerA, providerB], context: context) == .sent)
         await waitUntilIdle(engine, conversationID: privateChat.id)
         #expect(engine.sendUserMessage(text: "我打算今年秋天先改造老宅天窗。", attachments: [], in: privateChat, providers: [providerA, providerB], context: context) == .sent)
         await waitUntilIdle(engine, conversationID: privateChat.id)
 
         let subject = FriendMemorySubject.persona(savedProfile)
+        #expect(store.visibleEntries(for: subject, includeDisabled: false).isEmpty)
+        prefs.friendMemoryInterval = 0
+        engine.scheduleFriendMemoryExtractionIfNeeded(for: privateChat, providers: [providerA], context: context)
+        #expect(engine.activeFriendMemoryTasks.isEmpty)
+        prefs.friendMemoryInterval = 4
+        engine.scheduleFriendMemoryExtractionIfNeeded(for: privateChat, providers: [providerA], context: context)
+        await waitUntilIdle(engine, conversationID: privateChat.id)
         let entriesAfterPrivate = store.visibleEntries(for: subject, includeDisabled: false)
         #expect(entriesAfterPrivate.contains { $0.content.contains("秋天改造江南老宅的北向天窗") })
 

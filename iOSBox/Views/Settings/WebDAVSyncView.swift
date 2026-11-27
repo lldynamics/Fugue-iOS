@@ -29,7 +29,7 @@ struct WebDAVDraftConfig: Equatable {
             username: normalizedUsername,
             password: password,
             remotePath: normalizedRemotePath,
-            syncPassphrase: syncPassphrase.trimmingCharacters(in: .whitespacesAndNewlines)
+            syncPassphrase: syncPassphrase
         )
     }
 
@@ -51,8 +51,7 @@ struct WebDAVDraftConfig: Equatable {
     }
 
     var canSyncEncrypted: Bool {
-        let trimmedPass = syncPassphrase.trimmingCharacters(in: .whitespacesAndNewlines)
-        return canAuthenticate && EncryptedBackupService.isValidExportPassword(trimmedPass)
+        canAuthenticate && EncryptedBackupService.isValidExportPassword(syncPassphrase)
     }
 
     var hasAnyConfiguredValue: Bool {
@@ -67,8 +66,7 @@ struct WebDAVDraftConfig: Equatable {
         if let targetError = serverTargetValidationError {
             return targetError
         }
-        let trimmedPass = syncPassphrase.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !syncPassphrase.isEmpty && !EncryptedBackupService.isValidExportPassword(trimmedPass) {
+        if !syncPassphrase.isEmpty && !EncryptedBackupService.isValidExportPassword(syncPassphrase) {
             return String(localized: "同步加密密码至少需要 8 位字符。")
         }
         return nil
@@ -529,6 +527,8 @@ struct WebDAVSyncView: View {
             )
             statusIsError = false
             statusMessage = String(localized: "已加密上传完整备份到 \(preferences.webDAVRemotePath)。")
+        } catch is CancellationError {
+            return
         } catch {
             statusIsError = true
             statusMessage = error.localizedDescription

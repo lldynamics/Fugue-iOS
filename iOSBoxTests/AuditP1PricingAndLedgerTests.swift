@@ -229,7 +229,7 @@ struct AuditP1PricingAndLedgerTests {
     }
 }
 
-@Suite("API Consumption Accounting & Optimization Fixes")
+@Suite("API Consumption Accounting & Optimization Fixes", .serialized)
 @MainActor
 struct APIConsumptionAuditFixesTests {
 

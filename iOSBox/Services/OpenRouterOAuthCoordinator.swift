@@ -33,6 +33,8 @@ final class OpenRouterOAuthCoordinator: NSObject, ASWebAuthenticationPresentatio
     nonisolated static let callbackURLString = "iosbox://openrouter-oauth"
 
     private var activeSession: ASWebAuthenticationSession?
+    private var activeGate: AuthContinuationGate?
+    private var activeSessionToken: UUID?
 
     struct PKCEPair: Sendable, Equatable {
         let verifier: String
@@ -126,16 +128,36 @@ final class OpenRouterOAuthCoordinator: NSObject, ASWebAuthenticationPresentatio
     private final class AuthContinuationGate: @unchecked Sendable {
         private let lock = NSLock()
         private var continuation: CheckedContinuation<URL, Error>?
+        private var pendingResult: Result<URL, Error>?
+        private var finished = false
 
-        func install(_ continuation: CheckedContinuation<URL, Error>) {
-            lock.withLock { self.continuation = continuation }
+        func install(_ continuation: CheckedContinuation<URL, Error>) -> Bool {
+            let immediate: Result<URL, Error>? = lock.withLock {
+                if finished {
+                    let res = pendingResult ?? .failure(CancellationError())
+                    pendingResult = nil
+                    return res
+                }
+                self.continuation = continuation
+                return nil
+            }
+            if let immediate {
+                continuation.resume(with: immediate)
+                return false
+            }
+            return true
         }
 
         func resume(with result: Result<URL, Error>) {
             let cont = lock.withLock { () -> CheckedContinuation<URL, Error>? in
-                let c = continuation
-                continuation = nil
-                return c
+                guard !finished else { return nil }
+                finished = true
+                if let c = continuation {
+                    continuation = nil
+                    return c
+                }
+                pendingResult = result
+                return nil
             }
             cont?.resume(with: result)
         }
@@ -153,8 +175,11 @@ final class OpenRouterOAuthCoordinator: NSObject, ASWebAuthenticationPresentatio
     }
 
     func authorize() async throws -> String {
+        activeGate?.resume(with: .failure(OpenRouterOAuthError.cancelled))
+        activeGate = nil
         activeSession?.cancel()
         activeSession = nil
+        activeSessionToken = nil
 
         let pkce = Self.generatePKCEPair()
         let stateNonce = Self.generateStateNonce()
@@ -163,15 +188,22 @@ final class OpenRouterOAuthCoordinator: NSObject, ASWebAuthenticationPresentatio
         }
 
         let gate = AuthContinuationGate()
+        let sessionToken = UUID()
+        activeGate = gate
+        activeSessionToken = sessionToken
         let callbackURL: URL = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                gate.install(continuation)
+                guard gate.install(continuation) else { return }
                 let session = ASWebAuthenticationSession(
                     url: authURL,
                     callbackURLScheme: Self.callbackScheme
                 ) { [weak self] url, error in
                     Task { @MainActor in
-                        self?.activeSession = nil
+                        if self?.activeSessionToken == sessionToken {
+                            self?.activeSession = nil
+                            self?.activeGate = nil
+                            self?.activeSessionToken = nil
+                        }
                         if let authErr = error as? ASWebAuthenticationSessionError,
                            authErr.code == .canceledLogin {
                             gate.resume(with: .failure(OpenRouterOAuthError.cancelled))
@@ -192,15 +224,22 @@ final class OpenRouterOAuthCoordinator: NSObject, ASWebAuthenticationPresentatio
                 session.prefersEphemeralWebBrowserSession = false
                 self.activeSession = session
                 if !session.start() {
-                    self.activeSession = nil
+                    if self.activeSessionToken == sessionToken {
+                        self.activeSession = nil
+                        self.activeGate = nil
+                        self.activeSessionToken = nil
+                    }
                     gate.resume(with: .failure(OpenRouterOAuthError.exchangeFailed("")))
                 }
             }
         } onCancel: {
             gate.resume(with: .failure(CancellationError()))
             Task { @MainActor [weak self] in
-                self?.activeSession?.cancel()
-                self?.activeSession = nil
+                guard let self, self.activeSessionToken == sessionToken else { return }
+                self.activeSession?.cancel()
+                self.activeSession = nil
+                self.activeGate = nil
+                self.activeSessionToken = nil
             }
         }
 

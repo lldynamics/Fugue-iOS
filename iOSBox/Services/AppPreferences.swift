@@ -101,11 +101,29 @@ final class AppPreferences {
         static let moduleEnglishCoachEnabled = "iosbox.pref.moduleEnglishCoachEnabled"
         static let moduleArenaEnabled = "iosbox.pref.moduleArenaEnabled"
         static let moduleUsageTabEnabled = "iosbox.pref.moduleUsageTabEnabled"
+        static let friendMemoryInterval = "iosbox.pref.friendMemoryInterval"
+        static let toolRoundLimit = "iosbox.pref.toolRoundLimit"
+        static let compactKnowledgeReferences = "iosbox.pref.compactKnowledgeReferences"
+        static let mediaMessageLimit = "iosbox.pref.mediaMessageLimit"
         static let imageUploadQuality = ImageUploadQuality.defaultsKey
     }
 
     @ObservationIgnored private let defaults: UserDefaults
 
+    var friendMemoryInterval: Int {
+        didSet { defaults.set(friendMemoryInterval, forKey: Keys.friendMemoryInterval) }
+    }
+    var toolRoundLimit: Int {
+        didSet { defaults.set(toolRoundLimit, forKey: Keys.toolRoundLimit) }
+    }
+    var compactKnowledgeReferences: Bool {
+        didSet { defaults.set(compactKnowledgeReferences, forKey: Keys.compactKnowledgeReferences) }
+    }
+    var automaticPassageLimit: Int { compactKnowledgeReferences ? 2 : 4 }
+    var toolPassageLimit: Int { compactKnowledgeReferences ? 2 : 5 }
+    var mediaMessageLimit: Int {
+        didSet { defaults.set(mediaMessageLimit, forKey: Keys.mediaMessageLimit) }
+    }
     var historyTextBudget: Int {
         didSet { defaults.set(historyTextBudget, forKey: "iosbox.pref.historyTextBudget") }
     }
@@ -461,6 +479,14 @@ final class AppPreferences {
             self.appLockGracePeriod = .immediately
         }
         self.privacyBlurOnBackground = defaults.bool(forKey: Keys.privacyBlurOnBackground)
+        func choice(_ key: String, options: [Int], fallback: Int) -> Int {
+            guard let value = defaults.object(forKey: key) as? Int, options.contains(value) else { return fallback }
+            return value
+        }
+        friendMemoryInterval = choice(Keys.friendMemoryInterval, options: [0, 4, 8], fallback: FriendMemoryStore.autoExtractMinNewMessages)
+        toolRoundLimit = choice(Keys.toolRoundLimit, options: [1, 3, 6], fallback: AgentToolRunner.maxToolRounds)
+        compactKnowledgeReferences = defaults.bool(forKey: Keys.compactKnowledgeReferences)
+        mediaMessageLimit = choice(Keys.mediaMessageLimit, options: [0, 1, 2], fallback: ChatEngine.mediaTurnsToKeep)
         let budget = defaults.integer(forKey: "iosbox.pref.historyTextBudget")
         historyTextBudget = [2048, 8192, 16384].contains(budget) ? budget : 0
         relevantMemoryOnly = defaults.bool(forKey: "iosbox.pref.relevantMemoryOnly")

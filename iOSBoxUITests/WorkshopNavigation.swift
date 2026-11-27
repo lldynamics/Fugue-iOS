@@ -39,7 +39,9 @@ extension XCUIApplication {
             if !library.isHittable { openWorkspaceDrawerIfNeeded(file: file, line: line) }
             library.tap()
         } else {
-            buttons["工作台"].tap()
+            let workshop = buttons["工作台"]
+            if !workshop.isHittable { openWorkspaceDrawerIfNeeded(file: file, line: line) }
+            workshop.tap()
         }
     }
 
@@ -70,7 +72,9 @@ extension XCUIApplication {
             if shortcut.isHittable { shortcut.tap() }
             return
         }
-        let segment = buttons[title].firstMatch
+        let segment = buttons.matching(
+            NSPredicate(format: "label == %@ AND NOT (identifier BEGINSWITH %@)", title, "pad.space.")
+        ).firstMatch
         let categories = buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "分类")).firstMatch
 
         for _ in 0..<4 where !segment.isHittable && !categories.isHittable {

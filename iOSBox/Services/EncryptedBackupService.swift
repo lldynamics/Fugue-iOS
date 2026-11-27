@@ -153,10 +153,10 @@ enum EncryptedBackupService {
     static func isEncryptedBackup(_ data: Data) -> Bool {
         guard !data.isEmpty, data.count <= BackupService.maximumFileBytes else { return false }
         let magicBytes = Data(envelopeMagic.utf8)
-        let headEnd = min(data.count, 4096)
-        let tailStart = max(0, data.count - 4096)
-        let hasMagicInHead = data.range(of: magicBytes, in: 0..<headEnd) != nil
-        let hasMagicInTail = tailStart > 0 && data.range(of: magicBytes, in: tailStart..<data.count) != nil
+        let head = data.prefix(4096)
+        let tail = data.suffix(4096)
+        let hasMagicInHead = head.range(of: magicBytes) != nil
+        let hasMagicInTail = data.count > 4096 && tail.range(of: magicBytes) != nil
         guard hasMagicInHead || hasMagicInTail else { return false }
         if data.count <= 65_536 {
             guard let probe = try? JSONDecoder().decode(MagicProbe.self, from: data) else {
@@ -165,8 +165,8 @@ enum EncryptedBackupService {
             return probe.magic == envelopeMagic
         }
         // Avoid allocating and parsing up to 256 MiB of Base64 ciphertext just to verify the envelope header.
-        let headText = String(decoding: data[0..<headEnd], as: UTF8.self)
-        let tailText = String(decoding: data[tailStart..<data.count], as: UTF8.self)
+        let headText = String(decoding: head, as: UTF8.self)
+        let tailText = String(decoding: tail, as: UTF8.self)
         guard headText.trimmingCharacters(in: .whitespacesAndNewlines).first == "{",
               tailText.trimmingCharacters(in: .whitespacesAndNewlines).last == "}" else {
             return false

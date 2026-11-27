@@ -227,12 +227,7 @@ struct AppearanceSettingsView: View {
             }
 
             Section {
-                Picker("图片上传画质", selection: $preferences.imageUploadQuality) {
-                    ForEach(ImageUploadQuality.allCases) { quality in
-                        Text(quality.label).tag(quality)
-                    }
-                }
-                .accessibilityIdentifier("appearance.imageUploadQuality")
+                ImageUploadQualityPicker()
             } header: {
                 Text("图片与附件")
             } footer: {
@@ -269,5 +264,18 @@ struct AppearanceSettingsView: View {
                 Text(option.label).tag(option.rawValue)
             }
         }
+    }
+}
+
+struct ImageUploadQualityPicker: View {
+    @State private var preferences = AppPreferences.shared
+
+    var body: some View {
+        Picker("图片上传画质", selection: $preferences.imageUploadQuality) {
+            ForEach(ImageUploadQuality.allCases) { quality in
+                Text(quality.label).tag(quality)
+            }
+        }
+        .accessibilityIdentifier("appearance.imageUploadQuality")
     }
 }

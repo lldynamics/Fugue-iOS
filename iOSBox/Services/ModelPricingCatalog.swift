@@ -176,7 +176,24 @@ enum ModelPricingCatalog {
             inputPerMillion: 0.30,
             outputPerMillion: 2.50,
             cacheReadPerMillion: 0.075,
-            cacheWritePerMillion: nil
+            cacheWritePerMillion: nil,
+            audioRates: PracticeAudioRates(input: 1.00, cachedInput: 0.10)
+        ),
+        Preset(
+            id: "gemini-2.5-flash-native-audio",
+            label: "Gemini 2.5 Flash Native Audio ($0.5 / $2 · Audio $3 / $12)",
+            matchPrefixes: [
+                "gemini-2.5-flash-native-audio",
+                "gemini-2.5-flash-preview-native-audio",
+                "gemini-2.5-flash-exp-native-audio",
+                "gemini-2.0-flash-live"
+            ],
+            currency: "USD",
+            inputPerMillion: 0.50,
+            outputPerMillion: 2.00,
+            cacheReadPerMillion: 0.05,
+            cacheWritePerMillion: nil,
+            audioRates: PracticeAudioRates(input: 3.00, output: 12.00, cachedInput: 0.30)
         ),
         Preset(
             id: "gpt-realtime-mini",
@@ -383,9 +400,7 @@ enum ModelPricingCatalog {
         spec.outputPricePerMillion = preset.outputPerMillion
         spec.cacheReadPricePerMillion = preset.cacheReadPerMillion
         spec.cacheWritePricePerMillion = preset.cacheWritePerMillion
-        if let audioRates = preset.audioRates {
-            spec.audioRates = audioRates
-        }
+        spec.audioRates = preset.audioRates
         spec.priceCurrency = preset.currency
         spec.priceSource = .manual
     }

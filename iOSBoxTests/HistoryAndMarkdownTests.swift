@@ -50,6 +50,27 @@ final class PromptHistoryTests: XCTestCase {
         XCTAssertTrue(text.contains("PDF 正文"))
     }
 
+    func testCurrentAttachmentsAndRecentMediaAreDifferentOnTextFollowUps() {
+        let prefs = AppPreferences.shared
+        let previous = prefs.mediaMessageLimit
+        defer { prefs.mediaMessageLimit = previous }
+        let first = ChatMessage(role: .user, content: "A", attachments: [image("a")], sortIndex: 0)
+        let second = ChatMessage(role: .user, content: "B", attachments: [pdf("b")], sortIndex: 1)
+        let followUp = ChatMessage(role: .user, content: "C", sortIndex: 2)
+        func originals(_ messages: [ChatMessage]) -> [String] {
+            ChatEngine.shared.buildPromptHistory(messages: messages, limit: 0)
+                .flatMap(\.attachments).filter { $0.dataBase64 != nil }.map(\.fileName)
+        }
+        prefs.mediaMessageLimit = 0
+        XCTAssertEqual(originals([first, second]), ["b"])
+        XCTAssertTrue(originals([first, second, followUp]).isEmpty)
+        prefs.mediaMessageLimit = 1
+        XCTAssertEqual(originals([first, second, followUp]), ["b"])
+        prefs.mediaMessageLimit = 2
+        XCTAssertEqual(originals([first, second, followUp]), ["a", "b"])
+        XCTAssertNotNil(first.attachments.first?.dataBase64)
+    }
+
     func testOlderDocumentExcerptsReduceInputAcrossChatAndGroupHistory() throws {
         let original = String(repeating: "甲", count: 3_000)
             + String(repeating: "中", count: 16_000) + String(repeating: "乙", count: 1_000)

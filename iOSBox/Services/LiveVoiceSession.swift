@@ -86,7 +86,7 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
     @ObservationIgnored private var standaloneMeterRows: [UUID: PracticeMeterRecord] = [:]
     @ObservationIgnored private var activeGeminiRecord: RequestRecord?
     @ObservationIgnored private var activeGeminiMeterRow: PracticeMeterRecord?
-    @ObservationIgnored private var geminiTurnClosed = false
+    @ObservationIgnored private var closedGeminiTurnStatus: RequestStatus? = nil
 
     /// An injected PCM stream uses the same encoder, socket, VAD and speaker as microphone input.
     @ObservationIgnored private let pcmInput: AsyncStream<Data>?
@@ -175,7 +175,7 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
         self.standaloneMeterRows.removeAll()
         self.activeGeminiRecord = nil
         self.activeGeminiMeterRow = nil
-        self.geminiTurnClosed = false
+        self.closedGeminiTurnStatus = nil
         finishedPracticeNormally = false
         learnerTurnEndedAt = nil
         lastBargeInLocalStopMs = nil
@@ -287,9 +287,15 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
                             try startAudio(socket, id: id, openAI: openAI)
                             if pcmInput != nil { try await audioBecameReady(socket) }
                         }
-                        if openAI { try await receiveOpenAI(event, socket: socket) }
-                        else if let usageMeta = event["usageMetadata"] as? [String: Any] {
-                            recordGeminiUsage(usageMeta)
+                        if openAI {
+                            try await receiveOpenAI(event, socket: socket)
+                        } else {
+                            if let content = event["serverContent"] as? [String: Any] {
+                                rotateClosedGeminiTurnIfNeeded(for: content)
+                            }
+                            if let usageMeta = event["usageMetadata"] as? [String: Any] {
+                                recordGeminiUsage(usageMeta)
+                            }
                         }
                         if let content = event["serverContent"] as? [String: Any] { receive(content) }
                     }
@@ -827,13 +833,24 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
                 "content_index": playbackContentIndex, "audio_end_ms": heard * 1000 / 24000]
     }
 
-    func receive(_ content: [String: Any]) {
-        let startsNewTurnActivity = content["modelTurn"] != nil || content["inputTranscription"] != nil
-        if geminiTurnClosed && startsNewTurnActivity {
-            activeGeminiRecord = nil
-            activeGeminiMeterRow = nil
-            geminiTurnClosed = false
+    private func rotateClosedGeminiTurnIfNeeded(for content: [String: Any]) {
+        let startsNewTurnActivity = content["modelTurn"] != nil
+            || content["inputTranscription"] != nil
+            || content["outputTranscription"] != nil
+        guard let closedStatus = closedGeminiTurnStatus, startsNewTurnActivity else { return }
+        if let record = activeGeminiRecord, record.status == .running {
+            record.finish(closedStatus, elapsedMs: max(1, Int(Date().timeIntervalSince(record.startedAt) * 1000)))
+            if let ctx = activeProviderRef?.modelContext, PersistenceController.canCommitUserData(in: ctx) {
+                try? ctx.save()
+            }
         }
+        activeGeminiRecord = nil
+        activeGeminiMeterRow = nil
+        closedGeminiTurnStatus = nil
+    }
+
+    func receive(_ content: [String: Any]) {
+        rotateClosedGeminiTurnIfNeeded(for: content)
         if content["interrupted"] as? Bool == true {
             player?.stop()
             if engine?.isRunning == true {
@@ -926,7 +943,7 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
         standaloneMeterRows.removeAll()
         activeGeminiRecord = nil
         activeGeminiMeterRow = nil
-        geminiTurnClosed = false
+        closedGeminiTurnStatus = nil
     }
 
     func meterStandaloneRealtime(
@@ -996,17 +1013,17 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
         guard prompt != nil || candidates != nil else { return }
 
         func audioTokenCount(in details: Any?) -> Int? {
-            guard let list = details as? [[String: Any]] else { return nil }
+            guard let list = details as? [[String: Any]], !list.isEmpty else { return nil }
             var sum = 0
-            var matched = false
+            var sawModality = false
             for entry in list {
-                let modality = (entry["modality"] as? String)?.uppercased() ?? ""
-                if modality == "AUDIO", let count = LLMUsage.valid(entry["tokenCount"] as? Int) {
+                guard let rawModality = entry["modality"] as? String else { continue }
+                sawModality = true
+                if rawModality.uppercased() == "AUDIO", let count = LLMUsage.valid(entry["tokenCount"] as? Int) {
                     sum = LLMUsage.saturatedSum(sum, count)
-                    matched = true
                 }
             }
-            return matched ? LLMUsage.valid(sum) : nil
+            return sawModality ? LLMUsage.valid(sum) : nil
         }
 
         let audioIn = audioTokenCount(in: usageMeta["promptTokensDetails"]) ?? prompt
@@ -1052,16 +1069,16 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
                 row.data = encoded
             }
         }
+        if let closedStatus = closedGeminiTurnStatus, record.status == .running {
+            record.finish(closedStatus, elapsedMs: max(1, Int(Date().timeIntervalSince(record.startedAt) * 1000)))
+        }
         try? context.save()
     }
 
     private func finishGeminiTurn(status: RequestStatus) {
-        guard let record = activeGeminiRecord, record.status == .running else {
-            geminiTurnClosed = true
-            return
-        }
+        closedGeminiTurnStatus = status
+        guard let record = activeGeminiRecord, record.status == .running else { return }
         record.finish(status, elapsedMs: max(1, Int(Date().timeIntervalSince(record.startedAt) * 1000)))
-        geminiTurnClosed = true
         if let ctx = activeProviderRef?.modelContext, PersistenceController.canCommitUserData(in: ctx) {
             try? ctx.save()
         }
@@ -1075,7 +1092,7 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
             mutated = true
         }
         if let gemini = activeGeminiRecord, gemini.status == .running {
-            gemini.finish(.interrupted, elapsedMs: max(1, Int(now.timeIntervalSince(gemini.startedAt) * 1000)), now: now)
+            gemini.finish(closedGeminiTurnStatus ?? .interrupted, elapsedMs: max(1, Int(now.timeIntervalSince(gemini.startedAt) * 1000)), now: now)
             mutated = true
         }
         if mutated, let ctx = activeProviderRef?.modelContext, PersistenceController.canCommitUserData(in: ctx) {
@@ -1085,7 +1102,7 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
         standaloneMeterRows.removeAll()
         activeGeminiRecord = nil
         activeGeminiMeterRow = nil
-        geminiTurnClosed = false
+        closedGeminiTurnStatus = nil
     }
 
     private func savePracticeCheckpoint() throws {

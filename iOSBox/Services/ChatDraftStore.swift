@@ -238,7 +238,8 @@ final class ChatDraftStore {
     /// Encodes and writes the draft on a serial background I/O queue so large image/PDF drafts
     /// never block `@MainActor` during typing autosave, while preserving strict linearizability
     /// against synchronous `save`, `remove`, and `load` calls.
-    func saveAsync(_ draft: ChatDraft, for id: UUID) async throws {
+    @discardableResult
+    func saveAsync(_ draft: ChatDraft, for id: UUID) async throws -> Bool {
         let preview = ChatDraftPreview(text: draft.text, attachmentCount: draft.attachments.count, quotedText: draft.quotedText)
         if previews[id] != preview { previews[id] = preview }
         draftDates[id] = preview == .empty ? nil : Date()
@@ -264,12 +265,12 @@ final class ChatDraftStore {
                     }
                 }
             }
-            if isCurrentGeneration(generation, for: id) {
-                unsaved[id] = nil
-            }
+            guard isCurrentGeneration(generation, for: id) else { return false }
+            unsaved[id] = nil
+            return true
         } catch {
             // If a newer save/remove already superseded this write, do not report a stale error.
-            guard isCurrentGeneration(generation, for: id) else { return }
+            guard isCurrentGeneration(generation, for: id) else { return false }
             unsaved[id] = draft
             throw error
         }
@@ -397,6 +398,8 @@ final class ChatDraftState {
             try store.quarantineAndReset(id)
             lastSavedDraft = ChatDraft()
             text = ""
+            pickedMentions = []
+            savedText = ""
             attachments = []
             quotedText = nil
             isLoaded = true
@@ -425,8 +428,8 @@ final class ChatDraftState {
         let snapshot = ChatDraft(text: text, attachments: attachments, quotedText: quotedText, pickedMentions: pickedMentions)
         guard snapshot != lastSavedDraft || persistenceError != nil || store.hasPendingWrite(for: id) else { return }
         do {
-            try await store.saveAsync(snapshot, for: id)
-            guard !isDeleted else { return }
+            let didCommitLatest = try await store.saveAsync(snapshot, for: id)
+            guard didCommitLatest, !isDeleted else { return }
             lastSavedDraft = snapshot
             savedText = snapshot.text
             persistenceError = nil

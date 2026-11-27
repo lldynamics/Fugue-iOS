@@ -248,6 +248,23 @@ struct SystemEntryStore {
             .filter { $0.pathExtension == "json" }
     }
 
+    func sweepOrphanedDraftBlobs(now: Date = Date(), minimumAge: TimeInterval = 180) {
+        guard let all = try? FileManager.default.contentsOfDirectory(
+            at: draftInbox,
+            includingPropertiesForKeys: [.contentModificationDateKey]
+        ) else { return }
+        let activeDraftStems = Set(all.filter { $0.pathExtension == "json" }.map { $0.deletingPathExtension().lastPathComponent })
+        for candidate in all where candidate.pathExtension == "blob" {
+            let name = candidate.deletingPathExtension().lastPathComponent
+            let hasParent = activeDraftStems.contains { name.hasPrefix($0 + "-") }
+            guard !hasParent else { continue }
+            let modified = (try? candidate.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            if now.timeIntervalSince(modified) > minimumAge {
+                try? FileManager.default.removeItem(at: candidate)
+            }
+        }
+    }
+
     func readDraft(_ file: URL) throws -> SharedDraftEntry {
         let entry = try JSONDecoder().decode(SharedDraftEntry.self, from: boundedData(file, limit: 32 * 1024 * 1024))
         guard file.deletingPathExtension().lastPathComponent == entry.id.uuidString else { throw SystemEntryError.importFailed }

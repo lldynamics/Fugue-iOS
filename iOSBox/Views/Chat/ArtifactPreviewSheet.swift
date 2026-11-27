@@ -703,13 +703,40 @@ private enum SVGSafeAllowlistSanitizer {
         var nsStack: [NamespaceFrame] = [
             NamespaceFrame(defaultNS: svgNS, prefixes: ["svg": svgNS, "xlink": xlinkNS], canonicalElement: nil)
         ]
-        var skipDepth = 0
+        var skipStack: [String] = []
         var insideStyleDepth = 0
         var styleBuffer = ""
         var emittedXMLHeader = false
 
         while idx < n {
             if chars[idx] == "<" {
+                if insideStyleDepth > 0 {
+                    if startsWithCaseInsensitive(chars, at: idx, literal: "<![cdata[") {
+                        let start = idx + 9
+                        let end = findLiteral(chars, from: start, literal: "]]>")
+                        let content = String(String.UnicodeScalarView(chars[start..<(end ?? n)]))
+                        styleBuffer.append(content)
+                        idx = end.map { $0 + 3 } ?? n
+                        continue
+                    }
+                    if let parsed = parseTag(chars, from: idx), parsed.isClosing {
+                        let (_, local) = splitQName(parsed.rawName)
+                        if local.lowercased() == "style" {
+                            idx = parsed.nextIndex
+                            insideStyleDepth = 0
+                            let cleanCSS = sanitizeCSSBlock(styleBuffer)
+                            styleBuffer.removeAll(keepingCapacity: true)
+                            out.append(escapeXMLText(cleanCSS))
+                            out.append("</style>")
+                            if nsStack.count > 1 { _ = nsStack.popLast() }
+                            continue
+                        }
+                    }
+                    styleBuffer.append("<")
+                    idx += 1
+                    continue
+                }
+
                 if startsWith(chars, at: idx, literal: "<!--") {
                     idx = advancePast(chars, from: idx + 4, literal: "-->")
                     continue
@@ -718,12 +745,8 @@ private enum SVGSafeAllowlistSanitizer {
                     let start = idx + 9
                     let end = findLiteral(chars, from: start, literal: "]]>")
                     let content = String(String.UnicodeScalarView(chars[start..<(end ?? n)]))
-                    if skipDepth == 0 {
-                        if insideStyleDepth > 0 {
-                            styleBuffer.append(content)
-                        } else {
-                            out.append(escapeXMLText(content))
-                        }
+                    if skipStack.isEmpty {
+                        out.append(escapeXMLText(content))
                     }
                     idx = end.map { $0 + 3 } ?? n
                     continue
@@ -746,7 +769,7 @@ private enum SVGSafeAllowlistSanitizer {
                 }
 
                 guard let parsed = parseTag(chars, from: idx) else {
-                    if skipDepth == 0 && insideStyleDepth == 0 {
+                    if skipStack.isEmpty {
                         out.append("&lt;")
                     }
                     idx += 1
@@ -755,22 +778,12 @@ private enum SVGSafeAllowlistSanitizer {
                 idx = parsed.nextIndex
 
                 if parsed.isClosing {
-                    if insideStyleDepth > 0 {
-                        let (_, local) = splitQName(parsed.rawName)
-                        if local.lowercased() == "style" {
-                            insideStyleDepth -= 1
-                            if insideStyleDepth == 0 {
-                                let cleanCSS = sanitizeCSSBlock(styleBuffer)
-                                styleBuffer.removeAll(keepingCapacity: true)
-                                out.append(escapeXMLText(cleanCSS))
-                                out.append("</style>")
-                                if nsStack.count > 1 { _ = nsStack.popLast() }
-                            }
+                    if !skipStack.isEmpty {
+                        let (_, closeLocal) = splitQName(parsed.rawName)
+                        let lowerClose = closeLocal.lowercased()
+                        if let matchIdx = skipStack.lastIndex(of: lowerClose) {
+                            skipStack.removeSubrange(matchIdx...)
                         }
-                        continue
-                    }
-                    if skipDepth > 0 {
-                        skipDepth -= 1
                         continue
                     }
                     if nsStack.count > 1, let openTag = nsStack.last?.canonicalElement {
@@ -783,12 +796,15 @@ private enum SVGSafeAllowlistSanitizer {
                     continue
                 }
 
-                if insideStyleDepth > 0 {
-                    continue
-                }
-                if skipDepth > 0 {
+                if !skipStack.isEmpty {
+                    let (_, skipLocal) = splitQName(parsed.rawName)
+                    let lowerSkip = skipLocal.lowercased()
                     if !parsed.isSelfClosing {
-                        skipDepth += 1
+                        if lowerSkip == "script" {
+                            idx = advancePastClosingRawTag(chars, from: idx, tagName: "script")
+                        } else if !htmlVoidTags.contains(lowerSkip) {
+                            skipStack.append(lowerSkip)
+                        }
                     }
                     continue
                 }
@@ -818,7 +834,12 @@ private enum SVGSafeAllowlistSanitizer {
                 guard resolvedNS == svgNS,
                       let canonicalTag = allowedElements[elemLocal.lowercased()] else {
                     if !parsed.isSelfClosing {
-                        skipDepth += 1
+                        let lowerDisallowed = elemLocal.lowercased()
+                        if lowerDisallowed == "script" {
+                            idx = advancePastClosingRawTag(chars, from: idx, tagName: "script")
+                        } else if !htmlVoidTags.contains(lowerDisallowed) {
+                            skipStack.append(lowerDisallowed)
+                        }
                     }
                     continue
                 }
@@ -921,10 +942,10 @@ private enum SVGSafeAllowlistSanitizer {
                 while idx < n && chars[idx] != "<" {
                     idx += 1
                 }
-                if skipDepth == 0 {
+                if skipStack.isEmpty {
                     let rawChunk = String(String.UnicodeScalarView(chars[textStart..<idx]))
                     if insideStyleDepth > 0 {
-                        styleBuffer.append(rawChunk)
+                        styleBuffer.append(decodeEntities(rawChunk))
                     } else {
                         out.append(escapeXMLText(decodeEntities(rawChunk)))
                     }
@@ -979,6 +1000,9 @@ private enum SVGSafeAllowlistSanitizer {
             if isXMLWhitespace(c) {
                 i += 1
                 continue
+            }
+            if c == "<" {
+                return nil
             }
             if c == ">" {
                 return ParsedTag(isClosing: isClosing, isSelfClosing: isSelfClosing, rawName: rawName, attributes: attrs, nextIndex: i + 1)
@@ -1103,6 +1127,26 @@ private enum SVGSafeAllowlistSanitizer {
         return sanitizeCSSCore(decoded)
     }
 
+    private static let htmlVoidTags: Set<String> = [
+        "area", "base", "br", "col", "embed", "hr", "img",
+        "input", "link", "meta", "param", "source", "track", "wbr"
+    ]
+
+    private static func advancePastClosingRawTag(_ chars: [UnicodeScalar], from start: Int, tagName: String) -> Int {
+        let n = chars.count
+        var i = start
+        while i < n {
+            if chars[i] == "<", i + 1 < n, chars[i + 1] == "/", let parsed = parseTag(chars, from: i), parsed.isClosing {
+                let (_, local) = splitQName(parsed.rawName)
+                if local.lowercased() == tagName {
+                    return parsed.nextIndex
+                }
+            }
+            i += 1
+        }
+        return n
+    }
+
     private static func sanitizeCSSCore(_ input: String) -> String {
         let withoutComments = stripCSSComments(input)
         let unescaped = decodeCSSBackslashEscapes(withoutComments)
@@ -1169,6 +1213,9 @@ private enum SVGSafeAllowlistSanitizer {
                         out.append(decoded)
                     }
                 } else {
+                    if scalars[i] == "\"" || scalars[i] == "'" || scalars[i] == "\\" {
+                        out.append("\\")
+                    }
                     out.append(scalars[i])
                     i += 1
                 }
@@ -1232,8 +1279,9 @@ private enum SVGSafeAllowlistSanitizer {
     }
 
     private static func rewriteUnsafeCSSURLs(in text: String) -> String {
-        let lowerScalars = Array(text.lowercased().unicodeScalars)
-        guard text.lowercased().contains("url(") || text.lowercased().contains("image-set(") else { return text }
+        let lowerText = text.lowercased()
+        guard lowerText.contains("url(") || lowerText.contains("image-set(") else { return text }
+        let lowerScalars = Array(lowerText.unicodeScalars)
         let origScalars = Array(text.unicodeScalars)
         let n = origScalars.count
         var out = String.UnicodeScalarView()
@@ -1241,6 +1289,36 @@ private enum SVGSafeAllowlistSanitizer {
         var i = 0
 
         while i < n {
+            if let imgSetLen = matchedImageSetFunctionLength(lowerScalars, at: i) {
+                var j = i + imgSetLen
+                while j < n && isXMLWhitespace(origScalars[j]) { j += 1 }
+                if j < n && origScalars[j] == "(" {
+                    var k = j + 1
+                    var depth = 1
+                    var quote: UnicodeScalar?
+                    while k < n && depth > 0 {
+                        let c = origScalars[k]
+                        if c == "\\" && k + 1 < n {
+                            k += 2
+                            continue
+                        }
+                        if let q = quote {
+                            if c == q { quote = nil }
+                        } else if c == "\"" || c == "'" {
+                            quote = c
+                        } else if c == "(" {
+                            depth += 1
+                        } else if c == ")" {
+                            depth -= 1
+                            if depth == 0 { break }
+                        }
+                        k += 1
+                    }
+                    for s in "none".unicodeScalars { out.append(s) }
+                    i = min(k + 1, n)
+                    continue
+                }
+            }
             if matchesWordFunction(lowerScalars, at: i, word: "url") {
                 var j = i + 3
                 while j < n && isXMLWhitespace(origScalars[j]) { j += 1 }
@@ -1249,6 +1327,10 @@ private enum SVGSafeAllowlistSanitizer {
                     var quote: UnicodeScalar?
                     while k < n {
                         let c = origScalars[k]
+                        if c == "\\" && k + 1 < n {
+                            k += 2
+                            continue
+                        }
                         if let q = quote {
                             if c == q { quote = nil }
                         } else if c == "\"" || c == "'" {
@@ -1274,6 +1356,16 @@ private enum SVGSafeAllowlistSanitizer {
             i += 1
         }
         return String(out)
+    }
+
+    private static func matchedImageSetFunctionLength(_ lower: [UnicodeScalar], at index: Int) -> Int? {
+        if matchesWordFunction(lower, at: index, word: "-webkit-image-set") {
+            return 17
+        }
+        if matchesWordFunction(lower, at: index, word: "image-set") {
+            return 9
+        }
+        return nil
     }
 
     private static func matchesWordFunction(_ lower: [UnicodeScalar], at index: Int, word: String) -> Bool {

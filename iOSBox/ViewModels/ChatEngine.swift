@@ -134,7 +134,7 @@ final class ChatEngine {
             activeFriendMemoryTokens.removeValue(forKey: key)
             activeFriendMemoryTasks.removeValue(forKey: key)?.cancel()
             let friendKey = String(key.dropFirst(prefix.count))
-            extractingFriendKeys.remove(friendKey)
+            refreshExtractingFriendKey(friendKey)
         }
         updateBackgroundExecution()
     }
@@ -163,7 +163,7 @@ final class ChatEngine {
                 task.cancel()
                 tasksToAwait.append(task)
             }
-            extractingFriendKeys.remove(String(key.dropFirst(prefix.count)))
+            refreshExtractingFriendKey(String(key.dropFirst(prefix.count)))
         }
         for task in tasksToAwait {
             await task.value
@@ -1115,7 +1115,7 @@ final class ChatEngine {
         forked.assistanceSettings = conversation.assistanceSettings
         forked.assistanceSettings.voicePractice = nil
         forked.folderTag = conversation.folderTag
-        guard PersistenceController.canCommitUserData(in: context) else { return forked }
+        guard PersistenceController.canCommitUserData(in: context) else { return conversation }
         context.insert(forked)
 
         for (index, src) in prefixSlice.enumerated() {
@@ -1397,7 +1397,9 @@ struct PromptHistoryAttachments {
     mutating func attachments(for message: ChatMessage) -> [MessageAttachment] {
         var attachments = message.attachments
         if attachments.contains(where: { $0.dataBase64 != nil }) {
-            if mediaTurnsKept < ChatEngine.mediaTurnsToKeep {
+            let limit = AppPreferences.shared.mediaMessageLimit
+            let keepOriginal = limit == 0 ? (message.role == .user && laterUserMessages == 0) : mediaTurnsKept < limit
+            if keepOriginal {
                 mediaTurnsKept += 1
             } else {
                 attachments = attachments.map(ChatEngine.textOnlyVersion)

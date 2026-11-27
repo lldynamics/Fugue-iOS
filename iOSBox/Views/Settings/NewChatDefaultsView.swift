@@ -57,17 +57,7 @@ struct NewChatDefaultsView: View {
 
             if !targets.isEmpty || preferences.defaultUtilityTargetID != nil {
                 Section {
-                    Picker("轻量辅助模型", selection: $preferences.defaultUtilityTargetID) {
-                        Text("跟随当前对话模型").tag(String?.none)
-                        if let uid = preferences.defaultUtilityTargetID,
-                           !targets.contains(where: { $0.id == uid }) {
-                            Text("原辅助模型不可用").tag(Optional(uid))
-                        }
-                        ForEach(targets) { target in
-                            Text(verbatim: "\(target.providerName) · \(target.modelDisplayName)").tag(Optional(target.id))
-                        }
-                    }
-                    .accessibilityIdentifier("newChat.defaultUtilityModel")
+                    UtilityModelPicker(targets: targets)
                 } footer: {
                     Text("用于自动生成标题、长对话滚动摘要与好友记忆提取。建议选择轻量低价模型，可在高价旗舰模型聊天时大幅降低后台消耗。")
                 }
@@ -77,5 +67,24 @@ struct NewChatDefaultsView: View {
         .sheet(isPresented: $connecting) {
             FirstModelSetupSheet { preferences.defaultTargetID = $0.id }
         }
+    }
+}
+
+struct UtilityModelPicker: View {
+    let targets: [ResolvedModelTarget]
+    @State private var preferences = AppPreferences.shared
+
+    var body: some View {
+        Picker("轻量辅助模型", selection: $preferences.defaultUtilityTargetID) {
+            Text("跟随当前对话模型").tag(String?.none)
+            if let uid = preferences.defaultUtilityTargetID,
+               !targets.contains(where: { $0.id == uid }) {
+                Text("原辅助模型不可用").tag(Optional(uid))
+            }
+            ForEach(targets) { target in
+                Text(verbatim: "\(target.providerName) · \(target.modelDisplayName)").tag(Optional(target.id))
+            }
+        }
+        .accessibilityIdentifier("newChat.defaultUtilityModel")
     }
 }

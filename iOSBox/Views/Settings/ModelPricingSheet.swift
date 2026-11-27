@@ -283,11 +283,32 @@ struct ModelPricingSheet: View {
         models[index].audioRates = audioRates
         models[index].priceCurrency = inVal == nil && audioRates == nil ? nil : currency
         let source = automaticSource ?? .manual
-        let modelUnchanged = initialModel.map { matchesFields($0) && source == ($0.priceSource ?? .manual) } ?? false
+        let nextLongIn: Double?
+        let nextLongOut: Double?
+        let nextLongCached: Double?
+        if source == .openAIShortContext, inVal != nil, let auto = automaticModel {
+            nextLongIn = auto.longContextInputPricePerMillion
+            nextLongOut = auto.longContextOutputPricePerMillion
+            nextLongCached = auto.longContextCachedInputPricePerMillion
+        } else {
+            nextLongIn = nil
+            nextLongOut = nil
+            nextLongCached = nil
+        }
+        let modelUnchanged = initialModel.map {
+            matchesFields($0)
+                && source == ($0.priceSource ?? .manual)
+                && $0.longContextInputPricePerMillion == nextLongIn
+                && $0.longContextOutputPricePerMillion == nextLongOut
+                && $0.longContextCachedInputPricePerMillion == nextLongCached
+        } ?? false
         if modelUnchanged && (!backfillUnpriced || unpricedRecordCount == 0) {
             dismiss()
             return
         }
+        models[index].longContextInputPricePerMillion = nextLongIn
+        models[index].longContextOutputPricePerMillion = nextLongOut
+        models[index].longContextCachedInputPricePerMillion = nextLongCached
         models[index].priceSource = source
         provider.models = models
         if backfillUnpriced && hasAnyPricingInput {

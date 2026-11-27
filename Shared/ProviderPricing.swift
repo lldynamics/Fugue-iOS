@@ -73,7 +73,8 @@ struct ProviderPricing: Equatable {
     }
 
     static func fetchOpenAI(session: URLSession) async throws -> [String: ProviderPricing] {
-        if session === publicSession,
+        let allowCache = (session.configuration.protocolClasses ?? []).isEmpty
+        if allowCache,
            let cached = openAITableCache.withLock({ $0 }),
            Date().timeIntervalSince(cached.fetchedAt) < openAITableTTL {
             return cached.table
@@ -83,7 +84,7 @@ struct ProviderPricing: Equatable {
         request.timeoutInterval = 6
         let data = try await ModelListTransport.boundedData(for: request, session: session, maximumBytes: 512 * 1024)
         let parsed = openAIStandardTable(String(decoding: data, as: UTF8.self))
-        if session === publicSession && !parsed.isEmpty {
+        if allowCache && !parsed.isEmpty {
             openAITableCache.withLock { $0 = (Date(), parsed) }
         }
         return parsed

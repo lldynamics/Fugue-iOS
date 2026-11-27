@@ -28,6 +28,7 @@ final class ShareViewController: UIViewController {
             do {
                 if SystemEntryLocation.isSharedAppLockEnabled {
                     let context = LAContext()
+                    context.localizedFallbackTitle = String(localized: "使用设备密码")
                     var policyError: NSError?
                     if context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &policyError) {
                         let unlocked = try await context.evaluatePolicy(
@@ -38,6 +39,9 @@ final class ShareViewController: UIViewController {
                             self.presentLockedView()
                             return
                         }
+                    } else if (policyError as? LAError)?.code != .passcodeNotSet {
+                        self.presentLockedView(message: policyError?.localizedDescription)
+                        return
                     }
                 }
                 try Task.checkCancellation()
@@ -54,8 +58,11 @@ final class ShareViewController: UIViewController {
                 })))
             } catch is CancellationError {
                 return
-            } catch let laError as LAError where laError.code == .userCancel || laError.code == .systemCancel || laError.code == .appCancel {
-                presentLockedView()
+            } catch let laError as LAError where laError.code != .passcodeNotSet {
+                let message = (laError.code == .userCancel || laError.code == .systemCancel || laError.code == .appCancel)
+                    ? nil
+                    : laError.localizedDescription
+                presentLockedView(message: message)
             } catch {
                 presentContent(AnyView(NavigationStack {
                     ContentUnavailableView(String(localized: "无法处理分享"), systemImage: "exclamationmark.triangle",
@@ -66,12 +73,16 @@ final class ShareViewController: UIViewController {
         }
     }
 
-    private func presentLockedView() {
+    private func presentLockedView(message: String? = nil) {
         presentContent(AnyView(NavigationStack {
             ContentUnavailableView {
                 Label("夜奔已锁定", systemImage: "lock.fill")
             } description: {
-                Text("身份验证已取消，轻点下方按钮重试。")
+                if let message, !message.isEmpty {
+                    Text(verbatim: message)
+                } else {
+                    Text("身份验证已取消，轻点下方按钮重试。")
+                }
             } actions: {
                 Button("重试") { [weak self] in self?.startShareFlow() }
                     .buttonStyle(.borderedProminent)

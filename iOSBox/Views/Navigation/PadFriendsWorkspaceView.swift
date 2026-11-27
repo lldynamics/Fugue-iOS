@@ -563,9 +563,16 @@ struct PadFriendsWorkspaceView: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
                 Spacer()
-                Button("管理记忆") { activeMemorySubject = subject }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(theme.readableText)
+                Button {
+                    activeMemorySubject = subject
+                } label: {
+                    Text("管理记忆")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(theme.readableText)
+                        .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum, alignment: .trailing)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
 
             if let summary, !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

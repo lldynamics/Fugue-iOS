@@ -103,7 +103,7 @@ struct OptionalModuleControls: View {
                 Text("管理模块")
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(preferences.accentTheme.readableText)
-                    .frame(minHeight: DS.TouchTarget.minimum)
+                    .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum, alignment: .trailing)
                     .contentShape(Rectangle())
             } else {
                 Label("管理可选功能", systemImage: "slider.horizontal.3")

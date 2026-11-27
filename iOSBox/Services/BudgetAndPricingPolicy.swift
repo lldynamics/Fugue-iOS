@@ -30,7 +30,9 @@ enum MonthlyBudgetEvaluator {
     }
 
     static func parseInputAmount(_ raw: String) -> Double {
-        let allowed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.contains("-") else { return 0 }
+        let allowed = trimmed
             .filter { $0.isASCII && ($0.isNumber || $0 == "." || $0 == ",") }
         guard !allowed.isEmpty else { return 0 }
 

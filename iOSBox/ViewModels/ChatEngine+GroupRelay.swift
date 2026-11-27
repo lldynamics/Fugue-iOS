@@ -73,6 +73,7 @@ extension ChatEngine {
     ) -> SendOutcome {
         guard conversation.isGroupMode else { return .noAvailableModel }
         guard !isGenerating(in: conversation.id) else { return .busy }
+        guard PersistenceController.canCommitUserData(in: context) else { return .saveFailed }
         guard sendTargets(text: "", attachments: [], in: conversation, providers: providers, forGroupAction: true) != nil else {
             return .noAvailableModel
         }
@@ -88,6 +89,7 @@ extension ChatEngine {
     ) -> SendOutcome {
         guard conversation.isGroupMode else { return .noAvailableModel }
         guard !isGenerating(in: conversation.id) else { return .busy }
+        guard PersistenceController.canCommitUserData(in: context) else { return .saveFailed }
         guard sendTargets(text: "", attachments: [], in: conversation, providers: providers, forGroupAction: true) != nil else {
             return .noAvailableModel
         }
@@ -109,6 +111,7 @@ extension ChatEngine {
     ) -> SendOutcome {
         guard conversation.isGroupMode else { return .noAvailableModel }
         guard !isGenerating(in: conversation.id) else { return .busy }
+        guard PersistenceController.canCommitUserData(in: context) else { return .saveFailed }
         guard let chosen = groupSummarizer(member, in: conversation, providers: providers)?.member else {
             return .noAvailableModel
         }
@@ -242,7 +245,7 @@ extension ChatEngine {
             let kbVolumeIDs = omitKnowledge ? [] : conversation.assistanceSettings.knowledgeVolumeIDs
             if !kbVolumeIDs.isEmpty {
                 let q = self.bookQuestion(in: ConversationTree.activeMessages(in: conversation))
-                knowledgeEvidence = try? await ProjectKnowledgeSearch.retrieve(volumeIDs: kbVolumeIDs, in: context, query: q, maxPassages: 4, chapterLimits: limits)
+                knowledgeEvidence = try? await ProjectKnowledgeSearch.retrieve(volumeIDs: kbVolumeIDs, in: context, query: q, maxPassages: AppPreferences.shared.automaticPassageLimit, chapterLimits: limits)
             }
 
             LiveActivityCoordinator.shared.start(

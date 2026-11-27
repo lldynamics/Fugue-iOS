@@ -415,7 +415,10 @@ enum AudioTranscriptionService {
             }
             if let usage {
                 let parsed = PracticeMeter(usage: usage, kind: kind, rates: spec?.audioRates)
-                if parsed.input != nil || parsed.output != nil || parsed.seconds != nil {
+                if let secs = parsed.seconds, secs > 0 {
+                    return parsed
+                }
+                if let inp = parsed.input, let out = parsed.output, parsed.audioInput != nil, (inp > 0 || out > 0) {
                     return parsed
                 }
             }

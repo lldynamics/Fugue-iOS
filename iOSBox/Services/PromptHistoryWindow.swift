@@ -4,6 +4,13 @@ import Foundation
 enum PromptHistoryWindow {
     static let summaryBatchSize = 6
 
+    private static func estimatedMessageTokens(_ msg: ChatMessage) -> Int {
+        let body = msg.assistanceMetadata.sourceNotice?.body ?? ChatEngine.promptContent(
+            msg.content, quotedExcerpt: msg.role == .user ? msg.assistanceMetadata.quotedExcerpt : nil
+        )
+        return TokenEstimator.estimateTokens(for: body) + 4
+    }
+
     static func messages(_ eligible: [ChatMessage], limit: Int, conversation: Conversation? = nil,
                          dividerID: UUID? = nil) -> ArraySlice<ChatMessage> {
         guard limit > 0 else { return eligible[...] }
@@ -17,19 +24,24 @@ enum PromptHistoryWindow {
                 RollingContextSummaryStore.isSummaryValid($0, dropped: dropped, latestContextDividerID: dividerID)
                     ? $0.coveredMessageCount : nil
             } ?? 0
-            start -= min(summaryBatchSize, dropped.count - covered)
+            let uncovered = max(0, dropped.count - covered)
+            start = max(0, start - min(summaryBatchSize, uncovered))
         }
 
         let window = eligible[start...]
         var remaining = preferences.historyTextBudget
-        guard remaining > 0, let currentQuestion = window.lastIndex(where: { $0.role == .user }) else { return window }
-        var first = currentQuestion
-        for index in window[..<currentQuestion].indices.reversed() {
-            let msg = eligible[index]
-            let body = msg.assistanceMetadata.sourceNotice?.body ?? ChatEngine.promptContent(
-                msg.content, quotedExcerpt: msg.role == .user ? msg.assistanceMetadata.quotedExcerpt : nil
-            )
-            let tokens = TokenEstimator.estimateTokens(for: body) + 4
+        guard remaining > 0, !window.isEmpty else { return window }
+        let anchorIndex = window.lastIndex(where: { $0.role == .user }) ?? window.index(before: window.endIndex)
+        let afterAnchor = window.index(after: anchorIndex)
+        if afterAnchor < window.endIndex {
+            for idx in window[afterAnchor...].indices {
+                remaining -= estimatedMessageTokens(eligible[idx])
+            }
+        }
+        var first = anchorIndex
+        guard remaining > 0 else { return window[first...] }
+        for index in window[..<anchorIndex].indices.reversed() {
+            let tokens = estimatedMessageTokens(eligible[index])
             guard tokens <= remaining else { break }
             remaining -= tokens
             first = index

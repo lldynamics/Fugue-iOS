@@ -52,16 +52,36 @@ enum PinnedHTTPSReader {
     private final class DNSLookupGate: @unchecked Sendable {
         private let lock = NSLock()
         private var continuation: CheckedContinuation<[NWEndpoint.Host], Error>?
+        private var earlyResult: Result<[NWEndpoint.Host], Error>?
+        private var finished = false
+
+        var isFinished: Bool { lock.withLock { finished } }
 
         func install(_ continuation: CheckedContinuation<[NWEndpoint.Host], Error>) {
-            lock.withLock { self.continuation = continuation }
+            let immediate: Result<[NWEndpoint.Host], Error>? = lock.withLock {
+                if finished {
+                    let res = earlyResult ?? .failure(CancellationError())
+                    earlyResult = nil
+                    return res
+                }
+                self.continuation = continuation
+                return nil
+            }
+            if let immediate {
+                continuation.resume(with: immediate)
+            }
         }
 
         func resume(with result: Result<[NWEndpoint.Host], Error>) {
             let cont = lock.withLock { () -> CheckedContinuation<[NWEndpoint.Host], Error>? in
-                let current = continuation
-                continuation = nil
-                return current
+                guard !finished else { return nil }
+                finished = true
+                if let current = continuation {
+                    continuation = nil
+                    return current
+                }
+                earlyResult = result
+                return nil
             }
             cont?.resume(with: result)
         }
@@ -95,6 +115,7 @@ enum PinnedHTTPSReader {
                     gate.resume(with: .failure(URLError(.timedOut)))
                 }
                 dnsQueue.async {
+                    guard !gate.isFinished else { return }
                     var hints = addrinfo()
                     hints.ai_socktype = SOCK_STREAM
                     hints.ai_family = AF_UNSPEC

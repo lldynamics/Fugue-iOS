@@ -1070,8 +1070,7 @@ enum BackupService {
                 }
             }
             if !updatedProfileIDs.isEmpty {
-                let archivedConvIDs = Set(archive.conversations.map(\.id))
-                for (convID, localConv) in existingConversations where !archivedConvIDs.contains(convID) {
+                for (_, localConv) in existingConversations {
                     var settings = localConv.assistanceSettings
                     var touched = false
                     for i in settings.groupMembers.indices {
@@ -1117,10 +1116,8 @@ enum BackupService {
                     txContext.insert(try PracticeMeterRecord(requestID: record.id, meter: meter))
                 }
                 recordsByID[record.id] = record
-                let validRead = RequestRecord.validPrice(snapshot.cacheReadPricePerMillion)
-                let validWrite = RequestRecord.validPrice(snapshot.cacheWritePricePerMillion)
-                if validRead != nil || validWrite != nil {
-                    sidecars.cachePrices[snapshot.id] = .init(read: validRead, write: validWrite)
+                if let pair = snapshot.cachePricePair {
+                    sidecars.cachePrices[snapshot.id] = pair
                 }
                 summary.requests += 1
             }
@@ -1554,6 +1551,25 @@ enum BackupService {
                 if updatedModels[idx].cacheWritePricePerMillion == nil, let price = remoteSpec.cacheWritePricePerMillion {
                     updatedModels[idx].cacheWritePricePerMillion = price
                     updatedModels[idx].priceCurrency = remoteSpec.priceCurrency
+                    modelsMutated = true
+                }
+                if updatedModels[idx].longContextInputPricePerMillion == nil, let price = remoteSpec.longContextInputPricePerMillion {
+                    updatedModels[idx].longContextInputPricePerMillion = price
+                    updatedModels[idx].priceCurrency = remoteSpec.priceCurrency
+                    modelsMutated = true
+                }
+                if updatedModels[idx].longContextOutputPricePerMillion == nil, let price = remoteSpec.longContextOutputPricePerMillion {
+                    updatedModels[idx].longContextOutputPricePerMillion = price
+                    updatedModels[idx].priceCurrency = remoteSpec.priceCurrency
+                    modelsMutated = true
+                }
+                if updatedModels[idx].longContextCachedInputPricePerMillion == nil, let price = remoteSpec.longContextCachedInputPricePerMillion {
+                    updatedModels[idx].longContextCachedInputPricePerMillion = price
+                    updatedModels[idx].priceCurrency = remoteSpec.priceCurrency
+                    modelsMutated = true
+                }
+                if updatedModels[idx].priceSource == nil, let source = remoteSpec.priceSource {
+                    updatedModels[idx].priceSource = source
                     modelsMutated = true
                 }
             }

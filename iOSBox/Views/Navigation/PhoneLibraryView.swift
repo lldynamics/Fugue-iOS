@@ -255,12 +255,23 @@ struct PhoneLibraryView: View {
                             .lineLimit(1)
                         Spacer()
                         if job.isFinished {
-                            Button("完成") { ocrQueue.dismissFinished(bookID: job.id) }
-                                .font(.caption)
+                            Button { ocrQueue.dismissFinished(bookID: job.id) } label: {
+                                Text("完成")
+                                    .font(.caption)
+                                    .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(theme.readableText)
                         } else {
-                            Button("取消") { ocrQueue.cancel(bookID: job.id) }
-                                .font(.caption)
-                                .foregroundStyle(DS.Surface.inkSecondary)
+                            Button { ocrQueue.cancel(bookID: job.id) } label: {
+                                Text("取消")
+                                    .font(.caption)
+                                    .foregroundStyle(DS.Surface.inkSecondary)
+                                    .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                     ProgressView(value: job.fractionCompleted)
@@ -392,7 +403,7 @@ struct PhoneLibraryView: View {
                     }
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(theme.readableText)
-                    .frame(minHeight: DS.TouchTarget.minimum)
+                    .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum, alignment: .trailing)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

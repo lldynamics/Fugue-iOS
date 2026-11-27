@@ -428,8 +428,12 @@ final class WebDAVAutoSyncCoordinator {
         }
         if let mod = metadata.lastModified {
             preferences.webDAVLastRemoteModifiedAt = mod
-        } else if metadata.exists && (metadata.etag?.isEmpty != false) {
-            preferences.webDAVLastRemoteModifiedAt = syncDate
+        } else if metadata.exists {
+            if let etag = metadata.etag, !etag.isEmpty {
+                preferences.webDAVLastRemoteModifiedAt = nil
+            } else {
+                preferences.webDAVLastRemoteModifiedAt = syncDate
+            }
         }
         if updateLastSyncAt {
             preferences.webDAVLastSyncAt = syncDate
@@ -533,7 +537,7 @@ final class WebDAVAutoSyncCoordinator {
         preferences suppliedPreferences: AppPreferences? = nil,
         session: URLSession? = nil
     ) async throws {
-        guard !isSyncing else { return }
+        guard !isSyncing else { throw CancellationError() }
         guard PersistenceController.canCommitUserData(in: context) else { throw BackupError.storageUnavailable }
         let preferences = suppliedPreferences ?? .shared
         isSyncing = true
@@ -558,7 +562,7 @@ final class WebDAVAutoSyncCoordinator {
             session: session
         )
         var finalMeta = putMeta
-        if finalMeta.etag == nil {
+        if !WebDAVSyncService.isStrongETag(finalMeta.etag) {
             if let fetched = try? await WebDAVSyncService.fetchRemoteMetadata(
                 serverURL: serverURL,
                 remotePath: remotePath,
@@ -706,7 +710,7 @@ final class WebDAVAutoSyncCoordinator {
         )
 
         var finalMeta = putMeta
-        if finalMeta.etag == nil {
+        if !WebDAVSyncService.isStrongETag(finalMeta.etag) {
             if let fetched = try? await WebDAVSyncService.fetchRemoteMetadata(
                 serverURL: serverURL,
                 remotePath: remotePath,
@@ -723,5 +727,6 @@ final class WebDAVAutoSyncCoordinator {
             }
         }
         recordSyncedRemoteMetadata(finalMeta, uploadedWorkspaceChangeID: workspaceChangeID, preferences: preferences)
+        defaults.removeObject(forKey: StorageKeys.requiresInitialPullAfterRebuild)
     }
 }

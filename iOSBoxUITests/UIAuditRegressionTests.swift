@@ -29,6 +29,29 @@ final class UIAuditRegressionTests: XCTestCase {
         XCTAssertNotEqual(control.value as? String, before)
         control.tap()
         XCTAssertEqual(control.value as? String, before)
+
+        for id in ["savings.friendInterval", "savings.toolRounds", "savings.knowledge",
+                   "savings.media", "newChat.defaultUtilityModel", "appearance.imageUploadQuality"] {
+            let picker = app.buttons[id].firstMatch
+            for _ in 0..<4 where !picker.isHittable {
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.76))
+                let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.40))
+                start.press(forDuration: 0.05, thenDragTo: end)
+            }
+            XCTAssertTrue(picker.isHittable, "Missing setting: \(id)\n\(app.debugDescription)")
+            if id == "savings.knowledge" {
+                func displays(_ title: String) -> Bool {
+                    picker.value as? String == title || picker.label.contains(title) || picker.staticTexts[title].exists
+                }
+                let original = displays("精简") ? "精简" : "标准"
+                let next = original == "标准" ? "精简" : "标准"
+                picker.tap()
+                app.buttons[next].firstMatch.tap()
+                XCTAssertTrue(displays(next), picker.debugDescription)
+                picker.tap()
+                app.buttons[original].firstMatch.tap()
+            }
+        }
     }
 
     private func capture(_ name: String, app: XCUIApplication) {

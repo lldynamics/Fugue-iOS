@@ -418,6 +418,7 @@ enum ExternalReceiptImporter {
                 if durable { store.removeDraftFiles(for: url) }
             } catch { failed = true }
         }
+        if durable { store.sweepOrphanedDraftBlobs() }
         if failed { throw SystemEntryError.importFailed }
     }
 }

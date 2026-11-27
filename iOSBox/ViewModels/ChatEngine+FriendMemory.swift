@@ -86,7 +86,8 @@ extension ChatEngine {
            checkContext.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
             return
         }
-        guard Self.isAlive(conversation), !conversation.isArenaMode else { return }
+        let interval = AppPreferences.shared.friendMemoryInterval
+        guard interval > 0, Self.isAlive(conversation), !conversation.isArenaMode else { return }
         let subjects = FriendMemorySubject.subjects(in: conversation).filter { subject in
             guard let filter = speakerKeysFilter else { return true }
             return filter.contains(subject.friendKey)
@@ -109,7 +110,7 @@ extension ChatEngine {
             } else {
                 newCount = relevant.count
             }
-            guard newCount >= FriendMemoryStore.autoExtractMinNewMessages else { continue }
+            guard newCount >= interval else { continue }
 
             let taskKey = "\(conversation.id.uuidString):\(subject.friendKey)"
             guard activeFriendMemoryTasks[taskKey] == nil else { continue }
@@ -123,7 +124,7 @@ extension ChatEngine {
                     if self.activeFriendMemoryTokens[taskKey] == token {
                         self.activeFriendMemoryTokens.removeValue(forKey: taskKey)
                         self.activeFriendMemoryTasks.removeValue(forKey: taskKey)
-                        self.extractingFriendKeys.remove(subject.friendKey)
+                        self.refreshExtractingFriendKey(subject.friendKey)
                         self.updateBackgroundExecution()
                     }
                 }
@@ -143,6 +144,15 @@ extension ChatEngine {
         }
     }
 
+    func refreshExtractingFriendKey(_ friendKey: String) {
+        let suffix = ":\(friendKey)"
+        if activeFriendMemoryTokens.keys.contains(where: { $0.hasSuffix(suffix) }) {
+            extractingFriendKeys.insert(friendKey)
+        } else {
+            extractingFriendKeys.remove(friendKey)
+        }
+    }
+
     @discardableResult
     func extractFriendMemoryNow(
         for subject: FriendMemorySubject,
@@ -158,10 +168,16 @@ extension ChatEngine {
             return false
         }
         let taskKey = "\(conversation.id.uuidString):\(subject.friendKey)"
-        activeFriendMemoryTasks[taskKey]?.cancel()
+        activeFriendMemoryTokens.removeValue(forKey: taskKey)
+        activeFriendMemoryTasks.removeValue(forKey: taskKey)?.cancel()
+        let manualToken = UUID()
+        activeFriendMemoryTokens[taskKey] = manualToken
         extractingFriendKeys.insert(subject.friendKey)
         defer {
-            extractingFriendKeys.remove(subject.friendKey)
+            if activeFriendMemoryTokens[taskKey] == manualToken {
+                activeFriendMemoryTokens.removeValue(forKey: taskKey)
+            }
+            refreshExtractingFriendKey(subject.friendKey)
             updateBackgroundExecution()
         }
         return try await performFriendMemoryExtraction(
@@ -199,7 +215,7 @@ extension ChatEngine {
         }
 
         let rec = store.record(for: subject)
-        if !force && (!rec.isEnabled || !rec.autoExtractEnabled) {
+        if !force && (!rec.isEnabled || !rec.autoExtractEnabled || AppPreferences.shared.friendMemoryInterval == 0) {
             return false
         }
 
@@ -294,6 +310,12 @@ extension ChatEngine {
         let validateRecipient = provider.transmissionCheck(for: resolvedTarget.modelID)
         request.validateBeforeSending = { [weak conversation] in
             try validateRecipient()
+            if !force {
+                let current = store.record(for: subject)
+                guard current.isEnabled, current.autoExtractEnabled, AppPreferences.shared.friendMemoryInterval > 0 else {
+                    throw AppCompliance.RequestChanged()
+                }
+            }
             guard let conversation, Self.isAlive(conversation) else {
                 throw AppCompliance.RequestChanged()
             }

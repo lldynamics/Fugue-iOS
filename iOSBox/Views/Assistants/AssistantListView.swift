@@ -98,7 +98,7 @@ struct AssistantListView: View {
                 }
                 switch activeSection {
                 case .friends:
-                    if EmptyFriendsView.isNeeded(profiles: profiles, conversations: conversations, showsGroupChat: preferences.showsGroupChat) {
+                    if EmptyFriendsView.isNeeded(profiles: profiles, conversations: conversations, showsGroupChat: false) {
                         EmptyFriendsView()
                             .listRowBackground(Color.clear)
                     }

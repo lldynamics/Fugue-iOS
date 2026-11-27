@@ -179,10 +179,7 @@ struct RunSkillIntent: AppIntent {
             #else
             try await requestToContinueInForeground("模型仍在生成，请在「夜奔」中继续。")
             #endif
-            if let routeURL = URL(string: "iosbox://conversation/\(conversation.id.uuidString)") {
-                _ = SystemEntryRouter.shared.route(routeURL)
-            }
-            try ShortcutService.requireUnlocked()
+            try await ShortcutService.completeForegroundHandoff(to: conversation.id)
             guard let answer = try await ShortcutService.answer(for: conversation, within: .seconds(300)) else {
                 throw LLMError.apiError(String(localized: "请求耗时过长，已保留部分结果，请在对话中重答。"))
             }

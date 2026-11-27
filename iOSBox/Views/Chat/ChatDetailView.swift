@@ -1545,7 +1545,7 @@ struct ChatDetailView: View {
                 return
             }
             var approved = options
-            approved.selectedMemoryIDs = selected ?? []
+            approved.selectedMemoryIDs = selected
             authorize(targets, search: usesSearch, tools: usesTools, isCurrent: isCurrent) { sendDraft(approved) }
         }
         if showReview, let review = makeSendReview(plan: plan, options: options, memories: memorySnapshot,
@@ -1565,7 +1565,7 @@ struct ChatDetailView: View {
         let knowledgeCount = knowledgeIDs.count
         let estimateRequests = conversation.isArenaMode || conversation.isGroupMode
         let nativeSearch = !conversation.isGroupMode && conversation.assistanceSettings.enableNativeGrounding
-        guard estimateRequests || !memories.isEmpty || knowledgeCount > 0 ||
+        guard estimateRequests || memories.contains(where: \.included) || knowledgeCount > 0 ||
                 !draft.attachments.isEmpty || options.searchQuery != nil || nativeSearch else { return nil }
 
         let title = titleDisclosureTarget(for: plan).map { recipients(for: [$0])[0] }

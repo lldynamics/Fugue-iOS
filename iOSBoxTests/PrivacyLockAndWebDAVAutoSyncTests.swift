@@ -719,7 +719,7 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
         // Yield once so `saveAsync` begins and queues its background write before synchronous `save` runs.
         await Task.yield()
         try store.save(latestDraft, for: id)
-        try await asyncTask.value
+        _ = try await asyncTask.value
 
         XCTAssertEqual(try store.load(id), latestDraft)
         XCTAssertEqual(try ChatDraftStore(directory: dir).load(id), latestDraft)

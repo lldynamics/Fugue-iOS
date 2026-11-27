@@ -456,6 +456,10 @@ final class ChatEnhancementsTests: XCTestCase {
     }
 
     func testAgentToolLoopRequiresUserConsentBeforeSavingMemory() async throws {
+        let prefs = AppPreferences.shared
+        let previous = prefs.toolRoundLimit
+        prefs.toolRoundLimit = 1
+        defer { prefs.toolRoundLimit = previous }
         let p = makeProvider()
         let conv = Conversation(primaryTarget: p.makeTarget(for: p.models[0]))
         conv.assistanceSettings.enableAgentTools = true
@@ -492,6 +496,8 @@ final class ChatEnhancementsTests: XCTestCase {
         try await wait(engine, conv)
 
         XCTAssertEqual(capture.requests.count, 2)
+        XCTAssertFalse(try XCTUnwrap(capture.requests.first).tools.isEmpty)
+        XCTAssertTrue(try XCTUnwrap(capture.requests.last).tools.isEmpty)
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<PersonalMemory>()), 0, "must never auto-save without explicit user confirmation")
 
         let reply = try XCTUnwrap(conv.sortedMessages.last)

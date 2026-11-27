@@ -59,15 +59,15 @@ struct ChatContextInspectorContent: View {
     }
 
     private var totalPromptTokens: Int {
-        activeMessages.compactMap(\.promptTokens).reduce(0, +)
+        activeMessages.compactMap(\.promptTokens).reduce(0) { LLMUsage.saturatedSum($0, $1) }
     }
 
     private var totalCompletionTokens: Int {
-        activeMessages.compactMap(\.completionTokens).reduce(0, +)
+        activeMessages.compactMap(\.completionTokens).reduce(0) { LLMUsage.saturatedSum($0, $1) }
     }
 
     private var totalCachedTokens: Int {
-        activeMessages.compactMap(\.cachedTokens).reduce(0, +)
+        activeMessages.compactMap(\.cachedTokens).reduce(0) { LLMUsage.saturatedSum($0, $1) }
     }
 
     var body: some View {
@@ -171,9 +171,29 @@ struct ChatContextInspectorContent: View {
                 }
                 if !conversationRecords.isEmpty {
                     LabeledContent("累计发起请求数", value: "\(conversationRecords.count)")
-                    let sessionCosts = RequestLedger.costs(conversationRecords.filter { $0.kind != .webSearch })
-                    ForEach(RequestLedger.sortedCurrencies(sessionCosts), id: \.self) { currency in
-                        LabeledContent("本会话预估总费", value: RequestLedger.costText(sessionCosts[currency] ?? 0, currency: currency))
+                    let modelRecords = conversationRecords.filter { $0.kind != .webSearch }
+                    let sessionCosts = RequestLedger.costs(modelRecords)
+                    if sessionCosts.isEmpty {
+                        LabeledContent(
+                            "本会话预估总费",
+                            value: RequestLedger.costOverviewText(
+                                totals: sessionCosts,
+                                modelRecords: modelRecords,
+                                requestCount: conversationRecords.count
+                            )
+                        )
+                    } else {
+                        ForEach(RequestLedger.sortedCurrencies(sessionCosts), id: \.self) { currency in
+                            LabeledContent("本会话预估总费", value: RequestLedger.costText(sessionCosts[currency] ?? 0, currency: currency))
+                        }
+                        let missingCount = modelRecords.filter {
+                            $0.status != .running && $0.status != .blocked && (!$0.hasModelPricing || $0.estimatedCost == nil)
+                        }.count
+                        if missingCount > 0 {
+                            Text("缺少用量或单价：\(missingCount) 次（不按零费用计算）")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
             }

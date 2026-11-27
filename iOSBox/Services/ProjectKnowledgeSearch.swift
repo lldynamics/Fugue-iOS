@@ -24,6 +24,11 @@ struct KnowledgeEvidence: Codable, Equatable, Sendable {
     var query: String
     var passages: [KnowledgePassage]
 
+    @MainActor var forAutomaticPrompt: Self {
+        guard AppPreferences.shared.compactKnowledgeReferences else { return self }
+        return Self(query: query, passages: Array(passages.prefix(AppPreferences.shared.automaticPassageLimit)))
+    }
+
     var uniqueDocumentCount: Int {
         Set(passages.map(\.volumeID)).count
     }

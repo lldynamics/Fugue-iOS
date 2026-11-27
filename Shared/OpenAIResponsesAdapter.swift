@@ -457,6 +457,7 @@ enum OpenAIResponsesAdapter {
                 let callID = (item["call_id"] as? String) ?? itemID
                 let name = (item["name"] as? String) ?? ""
                 let args = (item["arguments"] as? String) ?? ""
+                guard args.utf8.count <= 64 * 1024 else { throw LLMError.unavailableTool }
                 state.activeFunctionCalls[itemID] = (callID: callID, name: name, arguments: args)
             }
 
@@ -520,7 +521,8 @@ enum OpenAIResponsesAdapter {
                         let callID = (item["call_id"] as? String) ?? state.activeFunctionCalls[itemID]?.callID ?? (itemID.isEmpty ? UUID().uuidString : itemID)
                         let name = (item["name"] as? String) ?? state.activeFunctionCalls[itemID]?.name ?? ""
                         let args = (item["arguments"] as? String) ?? state.activeFunctionCalls[itemID]?.arguments ?? "{}"
-                        if !name.isEmpty && args.utf8.count <= 64 * 1024 && state.emittedToolCallIDs.insert(callID).inserted {
+                        guard args.utf8.count <= 64 * 1024 else { throw LLMError.unavailableTool }
+                        if !name.isEmpty && state.emittedToolCallIDs.insert(callID).inserted {
                             emitted.append(.toolCall(LLMToolCall(
                                 id: callID,
                                 name: name,
@@ -653,7 +655,10 @@ enum OpenAIResponsesAdapter {
                           let name = item["name"] as? String, !name.isEmpty {
                     let callID = (item["call_id"] as? String) ?? (item["id"] as? String) ?? UUID().uuidString
                     let args = (item["arguments"] as? String) ?? "{}"
-                    events.append(.toolCall(LLMToolCall(id: callID, name: name, argumentsJSON: args)))
+                    guard args.utf8.count <= 64 * 1024 else { throw LLMError.unavailableTool }
+                    if state.emittedToolCallIDs.insert(callID).inserted {
+                        events.append(.toolCall(LLMToolCall(id: callID, name: name, argumentsJSON: args.isEmpty ? "{}" : args)))
+                    }
                 }
             }
         } else if let text = obj["output_text"] as? String, !text.isEmpty {

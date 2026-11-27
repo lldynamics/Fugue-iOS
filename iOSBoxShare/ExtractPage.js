@@ -25,7 +25,7 @@ var ExtensionPreprocessingJS = {
                     var ariaHidden = el.getAttribute("aria-hidden");
                     if (ariaHidden && String(ariaHidden).toLowerCase() === "true") return true;
                     var inlineStyle = el.getAttribute("style");
-                    if (inlineStyle && /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0+)?\s*(?:;|$)|font-size\s*:\s*0(?:px|pt|em|rem|%)?\s*(?:;|$))/i.test(inlineStyle)) {
+                    if (inlineStyle && /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0+)?(?:\s*!important)?\s*(?:;|$))/i.test(inlineStyle)) {
                         return true;
                     }
                 }
@@ -35,10 +35,35 @@ var ExtensionPreprocessingJS = {
                 if (typeof window !== "undefined" && window.getComputedStyle) {
                     try {
                         var cs = window.getComputedStyle(el);
-                        if (cs && (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0" || parseFloat(cs.fontSize) === 0)) {
+                        if (cs && (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0")) {
                             return true;
                         }
                     } catch (_) {}
+                }
+                return false;
+            }
+
+            function isZeroFontForText(el) {
+                if (!el || el.nodeType !== 1) return false;
+                if (typeof window !== "undefined" && window.getComputedStyle) {
+                    try {
+                        var cs = window.getComputedStyle(el);
+                        if (cs && typeof cs.fontSize === "string" && cs.fontSize.length > 0) {
+                            return parseFloat(cs.fontSize) === 0;
+                        }
+                    } catch (_) {}
+                }
+                var cur = el;
+                while (cur && cur.nodeType === 1) {
+                    if (cur.style && typeof cur.style.fontSize === "string" && cur.style.fontSize.length > 0) {
+                        return parseFloat(cur.style.fontSize) === 0;
+                    }
+                    if (cur.getAttribute) {
+                        var st = cur.getAttribute("style");
+                        var m = st && /(?:^|;)\s*font-size\s*:\s*([^;]+)/i.exec(st);
+                        if (m) return parseFloat(m[1]) === 0;
+                    }
+                    cur = cur.parentElement || cur.parentNode;
                 }
                 return false;
             }
@@ -154,6 +179,9 @@ var ExtensionPreprocessingJS = {
                     if (node.nodeType === 3) {
                         var val = node.nodeValue || "";
                         if (val) {
+                            if (val.trim() && isZeroFontForText(node.parentElement || node.parentNode)) {
+                                continue;
+                            }
                             if (item.inPre) {
                                 pushSegment("pre", val);
                             } else if (item.inCode) {

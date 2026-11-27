@@ -317,9 +317,14 @@ actor FullTextSearchIndex {
                     if let retryHandle { sqlite3_close_v2(retryHandle) }
                     throw FTSDatabaseError.openFailed
                 }
-                try configureAndMigrate(retried)
-                applyFileProtectionIfNeeded()
-                return retried
+                do {
+                    try configureAndMigrate(retried)
+                    applyFileProtectionIfNeeded()
+                    return retried
+                } catch {
+                    sqlite3_close_v2(retried)
+                    throw error
+                }
             }
             throw FTSDatabaseError.openFailed
         }
@@ -339,9 +344,14 @@ actor FullTextSearchIndex {
                     if let fresh { sqlite3_close_v2(fresh) }
                     throw error
                 }
-                try configureAndMigrate(freshOpened)
-                applyFileProtectionIfNeeded()
-                return freshOpened
+                do {
+                    try configureAndMigrate(freshOpened)
+                    applyFileProtectionIfNeeded()
+                    return freshOpened
+                } catch {
+                    sqlite3_close_v2(freshOpened)
+                    throw error
+                }
             }
             throw error
         }
@@ -819,28 +829,34 @@ actor FullTextSearchIndex {
         sqlite3_bind_int(stmt, paramIdx, Int32(max(1, limit)))
 
         var hits: [FTSHitRecord] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            guard let entityType = FTSIndexEntityType(rawValue: columnString(stmt, 1)) else { continue }
-            hits.append(FTSHitRecord(
-                docKey: columnString(stmt, 0),
-                entityType: entityType,
-                parentID: columnString(stmt, 2),
-                itemID: columnString(stmt, 3),
-                title: columnString(stmt, 4),
-                subtitle: columnString(stmt, 5),
-                rawBody: columnString(stmt, 6),
-                rawAux: columnString(stmt, 7),
-                folderTag: columnOptionalString(stmt, 8),
-                isBookmarked: sqlite3_column_int(stmt, 9) != 0,
-                isOtherBranch: sqlite3_column_int(stmt, 10) != 0,
-                role: columnOptionalString(stmt, 11),
-                speaker: columnOptionalString(stmt, 12),
-                chapterIndex: columnOptionalInt(stmt, 13),
-                utf16Offset: columnOptionalInt(stmt, 14),
-                createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 15)),
-                updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 16)),
-                bm25Score: sqlite3_column_double(stmt, 17)
-            ))
+        while true {
+            let rc = sqlite3_step(stmt)
+            if rc == SQLITE_ROW {
+                guard let entityType = FTSIndexEntityType(rawValue: columnString(stmt, 1)) else { continue }
+                hits.append(FTSHitRecord(
+                    docKey: columnString(stmt, 0),
+                    entityType: entityType,
+                    parentID: columnString(stmt, 2),
+                    itemID: columnString(stmt, 3),
+                    title: columnString(stmt, 4),
+                    subtitle: columnString(stmt, 5),
+                    rawBody: columnString(stmt, 6),
+                    rawAux: columnString(stmt, 7),
+                    folderTag: columnOptionalString(stmt, 8),
+                    isBookmarked: sqlite3_column_int(stmt, 9) != 0,
+                    isOtherBranch: sqlite3_column_int(stmt, 10) != 0,
+                    role: columnOptionalString(stmt, 11),
+                    speaker: columnOptionalString(stmt, 12),
+                    chapterIndex: columnOptionalInt(stmt, 13),
+                    utf16Offset: columnOptionalInt(stmt, 14),
+                    createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 15)),
+                    updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 16)),
+                    bm25Score: sqlite3_column_double(stmt, 17)
+                ))
+            } else {
+                try checkStepTerminal(handle, rc)
+                break
+            }
         }
         return hits
     }
@@ -1034,11 +1050,17 @@ actor FullTextSearchIndex {
         bindText(stmt, 1, model)
         for (i, key) in ids.enumerated() { bindText(stmt, Int32(i+2), key) }
         var values: [String: StoredVector] = [:]
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            let size = Int(sqlite3_column_bytes(stmt, 2))
-            guard size > 0, size <= 65536, size.isMultiple(of: 4), let bytes = sqlite3_column_blob(stmt, 2) else { continue }
-            let floats = (0..<size/4).map { bytes.loadUnaligned(fromByteOffset: 4*$0, as: Float.self) }
-            values[columnString(stmt, 0)] = StoredVector(text: columnString(stmt, 1), values: floats)
+        while true {
+            let rc = sqlite3_step(stmt)
+            if rc == SQLITE_ROW {
+                let size = Int(sqlite3_column_bytes(stmt, 2))
+                guard size > 0, size <= 65536, size.isMultiple(of: 4), let bytes = sqlite3_column_blob(stmt, 2) else { continue }
+                let floats = (0..<size/4).map { bytes.loadUnaligned(fromByteOffset: 4*$0, as: Float.self) }
+                values[columnString(stmt, 0)] = StoredVector(text: columnString(stmt, 1), values: floats)
+            } else {
+                try checkStepTerminal(db, rc)
+                break
+            }
         }
         return values
     }
@@ -1085,19 +1107,25 @@ actor FullTextSearchIndex {
         }
 
         var result: [RAGStoredChunk] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            guard let vid = UUID(uuidString: columnString(stmt, 1)) else { continue }
-            let secIdx = Int(sqlite3_column_int(stmt, 3))
-            if let cap = chapterLimits[vid], secIdx > cap { continue }
-            result.append(RAGStoredChunk(
-                chunkID: columnString(stmt, 0),
-                volumeID: vid,
-                documentTitle: columnString(stmt, 2),
-                sectionIndex: secIdx,
-                sectionTitle: columnString(stmt, 4),
-                utf16Offset: Int(sqlite3_column_int(stmt, 5)),
-                rawText: columnString(stmt, 6)
-            ))
+        while true {
+            let rc = sqlite3_step(stmt)
+            if rc == SQLITE_ROW {
+                guard let vid = UUID(uuidString: columnString(stmt, 1)) else { continue }
+                let secIdx = Int(sqlite3_column_int(stmt, 3))
+                if let cap = chapterLimits[vid], secIdx > cap { continue }
+                result.append(RAGStoredChunk(
+                    chunkID: columnString(stmt, 0),
+                    volumeID: vid,
+                    documentTitle: columnString(stmt, 2),
+                    sectionIndex: secIdx,
+                    sectionTitle: columnString(stmt, 4),
+                    utf16Offset: Int(sqlite3_column_int(stmt, 5)),
+                    rawText: columnString(stmt, 6)
+                ))
+            } else {
+                try checkStepTerminal(handle, rc)
+                break
+            }
         }
         return result
     }
@@ -1151,15 +1179,16 @@ actor FullTextSearchIndex {
                 applyFileProtectionIfNeeded()
             }
         } catch {
-            try? exec(handle, "ROLLBACK;")
+            if db == handle {
+                try? exec(handle, "ROLLBACK;")
+            }
             throw error
         }
     }
 
     private func discardCorruptedDatabase(_ handle: OpaquePointer) {
-        if db == handle {
-            db = nil
-        }
+        guard db == handle else { return }
+        db = nil
         sqlite3_close_v2(handle)
         walBackupExclusionApplied = false
         if let databaseURL {

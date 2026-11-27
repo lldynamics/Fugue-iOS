@@ -96,7 +96,8 @@ extension ChatEngine {
             let isContinuationTurn = slots.allSatisfy { $0.kind == .continuation || $0.appendToExisting }
             if !isSynthesisTurn && usesKnowledge {
                 if isContinuationTurn {
-                    if let existingKB = slots.compactMap({ $0.message.assistanceMetadata.knowledgeEvidence }).first {
+                    if let saved = slots.compactMap({ $0.message.assistanceMetadata.knowledgeEvidence }).first {
+                        let existingKB = saved.forAutomaticPrompt
                         if !existingKB.passages.isEmpty {
                             let targetIdx = workingHistory.dropLast().lastIndex(where: { $0.role == .user })
                                 ?? workingHistory.indices.last
@@ -118,7 +119,7 @@ extension ChatEngine {
                                volumeIDs: conversation.assistanceSettings.knowledgeVolumeIDs,
                                in: context,
                                query: originalQuestion,
-                               maxPassages: 4,
+                               maxPassages: AppPreferences.shared.automaticPassageLimit,
                                chapterLimits: limits
                            ),
                            !kbEv.passages.isEmpty {
@@ -145,7 +146,7 @@ extension ChatEngine {
                         volumeIDs: conversation.assistanceSettings.knowledgeVolumeIDs,
                         in: context,
                         query: question,
-                        maxPassages: 4,
+                        maxPassages: AppPreferences.shared.automaticPassageLimit,
                         chapterLimits: limits
                     ) {
                         for slot in slots where Self.isAlive(slot.message) {
@@ -430,13 +431,14 @@ extension ChatEngine {
                 }
             }
             var toolReferences = ToolResultReferences()
-            if AppPreferences.shared.deduplicateToolResults, let evidence = message.assistanceMetadata.knowledgeEvidence,
+            if AppPreferences.shared.deduplicateToolResults, let evidence = message.assistanceMetadata.knowledgeEvidence?.forAutomaticPrompt,
                !evidence.passages.isEmpty {
                 let evidenceText = evidence.promptText()
                 if workingHistory.contains(where: { $0.content.contains(evidenceText) }) {
                     toolReferences.passages = evidence.passages
                 }
             }
+            let toolRoundLimit = AppPreferences.shared.toolRoundLimit
             var toolRound = 0
             var remainingToolCalls = AgentToolRunner.maxCallsPerTurn
             var remainingSearches = AgentToolRunner.maxSearchesPerTurn
@@ -470,7 +472,7 @@ extension ChatEngine {
                     enablePromptCaching: shouldEnableCache,
                     enableNativeSearch: slot.kind != .synthesis && !conversation.isGroupMode && conversation.assistanceSettings.enableNativeGrounding,
                     idleTimeoutSeconds: customTimeout,
-                    tools: toolRound < AgentToolRunner.maxToolRounds && conversation.assistanceSettings.enableAgentTools
+                    tools: toolRound < toolRoundLimit && conversation.assistanceSettings.enableAgentTools
                         && !conversation.isGroupMode && !conversation.isArenaMode ? slot.tools : []
                 )
                 let requiresTools = !request.tools.isEmpty || toolRound > 0
@@ -515,7 +517,7 @@ extension ChatEngine {
 
                 switch outcome {
                 case .completed(let toolCalls, let roundText, let roundReasoning, let thinkingBlocks, let groupDirective):
-                    if !toolCalls.isEmpty && toolRound < AgentToolRunner.maxToolRounds && Self.isAlive(message) {
+                    if !toolCalls.isEmpty && toolRound < toolRoundLimit && Self.isAlive(message) {
                         let searches = toolCalls.filter { $0.name == "web_search" }.count
                         guard toolCalls.count <= remainingToolCalls, searches <= remainingSearches else {
                             message.errorMessage = String(localized: "本轮工具调用已达上限。")
@@ -581,7 +583,7 @@ extension ChatEngine {
                             message.content.append("\n\n")
                         }
                         toolRound += 1
-                        if !shouldEnableCache && toolRound >= 2,
+                        if !shouldEnableCache && !AppPreferences.shared.deduplicateToolResults && toolRound >= 2,
                            let latestAssistantIdx = workingHistory.lastIndex(where: { $0.role == .assistant }) {
                             for idx in workingHistory[..<latestAssistantIdx].indices where workingHistory[idx].role == .tool {
                                 let existing = workingHistory[idx].content
@@ -656,6 +658,7 @@ extension ChatEngine {
 
         let knowledgeHandler: (@Sendable (String) async throws -> KnowledgeEvidence)?
         if call.name == "search_documents" && !message.assistanceMetadata.omittedKnowledge {
+            let passageLimit = AppPreferences.shared.toolPassageLimit
             let kbVolumeIDs = conversation.assistanceSettings.knowledgeVolumeIDs
             let limits = conversation.readingChapterLimits
             if kbVolumeIDs.isEmpty {
@@ -677,7 +680,7 @@ extension ChatEngine {
                         let firstPass = try await ProjectKnowledgeSearch.shared.retrieveCheckingCache(
                             from: initialSnapshots,
                             query: query,
-                            maxPassages: 5,
+                            maxPassages: passageLimit,
                             chapterLimits: limits
                         )
                         guard !firstPass.missingVolumeIDs.isEmpty else {
@@ -701,7 +704,7 @@ extension ChatEngine {
                         return try await ProjectKnowledgeSearch.shared.retrieve(
                             from: merged,
                             query: query,
-                            maxPassages: 5,
+                            maxPassages: passageLimit,
                             chapterLimits: limits
                         )
                     }

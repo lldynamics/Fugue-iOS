@@ -12,12 +12,26 @@ final class TokenSavingsTests: XCTestCase {
         XCTAssertEqual(first.historyTextBudget, 0)
         XCTAssertTrue(first.excerptHistoricalDocuments)
         XCTAssertFalse(first.batchRollingSummaries || first.relevantMemoryOnly || first.deduplicateToolResults)
+        XCTAssertEqual(first.friendMemoryInterval, 4)
+        XCTAssertEqual(first.toolRoundLimit, 6)
+        XCTAssertEqual(first.mediaMessageLimit, 2)
+        XCTAssertEqual(first.automaticPassageLimit, 4)
+        XCTAssertEqual(first.toolPassageLimit, 5)
+        first.friendMemoryInterval = 0
+        first.toolRoundLimit = 3
+        first.mediaMessageLimit = 0
+        first.compactKnowledgeReferences = true
         first.historyTextBudget = 2048
         first.excerptHistoricalDocuments = false
         first.batchRollingSummaries = true
         first.relevantMemoryOnly = true
         first.deduplicateToolResults = true
         let next = AppPreferences(defaults: defaults)
+        XCTAssertEqual(next.friendMemoryInterval, 0)
+        XCTAssertEqual(next.toolRoundLimit, 3)
+        XCTAssertEqual(next.mediaMessageLimit, 0)
+        XCTAssertEqual(next.automaticPassageLimit, 2)
+        XCTAssertEqual(next.toolPassageLimit, 2)
         XCTAssertEqual(next.historyTextBudget, 2048)
         XCTAssertFalse(next.excerptHistoricalDocuments)
         XCTAssertTrue(next.batchRollingSummaries && next.relevantMemoryOnly && next.deduplicateToolResults)
@@ -57,6 +71,21 @@ final class TokenSavingsTests: XCTestCase {
         XCTAssertEqual(try PersonalMemory.entries(in: context, topic: "聊聊足球").map(\.id), [relevant.id])
         XCTAssertEqual(try PersonalMemory.entries(in: context, allowedIDs: [unrelated.id], topic: "足球").map(\.id), [unrelated.id])
         XCTAssertTrue(try PersonalMemory.entries(in: context, topic: "旅行").isEmpty)
+    }
+
+    func testCompactContinuationLimitsSavedEvidenceWithoutChangingCitations() {
+        let prefs = AppPreferences.shared
+        let previous = prefs.compactKnowledgeReferences
+        defer { prefs.compactKnowledgeReferences = previous }
+        let volumeID = UUID()
+        let passages = (1...6).map {
+            KnowledgePassage(id: $0, volumeID: volumeID, documentTitle: "Book", sectionTitle: "Section", excerpt: "Excerpt \($0)")
+        }
+        let saved = KnowledgeEvidence(query: "Topic", passages: passages)
+        prefs.compactKnowledgeReferences = true
+        XCTAssertEqual(saved.forAutomaticPrompt.passages, Array(passages.prefix(2)))
+        prefs.compactKnowledgeReferences = false
+        XCTAssertEqual(saved.forAutomaticPrompt, saved)
     }
 
     func testOnlyIdenticalToolContentIsReplaced() {
