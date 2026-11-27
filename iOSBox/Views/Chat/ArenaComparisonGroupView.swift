@@ -5,14 +5,14 @@ struct ArenaComparisonGroupView: View {
     let messages: [ChatMessage]
     let isGenerating: Bool
     let searchFocus: MessageSearchFocus?
-    let onFollowUp: (ChatMessage) -> Void
-    let onRegenerateSingle: (ChatMessage) -> Void
-    let onContinueSingle: ((ChatMessage) -> Void)?
-    let onSelectRevision: ((ChatMessage, Int) -> Void)?
-    let onQuote: ((String) -> Void)?
-    let onToggleBookmark: ((ChatMessage) -> Void)?
-    let onForkConversation: ((ChatMessage) -> Void)?
-    let onSynthesize: () -> Void
+    let onFollowUp: @MainActor (ChatMessage) -> Void
+    let onRegenerateSingle: @MainActor (ChatMessage) -> Void
+    let onContinueSingle: (@MainActor (ChatMessage) -> Void)?
+    let onSelectRevision: (@MainActor (ChatMessage, Int) -> Void)?
+    let onQuote: (@MainActor (String) -> Void)?
+    let onToggleBookmark: (@MainActor (ChatMessage) -> Void)?
+    let onForkConversation: (@MainActor (ChatMessage) -> Void)?
+    let onSynthesize: @MainActor () -> Void
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var decision: ArenaDecision?
@@ -195,6 +195,27 @@ struct ArenaComparisonGroupView: View {
         }
     }
 
+    private func cardActions(for msg: ChatMessage) -> MessageRowActions {
+        var actions = MessageRowActions()
+        if let onSelectRevision {
+            actions.onSelectRevision = { idx in onSelectRevision(msg, idx) }
+        }
+        actions.onRegenerate = {
+            if msg.isSynthesis { onSynthesize() } else { onRegenerateSingle(msg) }
+        }
+        if let onContinueSingle {
+            actions.onContinueGeneration = { onContinueSingle(msg) }
+        }
+        actions.onQuote = onQuote
+        if let onToggleBookmark {
+            actions.onToggleBookmark = { onToggleBookmark(msg) }
+        }
+        if let onForkConversation {
+            actions.onForkConversation = { onForkConversation(msg) }
+        }
+        return actions
+    }
+
     @ViewBuilder
     private func singleModelCard(_ msg: ChatMessage) -> some View {
         let theme = preferences.accentTheme
@@ -233,14 +254,7 @@ struct ArenaComparisonGroupView: View {
             MessageRowView(
                 message: msg,
                 isCompactCard: true,
-                actions: MessageRowActions(
-                    onSelectRevision: onSelectRevision.map { handler in { idx in handler(msg, idx) } },
-                    onRegenerate: { if msg.isSynthesis { onSynthesize() } else { onRegenerateSingle(msg) } },
-                    onContinueGeneration: onContinueSingle.map { handler in { handler(msg) } },
-                    onQuote: onQuote,
-                    onToggleBookmark: onToggleBookmark.map { handler in { handler(msg) } },
-                    onForkConversation: onForkConversation.map { handler in { handler(msg) } }
-                )
+                actions: cardActions(for: msg)
             )
 
             Divider().opacity(0.45)

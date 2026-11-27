@@ -15,9 +15,89 @@ extension ChatEngine {
             mentions: GroupDiscussionCoordinator.MentionParseResult?,
             mentionOnly: Bool
         )
-        case continueDiscussion
-        case groupVote
-        case summarize(by: GroupMember)
+        case followUp(GroupFollowUp)
+    }
+
+    enum GroupFollowUp {
+        case continueDiscussion, vote, summary(GroupMember)
+
+        var hostMessage: String? {
+            switch self {
+            case .continueDiscussion: return nil
+            case .vote:
+                return String(localized: "🗳️ 发起圆桌表决：请各位明确亮牌（赞成 / 反对 / 中立），并用 1～3 句话说明核心理由。")
+            case .summary(let member):
+                let prefix = "@\(member.mentionToken) "
+                return String(localized: "📋 \(prefix)请帮大家梳理总结目前讨论的核心共识、关键分歧与下一步行动建议。")
+            }
+        }
+    }
+
+    enum GroupOpeningAction {
+        case question(String, GroupDiscussionCoordinator.MentionParseResult?)
+        case followUp(GroupFollowUp)
+    }
+
+    struct GroupOpening {
+        typealias Step = (member: GroupMember, intent: GroupSpeechIntent, allowPass: Bool)
+        let roster: [GroupMember]
+        let steps: [Step]
+        let maxTurns: Int
+        let dynamic: Bool
+    }
+
+    func groupOpening(_ action: GroupOpeningAction, in conversation: Conversation, providers: [ProviderConfig],
+                      prior: [ChatMessage], speakingMode: GroupSpeakingMode) -> GroupOpening? {
+        var roster = conversation.activeGroupMembers.compactMap { member -> GroupMember? in
+            guard let target = AssistancePolicy.resolve(member.target, providers: providers) else { return nil }
+            var resolved = member
+            resolved.target = target
+            return resolved
+        }
+        let limit = conversation.assistanceSettings.groupMaxRelayTurns
+        switch action {
+        case .question(let text, let requested):
+            let mentions = requested.map { selection in
+                GroupDiscussionCoordinator.MentionParseResult(mentionsAll: selection.mentionsAll, members: selection.members.compactMap { selected in
+                    roster.first { $0.id == selected.id && $0.target.id == selected.target.id }
+                })
+            }
+            if speakingMode == .mentionOnly, let mentions { roster = roster.filter { mentions.members.contains($0) } }
+            let planned = GroupDiscussionCoordinator.selectInitialPlan(userText: text, activeMembers: roster, speakingMode: speakingMode,
+                maxRelayTurns: limit, priorMessages: prior, resolvedMentions: mentions)
+            guard !planned.isEmpty else { return nil }
+            let explicit = planned.contains(where: \.explicitMention)
+            let dynamic = speakingMode == .smartRelay
+            let steps = dynamic && !explicit ? Array(planned.prefix(1)) : planned
+            let maximum = GroupDiscussionCoordinator.maximumTurnsForUserMessage(speakingMode: speakingMode, plannedCount: planned.count,
+                explicitMentions: explicit, activeCount: roster.count, configuredLimit: limit)
+            return GroupOpening(roster: roster, steps: steps.map { ($0.member, $0.intent, !dynamic && !explicit) }, maxTurns: maximum, dynamic: dynamic)
+        case .followUp(let action):
+            guard !roster.isEmpty else { return nil }
+            switch action {
+            case .continueDiscussion:
+                let last = prior.last(where: { $0.role == .assistant })?.assistanceMetadata.groupMemberID
+                let index = roster.firstIndex { $0.id == last }.map { ($0 + 1) % roster.count } ?? 0
+                let dynamic = speakingMode != .mentionOnly
+                let maximum = dynamic ? min(max(limit, 2), max(roster.count, 2)) : 1
+                return GroupOpening(roster: roster, steps: [(roster[index], .rebuttal, false)], maxTurns: maximum, dynamic: dynamic)
+            case .vote:
+                return GroupOpening(roster: roster, steps: roster.map { ($0, .vote, false) }, maxTurns: roster.count, dynamic: false)
+            case .summary(let preferred):
+                guard let chosen = roster.first(where: { $0.id == preferred.id && $0.target.id == preferred.target.id }) else { return nil }
+                return GroupOpening(roster: roster, steps: [(chosen, .summarize, false)], maxTurns: 1, dynamic: false)
+            }
+        }
+    }
+
+    func groupTurnOptions(in active: [ChatMessage]) -> AssistanceMetadata {
+        guard let lastUser = active.lastIndex(where: { $0.role == .user }) else { return AssistanceMetadata() }
+        var original = active[lastUser].assistanceMetadata
+        let answers = active[lastUser...].filter { $0.role == .assistant }.map(\.assistanceMetadata)
+        original.selectedMemoryIDs = original.selectedMemoryIDs ?? answers.compactMap(\.selectedMemoryIDs).first
+        original.omittedMemory = original.omittedMemory || answers.contains(where: \.omittedMemory)
+        original.omittedKnowledge = original.omittedKnowledge || answers.contains(where: \.omittedKnowledge)
+        return original
     }
 
     /// Interrupts any ongoing group discussion immediately, keeps already-spoken bubbles clean,
@@ -77,7 +157,7 @@ extension ChatEngine {
         guard sendTargets(text: "", attachments: [], in: conversation, providers: providers, forGroupAction: true) != nil else {
             return .noAvailableModel
         }
-        launchGroupRelaySession(mode: .continueDiscussion, in: conversation, providers: providers, context: context)
+        launchGroupRelaySession(mode: .followUp(.continueDiscussion), in: conversation, providers: providers, context: context)
         return .sent
     }
 
@@ -93,12 +173,9 @@ extension ChatEngine {
         guard sendTargets(text: "", attachments: [], in: conversation, providers: providers, forGroupAction: true) != nil else {
             return .noAvailableModel
         }
-        appendHostGroupActionMessage(
-            String(localized: "🗳️ 发起圆桌表决：请各位明确亮牌（赞成 / 反对 / 中立），并用 1～3 句话说明核心理由。"),
-            in: conversation,
-            context: context
-        )
-        launchGroupRelaySession(mode: .groupVote, in: conversation, providers: providers, context: context)
+        let action = GroupFollowUp.vote
+        if let text = action.hostMessage { appendHostGroupActionMessage(text, in: conversation, context: context) }
+        launchGroupRelaySession(mode: .followUp(action), in: conversation, providers: providers, context: context)
         return .sent
     }
 
@@ -115,13 +192,9 @@ extension ChatEngine {
         guard let chosen = groupSummarizer(member, in: conversation, providers: providers)?.member else {
             return .noAvailableModel
         }
-        let mentionPrefix = "@\(chosen.mentionToken) "
-        appendHostGroupActionMessage(
-            String(localized: "📋 \(mentionPrefix)请帮大家梳理总结目前讨论的核心共识、关键分歧与下一步行动建议。"),
-            in: conversation,
-            context: context
-        )
-        launchGroupRelaySession(mode: .summarize(by: chosen), in: conversation, providers: providers, context: context)
+        let action = GroupFollowUp.summary(chosen)
+        if let text = action.hostMessage { appendHostGroupActionMessage(text, in: conversation, context: context) }
+        launchGroupRelaySession(mode: .followUp(action), in: conversation, providers: providers, context: context)
         return .sent
     }
 
@@ -146,13 +219,10 @@ extension ChatEngine {
         guard PersistenceController.canCommitUserData(in: context) else { return }
         let active = ConversationTree.activeMessages(in: conversation)
         var inheritedMeta = AssistanceMetadata()
-        if let lastUserIdx = active.lastIndex(where: { $0.role == .user }) {
-            let prevUserMeta = active[lastUserIdx].assistanceMetadata
-            let answers = active[lastUserIdx...].filter { $0.role == .assistant }.map(\.assistanceMetadata)
-            inheritedMeta.selectedMemoryIDs = prevUserMeta.selectedMemoryIDs ?? answers.compactMap(\.selectedMemoryIDs).first
-            inheritedMeta.omittedMemory = prevUserMeta.omittedMemory || answers.contains(where: \.omittedMemory)
-            inheritedMeta.omittedKnowledge = prevUserMeta.omittedKnowledge || answers.contains(where: \.omittedKnowledge)
-        }
+        let previous = groupTurnOptions(in: active)
+        inheritedMeta.selectedMemoryIDs = previous.selectedMemoryIDs
+        inheritedMeta.omittedMemory = previous.omittedMemory
+        inheritedMeta.omittedKnowledge = previous.omittedKnowledge
         let shouldUseTree = ConversationTree.usesTree(conversation)
         let parentID = shouldUseTree
             ? (ConversationTree.currentAnchorID(in: conversation) ?? ConversationTree.virtualRootID)
@@ -173,6 +243,99 @@ extension ChatEngine {
         try? context.save()
     }
 
+    func groupPrompt(step: GroupOpening.Step, priorActive: [ChatMessage], conversation: Conversation, activeMembers: [GroupMember],
+                     baseSystemPrompt: String, omitMemory: Bool, englishPreferred: Bool, allowPass: Bool,
+                     searchEvidence: SearchEvidence? = nil, knowledgeEvidence: KnowledgeEvidence? = nil,
+                     recordReferences: (([PersonaExcerpt]) -> Void)? = nil) -> (String, [LLMPromptMessage]) {
+        let limits = conversation.readingChapterLimits
+        let trailingCue: String?
+        switch step.intent {
+        case .vote:
+            trailingCue = englishPreferred
+                ? "[State your explicit vote now (Agree / Disagree / Neutral) and briefly explain why]"
+                : "[请现在亮出你的表决态度（赞成 / 反对 / 中立）并简述理由]"
+        case .summarize:
+            trailingCue = englishPreferred
+                ? "[Synthesize and output the key consensus, disagreements, and next steps from the discussion now]"
+                : "[请现在梳理并输出本轮群讨论纪要]"
+        default:
+            trailingCue = nil
+        }
+
+        var memberHistory = GroupDiscussionCoordinator.buildPromptHistory(
+            messages: priorActive,
+            for: step.member,
+            limit: conversation.contextMessageLimit,
+            trailingCueIfNeeded: trailingCue,
+            preferEnglish: englishPreferred,
+            recordReferences: recordReferences
+        )
+        if let searchEvidence, let lastIdx = memberHistory.indices.last {
+            let oldLast = memberHistory[lastIdx]
+            memberHistory[lastIdx] = LLMPromptMessage(
+                role: oldLast.role,
+                content: oldLast.content + "\n\n" + searchEvidence.prompt,
+                attachments: oldLast.attachments
+            )
+        }
+        if let knowledgeEvidence, !knowledgeEvidence.passages.isEmpty, let lastIdx = memberHistory.indices.last {
+            let oldLast = memberHistory[lastIdx]
+            memberHistory[lastIdx] = LLMPromptMessage(
+                role: oldLast.role,
+                content: oldLast.content + "\n\n" + knowledgeEvidence.promptText(),
+                attachments: oldLast.attachments
+            )
+        }
+
+        let friendMemoryPrompt: String? = {
+            guard !omitMemory,
+                  step.intent != .summarize,
+                  let subject = FriendMemorySubject.from(member: step.member),
+                  let prompt = self.friendMemoryStore.promptBlock(for: subject, preferEnglish: englishPreferred) else {
+                return nil
+            }
+            return prompt.text
+        }()
+        let roomSpoilerPrompt: String? = {
+            guard step.member.bookFriend == nil, !limits.isEmpty else { return nil }
+            let minChapter = limits.values.min() ?? 0
+            return englishPreferred
+                ? "[Reading progress boundary: the host has read up to section \(minChapter + 1). Do not reveal or speculate about later plot twists or unmentioned future events.]"
+                : "【防剧透边界】群主当前仅读至第 \(minChapter + 1) 节，讨论时严禁剧透或提及后续章节未发生的情节。"
+        }()
+        let combinedBaseSystemPrompt = [baseSystemPrompt, friendMemoryPrompt, roomSpoilerPrompt]
+            .compactMap { $0 }
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n\n")
+
+        let systemPrompt = GroupDiscussionCoordinator.buildSystemPrompt(
+            for: step.member,
+            activeMembers: activeMembers,
+            speechStyle: conversation.assistanceSettings.groupSpeechStyle,
+            intent: step.intent,
+            baseSystemPrompt: combinedBaseSystemPrompt,
+            allowPass: allowPass,
+            preferEnglish: englishPreferred
+        )
+        return (systemPrompt, memberHistory)
+    }
+
+    func estimateGroupOpening(_ opening: GroupOpening, history: [ChatMessage], in conversation: Conversation,
+                              providers: [ProviderConfig], baseSystemPrompt: String, omitMemory: Bool) -> [TokenEstimator.Estimate] {
+        let english = GroupDiscussionCoordinator.prefersEnglishPrompts(in: history)
+        return opening.steps.enumerated().map { index, step in
+            let (system, messages) = groupPrompt(step: step, priorActive: history, conversation: conversation, activeMembers: opening.roster,
+                baseSystemPrompt: baseSystemPrompt, omitMemory: omitMemory, englishPreferred: english, allowPass: step.allowPass || index > 0)
+            let target = step.member.target
+            let systemTokens = TokenEstimator.estimateTokens(for: PromptTemplateEngine.render(system, target: target))
+            let tokens = messages.reduce(systemTokens) { total, message in
+                total + TokenEstimator.estimateTokens(for: message.content, attachments: message.attachments, api: target.protocolType, role: message.role) + 4
+            }
+            return TokenEstimator.pricedEstimate(tokens: tokens, target: target, providers: providers)
+        }
+    }
+
     func launchGroupRelaySession(
         mode: GroupSessionRunMode,
         in conversation: Conversation,
@@ -182,39 +345,28 @@ extension ChatEngine {
         let convID = conversation.id
         let token = UUID()
         activeConversationIDs.insert(convID)
+        sessionStore.session(for: convID).isGenerating = true
 
         let masterTask = Task { @MainActor in
             let settings = conversation.assistanceSettings
             var speakingMode = settings.groupSpeakingMode
-            let capturedMentions: GroupDiscussionCoordinator.MentionParseResult?
-            if case .afterUserMessage(_, _, _, _, _, _, let mentions, let only) = mode {
+            let openingAction: GroupOpeningAction
+            let prior: [ChatMessage]
+            switch mode {
+            case .afterUserMessage(let msg, let history, _, _, _, _, let mentions, let only):
                 if only { speakingMode = .mentionOnly }
-                capturedMentions = mentions
-            } else {
-                capturedMentions = nil
+                openingAction = .question(msg.content, mentions)
+                prior = history
+            case .followUp(let action):
+                openingAction = .followUp(action)
+                prior = ConversationTree.activeMessages(in: conversation)
             }
-            let resolvedRoster: [(member: GroupMember, target: ResolvedModelTarget)] = conversation.activeGroupMembers.compactMap { m in
-                if speakingMode == .mentionOnly, let capturedMentions,
-                   !capturedMentions.members.contains(where: { $0.id == m.id && $0.target.id == m.target.id }) {
-                    return nil
-                }
-                guard let resolved = AssistancePolicy.resolve(m.target, providers: providers) else { return nil }
-                var copy = m
-                copy.target = resolved
-                return (copy, resolved)
-            }
-            let activeMembers = resolvedRoster.map(\.member)
-            let targetByMemberID = Dictionary(resolvedRoster.map { ($0.member.id, $0.target) }, uniquingKeysWith: { first, _ in first })
-            let resolvedMentions = capturedMentions.map { mentions in
-                GroupDiscussionCoordinator.MentionParseResult(mentionsAll: mentions.mentionsAll, members: mentions.members.compactMap { selected in
-                    activeMembers.first { $0.id == selected.id && $0.target.id == selected.target.id }
-                })
-            }
-
-            guard !activeMembers.isEmpty else {
+            guard let opening = self.groupOpening(openingAction, in: conversation, providers: providers, prior: prior, speakingMode: speakingMode) else {
                 self.finishGeneration(conversationID: convID, token: token, statuses: [.blocked])
                 return
             }
+            let activeMembers = opening.roster
+            let targetByMemberID = Dictionary(activeMembers.map { ($0.id, $0.target) }, uniquingKeysWith: { first, _ in first })
 
             let omitMemory: Bool
             let memoryInfo: (systemPrompt: String, count: Int)
@@ -229,17 +381,7 @@ extension ChatEngine {
             case .afterUserMessage(let question, _, _, _, _, _, _, _):
                 sourceOptions = question.assistanceMetadata
             default:
-                let active = ConversationTree.activeMessages(in: conversation)
-                if let start = active.lastIndex(where: { $0.role == .user }) {
-                    var original = active[start].assistanceMetadata
-                    // Earlier archives recorded per-turn exclusions on the answering messages.
-                    let answers = active[start...].filter { $0.role == .assistant }.map(\.assistanceMetadata)
-                    original.omittedMemory = original.omittedMemory || answers.contains(where: \.omittedMemory)
-                    original.omittedKnowledge = original.omittedKnowledge || answers.contains(where: \.omittedKnowledge)
-                    sourceOptions = original
-                } else {
-                    sourceOptions = nil
-                }
+                sourceOptions = self.groupTurnOptions(in: ConversationTree.activeMessages(in: conversation))
             }
             let omitKnowledge = sourceOptions?.omittedKnowledge ?? false
             let kbVolumeIDs = omitKnowledge ? [] : conversation.assistanceSettings.knowledgeVolumeIDs
@@ -331,7 +473,7 @@ extension ChatEngine {
                     }
                 }
 
-            case .continueDiscussion, .groupVote, .summarize:
+            case .followUp:
                 omitMemory = sourceOptions?.omittedMemory ?? false
                 memoryInfo = self.prepareMemory(conversation: conversation, omitMemory: omitMemory,
                                                 selectedIDs: sourceOptions?.selectedMemoryIDs,
@@ -344,68 +486,9 @@ extension ChatEngine {
                 return
             }
 
-            var explicitQueue: [(member: GroupMember, intent: GroupSpeechIntent, allowPass: Bool)] = []
-            let maxRelayTurns: Int
-            let dynamicSmartRelay: Bool
-
-            switch mode {
-            case .afterUserMessage(let userMsg, let priorMessages, _, _, _, _, _, _):
-                let planned = GroupDiscussionCoordinator.selectInitialPlan(
-                    userText: userMsg.content,
-                    activeMembers: activeMembers,
-                    speakingMode: speakingMode,
-                    maxRelayTurns: settings.groupMaxRelayTurns,
-                    priorMessages: priorMessages,
-                    resolvedMentions: resolvedMentions
-                )
-                if planned.isEmpty {
-                    self.finishGeneration(conversationID: convID, token: token, statuses: [.blocked])
-                    return
-                }
-                let hasExplicitMentions = planned.contains(where: \.explicitMention)
-                maxRelayTurns = GroupDiscussionCoordinator.maximumTurnsForUserMessage(
-                    speakingMode: speakingMode, plannedCount: planned.count, explicitMentions: hasExplicitMentions,
-                    activeCount: activeMembers.count, configuredLimit: settings.groupMaxRelayTurns
-                )
-                if speakingMode == .smartRelay && !hasExplicitMentions {
-                    explicitQueue = [(planned[0].member, planned[0].intent, false)]
-                    dynamicSmartRelay = true
-                } else if speakingMode == .smartRelay && hasExplicitMentions {
-                    explicitQueue = planned.map { ($0.member, $0.intent, false) }
-                    dynamicSmartRelay = true
-                } else {
-                    explicitQueue = planned.map { ($0.member, $0.intent, !hasExplicitMentions) }
-                    dynamicSmartRelay = false
-                }
-
-            case .continueDiscussion:
-                let currentActive = ConversationTree.activeMessages(in: conversation)
-                let lastSpeakerID = currentActive.last(where: { $0.role == .assistant })?.assistanceMetadata.groupMemberID
-                let startIdx: Int
-                if let lastSpeakerID, let idx = activeMembers.firstIndex(where: { $0.id == lastSpeakerID }) {
-                    startIdx = (idx + 1) % activeMembers.count
-                } else {
-                    startIdx = 0
-                }
-                let starter = activeMembers[startIdx]
-                explicitQueue = [(starter, .rebuttal, false)]
-                dynamicSmartRelay = speakingMode != .mentionOnly
-                maxRelayTurns = dynamicSmartRelay ? min(max(settings.groupMaxRelayTurns, 2), max(activeMembers.count, 2)) : 1
-
-            case .groupVote:
-                explicitQueue = activeMembers.map { ($0, .vote, false) }
-                maxRelayTurns = activeMembers.count
-                dynamicSmartRelay = false
-
-            case .summarize(let preferred):
-                guard let summarizer = activeMembers.first(where: { $0.id == preferred.id && $0.target.id == preferred.target.id }) else {
-                    self.finishGeneration(conversationID: convID, token: token, statuses: [.blocked])
-                    return
-                }
-                explicitQueue = [(summarizer, .summarize, false)]
-                maxRelayTurns = 1
-                dynamicSmartRelay = false
-            }
+            var explicitQueue = opening.steps
+            let maxRelayTurns = opening.maxTurns
+            let dynamicSmartRelay = opening.dynamic
 
             var turnsCompleted = 0
             var turnOutcomes: [RequestStatus] = []
@@ -423,7 +506,12 @@ extension ChatEngine {
                 }
                 step.member = current
 
-                self.activeGroupSpeakers[convID] = "\(step.member.avatarEmoji) \(step.member.displayLabel)"
+                GroupRelayRunner.updateActiveSpeaker(
+                    "\(step.member.avatarEmoji) \(step.member.displayLabel)",
+                    in: convID,
+                    activeGroupSpeakers: &self.activeGroupSpeakers,
+                    sessionStore: self.sessionStore
+                )
                 LiveActivityCoordinator.shared.update(
                     conversationID: convID,
                     speakerOrModel: "\(step.member.avatarEmoji) \(step.member.displayLabel)",
@@ -476,76 +564,11 @@ extension ChatEngine {
                 }
                 try? context.save()
 
-                let trailingCue: String?
-                switch step.intent {
-                case .vote:
-                    trailingCue = englishPreferred
-                        ? "[State your explicit vote now (Agree / Disagree / Neutral) and briefly explain why]"
-                        : "[请现在亮出你的表决态度（赞成 / 反对 / 中立）并简述理由]"
-                case .summarize:
-                    trailingCue = englishPreferred
-                        ? "[Synthesize and output the key consensus, disagreements, and next steps from the discussion now]"
-                        : "[请现在梳理并输出本轮群讨论纪要]"
-                default:
-                    trailingCue = nil
-                }
-
-                var memberHistory = GroupDiscussionCoordinator.buildPromptHistory(
-                    messages: priorActive,
-                    for: step.member,
-                    limit: conversation.contextMessageLimit,
-                    trailingCueIfNeeded: trailingCue,
-                    preferEnglish: englishPreferred,
-                    recordReferences: { replyMsg.assistanceMetadata.personaExcerpts = $0 }
-                )
-                if let searchEvidence, let lastIdx = memberHistory.indices.last {
-                    let oldLast = memberHistory[lastIdx]
-                    memberHistory[lastIdx] = LLMPromptMessage(
-                        role: oldLast.role,
-                        content: oldLast.content + "\n\n" + searchEvidence.prompt,
-                        attachments: oldLast.attachments
-                    )
-                }
-                if let knowledgeEvidence, !knowledgeEvidence.passages.isEmpty, let lastIdx = memberHistory.indices.last {
-                    let oldLast = memberHistory[lastIdx]
-                    memberHistory[lastIdx] = LLMPromptMessage(
-                        role: oldLast.role,
-                        content: oldLast.content + "\n\n" + knowledgeEvidence.promptText(),
-                        attachments: oldLast.attachments
-                    )
-                }
-
-                let friendMemoryPrompt: String? = {
-                    guard !omitMemory,
-                          step.intent != .summarize,
-                          let subject = FriendMemorySubject.from(member: step.member),
-                          let prompt = self.friendMemoryStore.promptBlock(for: subject, preferEnglish: englishPreferred) else {
-                        return nil
-                    }
-                    return prompt.text
-                }()
-                let roomSpoilerPrompt: String? = {
-                    guard step.member.bookFriend == nil, !limits.isEmpty else { return nil }
-                    let minChapter = limits.values.min() ?? 0
-                    return englishPreferred
-                        ? "[Reading progress boundary: the host has read up to section \(minChapter + 1). Do not reveal or speculate about later plot twists or unmentioned future events.]"
-                        : "【防剧透边界】群主当前仅读至第 \(minChapter + 1) 节，讨论时严禁剧透或提及后续章节未发生的情节。"
-                }()
-                let combinedBaseSystemPrompt = [memoryInfo.systemPrompt, friendMemoryPrompt, roomSpoilerPrompt]
-                    .compactMap { $0 }
-                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    .filter { !$0.isEmpty }
-                    .joined(separator: "\n\n")
-
-                let systemPrompt = GroupDiscussionCoordinator.buildSystemPrompt(
-                    for: step.member,
-                    activeMembers: activeMembers,
-                    speechStyle: settings.groupSpeechStyle,
-                    intent: step.intent,
-                    baseSystemPrompt: combinedBaseSystemPrompt,
-                    allowPass: step.allowPass || turnsCompleted > 0,
-                    preferEnglish: englishPreferred
-                )
+                let (systemPrompt, memberHistory) = self.groupPrompt(step: step, priorActive: priorActive, conversation: conversation,
+                    activeMembers: activeMembers, baseSystemPrompt: memoryInfo.systemPrompt, omitMemory: omitMemory,
+                    englishPreferred: englishPreferred, allowPass: step.allowPass || turnsCompleted > 0,
+                    searchEvidence: searchEvidence, knowledgeEvidence: knowledgeEvidence,
+                    recordReferences: { replyMsg.assistanceMetadata.personaExcerpts = $0 })
 
                 let slot = StreamSlot(
                     message: replyMsg,
@@ -757,12 +780,11 @@ extension ChatEngine {
             }
 
             if Self.isAlive(conversation) {
-                conversation.updatedAt = Date()
-                try? context.save()
-                SpotlightIndexService.shared.indexConversation(conversation)
+                self.jobScheduler.finishTurnLifecycle(conversation: conversation, context: context)
             }
             self.finishGeneration(conversationID: convID, token: token, statuses: turnOutcomes)
 
+            guard !Task.isCancelled else { return }
             if let expectedTitle = expectedTitleForAutoGenerate, Self.isAlive(conversation) {
                 self.scheduleAutoTitleGeneration(
                     for: conversation,

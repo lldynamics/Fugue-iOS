@@ -126,6 +126,12 @@ struct WebDAVDraftConfig: Equatable {
             ok = false
         }
         guard ok else { return false }
+        if preferences.webDAVServerURL != clean.serverURL || preferences.webDAVUsername != clean.username ||
+            preferences.webDAVRemotePath != clean.remotePath {
+            preferences.webDAVLastRemoteETag = ""
+            preferences.webDAVLastRemoteModifiedAt = nil
+            preferences.webDAVLastSyncAt = nil
+        }
         preferences.webDAVServerURL = clean.serverURL
         preferences.webDAVUsername = clean.username
         preferences.webDAVRemotePath = clean.remotePath

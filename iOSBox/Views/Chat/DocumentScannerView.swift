@@ -2,8 +2,8 @@ import SwiftUI
 import VisionKit
 
 struct DocumentScannerView: UIViewControllerRepresentable {
-    let onScan: ([UIImage]) -> Void
-    let onError: (String) -> Void
+    let onScan: @MainActor ([UIImage]) -> Void
+    let onError: @MainActor (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
 
@@ -24,33 +24,53 @@ struct DocumentScannerView: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: VNDocumentCameraViewController, context: Context) {}
 
     final class Coordinator: NSObject, VNDocumentCameraViewControllerDelegate {
-        private let parent: DocumentScannerView
+        private let onScan: @MainActor @Sendable ([UIImage]) -> Void
+        private let onError: @MainActor @Sendable (String) -> Void
+        private let dismissAction: @MainActor @Sendable () -> Void
 
+        @MainActor
         init(parent: DocumentScannerView) {
-            self.parent = parent
+            let dismiss = parent.dismiss
+            let onScan = parent.onScan
+            let onError = parent.onError
+            self.dismissAction = { dismiss() }
+            self.onScan = { onScan($0) }
+            self.onError = { onError($0) }
         }
 
-        func documentCameraViewController(
+        nonisolated func documentCameraViewController(
             _ controller: VNDocumentCameraViewController,
             didFinishWith scan: VNDocumentCameraScan
         ) {
             let pages = (0..<scan.pageCount).map { scan.imageOfPage(at: $0) }
-            parent.dismiss()
-            if !pages.isEmpty {
-                parent.onScan(pages)
+            let dismiss = dismissAction
+            let handleScan = onScan
+            Task { @MainActor in
+                dismiss()
+                if !pages.isEmpty {
+                    handleScan(pages)
+                }
             }
         }
 
-        func documentCameraViewControllerDidCancel(_ controller: VNDocumentCameraViewController) {
-            parent.dismiss()
+        nonisolated func documentCameraViewControllerDidCancel(_ controller: VNDocumentCameraViewController) {
+            let dismiss = dismissAction
+            Task { @MainActor in
+                dismiss()
+            }
         }
 
-        func documentCameraViewController(
+        nonisolated func documentCameraViewController(
             _ controller: VNDocumentCameraViewController,
             didFailWithError error: Error
         ) {
-            parent.dismiss()
-            parent.onError(error.localizedDescription)
+            let message = error.localizedDescription
+            let dismiss = dismissAction
+            let handleError = onError
+            Task { @MainActor in
+                dismiss()
+                handleError(message)
+            }
         }
     }
 }

@@ -28,7 +28,7 @@ struct PhoneInboxView<Preview: View>: View {
 
     var body: some View {
         let draft = latestDraft
-        let recent = conversations.lazy.filter { $0.id != draft?.id && !$0.messages.isEmpty }.prefix(3)
+        let recent = conversations.lazy.filter { $0.id != draft?.id && $0.messageCount > 0 }.prefix(3)
         VStack(spacing: 0) {
             if conversations.isEmpty {
                 searchButton.padding(.horizontal, DS.Spacing.xl)

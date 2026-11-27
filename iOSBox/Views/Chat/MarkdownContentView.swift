@@ -391,12 +391,7 @@ private struct CodeBlockCard: View {
             Divider().opacity(0.4)
 
             if showInlinePreview && ArtifactDocumentBuilder.isPreviewable(language: language) && cacheable {
-                SandboxedArtifactWebView(
-                    html: ArtifactDocumentBuilder.htmlDocument(language: language, code: code),
-                    allowsJavaScript: ArtifactDocumentBuilder.allowsJavaScript(for: language)
-                )
-                .frame(height: 230)
-                .background(Color(.systemBackground))
+                LimitedInlineArtifactPreview(language: language, code: code)
             } else {
                 ScrollView(.horizontal, showsIndicators: true) {
                     HStack(alignment: .top, spacing: 10) {

@@ -9,9 +9,11 @@ struct QuickKeySetupSheet: View {
 
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Query(sort: \ProviderConfig.sortOrder) private var existingProviders: [ProviderConfig]
 
     @State private var pasteInput = ""
+    @FocusState private var pasteInputFocused: Bool
     @State private var draft: ProviderSetupDraft
     @State private var showingImport = false
     @State private var showingQRScanner = false
@@ -67,13 +69,14 @@ struct QuickKeySetupSheet: View {
                         }
                         HStack {
                             TextField("或粘贴含 URL / Key 的整段文本…", text: $pasteInput, axis: .vertical)
+                                .focused($pasteInputFocused)
                                 .accessibilityIdentifier("quickSetup.configInput")
                                 .lineLimit(1...3)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
-                            Button("识别") { applyParsedInput(pasteInput) }
-                                .buttonStyle(.bordered)
-                                .disabled(pasteInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            if !showsImportInToolbar {
+                                recognizeImportButton.buttonStyle(.bordered)
+                            }
                         }
                         if let parseNote { Text(parseNote).font(.footnote).foregroundStyle(.secondary) }
                     }
@@ -105,6 +108,7 @@ struct QuickKeySetupSheet: View {
                     }
                 }
             }
+            .accessibilityIdentifier("quickSetup.form")
             .scrollDismissesKeyboard(.interactively)
             .disabled(isBusy)
             .onChange(of: draft) { invalidateVerifiedConnection() }
@@ -126,6 +130,9 @@ struct QuickKeySetupSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(isFirstConnection ? String(localized: "取消") : String(localized: "关闭")) { dismiss() }
                 }
+                if showsImportInToolbar {
+                    ToolbarItem(placement: .confirmationAction) { recognizeImportButton }
+                }
             }
             .navigationDestination(isPresented: $choosingProvider) {
                 ManualConnectionProvidersView(correctKey: { corrected in
@@ -144,6 +151,16 @@ struct QuickKeySetupSheet: View {
                 }
             }
         }
+    }
+
+    private var showsImportInToolbar: Bool {
+        horizontalSizeClass == .compact && pasteInputFocused
+    }
+
+    private var recognizeImportButton: some View {
+        Button("识别") { applyParsedInput(pasteInput) }
+            .accessibilityIdentifier("quickSetup.recognizeImport")
+            .disabled(pasteInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     private var canSaveWithoutVerification: Bool {
@@ -380,6 +397,7 @@ struct QuickKeySetupSheet: View {
             return
         }
         draft.apply(candidate)
+        pasteInputFocused = false
         pasteInput = ""
         showingImport = false
         parseNote = nil

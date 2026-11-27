@@ -234,9 +234,9 @@ struct BookOriginalView: View {
         }
         do {
             if chapters.isEmpty {
-                let data = book.manuscript, limit = throughChapter
+                let manifest = book.chapterManifest, limit = throughChapter
                 let decoded = try await Task.detached(priority: .userInitiated) {
-                    try BookReadingPage.chapters(from: data, through: limit)
+                    try BookReadingPage.chapters(from: manifest, through: limit)
                 }.value
                 try Task.checkCancellation()
                 chapters = decoded

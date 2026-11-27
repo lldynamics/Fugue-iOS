@@ -256,6 +256,7 @@ struct AssistantEditorSheet: View {
         }
         do {
             try PresetKnowledgeStore.shared.setBindings(volumes: knowledgeVolumeIDs, memories: memoryIDs, for: record.id) { try modelContext.save() }
+            WebDAVAutoSyncCoordinator.shared.markWorkspaceChanged(in: modelContext)
             dismiss()
         } catch {
             damagedBindings = error is DecodingError

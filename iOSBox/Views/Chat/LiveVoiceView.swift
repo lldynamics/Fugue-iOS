@@ -46,8 +46,8 @@ struct LiveVoiceView: View {
                     ) {
                         guard visible, phase == .active else { return }
                         activeModel = id
-                        SpeechService.shared.stopSpeaking(deactivateAudioSession: false)
-                        SpeechService.shared.stopDictationIfActive(deactivateAudioSession: false)
+                        SpeechService.shared.stopSpeaking()
+                        SpeechService.shared.stopDictationIfActive()
                         startTask?.cancel()
                         startTask = Task {
                             await voice.start(provider: provider, model: id, ledgerConversationID: sessionConversationID, isCurrent: { visible && phase == .active })

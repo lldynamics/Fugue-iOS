@@ -170,8 +170,8 @@ struct ConversationVoiceView<Timeline: View>: View {
                                                selectedMemoryIDs: selectedMemoryIDs, omitMemory: omitMemory)
             writer = sink
             voice.checkpoint = { lines in try sink.save(lines) }
-            SpeechService.shared.stopSpeaking(deactivateAudioSession: false)
-            SpeechService.shared.stopDictationIfActive(deactivateAudioSession: false)
+            SpeechService.shared.stopSpeaking()
+            SpeechService.shared.stopDictationIfActive()
             startTask?.cancel()
             startTask = Task {
                 guard visible, phase == .active, writer === sink else { return }

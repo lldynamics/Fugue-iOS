@@ -1,0 +1,429 @@
+import SwiftData
+import SwiftUI
+import PhotosUI
+import UniformTypeIdentifiers
+
+struct ChatModelPickerButton: View {
+    var conversationTitle: String? = nil
+    let modelName: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 0) {
+                if let conversationTitle {
+                    Text(verbatim: conversationTitle).font(.headline).foregroundStyle(.primary)
+                }
+                HStack(spacing: 4) {
+                    Text(verbatim: modelName)
+                    Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                }
+                .font(conversationTitle == nil ? .subheadline.weight(.medium) : .caption.weight(.medium))
+                .foregroundStyle(AppPreferences.shared.accentTheme.readableText)
+            }
+            .lineLimit(1)
+            .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("选择模型")
+        .accessibilityIdentifier("chatComposer.model")
+    }
+}
+
+struct ChatStartModeMenu: View {
+    let isGenerating: Bool
+    let onOpenArena: () -> Void
+    let onOpenGroup: (() -> Void)?
+    let onOpenOptions: () -> Void
+
+    @State private var preferences = AppPreferences.shared
+
+    var body: some View {
+        if preferences.simpleDailyMode && preferences.showsArena {
+            Button(action: onOpenArena) {
+                Label("多模型对比", systemImage: "square.split.2x1")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minHeight: DS.TouchTarget.minimum)
+            }
+            .accessibilityIdentifier("chatComposer.compareModels")
+            .disabled(isGenerating)
+        } else if !preferences.simpleDailyMode {
+            Menu {
+                if preferences.showsArena {
+                    Button(action: onOpenArena) { Label("多模型对比", systemImage: "square.split.2x1") }
+                        .disabled(isGenerating)
+                }
+                if preferences.showsGroupChat, let onOpenGroup {
+                    Button(action: onOpenGroup) { Label("圆桌群聊", systemImage: "person.3") }
+                }
+                if !preferences.simpleDailyMode {
+                    Button(action: onOpenOptions) { Label("请求选项", systemImage: "slider.horizontal.3") }
+                }
+            } label: {
+                HStack(spacing: DS.Spacing.xs) {
+                    Text("单聊")
+                    Image(systemName: "chevron.down").font(.caption2).accessibilityHidden(true)
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, DS.Spacing.md)
+                .padding(.vertical, 7)
+                .background(DS.Surface.card, in: Capsule())
+                .overlay(Capsule().strokeBorder(DS.Surface.strongBorder, lineWidth: 1).allowsHitTesting(false))
+                .frame(minHeight: DS.TouchTarget.minimum)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}
+
+extension ComposerBarView {
+    var theme: DS.AccentTheme { preferences.accentTheme }
+    var usesPhoneSingleComposer: Bool { usesPhoneWorkspace && !conversation.isArenaMode && !conversation.isGroupMode }
+
+    var temporaryTarget: ResolvedModelTarget? {
+        get { requestOptions.temporaryTarget }
+        nonmutating set { requestOptions.temporaryTarget = newValue }
+    }
+
+    var canSend: Bool { draft.canSend }
+
+    var availableTargets: [ResolvedModelTarget] {
+        ChatEngine.shared.availableTargets(from: providers)
+    }
+
+    var hasDraftContent: Bool {
+        !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !draft.attachments.isEmpty
+            || (draft.quotedText?.isEmpty == false)
+    }
+
+    var showSlashPopover: Bool {
+        let t = draft.text
+        return t.hasPrefix("/") && !t.contains("\n") && t.count <= 24
+    }
+
+    var showMentionPopover: Bool {
+        guard draft.text.hasSuffix("@") else { return false }
+        if conversation.isGroupMode {
+            return !conversation.activeGroupMembers.isEmpty
+        }
+        return !conversation.isArenaMode && !availableTargets.isEmpty
+    }
+
+    var mentionOnlyHint: String? {
+        guard conversation.isGroupMode,
+              conversation.assistanceSettings.groupSpeakingMode == .mentionOnly,
+              !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !draft.text.contains("@") else {
+            return nil
+        }
+        return String(localized: "当前为「仅 @ 点名」模式，输入 @ 选择要回答的群成员")
+    }
+
+    func refreshMonthlyBudgetNotice() {
+        guard preferences.monthlyBudgetLimit > 0 else {
+            budgetEvaluation = nil
+            return
+        }
+        budgetEvaluation = MonthlyBudgetEvaluator.evaluateCurrentMonth(in: modelContext, preferences: preferences)
+    }
+
+    /// Images attached while the target model(s) aren't flagged as vision-capable.
+    var visionWarning: String? {
+        guard draft.attachments.contains(where: { $0.kind == .image }) else { return nil }
+        if conversation.isGroupMode {
+            let names = conversation.activeGroupMembers
+                .filter { !$0.target.supportsVision }
+                .map(\.displayLabel)
+            guard !names.isEmpty else { return nil }
+            let joined = names.joined(separator: String(localized: "、"))
+            return String(localized: "\(joined) 绑定的模型未标记支持识图，图片可能被忽略或导致报错。")
+        }
+        if conversation.isArenaMode && conversation.arenaTargets.count >= 2 {
+            let names = conversation.arenaTargets.filter { !$0.supportsVision }.map(\.modelDisplayName)
+            guard !names.isEmpty else { return nil }
+            let joined = names.joined(separator: String(localized: "、"))
+            return String(localized: "\(joined) 未标记支持识图，图片可能被忽略或导致报错。")
+        }
+        if let temp = temporaryTarget {
+            guard !temp.supportsVision else { return nil }
+            return String(localized: "当前模型「\(temp.modelDisplayName)」未标记支持识图，图片可能被忽略或导致报错（可在服务商页修改「识图」标记）。")
+        }
+        if conversation.assistanceSettings.automaticRouting { return nil }
+        guard let target = conversation.primaryTarget, !target.supportsVision else { return nil }
+        return String(localized: "当前模型「\(target.modelDisplayName)」未标记支持识图，图片可能被忽略或导致报错（可在服务商页修改「识图」标记）。")
+    }
+
+    var routingUnavailable: Bool {
+        !conversation.isArenaMode && !conversation.isGroupMode && requestOptions.temporaryTarget == nil
+            && conversation.assistanceSettings.automaticRouting && conversation.primaryTarget != nil && routedTarget == nil
+    }
+
+    var effectiveTarget: ResolvedModelTarget? {
+        if let target = requestOptions.forSend(in: conversation, quote: draft.quotedText).overrideTarget { return target }
+        guard let primary = conversation.primaryTarget else { return nil }
+        if conversation.assistanceSettings.automaticRouting {
+            return routedTarget ?? primary
+        }
+        return primary
+    }
+
+    enum WebMode {
+        case off, search
+    }
+
+    var webMode: WebMode {
+        if requestOptions.useSearch || (!conversation.isGroupMode && conversation.assistanceSettings.enableNativeGrounding) {
+            return .search
+        }
+        return .off
+    }
+
+    var webModeTitle: String {
+        if requestOptions.useSearch && !conversation.isGroupMode && conversation.assistanceSettings.enableNativeGrounding {
+            return String(localized: "联网搜索 · 本次 + 原生联网 · 本会话")
+        }
+        if requestOptions.useSearch { return String(localized: "联网搜索 · 本次") }
+        if !conversation.isGroupMode && conversation.assistanceSettings.enableNativeGrounding {
+            return String(localized: "原生联网 · 本会话")
+        }
+        return String(localized: "联网")
+    }
+
+    var showSessionStatusChips: Bool {
+        !isCapabilityDrawerOpen || preferences.simpleDailyMode
+    }
+
+    var hasActiveStatusChips: Bool {
+        (!conversation.isGroupMode && requestOptions.temporaryTarget != nil)
+            || (!isCapabilityDrawerOpen && webMode != .off)
+            || (showSessionStatusChips && !conversation.isGroupMode && conversation.enableThinking)
+            || (showSessionStatusChips && !conversation.isArenaMode && !conversation.isGroupMode && conversation.assistanceSettings.enableAgentTools)
+            || (requestOptions.omitMemory && conversation.assistanceSettings.usePersonalMemory)
+            || routingUnavailable
+            || (routedTarget != nil && routedTarget?.id != conversation.primaryTarget?.id)
+            || (conversation.isGroupMode && !conversation.activeGroupMembers.isEmpty)
+    }
+    // MARK: - Active Status Strip (Slim, State-Driven)
+
+    var skippingMemory: Bool {
+        requestOptions.omitMemory && conversation.assistanceSettings.usePersonalMemory
+    }
+
+    var activeStatusStrip: some View {
+        HStack(spacing: DS.Spacing.xs) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: DS.Spacing.xs) { statusChips }
+            }
+            if hasDraftContent { tokenMeter }
+        }
+        .padding(.horizontal, DS.Spacing.md)
+    }
+
+    @ViewBuilder
+    var statusChips: some View {
+                    if !conversation.isGroupMode, let temp = requestOptions.temporaryTarget {
+                        removableChip(
+                            title: String(localized: "本次 · \(temp.modelDisplayName)"),
+                            systemImage: "cpu",
+                            tint: theme.readableText
+                        ) {
+                            requestOptions.temporaryTarget = nil
+                        }
+                    }
+
+                    if routingUnavailable {
+                        Text("路由模型不可用")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(DS.StatusText.warning)
+                            .padding(.horizontal, DS.Spacing.sm)
+                            .padding(.vertical, 4)
+                            .background(Color.orange.opacity(0.12), in: Capsule())
+                    } else if let target = routedTarget, target.id != conversation.primaryTarget?.id {
+                        Text("本次模型：\(target.modelDisplayName)")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, DS.Spacing.sm)
+                            .padding(.vertical, 4)
+                            .background(DS.Surface.subtle, in: Capsule())
+                    }
+
+                    if webMode != .off && !isCapabilityDrawerOpen {
+                        removableChip(
+                            title: webModeTitle,
+                            systemImage: "globe",
+                            tint: theme.readableText
+                        ) {
+                            setWebMode(.off)
+                        }
+                        .disabled(isGenerating)
+                    }
+
+                    if showSessionStatusChips && !conversation.isGroupMode && conversation.enableThinking {
+                        Menu {
+                            thinkingMenuItems
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "brain")
+                                    .font(.caption2.weight(.semibold))
+                                Text("思考 · \(max(1, conversation.thinkingBudgetTokens / 1024))K")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                            .foregroundStyle(theme.readableText)
+                            .padding(.horizontal, DS.Spacing.sm)
+                            .padding(.vertical, 4)
+                            .background(theme.softFill, in: Capsule())
+                        }
+                        .disabled(isGenerating)
+                    }
+
+                    if showSessionStatusChips && !conversation.isArenaMode && !conversation.isGroupMode && conversation.assistanceSettings.enableAgentTools {
+                        removableChip(
+                            title: String(localized: "工具"),
+                            systemImage: "wrench.and.screwdriver",
+                            tint: theme.readableText
+                        ) {
+                            conversation.assistanceSettings.enableAgentTools = false
+                        }
+                        .disabled(isGenerating)
+                    }
+
+                    if skippingMemory {
+                        removableChip(
+                            title: String(localized: "本次不使用记忆"),
+                            systemImage: "brain.head.profile",
+                            tint: theme.readableText
+                        ) {
+                            requestOptions.omitMemory = false
+                        }
+                        .disabled(isGenerating)
+                    }
+
+                    if conversation.isGroupMode && !conversation.activeGroupMembers.isEmpty {
+                        Menu {
+                            Button("📣 @所有人") {
+                                draft.insertGroupMention(String(localized: "@所有人 ").trimmingCharacters(in: .whitespacesAndNewlines))
+                            }
+                            Divider()
+                            ForEach(conversation.activeGroupMembers) { member in
+                                Button("\(member.avatarEmoji) \(member.displayLabel) · \(member.target.modelDisplayName)") {
+                                    draft.insertGroupMention("@\(member.mentionToken)", memberID: member.id)
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text("@")
+                                    .font(.caption2.weight(.bold))
+                                Text("点名")
+                                    .font(.caption2.weight(.medium))
+                            }
+                            .foregroundStyle(theme.readableText)
+                            .padding(.horizontal, DS.Spacing.sm)
+                            .padding(.vertical, 4)
+                            .background(theme.softFill, in: Capsule())
+                        }
+                        .accessibilityLabel("点名群成员")
+                    }
+    }
+
+    /// Estimated context use. Neutral until it is worth a warning, so the accent color never reads as an alert.
+    var tokenMeter: some View {
+        let textForEstimate = draft.text.count <= 96 ? draft.text : (debouncedEstimateText.isEmpty ? draft.text : debouncedEstimateText)
+        let estimate = TokenEstimator.estimateUpcomingInput(
+            conversation: conversation,
+            providers: providers,
+            draftText: textForEstimate,
+            attachments: draft.attachments,
+            quotedText: draft.quotedText,
+            target: effectiveTarget,
+            omitMemory: skippingMemory, omitKnowledge: requestOptions.omitKnowledge
+        )
+        let windowLimit = ContextWindowCatalog.contextLimit(for: effectiveTarget?.modelID)
+        let fillRatio = ContextWindowCatalog.fillRatio(inputTokens: estimate.inputTokens, modelID: effectiveTarget?.modelID)
+        let levelColor: Color = fillRatio >= 0.85 ? DS.StatusText.error
+            : (fillRatio >= 0.65 ? DS.StatusText.warning : DS.Surface.inkSecondary)
+
+        return HStack(spacing: 5) {
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(DS.Surface.strongBorder)
+                    .frame(width: 26, height: 4)
+                Capsule()
+                    .fill(levelColor)
+                    .frame(width: max(3, 26 * CGFloat(fillRatio)), height: 4)
+            }
+            .accessibilityHidden(true)
+
+            HStack(spacing: 3) {
+                Text(verbatim: "~\(estimate.inputTokens) / \(ContextWindowCatalog.formattedWindow(windowLimit))")
+                if let cost = estimate.estimatedCostText {
+                    Text("· \(cost)")
+                }
+            }
+        }
+        .font(.caption2.monospacedDigit())
+        .foregroundStyle(fillRatio >= 0.65 ? levelColor : Color.secondary)
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(String(localized: "上下文占用约 \(estimate.inputTokens) Token，窗口上限 \(ContextWindowCatalog.formattedWindow(windowLimit))"))
+    }
+    // MARK: - Subcomponents & Menus
+
+    @ViewBuilder
+    var thinkingMenuItems: some View {
+        Button {
+            conversation.enableThinking = false
+        } label: {
+            Label("关闭思考", systemImage: conversation.enableThinking ? "circle" : "checkmark.circle.fill")
+        }
+        Divider()
+        ForEach([
+            (2048, String(localized: "轻量思考 (2K)")),
+            (8192, String(localized: "均衡思考 (8K)")),
+            (16384, String(localized: "深度思考 (16K)")),
+            (32768, String(localized: "极限推理 (32K)"))
+        ], id: \.0) { budget, title in
+            Button {
+                conversation.enableThinking = true
+                conversation.thinkingBudgetTokens = budget
+                preferences.triggerSelectionHaptic()
+            } label: {
+                let selected = conversation.enableThinking && conversation.thinkingBudgetTokens == budget
+                Label(title, systemImage: selected ? "checkmark.circle.fill" : "brain")
+            }
+        }
+    }
+
+    func webModeButton(_ title: LocalizedStringKey, mode: WebMode) -> some View {
+        Button {
+            setWebMode(mode)
+        } label: {
+            if webMode == mode { Label(title, systemImage: "checkmark") }
+            else { Text(title) }
+        }
+    }
+
+    func setWebMode(_ mode: WebMode) {
+        preferences.triggerSelectionHaptic()
+        if mode != .search && searchQueryAutoSync {
+            requestOptions.searchQuery = ""
+            searchQueryAutoSync = false
+        }
+        switch mode {
+        case .off:
+            requestOptions.setSearch(false, draft: "")
+            if !conversation.isGroupMode { conversation.assistanceSettings.enableNativeGrounding = false }
+        case .search:
+            if TavilySearchClient.isConfigured || conversation.isGroupMode || requestOptions.useSearch {
+                let trimmed = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !requestOptions.useSearch { searchQueryAutoSync = requestOptions.searchQuery.isEmpty }
+                requestOptions.setSearch(true, draft: trimmed)
+            } else {
+                conversation.assistanceSettings.enableNativeGrounding = true
+            }
+        }
+    }
+}

@@ -489,6 +489,7 @@ struct AssistantListView: View {
             if books.isEmpty { LocalReadingSampleButton() }
             else {
                 NavigationLink("书架语义检索") { SemanticShelfView() }
+                    .accessibilityIdentifier("bookshelf.semanticSearch")
                 Button { startingLibraryDiscussion = true } label: { Label("用一组资料新建对话", systemImage: "books.vertical") }
             }
             Button {

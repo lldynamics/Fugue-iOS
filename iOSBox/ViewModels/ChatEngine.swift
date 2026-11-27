@@ -66,8 +66,12 @@ final class ChatEngine {
 
     @ObservationIgnored var activeGenerations: [UUID: ActiveGeneration] = [:]
     @ObservationIgnored var activeTitleTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored var activeTitleTokens: [UUID: UUID] = [:]
     @ObservationIgnored var activeSummaryTasks: [UUID: Task<Void, Never>] = [:]
-    @ObservationIgnored var activeSummaryTokens: [UUID: UUID] = [:]
+    final class SummaryJob {
+        var queued: ((_ drainThrough: UUID?) -> Void)?
+    }
+    @ObservationIgnored var activeSummaryJobs: [UUID: SummaryJob] = [:]
     @ObservationIgnored var activeFriendMemoryTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var activeFriendMemoryTokens: [String: UUID] = [:]
     @ObservationIgnored var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
@@ -78,6 +82,9 @@ final class ChatEngine {
     @ObservationIgnored let persistNewTurn: (ModelContext) throws -> Void
     @ObservationIgnored var customWebpageApprovalHandler: (@MainActor (URL, UUID) async -> WebpageApprovalDecision)?
     @ObservationIgnored var approvedWebpageHostsByConversation: [UUID: Set<String>] = [:]
+    @ObservationIgnored let sessionStore: ConversationSessionStore
+    @ObservationIgnored let toolCoordinator = ToolExecutionCoordinator()
+    @ObservationIgnored let jobScheduler: PostTurnJobScheduler
 
     /// Conversations whose generation has not fully unwound yet (including while stopping).
     var activeConversationIDs: Set<UUID> = []
@@ -99,7 +106,8 @@ final class ChatEngine {
         persistNewTurn: @escaping (ModelContext) throws -> Void = { try $0.save() },
         stream: @escaping @Sendable (LLMChatRequest) -> AsyncThrowingStream<LLMStreamEvent, Error> = { LLMClient.streamChat($0) },
         webpageReader: (@Sendable (URL) async throws -> ReadablePage)? = nil,
-        webpageApprovalHandler: (@MainActor (URL, UUID) async -> WebpageApprovalDecision)? = nil
+        webpageApprovalHandler: (@MainActor (URL, UUID) async -> WebpageApprovalDecision)? = nil,
+        sessionStore: ConversationSessionStore = .shared
     ) {
         self.persistNewTurn = persistNewTurn
         self.search = search
@@ -107,6 +115,8 @@ final class ChatEngine {
         self.stream = stream
         self.webpageReader = webpageReader
         self.customWebpageApprovalHandler = webpageApprovalHandler
+        self.sessionStore = sessionStore
+        self.jobScheduler = PostTurnJobScheduler(sessionStore: sessionStore)
     }
 
     nonisolated private static func defaultSearch(_ query: String) async throws -> SearchEvidence {
@@ -116,18 +126,18 @@ final class ChatEngine {
     }
 
     func isGenerating(in conversationID: UUID) -> Bool {
-        activeConversationIDs.contains(conversationID)
+        sessionStore.existingSession(for: conversationID)?.isGenerating ?? activeConversationIDs.contains(conversationID)
     }
 
     func activeGroupSpeaker(in conversationID: UUID) -> String? {
-        activeGroupSpeakers[conversationID]
+        sessionStore.existingSession(for: conversationID)?.activeGroupSpeaker ?? activeGroupSpeakers[conversationID]
     }
 
     func stopGeneration(for conversationID: UUID) {
         cancelWebpageApprovals(in: conversationID)
         activeGenerations[conversationID]?.task.cancel()
         activeTitleTasks[conversationID]?.cancel()
-        activeSummaryTokens.removeValue(forKey: conversationID)
+        activeSummaryJobs.removeValue(forKey: conversationID)
         activeSummaryTasks.removeValue(forKey: conversationID)?.cancel()
         let prefix = "\(conversationID.uuidString):"
         for key in activeFriendMemoryTasks.keys where key.hasPrefix(prefix) {
@@ -140,35 +150,13 @@ final class ChatEngine {
     }
 
     func stopGenerationAndWait(for conversationID: UUID) async {
-        cancelWebpageApprovals(in: conversationID)
-        if let generation = activeGenerations[conversationID] {
-            generation.task.cancel()
-            await generation.task.value
-        }
-        if let titleTask = activeTitleTasks[conversationID] {
-            titleTask.cancel()
-            await titleTask.value
-        }
-        activeSummaryTokens.removeValue(forKey: conversationID)
-        if let summaryTask = activeSummaryTasks.removeValue(forKey: conversationID) {
-            summaryTask.cancel()
-            await summaryTask.value
-        }
+        // Capture this generation's work before yielding. A resend can register new tasks once it unwinds.
         let prefix = "\(conversationID.uuidString):"
-        let friendKeys = activeFriendMemoryTasks.keys.filter { $0.hasPrefix(prefix) }
-        var tasksToAwait: [Task<Void, Never>] = []
-        for key in friendKeys {
-            activeFriendMemoryTokens.removeValue(forKey: key)
-            if let task = activeFriendMemoryTasks.removeValue(forKey: key) {
-                task.cancel()
-                tasksToAwait.append(task)
-            }
-            refreshExtractingFriendKey(String(key.dropFirst(prefix.count)))
-        }
-        for task in tasksToAwait {
-            await task.value
-        }
-        updateBackgroundExecution()
+        let friendTasks = activeFriendMemoryTasks.compactMap { key, task in key.hasPrefix(prefix) ? task : nil }
+        let tasks = [activeGenerations[conversationID]?.task, activeTitleTasks[conversationID],
+                     activeSummaryTasks[conversationID]].compactMap { $0 } + friendTasks
+        stopGeneration(for: conversationID)
+        for task in tasks { await task.value }
     }
 
     func availableTargets(from providers: [ProviderConfig]) -> [ResolvedModelTarget] {
@@ -353,6 +341,7 @@ final class ChatEngine {
                 let subtree = ConversationTree.descendantSubtree(from: original, in: conversation)
                 guard !subtree.isEmpty else { return .emptyInput }
                 let removedIDs = Set(subtree.map(\.id))
+                MessagePresenceChange.recordDeletion(subtree.map(\.id), in: conversation)
                 conversation.messages.removeAll { removedIDs.contains($0.id) }
                 for message in subtree {
                     context.delete(message)
@@ -364,6 +353,7 @@ final class ChatEngine {
             } else {
                 let sorted = ConversationTree.activeMessages(in: conversation)
                 guard let index = sorted.firstIndex(where: { $0.id == original.id }) else { return .emptyInput }
+                MessagePresenceChange.recordDeletion(sorted[index...].map(\.id), in: conversation)
                 for message in sorted[index...] {
                     conversation.messages.removeAll { $0.id == message.id }
                     context.delete(message)
@@ -428,6 +418,7 @@ final class ChatEngine {
         }
         let titleSnapshotForAutoGen = conversation.title
         conversation.updatedAt = Date()
+        conversation.recomputeSummary()
 
         let historySnapshot = buildPromptHistory(
             messages: priorBranchMessages + [userMsg],
@@ -530,7 +521,10 @@ final class ChatEngine {
             conversation.activeLeafMessageID = firstReply.id
         }
 
+        conversation.recomputeSummary()
         guard saveNewTurn(in: context) else { return .saveFailed }
+        sessionStore.existingSession(for: conversation.id)?.invalidateTimelineSnapshot()
+        SearchIndexer.shared.markConversationDirty(conversation.id, in: context.container)
 
         let shouldAutoTitle = kind == .answer
             && conversation.assistanceSettings.autoGenerateTitle
@@ -556,865 +550,6 @@ final class ChatEngine {
         } catch {
             context.rollback()
             return false
-        }
-    }
-
-    func insertContextDivider(in conversation: Conversation, context: ModelContext) {
-        guard !isGenerating(in: conversation.id),
-              PersistenceController.canCommitUserData(in: context) else { return }
-        activeSummaryTokens.removeValue(forKey: conversation.id)
-        activeSummaryTasks.removeValue(forKey: conversation.id)?.cancel()
-        RollingContextSummaryStore.shared.clear(for: conversation.id)
-        updateBackgroundExecution()
-        let useTree = ConversationTree.usesTree(conversation)
-        let parentID = useTree
-            ? (ConversationTree.currentAnchorID(in: conversation) ?? ConversationTree.virtualRootID)
-            : nil
-        let nextSort = conversation.nextMessageSortIndex()
-        let divider = ChatMessage(
-            role: .system,
-            content: String(localized: "已清除上文，以下开启新话题"),
-            sortIndex: nextSort
-        )
-        var meta = AssistanceMetadata()
-        meta.isContextDivider = true
-        divider.assistanceMetadata = meta
-        divider.parentMessageID = parentID
-        divider.conversation = conversation
-        conversation.messages.append(divider)
-        context.insert(divider)
-        if useTree {
-            conversation.activeLeafMessageID = divider.id
-        }
-        conversation.updatedAt = Date()
-        try? context.save()
-    }
-
-    func toggleContextExclusion(for message: ChatMessage, context: ModelContext) {
-        var meta = message.assistanceMetadata
-        meta.isExcludedFromContext.toggle()
-        if meta.hasPersistedContent {
-            message.assistanceMetadata = meta
-        } else {
-            message.assistanceMetadataData = nil
-        }
-        try? context.save()
-    }
-
-    func toggleBookmark(for message: ChatMessage, context: ModelContext) {
-        var meta = message.assistanceMetadata
-        meta.isBookmarked.toggle()
-        meta.bookmarkUpdatedTimestamp = Date().timeIntervalSince1970
-        let isBookmarkedNow = meta.isBookmarked
-        if meta.hasPersistedContent {
-            message.assistanceMetadata = meta
-        } else {
-            message.assistanceMetadataData = nil
-        }
-        try? context.save()
-        if let conv = message.conversation {
-            if !isBookmarkedNow {
-                SpotlightIndexService.shared.removeMessage(conversationID: conv.id, messageID: message.id)
-            }
-            SpotlightIndexService.shared.indexConversation(conv)
-        }
-    }
-
-    /// Updates an earlier user turn, optionally preserving the old branch as a sibling, and regenerates fresh answers.
-    @discardableResult
-    func editUserMessageAndResend(
-        userMessage: ChatMessage,
-        newText: String,
-        in conversation: Conversation,
-        providers: [ProviderConfig],
-        context: ModelContext,
-        keepBranch: Bool = false,
-        authorizedGroupMentions: GroupDiscussionCoordinator.MentionParseResult? = nil
-    ) async -> SendOutcome {
-        let trimmed = newText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || !userMessage.attachments.isEmpty else { return .emptyInput }
-        await stopGenerationAndWait(for: conversation.id)
-
-        let active = ConversationTree.activeMessages(in: conversation)
-        guard let idx = active.firstIndex(where: { $0.id == userMessage.id }) else { return .emptyInput }
-
-        let attachmentsSnapshot = userMessage.attachments
-        let nextAssistantMeta = active[(idx + 1)...].first(where: { $0.role == .assistant })?.assistanceMetadata
-        let preservedOptions = GenerationOptions(
-            selectedMemoryIDs: userMessage.assistanceMetadata.selectedMemoryIDs ?? nextAssistantMeta?.selectedMemoryIDs,
-            omitMemory: userMessage.assistanceMetadata.omittedMemory || nextAssistantMeta?.omittedMemory == true,
-            omitKnowledge: userMessage.assistanceMetadata.omittedKnowledge || nextAssistantMeta?.omittedKnowledge == true,
-            searchQuery: nextAssistantMeta?.requestedSearchQuery,
-            quotedExcerpt: userMessage.assistanceMetadata.quotedExcerpt,
-            authorizedGroupMentions: authorizedGroupMentions
-        )
-
-        return sendUserMessageInternal(
-            text: trimmed,
-            attachments: attachmentsSnapshot,
-            in: conversation,
-            providers: providers,
-            context: context,
-            kind: .answer,
-            options: preservedOptions,
-            editing: userMessage,
-            keepBranch: keepBranch
-        )
-    }
-
-    func deleteSingleMessage(
-        _ message: ChatMessage,
-        in conversation: Conversation,
-        context: ModelContext
-    ) async {
-        if isGenerating(in: conversation.id) || activeTitleTasks[conversation.id] != nil || activeSummaryTasks[conversation.id] != nil {
-            await stopGenerationAndWait(for: conversation.id)
-        }
-        let deletedID = message.id
-        let convID = conversation.id
-        ConversationTree.detachBeforeDeleting(message, in: conversation)
-        conversation.messages.removeAll { $0.id == deletedID }
-        context.delete(message)
-        invalidateStaleRollingSummaryIfNeeded(in: conversation)
-        conversation.updatedAt = Date()
-        guard (try? context.save()) != nil else { return }
-        let spotlight = SpotlightIndexService.shared
-        spotlight.removeMessage(conversationID: convID, messageID: deletedID)
-        spotlight.indexConversation(conversation)
-    }
-
-    func selectRevision(
-        index targetIndex: Int,
-        for assistantMessage: ChatMessage,
-        context: ModelContext
-    ) {
-        guard !assistantMessage.isStreaming else { return }
-        var meta = assistantMessage.assistanceMetadata
-        if meta.activeRevisionIndex == nil,
-           (!assistantMessage.content.isEmpty || !assistantMessage.reasoningContent.isEmpty || !assistantMessage.attachments.isEmpty) {
-            meta.revisions.append(Self.snapshotRevision(of: assistantMessage))
-        }
-        guard meta.revisions.indices.contains(targetIndex) else { return }
-
-        let chosen = meta.revisions[targetIndex]
-        assistantMessage.applyRevision(chosen, metadata: &meta)
-
-        if targetIndex == meta.revisions.count - 1 {
-            meta.revisions.removeLast()
-            meta.activeRevisionIndex = nil
-        } else {
-            meta.activeRevisionIndex = targetIndex
-        }
-        assistantMessage.assistanceMetadata = meta
-        try? context.save()
-    }
-
-    func replyTarget(_ message: ChatMessage, in conversation: Conversation, providers: [ProviderConfig]) -> ResolvedModelTarget? {
-        guard let id = message.providerID else {
-            return conversation.primaryTarget.flatMap { AssistancePolicy.resolve($0, providers: providers) }
-        }
-        guard let provider = providers.first(where: { $0.id == id && $0.isEnabled && !$0.isDeleted }),
-              let model = provider.enabledModels.first(where: { $0.id == message.modelID }) else { return nil }
-        return provider.makeTarget(for: model)
-    }
-
-    func replyPersona(for message: ChatMessage, in conversation: Conversation, target: ResolvedModelTarget) -> GroupMember? {
-        let meta = message.assistanceMetadata
-        if let id = meta.groupMemberID, var member = conversation.groupMembers.first(where: { $0.id == id }) {
-            // An alternate model may keep the public role and AI attribution, but receives none of the bound samples.
-            if member.target.id != target.id {
-                member.persona = member.isSimulatedPersona ? GroupPersona() : nil
-                member.bookFriend = nil
-            }
-            if member.persona == nil, meta.isPersonaSimulation { member.persona = GroupPersona() }
-            return member
-        }
-        guard let name = meta.groupMemberName, !name.isEmpty else { return nil }
-        var historical = GroupMember(id: meta.groupMemberID ?? UUID(), name: name, title: meta.groupMemberTitle ?? "",
-                                     avatarEmoji: meta.groupMemberEmoji ?? "🤖", accentHex: message.accentHex,
-                                     rolePrompt: "", target: target)
-        if meta.isPersonaSimulation { historical.persona = GroupPersona() }
-        return historical
-    }
-
-    func titleTarget(in conversation: Conversation, providers: [ProviderConfig]) -> ResolvedModelTarget? {
-        if let utility = AppPreferences.shared.resolvedUtilityTarget(in: providers) {
-            return utility
-        }
-        let target = conversation.primaryTarget
-            ?? conversation.activeGroupMembers.first?.target
-            ?? conversation.arenaTargets.first
-            ?? availableTargets(from: providers).first
-        return target.flatMap { AssistancePolicy.resolve($0, providers: providers) }
-    }
-
-    func replyFallbacks(for message: ChatMessage, after target: ResolvedModelTarget, in conversation: Conversation,
-                        providers: [ProviderConfig], requiresVision: Bool = false) -> [ResolvedModelTarget] {
-        guard !conversation.isGroupMode, !conversation.isArenaMode, !message.isSynthesis,
-              message.comparisonGroupID == nil, message.assistanceMetadata.groupMemberID == nil,
-              message.assistanceMetadata.groupMemberName?.isEmpty != false else { return [] }
-        return AssistancePolicy.fallbacks(after: target, settings: conversation.assistanceSettings,
-                                          providers: providers, requiresVision: requiresVision)
-    }
-
-    func regenerate(
-        assistantMessage: ChatMessage,
-        overrideTarget: ResolvedModelTarget? = nil,
-        in conversation: Conversation,
-        providers: [ProviderConfig],
-        context: ModelContext
-    ) {
-        guard !isGenerating(in: conversation.id),
-              PersistenceController.canCommitUserData(in: context) else { return }
-        let requested = overrideTarget ?? replyTarget(assistantMessage, in: conversation, providers: providers)
-        guard let requested, let resolvedTarget = AssistancePolicy.resolve(requested, providers: providers) else { return }
-        if assistantMessage.isSynthesis, let gid = assistantMessage.comparisonGroupID {
-            _ = synthesize(groupID: gid, target: resolvedTarget, in: conversation, providers: providers, context: context)
-            return
-        }
-
-        let active = ConversationTree.activeMessages(in: conversation)
-        guard let targetIdx = active.firstIndex(where: { $0.id == assistantMessage.id }) else { return }
-
-        if let existingSummary = RollingContextSummaryStore.shared.summary(for: conversation.id) {
-            let summaryIdx = active.firstIndex(where: { $0.id == existingSummary.lastCoveredMessageID })
-            if summaryIdx == nil || targetIdx <= summaryIdx! {
-                activeSummaryTokens.removeValue(forKey: conversation.id)
-                activeSummaryTasks.removeValue(forKey: conversation.id)?.cancel()
-                RollingContextSummaryStore.shared.clear(for: conversation.id)
-                updateBackgroundExecution()
-            }
-        }
-
-        let cutoffMessages = Array(active[..<targetIdx]).filter { msg in
-            if let gid = assistantMessage.comparisonGroupID, msg.comparisonGroupID == gid {
-                return false
-            }
-            return true
-        }
-
-        let prevMeta = assistantMessage.assistanceMetadata
-        let groupPersona = replyPersona(for: assistantMessage, in: conversation, target: resolvedTarget)
-        let preferEnglishGroup = groupPersona != nil
-            ? GroupDiscussionCoordinator.prefersEnglishPrompts(in: cutoffMessages)
-            : false
-        var personaExcerpts: [PersonaExcerpt]?
-
-        let historySnapshot: [LLMPromptMessage]
-        if let groupPersona {
-            historySnapshot = GroupDiscussionCoordinator.buildPromptHistory(
-                messages: cutoffMessages,
-                for: groupPersona,
-                limit: conversation.contextMessageLimit,
-                preferEnglish: preferEnglishGroup,
-                recordReferences: { personaExcerpts = $0 }
-            )
-        } else {
-            historySnapshot = buildPromptHistory(
-                messages: cutoffMessages,
-                limit: conversation.contextMessageLimit, conversation: conversation
-            )
-        }
-        guard !historySnapshot.isEmpty else { return }
-
-        var preservedRevisions = prevMeta.revisions
-        if prevMeta.activeRevisionIndex == nil,
-           (!assistantMessage.content.isEmpty || !assistantMessage.reasoningContent.isEmpty || !assistantMessage.attachments.isEmpty) {
-            preservedRevisions.append(Self.snapshotRevision(of: assistantMessage))
-        }
-
-        let memoryInfo = prepareMemory(
-            conversation: conversation,
-            omitMemory: prevMeta.omittedMemory,
-            selectedIDs: prevMeta.selectedMemoryIDs,
-            topic: bookQuestion(in: cutoffMessages),
-            context: context
-        )
-
-        let requiresVision = historySnapshot.last?.attachments.contains(where: { $0.kind == .image }) ?? false
-        let isInArena = assistantMessage.comparisonGroupID != nil
-        let backups = replyFallbacks(for: assistantMessage, after: resolvedTarget, in: conversation,
-                                    providers: providers, requiresVision: requiresVision)
-
-        let toolsToAttach: [LLMToolDefinition]
-        if !isInArena && groupPersona == nil && conversation.assistanceSettings.enableAgentTools {
-            let omitKnowledge = prevMeta.omittedKnowledge
-            let hasSearchEngine = TavilySearchClient.isConfigured
-            let hasKB = !omitKnowledge && !conversation.assistanceSettings.knowledgeVolumeIDs.isEmpty
-            toolsToAttach = AgentToolRunner.definitions(
-                hasTavilyKey: hasSearchEngine,
-                hasKnowledgeBase: hasKB
-            )
-        } else {
-            toolsToAttach = []
-        }
-
-        assistantMessage.providerID = resolvedTarget.providerID
-        assistantMessage.providerName = resolvedTarget.providerName
-        assistantMessage.modelID = resolvedTarget.modelID
-        assistantMessage.modelDisplayName = resolvedTarget.modelDisplayName
-        assistantMessage.accentHex = groupPersona?.accentHex ?? resolvedTarget.accentHex
-        assistantMessage.content = ""
-        assistantMessage.reasoningContent = ""
-        assistantMessage.attachments = []
-        assistantMessage.errorMessage = nil
-        assistantMessage.promptTokens = nil
-        assistantMessage.completionTokens = nil
-        assistantMessage.cachedTokens = nil
-        assistantMessage.latencyMs = nil
-        assistantMessage.thinkingDurationMs = nil
-        assistantMessage.finishReason = nil
-        assistantMessage.isStreaming = true
-
-        var freshMeta = AssistanceMetadata()
-        freshMeta.arenaDecisions = prevMeta.arenaDecisions
-        freshMeta.selectedMemoryIDs = prevMeta.selectedMemoryIDs
-        freshMeta.omittedMemory = prevMeta.omittedMemory
-        freshMeta.omittedKnowledge = prevMeta.omittedKnowledge
-        freshMeta.memoryCount = memoryInfo.count
-        freshMeta.requestedSearchQuery = prevMeta.requestedSearchQuery
-        freshMeta.isBookmarked = prevMeta.isBookmarked
-        freshMeta.bookmarkUpdatedTimestamp = prevMeta.bookmarkUpdatedTimestamp
-        freshMeta.isExcludedFromContext = prevMeta.isExcludedFromContext
-        freshMeta.revisions = preservedRevisions
-        freshMeta.activeRevisionIndex = nil
-        freshMeta.personaExcerpts = personaExcerpts
-        freshMeta.groupMemberID = prevMeta.groupMemberID
-        freshMeta.groupMemberName = prevMeta.groupMemberName
-        freshMeta.groupMemberTitle = prevMeta.groupMemberTitle
-        freshMeta.groupMemberEmoji = prevMeta.groupMemberEmoji
-        freshMeta.isPersonaSimulation = groupPersona?.isSimulatedPersona == true
-        freshMeta.groupSpeechIntent = prevMeta.groupSpeechIntent
-        freshMeta.groupReplyToMessageID = prevMeta.groupReplyToMessageID
-        freshMeta.groupReplyToSpeaker = prevMeta.groupReplyToSpeaker
-        freshMeta.groupReplyToExcerpt = prevMeta.groupReplyToExcerpt
-        if freshMeta.hasPersistedContent {
-            assistantMessage.assistanceMetadata = freshMeta
-        } else {
-            assistantMessage.assistanceMetadataData = nil
-        }
-
-        try? context.save()
-
-        let effectiveSystemPrompt: String
-        let tempOverride: Double?
-        let sanitizer: GroupStreamSanitizer?
-        if let groupPersona {
-            effectiveSystemPrompt = GroupDiscussionCoordinator.buildSystemPrompt(
-                for: groupPersona,
-                activeMembers: conversation.activeGroupMembers.isEmpty ? [groupPersona] : conversation.activeGroupMembers,
-                speechStyle: conversation.assistanceSettings.groupSpeechStyle,
-                intent: prevMeta.groupSpeechIntent ?? .openPerspective,
-                baseSystemPrompt: memoryInfo.systemPrompt,
-                allowPass: false,
-                preferEnglish: preferEnglishGroup
-            )
-            tempOverride = groupPersona.temperature
-            sanitizer = GroupStreamSanitizer(
-                speakerName: groupPersona.name,
-                speakerDisplayLabel: groupPersona.displayLabel
-            )
-        } else {
-            effectiveSystemPrompt = memoryInfo.systemPrompt
-            tempOverride = nil
-            sanitizer = nil
-        }
-
-        let slot = StreamSlot(
-            message: assistantMessage,
-            candidates: [resolvedTarget] + backups,
-            kind: .regeneration,
-            systemPromptOverride: effectiveSystemPrompt,
-            temperatureOverride: tempOverride,
-            tools: toolsToAttach,
-            groupSanitizer: sanitizer,
-            bookTurn: (groupPersona?.bookFriend ?? conversation.activeBookFriend).map {
-                BookTurn(friend: $0, question: bookQuestion(in: cutoffMessages), memberID: groupPersona?.id)
-            }
-        )
-
-        launchStreamingTasks(
-            slots: [slot],
-            historySnapshot: historySnapshot,
-            searchQuery: prevMeta.requestedSearchQuery,
-            conversation: conversation,
-            providers: providers,
-            context: context
-        )
-    }
-
-    /// Continues generating seamlessly from a length-truncated assistant response without re-running from scratch.
-    func continueGeneration(
-        assistantMessage: ChatMessage,
-        in conversation: Conversation,
-        providers: [ProviderConfig],
-        context: ModelContext
-    ) {
-        guard !isGenerating(in: conversation.id),
-              PersistenceController.canCommitUserData(in: context),
-              !assistantMessage.isStreaming,
-              !assistantMessage.content.isEmpty else {
-            return
-        }
-
-        let active = ConversationTree.activeMessages(in: conversation)
-        guard let targetIdx = active.firstIndex(where: { $0.id == assistantMessage.id }) else { return }
-
-        let upToMessage = Array(active[...targetIdx]).filter { msg in
-            if let gid = assistantMessage.comparisonGroupID, msg.comparisonGroupID == gid {
-                return msg.id == assistantMessage.id
-            }
-            return true
-        }
-
-        guard let resolvedTarget = replyTarget(assistantMessage, in: conversation, providers: providers) else { return }
-
-        let prevMeta = assistantMessage.assistanceMetadata
-        let groupPersona = replyPersona(for: assistantMessage, in: conversation, target: resolvedTarget)
-        let preferEnglishGroup = groupPersona != nil
-            ? GroupDiscussionCoordinator.prefersEnglishPrompts(in: upToMessage)
-            : false
-        var personaExcerpts: [PersonaExcerpt]?
-
-        let continuationCue = "Continue writing directly from the exact point where your previous message stopped. Do not repeat any text already written or add introductory remarks."
-        let historySnapshot: [LLMPromptMessage]
-        if let groupPersona {
-            historySnapshot = GroupDiscussionCoordinator.buildPromptHistory(
-                messages: upToMessage,
-                for: groupPersona,
-                limit: conversation.contextMessageLimit,
-                trailingCueIfNeeded: continuationCue,
-                preferEnglish: preferEnglishGroup,
-                recordReferences: { personaExcerpts = $0 }
-            )
-        } else {
-            var built = buildPromptHistory(
-                messages: upToMessage,
-                limit: conversation.contextMessageLimit, conversation: conversation
-            )
-            guard !built.isEmpty else { return }
-            built.append(LLMPromptMessage(
-                role: .user,
-                content: continuationCue,
-                attachments: []
-            ))
-            historySnapshot = built
-        }
-        guard !historySnapshot.isEmpty else { return }
-
-        let memoryInfo = prepareMemory(
-            conversation: conversation,
-            omitMemory: prevMeta.omittedMemory,
-            selectedIDs: prevMeta.selectedMemoryIDs,
-            topic: bookQuestion(in: upToMessage),
-            context: context
-        )
-
-        assistantMessage.errorMessage = nil
-        if let personaExcerpts { assistantMessage.assistanceMetadata.appendPersonaExcerpts(personaExcerpts) }
-        if prevMeta.claimChecks?.isEmpty == false {
-            var meta = assistantMessage.assistanceMetadata
-            if meta.activeRevisionIndex == nil { meta.revisions.append(Self.snapshotRevision(of: assistantMessage)) }
-            meta.activeRevisionIndex = nil
-            meta.claimChecks = nil
-            assistantMessage.assistanceMetadata = meta
-        }
-        if groupPersona?.isSimulatedPersona == true { assistantMessage.assistanceMetadata.isPersonaSimulation = true }
-        assistantMessage.finishReason = nil
-        assistantMessage.isStreaming = true
-        try? context.save()
-
-        let effectiveSystemPrompt: String
-        let tempOverride: Double?
-        let sanitizer: GroupStreamSanitizer?
-        if let groupPersona {
-            effectiveSystemPrompt = GroupDiscussionCoordinator.buildSystemPrompt(
-                for: groupPersona,
-                activeMembers: conversation.activeGroupMembers.isEmpty ? [groupPersona] : conversation.activeGroupMembers,
-                speechStyle: conversation.assistanceSettings.groupSpeechStyle,
-                intent: prevMeta.groupSpeechIntent ?? .openPerspective,
-                baseSystemPrompt: memoryInfo.systemPrompt,
-                allowPass: false,
-                preferEnglish: preferEnglishGroup
-            )
-            tempOverride = groupPersona.temperature
-            sanitizer = GroupStreamSanitizer(
-                speakerName: groupPersona.name,
-                speakerDisplayLabel: groupPersona.displayLabel,
-                isContinuation: true
-            )
-        } else {
-            effectiveSystemPrompt = memoryInfo.systemPrompt
-            tempOverride = nil
-            sanitizer = nil
-        }
-
-        let continuationBackups = replyFallbacks(for: assistantMessage, after: resolvedTarget, in: conversation, providers: providers)
-
-        let slot = StreamSlot(
-            message: assistantMessage,
-            candidates: [resolvedTarget] + continuationBackups,
-            kind: .continuation,
-            systemPromptOverride: effectiveSystemPrompt,
-            temperatureOverride: tempOverride,
-            appendToExisting: true,
-            groupSanitizer: sanitizer,
-            bookTurn: (groupPersona?.bookFriend ?? conversation.activeBookFriend).map {
-                BookTurn(friend: $0, question: bookQuestion(in: upToMessage), memberID: groupPersona?.id)
-            }
-        )
-
-        launchStreamingTasks(
-            slots: [slot],
-            historySnapshot: historySnapshot,
-            searchQuery: nil,
-            conversation: conversation,
-            providers: providers,
-            context: context
-        )
-    }
-
-    @discardableResult
-    func forkConversation(
-        upTo message: ChatMessage,
-        in conversation: Conversation,
-        context: ModelContext
-    ) -> Conversation {
-        let active = ConversationTree.activeMessages(in: conversation)
-        let prefixSlice: [ChatMessage]
-        if let idx = active.firstIndex(where: { $0.id == message.id }) {
-            prefixSlice = Array(active[...idx]).filter { candidate in
-                if let gid = candidate.comparisonGroupID {
-                    if candidate.id == message.id { return true }
-                    if message.comparisonGroupID == gid { return false }
-                    return candidate.isSelectedInGroup
-                }
-                return true
-            }
-        } else {
-            prefixSlice = []
-        }
-
-        let forked = Conversation(
-            title: String(localized: "\(conversation.title) · 分支"),
-            isPinned: false,
-            assistantID: conversation.assistantID,
-            assistantEmoji: conversation.assistantEmoji,
-            systemPrompt: conversation.systemPrompt,
-            temperature: conversation.temperature,
-            useCustomTemperature: conversation.useCustomTemperature,
-            topP: conversation.topP,
-            maxOutputTokens: conversation.maxOutputTokens,
-            contextMessageLimit: conversation.contextMessageLimit,
-            enableThinking: conversation.enableThinking,
-            thinkingBudgetTokens: conversation.thinkingBudgetTokens,
-            isArenaMode: false,
-            primaryTarget: conversation.primaryTarget,
-            arenaTargets: conversation.arenaTargets
-        )
-        forked.assistanceSettings = conversation.assistanceSettings
-        forked.assistanceSettings.voicePractice = nil
-        forked.folderTag = conversation.folderTag
-        guard PersistenceController.canCommitUserData(in: context) else { return conversation }
-        context.insert(forked)
-
-        for (index, src) in prefixSlice.enumerated() {
-            let copy = ChatMessage(
-                role: src.role,
-                content: src.content,
-                reasoningContent: src.reasoningContent,
-                attachments: src.attachments,
-                comparisonGroupID: nil,
-                isSelectedInGroup: true,
-                isStreaming: false,
-                sortIndex: index,
-                createdAt: src.createdAt
-            )
-            copy.providerID = src.providerID
-            copy.providerName = src.providerName
-            copy.modelID = src.modelID
-            copy.modelDisplayName = src.modelDisplayName
-            copy.accentHex = src.accentHex
-            copy.promptTokens = src.promptTokens
-            copy.completionTokens = src.completionTokens
-            copy.cachedTokens = src.cachedTokens
-            copy.latencyMs = src.latencyMs
-            copy.thinkingDurationMs = src.thinkingDurationMs
-            copy.finishReason = src.finishReason
-            if src.assistanceMetadataData != nil {
-                var meta = src.assistanceMetadata
-                meta.revisions = []
-                meta.arenaDecisions = nil
-                meta.activeRevisionIndex = nil
-                if meta.hasPersistedContent {
-                    copy.assistanceMetadata = meta
-                }
-            }
-            copy.conversation = forked
-            forked.messages.append(copy)
-            context.insert(copy)
-        }
-        try? context.save()
-        return forked
-    }
-
-    // MARK: - Lifecycle & Helpers
-
-    static func outcomeStatus(of message: ChatMessage) -> RequestStatus {
-        guard isAlive(message) else { return .interrupted }
-        if let status = message.latestRequest?.status, status != .succeeded { return status }
-        guard message.errorMessage == nil else { return .failed }
-        return message.latestRequest?.status == .succeeded || !message.content.isEmpty || !message.attachments.isEmpty ? .succeeded : .failed
-    }
-
-    func finishGeneration(conversationID: UUID, token: UUID, statuses: [RequestStatus]) {
-        guard activeGenerations[conversationID]?.token == token else { return }
-        activeGenerations.removeValue(forKey: conversationID)
-        activeConversationIDs.remove(conversationID)
-        activeGroupSpeakers.removeValue(forKey: conversationID)
-        LiveActivityCoordinator.shared.end(conversationID: conversationID, outcome: GenerationOutcome(statuses: statuses, stopped: Task.isCancelled))
-        updateBackgroundExecution()
-    }
-
-    func invalidateStaleRollingSummaryIfNeeded(
-        in conversation: Conversation,
-        branchMessages: [ChatMessage]? = nil
-    ) {
-        guard let summary = RollingContextSummaryStore.shared.summary(for: conversation.id) else { return }
-        let active = branchMessages ?? ConversationTree.activeMessages(in: conversation)
-        let latestDividerID = active.last(where: { $0.assistanceMetadata.isContextDivider })?.id
-        let collapsed = eligiblePromptContext(active)
-        let dropped = RollingContextSummaryStore.droppedMessages(from: collapsed, limit: conversation.contextMessageLimit)
-        if !RollingContextSummaryStore.isSummaryValid(summary, dropped: dropped, latestContextDividerID: latestDividerID) {
-            activeSummaryTokens.removeValue(forKey: conversation.id)
-            activeSummaryTasks.removeValue(forKey: conversation.id)?.cancel()
-            RollingContextSummaryStore.shared.clear(for: conversation.id)
-            updateBackgroundExecution()
-        }
-    }
-
-    func updateBackgroundExecution() {
-        if activeGenerations.isEmpty && activeTitleTasks.isEmpty && activeSummaryTasks.isEmpty && activeFriendMemoryTasks.isEmpty {
-            endBackgroundTaskIfNeeded()
-        } else if backgroundTaskID == .invalid {
-            backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "iOSBox.LLMStreaming") { [weak self] in
-                MainActor.assumeIsolated {
-                    self?.handleBackgroundTimeExpired()
-                }
-            }
-        }
-    }
-
-    private func handleBackgroundTimeExpired() {
-        for generation in activeGenerations.values {
-            try? generation.context.save()
-            generation.task.cancel()
-        }
-        for titleTask in activeTitleTasks.values {
-            titleTask.cancel()
-        }
-        activeSummaryTokens.removeAll()
-        for summaryTask in activeSummaryTasks.values {
-            summaryTask.cancel()
-        }
-        activeSummaryTasks.removeAll()
-        activeFriendMemoryTokens.removeAll()
-        for friendTask in activeFriendMemoryTasks.values {
-            friendTask.cancel()
-        }
-        activeFriendMemoryTasks.removeAll()
-        extractingFriendKeys.removeAll()
-        endBackgroundTaskIfNeeded()
-    }
-
-    private func endBackgroundTaskIfNeeded() {
-        guard backgroundTaskID != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(backgroundTaskID)
-        backgroundTaskID = .invalid
-    }
-
-    static func snapshotRevision(of message: ChatMessage) -> MessageRevision {
-        MessageRevision(
-            content: message.content,
-            reasoningContent: message.reasoningContent,
-            attachments: message.attachments,
-            providerID: message.providerID,
-            providerName: message.providerName,
-            modelID: message.modelID,
-            modelDisplayName: message.modelDisplayName,
-            accentHex: message.accentHex,
-            promptTokens: message.promptTokens,
-            completionTokens: message.completionTokens,
-            cachedTokens: message.cachedTokens,
-            latencyMs: message.latencyMs,
-            thinkingDurationMs: message.thinkingDurationMs,
-            finishReason: message.finishReason,
-            isPersonaSimulation: message.assistanceMetadata.isPersonaSimulation,
-            bookReply: message.assistanceMetadata.bookReply,
-            personaExcerpts: message.assistanceMetadata.personaExcerpts,
-            privateSpeaker: message.assistanceMetadata.privateSpeaker,
-            knowledgeEvidence: message.assistanceMetadata.knowledgeEvidence,
-            claimChecks: message.assistanceMetadata.claimChecks,
-            createdAt: Date()
-        )
-    }
-
-    func prepareMemory(
-        conversation: Conversation,
-        omitMemory: Bool,
-        selectedIDs: Set<UUID>? = nil,
-        topic: String = "",
-        context: ModelContext
-    ) -> (systemPrompt: String, count: Int) {
-        let base = conversation.systemPrompt
-        guard conversation.assistanceSettings.usePersonalMemory, !omitMemory else {
-            return (base, 0)
-        }
-        let scope = conversation.assistanceSettings.scopedMemoryIDs
-        let allowed = selectedIDs.map { selection in scope.map(selection.intersection) ?? selection } ?? scope
-        guard let prompt = try? PersonalMemory.prompt(in: context, allowedIDs: allowed, topic: topic), prompt.count > 0 else {
-            return (base, 0)
-        }
-        let trimmedBase = base.trimmingCharacters(in: .whitespacesAndNewlines)
-        let combined = trimmedBase.isEmpty ? prompt.text : (trimmedBase + "\n\n" + prompt.text)
-        return (combined, prompt.count)
-    }
-
-    static func isAlive(_ model: some PersistentModel) -> Bool {
-        model.modelContext != nil && !model.isDeleted
-    }
-
-    static func isCancellation(_ error: Error) -> Bool {
-        if error is CancellationError { return true }
-        let nsError = error as NSError
-        return nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
-    }
-
-    static func milliseconds(_ duration: Duration) -> Int {
-        Int(duration.components.seconds * 1000) + Int(duration.components.attoseconds / 1_000_000_000_000_000)
-    }
-
-    static let mediaTurnsToKeep = 2
-
-    nonisolated static func promptContent(_ content: String, quotedExcerpt: String?, separator: String = "\n\n") -> String {
-        guard let quote = quotedExcerpt, !quote.isEmpty else { return content }
-        let quotedBlock = "> " + quote.replacingOccurrences(of: "\n", with: "\n> ")
-        return content.isEmpty ? quotedBlock : quotedBlock + separator + content
-    }
-
-    func eligiblePromptContext(_ messages: [ChatMessage]) -> [ChatMessage] {
-        let afterDivider: ArraySlice<ChatMessage>
-        if let lastDividerIdx = messages.lastIndex(where: { $0.assistanceMetadata.isContextDivider }) {
-            afterDivider = messages[messages.index(after: lastDividerIdx)...]
-        } else {
-            afterDivider = messages[...]
-        }
-
-        var collapsed: [ChatMessage] = []
-        var processedGroups = Set<UUID>()
-        let groups = Dictionary(grouping: afterDivider.filter { $0.comparisonGroupID != nil }, by: \.comparisonGroupID)
-        let synthesisSources = Dictionary(grouping: messages.filter { $0.comparisonGroupID != nil }, by: \.comparisonGroupID)
-
-        for msg in afterDivider {
-            if msg.role == .system || msg.assistanceMetadata.isExcludedFromContext {
-                continue
-            }
-            if let gid = msg.comparisonGroupID {
-                guard !processedGroups.contains(gid) else { continue }
-                processedGroups.insert(gid)
-                let candidates = (groups[gid] ?? []).filter { candidate in
-                    guard candidate.role != .system,
-                          !candidate.assistanceMetadata.isExcludedFromContext,
-                          (!candidate.content.isEmpty || !candidate.attachments.isEmpty) else { return false }
-                    if candidate.isSynthesis {
-                        return ArenaSynthesis.isCurrent(candidate, in: synthesisSources[gid] ?? [])
-                    }
-                    return true
-                }
-                if let winner = candidates.first(where: \.isSelectedInGroup) ?? candidates.first {
-                    collapsed.append(winner)
-                }
-            } else {
-                if msg.role == .assistant && msg.content.isEmpty && msg.attachments.isEmpty {
-                    continue
-                }
-                collapsed.append(msg)
-            }
-        }
-        return collapsed
-    }
-
-    func buildPromptHistory(messages: [ChatMessage], limit: Int, conversation: Conversation? = nil) -> [LLMPromptMessage] {
-        let collapsed = eligiblePromptContext(messages)
-        let sliced = PromptHistoryWindow.messages(collapsed, limit: limit, conversation: conversation,
-                                                 dividerID: messages.last(where: { $0.assistanceMetadata.isContextDivider })?.id)
-
-        var attachmentWindow = PromptHistoryAttachments(contextLimit: limit)
-        var history: [LLMPromptMessage] = []
-        for msg in sliced.reversed() {
-            let attachments = attachmentWindow.attachments(for: msg)
-            let effectiveContent = Self.promptContent(msg.content, quotedExcerpt: msg.role == .user ? msg.assistanceMetadata.quotedExcerpt : nil)
-            history.append(LLMPromptMessage(role: msg.role, content: effectiveContent, attachments: attachments))
-        }
-        return history.reversed()
-    }
-
-    static func textOnlyVersion(of attachment: MessageAttachment) -> MessageAttachment {
-        var copy = attachment
-        copy.dataBase64 = nil
-        if attachment.kind == .image {
-            copy.kind = .document
-            copy.extractedText = nil
-        }
-        return copy
-    }
-
-    static func makeConversationTitle(from text: String, attachments: [MessageAttachment]) -> String {
-        let oneLine = text
-            .replacingOccurrences(of: "\n", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if !oneLine.isEmpty {
-            return oneLine.count > 22 ? String(oneLine.prefix(22)) + "…" : oneLine
-        }
-        if let first = attachments.first {
-            return first.kind == .image ? String(localized: "识图：\(first.fileName)") : String(localized: "文档：\(first.fileName)")
-        }
-        return Conversation.defaultTitle
-    }
-}
-
-/// Used newest-first, after branch selection, exclusions and the history limit have been applied.
-@MainActor
-struct PromptHistoryAttachments {
-    let contextLimit: Int
-    private var laterUserMessages = 0
-    private var mediaTurnsKept = 0
-
-    init(contextLimit: Int) {
-        self.contextLimit = contextLimit
-    }
-
-    mutating func attachments(for message: ChatMessage) -> [MessageAttachment] {
-        var attachments = message.attachments
-        if attachments.contains(where: { $0.dataBase64 != nil }) {
-            let limit = AppPreferences.shared.mediaMessageLimit
-            let keepOriginal = limit == 0 ? (message.role == .user && laterUserMessages == 0) : mediaTurnsKept < limit
-            if keepOriginal {
-                mediaTurnsKept += 1
-            } else {
-                attachments = attachments.map(ChatEngine.textOnlyVersion)
-            }
-        }
-
-        guard message.role == .user else { return attachments }
-        defer { laterUserMessages += 1 }
-        guard AppPreferences.shared.excerptHistoricalDocuments, contextLimit > 0, laterUserMessages >= 2 else { return attachments }
-        return attachments.map { attachment in
-            guard attachment.kind == .document, let text = attachment.extractedText,
-                  text.utf8.count > 8_000, text.count > 8_000 else { return attachment }
-            var excerpt = attachment
-            excerpt.extractedText = text.prefix(3_000) + "\n\n[… historical attachment excerpt; middle omitted …]\n\n" + text.suffix(1_000)
-            return excerpt
         }
     }
 }

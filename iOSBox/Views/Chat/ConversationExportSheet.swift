@@ -1,4 +1,5 @@
 import PDFKit
+import SwiftData
 import SwiftUI
 
 struct ConversationExportSheet: View {
@@ -115,6 +116,63 @@ struct ConversationExportSheet: View {
                 previewURL = url
             }
         } catch { self.error = error.localizedDescription }
+    }
+}
+
+struct BatchExportSelection: Identifiable {
+    let id = UUID()
+    let ids: Set<UUID>
+    let asPDF: Bool
+}
+
+struct BatchExportPreviewSheet: View {
+    let selection: BatchExportSelection
+    @Environment(\.modelContext) private var context
+    @Environment(\.dismiss) private var dismiss
+    @State private var options = ConversationExporter.Options()
+    @State private var preparing = false
+    @State private var previewURL: URL?
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    LabeledContent("文件格式", value: selection.asPDF ? "PDF" : "Markdown")
+                    Text("共 \(selection.ids.count) 段对话")
+                }
+                Section("附加内容") {
+                    Toggle("思考过程", isOn: $options.includesReasoning)
+                    Toggle("系统提示词", isOn: $options.includesSystemPrompt)
+                    Toggle("引文与来源", isOn: $options.includesReferences)
+                }
+                Section {
+                    Button { preparing = true } label: {
+                        if preparing { ProgressView() } else { Label("预览导出文件", systemImage: "doc.text.magnifyingglass") }
+                    }
+                    if let error { Text(verbatim: error).foregroundStyle(DS.StatusText.error) }
+                }
+            }
+            .disabled(preparing)
+            .navigationTitle("批量导出")
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+            .navigationDestination(item: $previewURL) { url in ConversationExportPreview(url: url) }
+            .task(id: preparing) {
+                guard preparing else { return }
+                defer { preparing = false }
+                error = nil
+                do {
+                    if context.hasChanges { try context.save() }
+                    let url = try await BatchArchiveExporter.writePreview(ids: selection.ids, container: context.container,
+                                                                         asPDF: selection.asPDF, options: options)
+                    guard !Task.isCancelled else {
+                        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+                        return
+                    }
+                    previewURL = url
+                } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+            }
+        }
     }
 }
 

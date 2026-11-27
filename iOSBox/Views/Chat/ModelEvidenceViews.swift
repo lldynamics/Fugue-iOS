@@ -103,6 +103,7 @@ struct SemanticShelfView: View {
                 NavigationLink { SourceReader(source: ReadingCitation(hit)) } label: {
                     VStack(alignment: .leading) { Text(hit.citationLabel); Text(hit.excerpt).font(.footnote).lineLimit(4) }
                 }
+                .accessibilityIdentifier("semanticSearch.result.\(hit.id)")
             }
         }.navigationTitle("书架语义检索").onDisappear { task?.cancel() }
     }

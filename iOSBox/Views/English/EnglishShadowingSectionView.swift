@@ -44,7 +44,7 @@ struct EnglishShadowingSectionView: View {
             }
         }
         .onDisappear {
-            if speechCoach.isRecording {
+            if recordingDrillID != nil {
                 speechCoach.stopRecording()
             }
             speechCoach.stopSpeaking()

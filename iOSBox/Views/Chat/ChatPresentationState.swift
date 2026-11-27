@@ -54,21 +54,22 @@ struct ChatAlertItem: Identifiable {
 }
 
 /// Bundles optional message-level action callbacks to replace dozens of closure arguments on `MessageRowView`.
+@MainActor
 struct MessageRowActions {
-    var onOpenCitation: ((ReadingCitation) -> Void)? = nil
-    var onSwitchBranch: ((ChatMessage) -> Void)? = nil
-    var onSelectRevision: ((Int) -> Void)? = nil
-    var onRegenerate: (() -> Void)? = nil
-    var onRegenerateWithCurrentModel: (() -> Void)? = nil
-    var onRegenerateWithOverride: ((ResolvedModelTarget) -> Void)? = nil
-    var onContinueGeneration: (() -> Void)? = nil
-    var onEditAndResend: ((String) -> Void)? = nil
-    var onQuote: ((String) -> Void)? = nil
-    var onToggleBookmark: (() -> Void)? = nil
-    var onToggleExcludeFromContext: (() -> Void)? = nil
-    var onForkConversation: (() -> Void)? = nil
-    var onCompareWithModel: ((ResolvedModelTarget) -> Void)? = nil
-    var onMentionMember: ((UUID) -> Void)? = nil
-    var onDeleteMessage: (() -> Void)? = nil
-    var onToggleSpeak: (() -> Void)? = nil
+    var onOpenCitation: (@MainActor (ReadingCitation) -> Void)? = nil
+    var onSwitchBranch: (@MainActor (ChatMessage) -> Void)? = nil
+    var onSelectRevision: (@MainActor (Int) -> Void)? = nil
+    var onRegenerate: (@MainActor () -> Void)? = nil
+    var onRegenerateWithCurrentModel: (@MainActor () -> Void)? = nil
+    var onRegenerateWithOverride: (@MainActor (ResolvedModelTarget) -> Void)? = nil
+    var onContinueGeneration: (@MainActor () -> Void)? = nil
+    var onEditAndResend: (@MainActor (String) -> Void)? = nil
+    var onQuote: (@MainActor (String) -> Void)? = nil
+    var onToggleBookmark: (@MainActor () -> Void)? = nil
+    var onToggleExcludeFromContext: (@MainActor () -> Void)? = nil
+    var onForkConversation: (@MainActor () -> Void)? = nil
+    var onCompareWithModel: (@MainActor (ResolvedModelTarget) -> Void)? = nil
+    var onMentionMember: (@MainActor (UUID) -> Void)? = nil
+    var onDeleteMessage: (@MainActor () -> Void)? = nil
+    var onToggleSpeak: (@MainActor () -> Void)? = nil
 }

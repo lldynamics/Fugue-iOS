@@ -32,7 +32,19 @@ SPEC_TOKEN = re.compile(
 APP_TOKEN = re.compile(r"\$\{([A-Za-z0-9_]+)\}")
 
 # Targets whose compiled .stringsdata belong to the shipped app and extensions.
-SHIPPED_TARGET_BUILDS = ("iOSBox.build", "iOSBoxShare.build", "iOSBoxWidgets.build")
+SHIPPED_TARGET_BUILDS = (
+    "iOSBox.build",
+    "iOSBoxShare.build",
+    "iOSBoxWidgets.build",
+    "FugueExtensionShared.build",
+    "FugueExtensionShared-t.build",
+    "FugueCore.build",
+    "FugueCore-t.build",
+    "FugueLLM.build",
+    "FugueLLM-t.build",
+    "FuguePersistence.build",
+    "FuguePersistence-t.build",
+)
 
 # Deprecated permission keys that must never reappear in InfoPlist.xcstrings.
 FORBIDDEN_INFO_PLIST_KEYS = {

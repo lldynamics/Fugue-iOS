@@ -12,11 +12,16 @@ extension ChatEngine {
     ) {
         let convID = conversation.id
         activeTitleTasks[convID]?.cancel()
+        let token = UUID()
+        activeTitleTokens[convID] = token
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                self.activeTitleTasks.removeValue(forKey: convID)
-                self.updateBackgroundExecution()
+                if self.activeTitleTokens[convID] == token {
+                    self.activeTitleTokens.removeValue(forKey: convID)
+                    self.activeTitleTasks.removeValue(forKey: convID)
+                    self.updateBackgroundExecution()
+                }
             }
             _ = await self.generateSmartTitle(
                 for: conversation,
@@ -155,6 +160,7 @@ extension ChatEngine {
             return nil
         }
         SpotlightIndexService.shared.indexConversation(conversation)
+        SearchIndexer.shared.markConversationDirty(conversation.id, in: context.container)
         return bounded
     }
 

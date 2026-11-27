@@ -79,7 +79,7 @@ struct UtilityModelPicker: View {
             Text("跟随当前对话模型").tag(String?.none)
             if let uid = preferences.defaultUtilityTargetID,
                !targets.contains(where: { $0.id == uid }) {
-                Text("原辅助模型不可用").tag(Optional(uid))
+                Text("原辅助模型不可用，可重新选择").tag(Optional(uid))
             }
             ForEach(targets) { target in
                 Text(verbatim: "\(target.providerName) · \(target.modelDisplayName)").tag(Optional(target.id))

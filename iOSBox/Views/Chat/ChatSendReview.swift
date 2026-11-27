@@ -9,8 +9,7 @@ struct ChatSendReview: Identifiable {
     let searchRecipient: String?
     let searchQuery: String?
     let requestCount: String?
-    let inputEstimates: [InputEstimate]
-    var budgetNotice: String?
+    var estimateSelection: ((Set<UUID>) -> Costs)?
     var adjustModels: (() -> Void)?
     var memories: [MemoryItem] = []
     let send: (Set<UUID>?) -> Void
@@ -26,18 +25,26 @@ struct ChatSendReview: Identifiable {
         let name: String
         let cost: String?
     }
+
+    struct Costs {
+        let inputs: [InputEstimate]
+        let budgetNotice: String?
+    }
 }
 
 struct ChatSendReviewSheet: View {
     let review: ChatSendReview
     let confirm: (Set<UUID>?) -> Void
-    @State private var excluded = Set<UUID>()
+    @State private var selected: Set<UUID>
+    @State private var costs: ChatSendReview.Costs?
     @Environment(\.dismiss) private var dismiss
 
     init(review: ChatSendReview, confirm: @escaping (Set<UUID>?) -> Void) {
         self.review = review
         self.confirm = confirm
-        _excluded = State(initialValue: Set(review.memories.filter { !$0.included }.map(\.id)))
+        let initial = Set(review.memories.filter(\.included).map(\.id))
+        _selected = State(initialValue: initial)
+        _costs = State(initialValue: nil)
     }
 
     var body: some View {
@@ -57,12 +64,12 @@ struct ChatSendReviewSheet: View {
                         if !review.memories.isEmpty {
                             DisclosureGroup {
                                 ForEach(review.memories) { item in
-                                    Toggle(item.content, isOn: Binding(get: { !excluded.contains(item.id) }, set: { included in
-                                        if included { excluded.remove(item.id) } else { excluded.insert(item.id) }
+                                    Toggle(item.content, isOn: Binding(get: { selected.contains(item.id) }, set: { included in
+                                        if included { selected.insert(item.id) } else { selected.remove(item.id) }
                                     }))
                                 }
                             } label: {
-                                LabeledContent("个人记忆", value: String(review.memories.count - excluded.count))
+                                LabeledContent("个人记忆", value: String(selected.count))
                             }
                         }
                         if review.knowledgeCount > 0 {
@@ -79,14 +86,14 @@ struct ChatSendReviewSheet: View {
                 if let count = review.requestCount {
                     Section {
                         LabeledContent("预计请求", value: count)
-                        if let budgetNotice = review.budgetNotice {
+                        if let budgetNotice = costs?.budgetNotice {
                             Text(verbatim: budgetNotice).font(.subheadline.weight(.medium))
                                 .accessibilityIdentifier("sendReview.budget")
                             if let adjustModels = review.adjustModels {
                                 Button("调整参与模型或发言设置", action: adjustModels)
                             }
                         }
-                        ForEach(review.inputEstimates) { estimate in
+                        ForEach(costs?.inputs ?? []) { estimate in
                             LabeledContent(estimate.name, value: estimate.cost ?? String(localized: "输入价格未知"))
                         }
                     } header: {
@@ -101,9 +108,10 @@ struct ChatSendReviewSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("发送") { confirm(Set(review.memories.map(\.id)).subtracting(excluded)) }
+                    Button("发送") { confirm(selected) }
                 }
             }
         }
+        .onChange(of: selected, initial: true) { costs = review.estimateSelection?(selected) }
     }
 }

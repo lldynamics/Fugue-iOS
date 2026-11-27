@@ -179,7 +179,7 @@ struct AudioTranscriptionSheet: View {
                             .disabled(isTranscribing)
 
                             Button {
-                                recorder.stopPreviewPlayback()
+                                recorder.cancelAndDelete()
                                 showAudioImporter = true
                             } label: {
                                 Label("导入音频", systemImage: "doc.badge.plus")
@@ -289,7 +289,6 @@ struct AudioTranscriptionSheet: View {
                     Button("关闭") {
                         transcriptionTask?.cancel()
                         transcriptionTask = nil
-                        recorder.stopPreviewPlayback()
                         recorder.cancelAndDelete()
                         cleanupStagedTempFile()
                         dismiss()
@@ -332,10 +331,7 @@ struct AudioTranscriptionSheet: View {
             .onDisappear {
                 transcriptionTask?.cancel()
                 transcriptionTask = nil
-                recorder.stopPreviewPlayback()
-                if recorder.isRecording {
-                    recorder.cancelAndDelete()
-                }
+                recorder.cancelAndDelete()
                 cleanupStagedTempFile()
             }
         }

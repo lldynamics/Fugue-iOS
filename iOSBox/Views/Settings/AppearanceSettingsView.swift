@@ -246,6 +246,7 @@ struct AppearanceSettingsView: View {
         }
         .scrollContentBackground(.hidden)
         .background(DS.Surface.grouped)
+        .accessibilityIdentifier("settings.appearance.form")
         .navigationTitle("阅读与交互偏好")
         .navigationBarTitleDisplayMode(.inline)
     }

@@ -24,7 +24,7 @@ struct PracticeUsageSection: View {
                     costs.keys.sorted().compactMap { key in costs[key].map { RequestLedger.costText($0, currency: key) } }.joined(separator: " + "))
                 ForEach(stages, id: \.rawValue) { kind in
                     let rows = billed.filter { $0.kind == kind }
-                    DisclosureGroup(kind.title) {
+                    DisclosureGroup {
                         if rows.isEmpty {
                             Text(kind == .practiceReview && !lesson.reviewed ? "尚未生成复盘" : "没有已记录的用量").foregroundStyle(.secondary)
                         } else {
@@ -51,7 +51,9 @@ struct PracticeUsageSection: View {
                                 Text("部分请求缺少用量或对应单价。").font(.caption).foregroundStyle(.secondary)
                             }
                         }
-                    }.accessibilityIdentifier("practice.usage." + kind.rawValue)
+                    } label: {
+                        Text(kind.title).accessibilityIdentifier("practice.usage." + kind.rawValue)
+                    }
                 }
             }
         }

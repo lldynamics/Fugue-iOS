@@ -76,6 +76,7 @@ extension ChatEngine {
         let convID = conversation.id
         let token = UUID()
         activeConversationIDs.insert(convID)
+        sessionStore.session(for: convID).isGenerating = true
 
         let masterTask = Task { @MainActor in
             var workingHistory = historySnapshot
@@ -229,28 +230,38 @@ extension ChatEngine {
             }
 
             let finalHistory = workingHistory
-            await withTaskGroup(of: Void.self) { group in
-                for var slot in workingSlots {
-                    if usesKnowledge { slot.knowledgeChapterLimits = limits }
-                    group.addTask { @MainActor [slot] in
-                        _ = await self.runSlotWithFallback(
-                            slot: slot,
-                            historySnapshot: finalHistory,
-                            conversation: conversation,
-                            providers: providers,
-                            context: context
-                        )
-                    }
+            var slotTasks: [Task<Void, Never>] = []
+            slotTasks.reserveCapacity(workingSlots.count)
+            for var slot in workingSlots {
+                if usesKnowledge { slot.knowledgeChapterLimits = limits }
+                let slotCopy = slot
+                slotTasks.append(Task { @MainActor in
+                    _ = await self.runSlotWithFallback(
+                        slot: slotCopy,
+                        historySnapshot: finalHistory,
+                        conversation: conversation,
+                        providers: providers,
+                        context: context
+                    )
+                })
+            }
+            let tasksToWait = slotTasks
+            await withTaskCancellationHandler {
+                for task in tasksToWait {
+                    await task.value
+                }
+            } onCancel: {
+                for task in tasksToWait {
+                    task.cancel()
                 }
             }
 
             if Self.isAlive(conversation) {
-                conversation.updatedAt = Date()
-                try? context.save()
-                SpotlightIndexService.shared.indexConversation(conversation)
+                self.jobScheduler.finishTurnLifecycle(conversation: conversation, context: context)
             }
             self.finishGeneration(conversationID: convID, token: token, statuses: slots.map { Self.outcomeStatus(of: $0.message) })
 
+            guard !Task.isCancelled else { return }
             if let expectedTitle = expectedTitleForAutoGenerate, Self.isAlive(conversation) {
                 self.scheduleAutoTitleGeneration(
                     for: conversation,
@@ -289,9 +300,10 @@ extension ChatEngine {
             do {
                 guard Self.isAlive(message), Self.isAlive(conversation), turn.matches(conversation, target: slot.candidates.first) else { throw BookImportError.unavailable }
                 let book = try BookLibrary.source(for: turn.friend, in: context)
+                let manifest = book.chapterManifest
                 let evidence = try await BookReferenceSearch.shared.reference(
                     for: turn.friend,
-                    manuscript: book.manuscript,
+                    manifest: manifest,
                     question: turn.question
                 )
                 try Task.checkCancellation()
@@ -463,7 +475,8 @@ extension ChatEngine {
                     modelID: target.modelID,
                     supportsReasoning: currentSpec.supportsReasoning,
                     systemPrompt: renderedSystemPrompt,
-                    messages: workingHistory,
+                    messages: !shouldEnableCache && toolRound >= 2 && !workingHistory.contains(where: { !$0.responsesToolOutput.isEmpty })
+                        ? toolReferences.compactHistory(workingHistory) : workingHistory,
                     temperature: effectiveTemperature,
                     topP: slot.kind == .synthesis ? 1.0 : conversation.topP,
                     maxOutputTokens: conversation.maxOutputTokens > 0 ? conversation.maxOutputTokens : nil,
@@ -516,8 +529,9 @@ extension ChatEngine {
                 )
 
                 switch outcome {
-                case .completed(let toolCalls, let roundText, let roundReasoning, let thinkingBlocks, let groupDirective):
-                    if !toolCalls.isEmpty && toolRound < toolRoundLimit && Self.isAlive(message) {
+                case .completed(let toolTurn, let groupDirective):
+                    if let toolTurn, toolRound < toolRoundLimit, Self.isAlive(message) {
+                        let toolCalls = toolTurn.toolCalls
                         let searches = toolCalls.filter { $0.name == "web_search" }.count
                         guard toolCalls.count <= remainingToolCalls, searches <= remainingSearches else {
                             message.errorMessage = String(localized: "本轮工具调用已达上限。")
@@ -526,13 +540,7 @@ extension ChatEngine {
                         }
                         remainingToolCalls -= toolCalls.count
                         remainingSearches -= searches
-                        workingHistory.append(LLMPromptMessage(
-                            role: .assistant,
-                            content: roundText,
-                            reasoningContent: roundReasoning,
-                            thinkingBlocks: thinkingBlocks,
-                            toolCalls: toolCalls
-                        ))
+                        workingHistory.append(toolTurn)
                         var cancelledDuringTools = false
                         for call in toolCalls {
                             if Task.isCancelled {
@@ -583,21 +591,6 @@ extension ChatEngine {
                             message.content.append("\n\n")
                         }
                         toolRound += 1
-                        if !shouldEnableCache && !AppPreferences.shared.deduplicateToolResults && toolRound >= 2,
-                           let latestAssistantIdx = workingHistory.lastIndex(where: { $0.role == .assistant }) {
-                            for idx in workingHistory[..<latestAssistantIdx].indices where workingHistory[idx].role == .tool {
-                                let existing = workingHistory[idx].content
-                                if existing.count > 4_000 {
-                                    let compacted = String(existing.prefix(4_000)) + "\n…[earlier tool output truncated]"
-                                    workingHistory[idx] = LLMPromptMessage(
-                                        role: .tool,
-                                        content: compacted,
-                                        toolCallID: workingHistory[idx].toolCallID,
-                                        toolName: workingHistory[idx].toolName
-                                    )
-                                }
-                            }
-                        }
                         attemptNumber += 1
                         continue roundLoop
                     }
@@ -642,152 +635,30 @@ extension ChatEngine {
         userProvidedURLs: Set<String>
     ) async -> AgentToolRunner.ExecutionOutput {
         let conversationID = conversation.id
-        let start = ContinuousClock.now
-        var searchRecord: RequestRecord?
-        if call.name == "web_search" {
-            let r = RequestRecord(
-                target: TavilySearchClient.ledgerTarget,
-                spec: nil,
-                conversationID: conversationID,
-                messageID: message.id,
-                kind: .webSearch
-            )
-            context.insert(r)
-            searchRecord = r
-        }
-
-        let knowledgeHandler: (@Sendable (String) async throws -> KnowledgeEvidence)?
-        if call.name == "search_documents" && !message.assistanceMetadata.omittedKnowledge {
-            let passageLimit = AppPreferences.shared.toolPassageLimit
-            let kbVolumeIDs = conversation.assistanceSettings.knowledgeVolumeIDs
-            let limits = conversation.readingChapterLimits
-            if kbVolumeIDs.isEmpty {
-                knowledgeHandler = nil
-            } else {
-                // Skip faulting 12 MiB book blobs already indexed in `ProjectKnowledgeSearch.shared`,
-                // falling back cleanly on `@MainActor` if an entry was concurrently evicted.
-                let initialSnapshots = ProjectKnowledgeSearch.snapshots(
-                    for: kbVolumeIDs,
-                    in: context,
-                    skipCachedIn: .shared
-                )
-                if initialSnapshots.isEmpty {
-                    knowledgeHandler = { query in
-                        KnowledgeEvidence(query: query, passages: [])
-                    }
-                } else {
-                    knowledgeHandler = { [weak self] query in
-                        let firstPass = try await ProjectKnowledgeSearch.shared.retrieveCheckingCache(
-                            from: initialSnapshots,
-                            query: query,
-                            maxPassages: passageLimit,
-                            chapterLimits: limits
-                        )
-                        guard !firstPass.missingVolumeIDs.isEmpty else {
-                            return firstPass.evidence
-                        }
-                        let missedIDs = firstPass.missingVolumeIDs
-                        let reloadedList: [KnowledgeDocumentSnapshot]
-                        if let self {
-                            reloadedList = await self.reloadKnowledgeSnapshots(
-                                volumeIDs: missedIDs,
-                                conversationID: conversationID
-                            )
-                        } else {
-                            reloadedList = []
-                        }
-                        let missedSet = Set(missedIDs)
-                        let reloadedMap = Dictionary(uniqueKeysWithValues: reloadedList.map { ($0.id, $0) })
-                        let merged = initialSnapshots.map { doc in
-                            missedSet.contains(doc.id) ? (reloadedMap[doc.id] ?? doc) : doc
-                        }
-                        return try await ProjectKnowledgeSearch.shared.retrieve(
-                            from: merged,
-                            query: query,
-                            maxPassages: passageLimit,
-                            chapterLimits: limits
-                        )
-                    }
-                }
-            }
-        } else {
-            knowledgeHandler = nil
-        }
-
-        let webpageApprovalGate: (@Sendable (URL) async -> WebpageApprovalDecision)?
+        var approvalGate: (@Sendable (URL) async -> WebpageApprovalDecision)?
         if call.name == "read_webpage" {
-            webpageApprovalGate = { [weak self] url in
-                if userProvidedURLs.contains(AgentToolRunner.canonicalURLKey(url)) {
-                    return .allow
-                }
+            approvalGate = { @MainActor [weak self] url in
                 guard let self else { return .deny }
                 return await self.requestWebpageApproval(for: url, conversationID: conversationID)
             }
-        } else {
-            webpageApprovalGate = nil
         }
-
-        let output = await AgentToolRunner.execute(
-            call,
+        return await toolCoordinator.execute(
+            call: call,
+            conversation: conversation,
+            message: message,
+            context: context,
+            userProvidedURLs: userProvidedURLs,
             searchHandler: self.search,
-            webpageHandler: self.webpageReader,
-            webpageApproval: webpageApprovalGate,
-            knowledgeHandler: knowledgeHandler
+            webpageReader: self.webpageReader,
+            reloadSnapshots: { [weak self] ids, convID in
+                self?.reloadKnowledgeSnapshots(volumeIDs: ids, conversationID: convID) ?? []
+            },
+            approvalGate: approvalGate
         )
-
-        if let searchRecord {
-            let elapsed = Self.milliseconds(start.duration(to: .now))
-            if let err = output.error, Self.isCancellation(err) {
-                searchRecord.finish(.cancelled, elapsedMs: elapsed)
-            } else {
-                if case SearchError.http(let code)? = output.error {
-                    searchRecord.httpStatus = code
-                }
-                searchRecord.finish(output.record.succeeded ? .succeeded : .failed, elapsedMs: elapsed)
-            }
-        }
-
-        if Self.isAlive(message) {
-            var meta = message.assistanceMetadata
-            meta.toolCalls.append(output.record)
-            if let evidence = output.searchEvidence {
-                if var existing = meta.search {
-                    let baseCount = existing.sources.count
-                    existing.sources.append(contentsOf: evidence.sources.enumerated().map { idx, s in
-                        var copy = s
-                        copy.id = baseCount + idx + 1
-                        return copy
-                    })
-                    meta.search = existing
-                } else {
-                    meta.search = evidence
-                }
-            }
-            if let kbEv = output.knowledgeEvidence {
-                if let existingKB = meta.knowledgeEvidence {
-                    meta.knowledgeEvidence = existingKB.merged(with: kbEv)
-                } else {
-                    meta.knowledgeEvidence = kbEv
-                }
-            }
-            if let memory = output.proposedMemory,
-               !meta.proposedMemories.contains(memory),
-               !meta.handledMemories.contains(memory) {
-                meta.proposedMemories.append(memory)
-            }
-            message.assistanceMetadata = meta
-        }
-        return output
     }
 
     private enum CandidateStreamResult {
-        case completed(
-            toolCalls: [LLMToolCall],
-            roundText: String,
-            roundReasoning: String,
-            thinkingBlocks: [LLMThinkingBlock],
-            groupDirective: GroupTurnDirective?
-        )
+        case completed(toolTurn: LLMPromptMessage?, groupDirective: GroupTurnDirective?)
         case failed(error: Error, receivedOutput: Bool, abnormalFinish: Bool)
     }
 
@@ -817,291 +688,47 @@ extension ChatEngine {
         into message: ChatMessage,
         context: ModelContext
     ) async -> CandidateStreamResult {
-        var attemptStart = ContinuousClock.now
-        var thinkingStartTime: ContinuousClock.Instant?
-        var recordedThinkingDuration = false
-        var receivedOutput = false
-        let initialPromptTokens = appendToExisting ? (LLMUsage.valid(message.promptTokens) ?? 0) : 0
-        let initialCompletionTokens = appendToExisting ? (LLMUsage.valid(message.completionTokens) ?? 0) : 0
-        let initialCachedTokens = appendToExisting ? (LLMUsage.valid(message.cachedTokens) ?? 0) : 0
-        let prefixBeforeContinuation = appendToExisting ? message.content : ""
-        var roundContent = ""
-        var roundReasoning = ""
-        var collectedToolCalls: [LLMToolCall] = []
-        var collectedThinkingBlocks: [LLMThinkingBlock] = []
-        var remainingText = max(0, 1_000_000 - message.content.utf8.count - message.reasoningContent.utf8.count)
-        var remainingMedia = 24 * 1024 * 1024
-        for attachment in message.attachments {
-            remainingMedia = max(0, remainingMedia - (attachment.dataBase64?.utf8.count ?? 0))
-        }
-        var auxiliaryBytes = 0
-        var sanitizer = groupSanitizer
-
-        var pendingContent = ""
-        var pendingReasoning = ""
-        var lastFlush = ContinuousClock.now
-        var lastSave = ContinuousClock.now
-        var finishReason: LLMFinishReason?
-
-        var record = RequestRecord(
+        let result = await SingleTurnRunner.runCandidateStream(
+            request: request,
             target: target,
             spec: spec,
-            conversationID: conversationID,
-            messageID: message.id,
             kind: kind,
             operationID: operationID,
-            attempt: attemptNumber
+            attemptNumber: &attemptNumber,
+            conversationID: conversationID,
+            appendToExisting: appendToExisting,
+            groupSanitizer: groupSanitizer,
+            into: message,
+            context: context,
+            sessionStore: sessionStore,
+            stream: stream
         )
-        context.insert(record)
-        message.latestRequest = record
-
-        func flushBuffers() {
-            guard Self.isAlive(message) else {
-                pendingReasoning = ""
-                pendingContent = ""
-                return
-            }
-            if !pendingReasoning.isEmpty {
-                message.reasoningContent.append(pendingReasoning)
-                pendingReasoning = ""
-            }
-            if !pendingContent.isEmpty {
-                message.content.append(pendingContent)
-                pendingContent = ""
-            }
-            lastFlush = ContinuousClock.now
-            if lastSave.duration(to: lastFlush) >= .seconds(2) {
-                try? message.modelContext?.save()
-                lastSave = lastFlush
-            }
-        }
-
-        do {
-            for try await event in self.stream(request) {
-                try Task.checkCancellation()
-                let elapsed = Self.milliseconds(attemptStart.duration(to: .now))
-                record.observe(event, elapsedMs: elapsed)
-
-                switch event {
-                case .retrying(let httpStatus):
-                    record = record.startRetry(after: httpStatus, elapsedMs: elapsed, target: target, spec: spec, in: context)
-                    attemptNumber = record.attempt
-                    if Self.isAlive(message) {
-                        message.latestRequest = record
-                    }
-                    attemptStart = .now
-
-                case .nonStreamingResponse:
-                    break
-
-                case .reasoningDelta(let delta):
-                    guard !delta.isEmpty else { break }
-                    remainingText -= delta.utf8.count
-                    guard remainingText >= 0 else { throw LLMError.interruptedStream }
-                    receivedOutput = true
-                    roundReasoning.append(delta)
-                    if thinkingStartTime == nil {
-                        thinkingStartTime = ContinuousClock.now
-                    }
-                    pendingReasoning.append(delta)
-                    let reasoningLen = (Self.isAlive(message) ? message.reasoningContent.count : 0) + pendingReasoning.count
-                    if lastFlush.duration(to: ContinuousClock.now) >= Self.streamingFlushInterval(forContentLength: reasoningLen) {
-                        flushBuffers()
-                        LiveActivityCoordinator.shared.update(
-                            conversationID: conversationID,
-                            phaseText: String(localized: "深度思考中…")
-                        )
-                    }
-
-                case .thinkingBlock(let block):
-                    auxiliaryBytes += block.thinking.utf8.count + (block.signature?.utf8.count ?? 0) + (block.redactedData?.utf8.count ?? 0)
-                    guard auxiliaryBytes <= 512 * 1024, collectedThinkingBlocks.count < 64 else { throw LLMError.interruptedStream }
-                    collectedThinkingBlocks.append(block)
-
-                case .contentDelta(let delta):
-                    guard !delta.isEmpty else { break }
-                    remainingText -= delta.utf8.count
-                    guard remainingText >= 0 else { throw LLMError.interruptedStream }
-                    receivedOutput = true
-                    roundContent.append(delta)
-                    if let tStart = thinkingStartTime, !recordedThinkingDuration, Self.isAlive(message) {
-                        message.thinkingDurationMs = Self.milliseconds(tStart.duration(to: ContinuousClock.now))
-                        recordedThinkingDuration = true
-                    }
-                    let visibleDelta = sanitizer != nil ? sanitizer!.ingest(delta) : delta
-                    if !visibleDelta.isEmpty {
-                        pendingContent.append(visibleDelta)
-                        let visibleLen = (Self.isAlive(message) ? message.content.count : 0) + pendingContent.count
-                        if lastFlush.duration(to: ContinuousClock.now) >= Self.streamingFlushInterval(forContentLength: visibleLen) {
-                            flushBuffers()
-                            LiveActivityCoordinator.shared.update(
-                                conversationID: conversationID,
-                                phaseText: String(localized: "正在生成…"),
-                                previewSnippet: Self.isAlive(message) ? message.content : nil
-                            )
-                        }
-                    }
-
-                case .attachmentDelta(let attachment):
-                    remainingMedia -= attachment.dataBase64?.utf8.count ?? 0
-                    guard remainingMedia >= 0, message.attachments.count < 8 else { throw LLMError.interruptedStream }
-                    receivedOutput = true
-                    if Self.isAlive(message) {
-                        var current = message.attachments
-                        current.append(attachment)
-                        message.attachments = current
-                    }
-
-                case .toolCall(let call):
-                    auxiliaryBytes += call.argumentsJSON.utf8.count
-                    guard auxiliaryBytes <= 512 * 1024,
-                          collectedToolCalls.count < AgentToolRunner.maxCallsPerTurn else { throw LLMError.unavailableTool }
-                    guard request.tools.contains(where: { $0.name == call.name }) else {
-                        throw LLMError.unavailableTool
-                    }
-                    receivedOutput = true
-                    collectedToolCalls.append(call)
-
-                case .groundingSource(let title, let urlString):
-                    guard Self.isAlive(message), urlString.count <= 4096,
-                          let url = URL(string: urlString),
-                          (try? URLReader.validate(url)) != nil else { break }
-                    var meta = message.assistanceMetadata
-                    var evidence = meta.search ?? SearchEvidence(query: String(localized: "服务商原生联网"), searchedAt: Date(), sources: [], credits: nil)
-                    if evidence.sources.count < 8 && !evidence.sources.contains(where: { $0.url.absoluteString == url.absoluteString }) {
-                        evidence.sources.append(SearchSource(
-                            id: evidence.sources.count + 1,
-                            title: String(title.prefix(300)),
-                            url: url,
-                            snippet: ""
-                        ))
-                        meta.search = evidence
-                        message.assistanceMetadata = meta
-                    }
-
-                case .usage(let prompt, let completion):
-                    guard Self.isAlive(message) else { break }
-                    if let prompt = LLMUsage.valid(prompt) {
-                        message.promptTokens = LLMUsage.combined(initialPromptTokens, prompt)
-                    }
-                    if let completion = LLMUsage.valid(completion) {
-                        message.completionTokens = LLMUsage.combined(initialCompletionTokens, completion)
-                    }
-
-                case .cacheUsage(let cached, _):
-                    if let cached = LLMUsage.valid(cached), let totalCached = LLMUsage.combined(initialCachedTokens, cached), Self.isAlive(message) {
-                        if let totalPrompt = message.promptTokens, totalPrompt < totalCached {
-                            message.promptTokens = totalCached
-                        }
-                        message.cachedTokens = totalCached
-                    }
-
-                case .providerCost:
-                    break
-
-                case .finished(let reason):
-                    finishReason = reason
-
-                case .done:
-                    flushBuffers()
-                }
-            }
-
-            try Task.checkCancellation()
-            flushBuffers()
-
-            var parsedGroupDirective: GroupTurnDirective?
-            if var activeSanitizer = sanitizer {
-                let finalized = activeSanitizer.finalize()
-                parsedGroupDirective = finalized.directive
-                if Self.isAlive(message) {
-                    message.content = appendToExisting
-                        ? (prefixBeforeContinuation + finalized.visibleText)
-                        : finalized.visibleText
-                }
-            }
-
-            let totalElapsed = Self.milliseconds(attemptStart.duration(to: .now))
-            guard Self.isAlive(message) else {
-                record.finish(.cancelled, elapsedMs: totalElapsed)
-                return .completed(
-                    toolCalls: [],
-                    roundText: roundContent,
-                    roundReasoning: roundReasoning,
-                    thinkingBlocks: collectedThinkingBlocks,
-                    groupDirective: parsedGroupDirective
-                )
-            }
-
-            message.latencyMs = LLMUsage.combined(appendToExisting ? message.latencyMs : nil, totalElapsed)
-            if let tStart = thinkingStartTime, !recordedThinkingDuration {
-                message.thinkingDurationMs = Self.milliseconds(tStart.duration(to: ContinuousClock.now))
-            }
-            message.finishReason = finishReason?.rawValue
-
-            if !collectedToolCalls.isEmpty {
-                record.finish(.succeeded, elapsedMs: totalElapsed)
-                return .completed(
-                    toolCalls: collectedToolCalls,
-                    roundText: roundContent,
-                    roundReasoning: roundReasoning,
-                    thinkingBlocks: collectedThinkingBlocks,
-                    groupDirective: parsedGroupDirective
-                )
-            }
-
-            if parsedGroupDirective?.isPass == true {
-                record.finish(.succeeded, elapsedMs: totalElapsed)
-            } else if message.content.isEmpty && message.attachments.isEmpty {
-                switch finishReason {
-                case .contentFilter:
-                    message.errorMessage = LLMFinishReason.contentFilter.userNotice
-                    record.finish(.incomplete, elapsedMs: totalElapsed)
-                case .length:
-                    message.errorMessage = message.reasoningContent.isEmpty
-                        ? LLMFinishReason.length.userNotice
-                        : String(localized: "思考过程用完了输出长度上限，未生成正文。请调大「最大输出 Tokens」或降低思考预算后重答。")
-                    record.finish(.incomplete, elapsedMs: totalElapsed)
-                case nil:
-                    if message.reasoningContent.isEmpty {
-                        message.errorMessage = String(localized: "服务端返回成功，但回复内容为空")
-                        record.finish(.failed, elapsedMs: totalElapsed)
-                    } else {
-                        record.finish(.succeeded, elapsedMs: totalElapsed)
-                    }
-                }
-            } else {
-                record.finish(finishReason == nil ? .succeeded : .incomplete, elapsedMs: totalElapsed)
-            }
-
-            return .completed(
-                toolCalls: [],
-                roundText: roundContent,
-                roundReasoning: roundReasoning,
-                thinkingBlocks: collectedThinkingBlocks,
-                groupDirective: parsedGroupDirective
-            )
-        } catch {
-            flushBuffers()
-            let totalElapsed = Self.milliseconds(attemptStart.duration(to: .now))
-            if case LLMError.httpError(let status, _) = error {
-                record.httpStatus = status
-            }
-            record.finish(Self.isCancellation(error) ? .cancelled : .failed, elapsedMs: totalElapsed)
-            return .failed(error: error, receivedOutput: receivedOutput, abnormalFinish: finishReason != nil)
+        switch result {
+        case .completed(let toolTurn, let groupDirective):
+            return .completed(toolTurn: toolTurn, groupDirective: groupDirective)
+        case .failed(let error, let receivedOutput, let abnormalFinish):
+            return .failed(error: error, receivedOutput: receivedOutput, abnormalFinish: abnormalFinish)
         }
     }
 
     func scheduleRollingSummaryIfNeeded(
         for conversation: Conversation,
         providers: [ProviderConfig],
-        context: ModelContext? = nil
+        context: ModelContext? = nil,
+        drainThrough: UUID? = nil
     ) {
-        guard AppPreferences.shared.autoRollingSummaryEnabled,
+        guard Self.isAlive(conversation), AppPreferences.shared.autoRollingSummaryEnabled,
               conversation.contextMessageLimit > 0,
               !conversation.isArenaMode,
               !conversation.isGroupMode else { return }
 
+        let convID = conversation.id
+        if let job = activeSummaryJobs[convID] {
+            job.queued = { [weak self] endID in
+                self?.scheduleRollingSummaryIfNeeded(for: conversation, providers: providers, context: context, drainThrough: endID)
+            }
+            return
+        }
         let active = ConversationTree.activeMessages(in: conversation)
         let latestDividerID = active.last(where: { $0.assistanceMetadata.isContextDivider })?.id
         let collapsed = eligiblePromptContext(active)
@@ -1120,24 +747,17 @@ extension ChatEngine {
             validExisting = nil
         }
 
-        guard dropped.count >= 2, let lastDropped = dropped.last else { return }
-
-        if validExisting?.lastCoveredMessageID == lastDropped.id && validExisting?.coveredMessageCount == dropped.count {
-            return
-        }
-
-        let newDroppedSlice: [ChatMessage]
-        if let prevID = validExisting?.lastCoveredMessageID,
-           let prevIdx = dropped.firstIndex(where: { $0.id == prevID }) {
-            newDroppedSlice = Array(dropped[dropped.index(after: prevIdx)...])
-        } else {
-            newDroppedSlice = dropped
-        }
+        guard dropped.count >= 2 else { return }
+        let offset = validExisting?.coveredMessageCount ?? 0
+        let pending = dropped.dropFirst(offset)
         let minimum = AppPreferences.shared.batchRollingSummaries ? PromptHistoryWindow.summaryBatchSize : 1
-        guard newDroppedSlice.count >= minimum else { return }
+        let finishingBatch = drainThrough.map { id in pending.contains { $0.id == id } } ?? false
+        guard pending.count >= minimum || finishingBatch else { return }
+        let batch = RollingContextSummaryStore.nextBatch(previousSummary: validExisting?.summaryText, messages: pending)
+        guard batch.count > 0 else { return }
 
+        let configuredUtilityID = AppPreferences.shared.defaultUtilityTargetID
         let utilityTarget = AppPreferences.shared.resolvedUtilityTarget(in: providers)
-        let usedUtilityID = utilityTarget?.id
         guard let target = utilityTarget ?? conversation.primaryTarget,
               let provider = providers.first(where: { $0.id == target.providerID && $0.isEnabled && !$0.isDeleted }),
               let spec = provider.enabledModels.first(where: { $0.id == target.modelID }),
@@ -1146,17 +766,14 @@ extension ChatEngine {
         }
 
         let resolvedTarget = provider.makeTarget(for: spec)
-        let convID = conversation.id
         let contextLimit = conversation.contextMessageLimit
-        let coveredCount = dropped.count
-        let lastID = lastDropped.id
-        let coveredIDs = dropped.map(\.id)
-        let expectedDigest = RollingContextSummaryStore.prefixDigest(for: dropped)
-        let expectedExisting = RollingContextSummaryStore.shared.summary(for: convID)
-        let promptInput = RollingContextSummaryStore.buildSummarizationPrompt(
-            previousSummary: validExisting?.summaryText,
-            newlyTruncatedMessages: newDroppedSlice.map { ($0.role, $0.content) }
-        )
+        let coveredCount = offset + batch.count
+        let covered = Array(dropped.prefix(coveredCount))
+        let lastID = dropped[coveredCount - 1].id
+        let coveredIDs = covered.map(\.id)
+        let expectedDigest = RollingContextSummaryStore.prefixDigest(for: covered)
+        let expectedExisting = validExisting
+        let remainingEnd = coveredCount < dropped.count ? dropped.last?.id : nil
         let effectiveReasoning = spec.supportsReasoning || ModelSpec.inferReasoningSupport(modelID: resolvedTarget.modelID)
         var request = LLMChatRequest(
             providerName: provider.name,
@@ -1167,8 +784,8 @@ extension ChatEngine {
             customHeaders: provider.resolvedCustomHeaders,
             modelID: resolvedTarget.modelID,
             supportsReasoning: effectiveReasoning,
-            systemPrompt: "Summarize the earlier conversation turns into concise bullet points preserving key facts, decisions, user preferences, names, and open tasks. Output only the summary in the same language as the conversation, under 350 words.",
-            messages: [LLMPromptMessage(role: .user, content: promptInput)],
+            systemPrompt: RollingContextSummaryStore.systemInstruction,
+            messages: [LLMPromptMessage(role: .user, content: batch.prompt)],
             temperature: effectiveReasoning ? nil : 0.2,
             topP: 1.0,
             maxOutputTokens: effectiveReasoning ? 2048 : 600,
@@ -1182,8 +799,8 @@ extension ChatEngine {
             guard let self, let conversation, Self.isAlive(conversation),
                   AppPreferences.shared.autoRollingSummaryEnabled,
                   conversation.contextMessageLimit == contextLimit,
-                  AppPreferences.shared.defaultUtilityTargetID == usedUtilityID,
-                  usedUtilityID != nil || conversation.primaryTarget?.id == target.id,
+                  AppPreferences.shared.defaultUtilityTargetID == configuredUtilityID,
+                  (AppPreferences.shared.resolvedUtilityTarget(in: providers) ?? conversation.primaryTarget)?.id == target.id,
                   !conversation.isArenaMode, !conversation.isGroupMode else {
                 throw AppCompliance.RequestChanged()
             }
@@ -1200,14 +817,19 @@ extension ChatEngine {
         }
         let ledgerContext = context ?? conversation.modelContext
         let streamFn = self.stream
-        let summaryToken = UUID()
-        activeSummaryTasks[convID]?.cancel()
-        activeSummaryTokens[convID] = summaryToken
+        let job = SummaryJob()
+        activeSummaryJobs[convID] = job
         let summaryTask = Task { @MainActor [weak self] in
+            var saved = false
             defer {
-                if let self, self.activeSummaryTokens[convID] == summaryToken {
-                    self.activeSummaryTokens.removeValue(forKey: convID)
+                if let self, self.activeSummaryJobs[convID] === job {
+                    self.activeSummaryJobs.removeValue(forKey: convID)
                     self.activeSummaryTasks.removeValue(forKey: convID)
+                    if let queued = job.queued {
+                        queued(saved ? remainingEnd : nil)
+                    } else if saved, let remainingEnd {
+                        self.scheduleRollingSummaryIfNeeded(for: conversation, providers: providers, context: context, drainThrough: remainingEnd)
+                    }
                     self.updateBackgroundExecution()
                 }
                 if let ledgerContext, ledgerContext.hasChanges {
@@ -1300,6 +922,7 @@ extension ChatEngine {
                     coveredPrefixDigest: expectedDigest
                 )
             )
+            saved = true
         }
         activeSummaryTasks[convID] = summaryTask
         updateBackgroundExecution()

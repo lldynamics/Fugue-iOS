@@ -1,0 +1,206 @@
+import SwiftData
+import SwiftUI
+import UIKit
+
+extension ProviderDetailView {
+    func promoteExtraKeyToPrimary(at index: Int) {
+        guard extraAPIKeys.indices.contains(index) else { return }
+        _ = flushPendingAPIKey()
+        let promoted = extraAPIKeys[index]
+        guard ProviderTemplate.mismatchedIssuer(apiKey: promoted, baseURL: provider.baseURL) == nil else {
+            saveError = String(localized: "保存失败，请保留输入并重试。")
+            return
+        }
+        let previousExtras = extraAPIKeys
+        let oldPrimary = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        var updatedExtras = extraAPIKeys
+        updatedExtras.remove(at: index)
+        if !oldPrimary.isEmpty && !updatedExtras.contains(oldPrimary) {
+            updatedExtras.insert(oldPrimary, at: 0)
+        }
+        guard KeychainService.shared.saveExtraAPIKeys(updatedExtras, for: provider.credentialID) else {
+            saveError = String(localized: "保存失败，请保留输入并重试。")
+            return
+        }
+        guard KeychainService.shared.saveAPIKey(promoted, for: provider.credentialID) else {
+            _ = KeychainService.shared.saveExtraAPIKeys(previousExtras, for: provider.credentialID)
+            saveError = String(localized: "保存失败，请保留输入并重试。")
+            return
+        }
+        ensureKeyCoordinator().resetInitial(promoted)
+        apiKeyInput = promoted
+        extraAPIKeys = updatedExtras
+        keySaved = true
+        saveError = nil
+    }
+
+    func removeExtraAPIKey(at index: Int) {
+        guard extraAPIKeys.indices.contains(index) else { return }
+        var updated = extraAPIKeys
+        updated.remove(at: index)
+        guard KeychainService.shared.saveExtraAPIKeys(updated, for: provider.credentialID) else {
+            saveError = String(localized: "保存失败，请保留输入并重试。")
+            return
+        }
+        extraAPIKeys = updated
+        keySaved = !apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !updated.isEmpty
+    }
+    @ViewBuilder
+    var providerBalanceRow: some View {
+        let isLoading = balanceStore.loadingIDs.contains(provider.id)
+        let snapshot = balanceStore.snapshot(for: provider, overrideKey: apiKeyInput)
+        let errText = balanceStore.errors[provider.id]
+        let hasKey = !LLMClient.sanitizedAPIKey(apiKeyInput).isEmpty
+
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Label("账户可用额度", systemImage: "wallet.bifold")
+                    .font(.subheadline)
+                Spacer()
+                if isLoading {
+                    ProgressView().controlSize(.small)
+                } else if let snapshot {
+                    Text(verbatim: snapshot.formattedAvailable)
+                        .font(.subheadline.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(DS.StatusText.success)
+                }
+                Button {
+                    flushPendingAPIKey()
+                    Task {
+                        await balanceStore.refresh(provider: provider, overrideKey: apiKeyInput)
+                    }
+                } label: {
+                    Text(snapshot == nil ? String(localized: "查询余额") : String(localized: "刷新"))
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.secondary.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(isLoading || !hasKey || mismatchedIssuer != nil)
+            }
+
+            if let detail = snapshot?.formattedSecondaryDetail {
+                Text(detail)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            } else if let errText {
+                Text(errText)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @MainActor
+    func pingSpecificKey(_ rawKey: String) async {
+        guard let spec = activeProbeSpec else { return }
+        let clean = LLMClient.sanitizedAPIKey(rawKey)
+        guard ProviderTemplate.mismatchedIssuer(apiKey: clean, baseURL: provider.baseURL) == nil else { return }
+        let digest = ProviderConnectionSettingsStore.keyDigest(for: clean)
+        guard !clean.isEmpty, !digest.isEmpty else { return }
+        probingKeyDigest = digest
+        defer { probingKeyDigest = nil }
+        do {
+            let result = try await LLMClient.pingModel(
+                providerName: provider.name,
+                protocolType: provider.protocolType,
+                baseURL: provider.baseURL,
+                apiKey: clean,
+                apiKeys: [],
+                customHeaders: provider.resolvedCustomHeaders,
+                modelID: spec.id,
+                supportsReasoning: spec.supportsReasoning,
+                idleTimeoutSeconds: provider.customIdleTimeout
+            )
+            recordProbeUsage(result, spec: spec)
+            APIKeyPoolRouter.shared.markHealthy(key: clean, protocolType: provider.protocolType, baseURL: provider.baseURL)
+            keyProbeStatus[digest] = (true, "\(result.ttftMs) ms")
+        } catch {
+            keyProbeStatus[digest] = (false, String(localized: "异常"))
+        }
+    }
+
+    func pingProviderModel(_ spec: ModelSpec) async {
+        guard mismatchedIssuer == nil else { return }
+        _ = flushPendingAPIKey()
+        isPinging = true
+        fetchBannerMessage = nil
+        defer { isPinging = false }
+
+        do {
+            let ping = try await LLMClient.pingModel(
+                providerName: provider.name,
+                protocolType: provider.protocolType,
+                baseURL: provider.baseURL,
+                apiKey: LLMClient.sanitizedAPIKey(apiKeyInput),
+                apiKeys: extraAPIKeys,
+                customHeaders: provider.resolvedCustomHeaders,
+                modelID: spec.id,
+                supportsReasoning: spec.supportsReasoning,
+                idleTimeoutSeconds: provider.customIdleTimeout
+            )
+            recordProbeUsage(ping, spec: spec)
+            fetchBannerIsError = false
+            fetchBannerMessage = String(localized: "连通正常 · 首字响应 \(ping.ttftMs) ms（总耗时 \(ping.totalMs) ms）")
+        } catch {
+            fetchBannerIsError = true
+            fetchBannerMessage = "[\(spec.id)] \(error.localizedDescription)"
+        }
+    }
+
+    @MainActor
+    func recordProbeUsage(_ ping: LLMPingResult, spec: ModelSpec) {
+        guard PersistenceController.canCommitUserData(in: modelContext),
+              !provider.isDeleted else { return }
+        let record = RequestRecord(
+            target: provider.makeTarget(for: spec),
+            spec: spec,
+            conversationID: UUID(),
+            messageID: UUID(),
+            kind: .connectivityProbe
+        )
+        record.isStreamed = false
+        record.promptTokens = ping.promptTokens
+        record.completionTokens = ping.completionTokens
+        record.cachedTokens = ping.cachedTokens
+        record.cacheWriteTokens = ping.cacheWriteTokens
+        if let cost = ping.providerCostUSD {
+            record.observe(.providerCost(cost), elapsedMs: ping.totalMs)
+        }
+        record.finish(.succeeded, elapsedMs: ping.totalMs)
+        modelContext.insert(record)
+        try? modelContext.save()
+    }
+
+    @discardableResult
+    func ensureKeyCoordinator() -> APIKeySaveCoordinator {
+        if let existing = keyCoordinator {
+            return existing
+        }
+        let credentialID = provider.credentialID
+        let coordinator = APIKeySaveCoordinator(
+            initialValue: provider.apiKey,
+            saveHandler: { trimmed in
+                KeychainService.shared.saveAPIKey(trimmed, for: credentialID)
+            }
+        )
+        coordinator.onResult = { ok, trimmed in
+            keySaved = ok && (!trimmed.isEmpty || !extraAPIKeys.isEmpty)
+            keyWriteFailed = !ok
+            saveError = ok ? nil : String(localized: "保存失败，请保留输入并重试。")
+        }
+        keyCoordinator = coordinator
+        return coordinator
+    }
+
+    @discardableResult
+    func flushPendingAPIKey(overrideValue: String? = nil) -> Bool {
+        let coordinator = ensureKeyCoordinator()
+        if ProviderTemplate.mismatchedIssuer(apiKey: overrideValue ?? apiKeyInput, baseURL: provider.baseURL) != nil {
+            coordinator.resetInitial(coordinator.lastSavedValue)
+            return false
+        }
+        return coordinator.flushNow(overrideValue: overrideValue) != false
+    }
+}

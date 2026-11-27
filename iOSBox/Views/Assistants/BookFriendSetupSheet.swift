@@ -117,8 +117,12 @@ struct BookFriendSetupSheet: View {
             .task(id: scope) {
                 let requested = scope
                 guard let book, book.id == requested.bookID else { return }
-                let data = book.manuscript
-                let scan = Task.detached(priority: .utility) { try BookCharacterSuggestions.find(in: data, through: requested.throughChapter) }
+                let manifest = book.chapterManifest
+                let scan = Task.detached(priority: .utility) {
+                    let chapters = try BookReadingPage.chapters(from: manifest, through: requested.throughChapter)
+                    let data = try BookChapterCASHelper.encodeCanonicalManuscript(chapters)
+                    return try BookCharacterSuggestions.find(in: data, through: requested.throughChapter)
+                }
                 let result = try? await withTaskCancellationHandler { try await scan.value } onCancel: { scan.cancel() }
                 if !Task.isCancelled, scope == requested {
                     suggestions = result ?? []
@@ -152,9 +156,10 @@ struct BookFriendSetupSheet: View {
 
     private func preview() {
         guard let book else { return }
+        let manifest = book.chapterManifest
         perform {
             let identity = try BookFriend.make(book: book, name: name, aliases: aliases, throughChapter: scope.throughChapter)
-            let preview = try await BookReferenceSearch.shared.reference(for: identity, manuscript: book.manuscript, question: "")
+            let preview = try await BookReferenceSearch.shared.reference(for: identity, manifest: manifest, question: "")
             try Task.checkCancellation()
             if friend == identity { evidence = preview }
         }

@@ -165,7 +165,7 @@ struct AssistanceEvidenceView: View {
             }
             if let search = metadata.search {
                 DisclosureGroup {
-                    Text(search.query).font(.caption).textSelection(.enabled)
+                    Text(search.displayedQueries).font(.caption).textSelection(.enabled)
                     Text(search.searchedAt, format: .dateTime).font(.caption2).foregroundStyle(.secondary)
                     ForEach(search.sources) { source in
                         if (try? URLReader.validate(source.url)) != nil {

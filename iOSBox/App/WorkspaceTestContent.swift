@@ -30,13 +30,14 @@ enum WorkspaceTestContent {
                 recastPairs: [], newChunks: [], tutorSummary: "Saved journal entry")
             EnglishCoachStore.shared.mergeImported(.init(journalEntries: [log]))
         }
+        let reviewsMemory = ProcessInfo.processInfo.arguments.contains("-ui-test-review-memory")
         if ProcessInfo.processInfo.arguments.contains("-ui-test-personas") {
             var sample = ModelSpec(id: "sample-a")
             sample.catalogStatus = .manual
             if ProcessInfo.processInfo.arguments.contains("-ui-test-model-details") {
                 sample.supportsVision = true
                 sample.supportsReasoning = true
-                sample.inputPricePerMillion = 0.1
+                sample.inputPricePerMillion = reviewsMemory ? 1_000 : 0.1
                 sample.outputPricePerMillion = 1
                 sample.priceCurrency = "USD"
             }
@@ -47,9 +48,25 @@ enum WorkspaceTestContent {
             context.insert(provider)
             let member = GroupMember(name: "林舟", rolePrompt: "记录自然观察。", target: provider.makeTarget(for: provider.models[1]))
             _ = try PersonaLibrary.save(member, in: context)
+            if ProcessInfo.processInfo.arguments.contains("-ui-test-group-cost") {
+                let chair = GroupMember(name: "编辑", rolePrompt: "整理问题。", target: provider.makeTarget(for: sample))
+                let chat = Conversation(title: "费用确认圆桌")
+                chat.assistanceSettings = AssistanceSettings(isGroupMode: true, groupMembers: [chair, member])
+                chat.updatedAt = .now.addingTimeInterval(60)
+                context.insert(chat)
+                let question = ChatMessage(role: .user, content: "讨论记录的整理方式")
+                context.insert(question)
+                question.conversation = chat
+            }
         }
         let draft = Conversation()
         context.insert(draft)
+        if reviewsMemory {
+            draft.assistanceSettings.usePersonalMemory = true
+            let memory = PersonalMemory(content: "走访笔记优先记录原话。")
+            context.insert(memory)
+            draft.assistanceSettings.scopedMemoryIDs = [memory.id]
+        }
         try ChatDraftStore.shared.save(ChatDraft(text: "帮我把这份走访笔记整理成三个要点。"), for: draft.id)
         if ProcessInfo.processInfo.arguments.contains("-ui-test-unpriced-usage") {
             let spec = ModelSpec(id: "notes-model")
@@ -158,6 +175,11 @@ enum WorkspaceTestContent {
             let message = ChatMessage(role: .user, content: "测试群内讨论")
             context.insert(message)
             message.conversation = staleGroup
+        }
+        if let allChats = try? context.fetch(FetchDescriptor<Conversation>()) {
+            for chat in allChats {
+                chat.recomputeSummary()
+            }
         }
         try context.save()
     }

@@ -1,79 +1,157 @@
+import CoreGraphics
 import SwiftUI
-import UIKit
+import Synchronization
 import SwiftMath
+import UIKit
 
-/// Typesets LaTeX with SwiftMath into images (cached), for display blocks and inline math.
-@MainActor
+/// Off-`@MainActor` CoreGraphics math typesetter and thread-safe bitmap cache powered by
+/// SwiftMath's `MTMathListBuilder` and `MTMathImage`, keeping layout/rasterization off the main thread.
 enum MathRenderer {
-    struct Rendered {
+    struct Rendered: @unchecked Sendable {
         let image: UIImage
         /// Distance from the math baseline to the image bottom; used to align inline math
         /// with the surrounding text baseline.
         let descent: CGFloat
     }
 
-    private final class Box {
-        let value: Rendered?
-        init(_ value: Rendered?) { self.value = value }
+    private struct CacheEntry: @unchecked Sendable {
+        let rendered: Rendered?
+        let costBytes: Int
+    }
+
+    private final class CacheStore: Sendable {
+        private struct State {
+            var entries: [String: CacheEntry] = [:]
+            var order: [String] = []
+            var totalBytes: Int = 0
+        }
+
+        private let state = Mutex(State())
+        private let maxCount = 400
+        private let maxBytes = 24 * 1024 * 1024
+
+        func value(forKey key: String) -> Rendered?? {
+            state.withLock { store in
+                guard let hit = store.entries[key] else { return nil }
+                if let idx = store.order.firstIndex(of: key) {
+                    store.order.remove(at: idx)
+                    store.order.append(key)
+                }
+                return .some(hit.rendered)
+            }
+        }
+
+        func insert(_ rendered: Rendered?, costBytes: Int, forKey key: String) {
+            state.withLock { store in
+                if let existing = store.entries.removeValue(forKey: key) {
+                    store.totalBytes = max(0, store.totalBytes - existing.costBytes)
+                    store.order.removeAll { $0 == key }
+                }
+                store.entries[key] = CacheEntry(rendered: rendered, costBytes: costBytes)
+                store.order.append(key)
+                store.totalBytes += costBytes
+                while (store.entries.count > maxCount || store.totalBytes > maxBytes),
+                      let oldest = store.order.first {
+                    store.order.removeFirst()
+                    if let removed = store.entries.removeValue(forKey: oldest) {
+                        store.totalBytes = max(0, store.totalBytes - removed.costBytes)
+                    }
+                }
+            }
+        }
     }
 
     static let maximumInputCharacters = 2_000
     private static let maximumCanvasWidth: CGFloat = 4_096
     private static let maximumCanvasHeight: CGFloat = 2_048
     private static let maximumCanvasArea: CGFloat = 2_000_000
+    private static let cache = CacheStore()
+    private static let fontManagerMutex = Mutex<MTFontManager>(MTFontManager())
+    private static let sharedColorSpace = CGColorSpaceCreateDeviceRGB()
 
-    private static let cache: NSCache<NSString, Box> = {
-        let cache = NSCache<NSString, Box>()
-        cache.countLimit = 400
-        cache.totalCostLimit = 24 * 1024 * 1024
-        return cache
-    }()
+    /// Prewarms any `$...$` / `$$...$$` / `\(...\)` formulas inside newly closed markdown blocks on
+    /// a background utility task without touching the main actor.
+    static func prewarmAsync(in markdownSegment: String, fontSize: CGFloat = 17, colorScheme: ColorScheme = .light) {
+        let segments = InlineMathParser.split(markdownSegment)
+        let mathParts: [(String, Bool)] = segments.compactMap { segment in
+            guard case .math(let tex, let display) = segment else { return nil }
+            return (tex, display)
+        }
+        guard !mathParts.isEmpty else { return }
+        Task.detached(priority: .utility) {
+            for (tex, display) in mathParts {
+                if Task.isCancelled { return }
+                _ = render(latex: tex, fontSize: fontSize, colorScheme: colorScheme, displayStyle: display)
+            }
+        }
+    }
 
-    /// Returns nil when the LaTeX can't be parsed or exceeds safe layout bounds, so callers can fall back to source text.
-    static func render(latex: String, fontSize: CGFloat, colorScheme: ColorScheme, displayStyle: Bool) -> Rendered? {
+    /// Thread-safe, pure CoreGraphics math rendering. Returns nil if parsing fails or dimensions exceed limits.
+    static func render(
+        latex: String,
+        fontSize: CGFloat,
+        colorScheme: ColorScheme,
+        displayStyle: Bool,
+        displayScale: CGFloat = 3.0
+    ) -> Rendered? {
         let trimmed = latex.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= maximumInputCharacters else { return nil }
 
-        let key = "\(displayStyle ? "D" : "T")|\(fontSize)|\(colorScheme == .dark ? "dark" : "light")|\(trimmed)" as NSString
-        if let cached = cache.object(forKey: key) {
-            return cached.value
+        let safeScale = max(1.0, min(displayScale, 3.0))
+        let isDark = colorScheme == .dark
+        let key = "\(displayStyle ? "D" : "T")|\(fontSize)|\(safeScale)|\(isDark ? "dark" : "light")|\(trimmed)"
+        if let hit = cache.value(forKey: key) {
+            return hit
         }
 
-        let traits = UITraitCollection(userInterfaceStyle: colorScheme == .dark ? .dark : .light)
-        let label = MTMathUILabel()
-        label.labelMode = displayStyle ? .display : .text
-        label.textAlignment = .left
-        label.fontSize = fontSize
-        label.textColor = UIColor.label.resolvedColor(with: traits)
-        label.displayErrorInline = false
-        label.latex = trimmed
+        let font = fontManagerMutex.withLock { manager -> MTFont? in
+            manager.latinModernFont(withSize: fontSize)
+        }
+        guard let font else {
+            cache.insert(nil, costBytes: 64, forKey: key)
+            return nil
+        }
 
+        var error: NSError?
+        guard MTMathListBuilder.build(fromString: trimmed, error: &error) != nil, error == nil else {
+            cache.insert(nil, costBytes: 64, forKey: key)
+            return nil
+        }
+
+        let textColor = isDark
+            ? UIColor.label.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark))
+            : UIColor.label.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
+        let mathImage = MTMathImage(
+            latex: trimmed,
+            fontSize: fontSize,
+            textColor: textColor,
+            labelMode: displayStyle ? .display : .text,
+            textAlignment: .left
+        )
+        mathImage.font = font
+        let (renderError, uiImage) = mathImage.asImage()
+        guard renderError == nil, let image = uiImage else {
+            cache.insert(nil, costBytes: 64, forKey: key)
+            return nil
+        }
+
+        let size = image.size
         var rendered: Rendered?
         var byteCost = 64
-        let size = label.intrinsicContentSize
-        if label.error == nil,
-           size.width > 0, size.height > 0,
+
+        if size.width > 0, size.height > 0,
            size.width.isFinite, size.height.isFinite,
            size.width <= maximumCanvasWidth,
            size.height <= maximumCanvasHeight,
            size.width * size.height <= maximumCanvasArea {
-            label.frame = CGRect(origin: .zero, size: size)
-            label.setNeedsLayout()
-            label.layoutIfNeeded()
-            if let displayList = label.displayList {
-                let image = UIGraphicsImageRenderer(size: size).image { context in
-                    // SwiftMath draws in a bottom-left origin coordinate space.
-                    context.cgContext.translateBy(x: 0, y: size.height)
-                    context.cgContext.scaleBy(x: 1, y: -1)
-                    displayList.draw(context.cgContext)
-                }
-                rendered = Rendered(image: image, descent: displayList.descent)
-                let scale = max(1, image.scale)
-                byteCost = max(64, Int(size.width * scale * size.height * scale * 4))
-            }
+            let pixelWidth = max(1, Int(ceil(size.width * image.scale)))
+            let pixelHeight = max(1, Int(ceil(size.height * image.scale)))
+            let estimatedDescent = max(0, size.height / 2.0 - fontSize * 0.25)
+            rendered = Rendered(image: image, descent: estimatedDescent)
+            byteCost = max(64, pixelWidth * pixelHeight * 4)
         }
 
-        cache.setObject(Box(rendered), forKey: key, cost: byteCost)
+        cache.insert(rendered, costBytes: byteCost, forKey: key)
         return rendered
     }
 }

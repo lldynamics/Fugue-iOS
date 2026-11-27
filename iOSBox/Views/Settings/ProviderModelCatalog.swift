@@ -222,10 +222,12 @@ final class ChatModelDirectory {
 struct ModelCatalogRefreshButton: View {
     let catalog: ProviderModelCatalog
     let request: ModelCatalogRequest
-    let refresh: () -> Void
+    let refresh: @MainActor () -> Void
 
     var body: some View {
-        Button(action: refresh) {
+        Button {
+            refresh()
+        } label: {
             if catalog.isLoading {
                 HStack { ProgressView(); Text("正在获取模型…") }
             } else {
@@ -245,8 +247,8 @@ struct ModelCatalogPicker: View {
     let fallback: [ModelSpec]
     let fallbackTitle: LocalizedStringKey
     let selected: String
-    let refresh: () -> Void
-    let choose: (ModelSpec) -> Void
+    let refresh: @MainActor () -> Void
+    let choose: @MainActor (ModelSpec) -> Void
     @State private var showing = false
     @State private var search = ""
 

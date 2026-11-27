@@ -96,6 +96,7 @@ private struct ProviderTemplateSelectionView: View {
                 }
             }
         }
+        .accessibilityIdentifier("providerSetup.templates")
         .scrollContentBackground(.hidden)
         .background(DS.Surface.grouped)
         .navigationTitle("选择服务商")

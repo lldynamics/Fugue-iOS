@@ -1,0 +1,591 @@
+import SwiftData
+import SwiftUI
+import UIKit
+
+extension ProviderDetailView {
+    @ViewBuilder
+    var fullSettingsSections: some View {
+        if let saveError { Text(saveError).foregroundStyle(DS.StatusText.error) }
+        Section("基础连接配置") {
+            Toggle("启用该服务商", isOn: Binding(
+                get: { provider.isEnabled },
+                set: { newValue in
+                    provider.isEnabled = newValue
+                    if !newValue {
+                        try? SystemIntegration.shared.setEnabled(false, provider: provider, context: modelContext)
+                        shareAccessEnabled = false
+                    }
+                    try? modelContext.save()
+                }
+            ))
+            .accessibilityIdentifier("provider.enabled")
+
+            HStack(spacing: DS.Spacing.sm) {
+                Button {
+                    showAppearanceSheet = true
+                } label: {
+                    DSIconTile(
+                        systemImage: provider.iconSymbol,
+                        tint: Color(hex: provider.accentHex),
+                        size: 38,
+                        cornerRadius: DS.Radius.sm
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("自定义图标与颜色")
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("服务商名称").font(.caption).foregroundStyle(.secondary)
+                    TextField("例如：我的服务商", text: $provider.name)
+                        .accessibilityLabel("服务商名称")
+                }
+            }
+
+            Picker("接口协议", selection: Binding(
+                get: { provider.protocolType },
+                set: { newProtocol in
+                    let oldProtocol = provider.protocolType
+                    provider.protocolType = newProtocol
+                    provider.baseURL = ProviderTemplate.baseURLAfterProtocolChange(
+                        currentBaseURL: provider.baseURL,
+                        from: oldProtocol,
+                        to: newProtocol
+                    )
+                }
+            )) {
+                ForEach(APIProtocolType.allCases) { proto in
+                    Text(proto.displayName).tag(proto)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Base URL")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                TextField("https://api.example.com/v1", text: $provider.baseURL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                    .font(.subheadline.monospaced())
+
+                Text("请求预览：\(EndpointResolver.previewChatEndpoint(baseURL: provider.baseURL, protocolType: provider.protocolType, sampleModel: provider.models.first?.id ?? "model-id"))")
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.secondary)
+
+                InsecureHTTPWarningView(baseURL: provider.baseURL)
+            }
+
+            if ProviderBalanceService.supportsBalanceQuery(protocolType: provider.protocolType, baseURL: provider.baseURL) {
+                providerBalanceRow
+            }
+        }
+
+        apiKeySection
+
+        modelsManagementSection
+
+        advancedConnectionSection
+    }
+
+    @ViewBuilder
+    var advancedConnectionSection: some View {
+        let degradedCount = GatewayCapabilityCache.shared.degradedModelCount(
+            protocolType: provider.protocolType,
+            baseURL: provider.baseURL,
+            modelIDs: provider.models.map(\.id)
+        )
+        Section {
+            DisclosureGroup(isExpanded: $showMoreConnectionSettings) {
+                Button {
+                    showAppearanceSheet = true
+                } label: {
+                    HStack {
+                        Label("图标与主题颜色", systemImage: "paintpalette")
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        DSIconTile(
+                            systemImage: provider.iconSymbol,
+                            tint: Color(hex: provider.accentHex),
+                            size: 26,
+                            cornerRadius: 6
+                        )
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("备注说明（选填）")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField("记录充值后台网址、令牌分组说明或到期时间…", text: $provider.notes, axis: .vertical)
+                        .lineLimit(1...4)
+                        .font(.subheadline)
+                        .onChange(of: provider.notes) { _, _ in
+                            provider.updatedAt = Date()
+                            try? modelContext.save()
+                        }
+                }
+
+                Picker("流式空闲超时", selection: Binding(
+                    get: { idleTimeoutSelection },
+                    set: { newTimeout in
+                        idleTimeoutSelection = newTimeout
+                        provider.idleTimeoutSeconds = newTimeout
+                        try? modelContext.save()
+                    }
+                )) {
+                    ForEach(ProviderConnectionSettingsStore.supportedTimeoutOptions, id: \.self) { secs in
+                        Text(ProviderConnectionSettingsStore.timeoutLabel(for: secs)).tag(secs)
+                    }
+                }
+
+                Toggle("允许系统分享使用此服务商", isOn: Binding(
+                    get: { shareAccessEnabled },
+                    set: { enabled in
+                        _ = flushPendingAPIKey()
+                        shareAccessEnabled = enabled
+                        do {
+                            try SystemIntegration.shared.setEnabled(enabled, provider: provider, context: modelContext)
+                            shareAccessError = nil
+                        } catch {
+                            shareAccessEnabled = SystemIntegration.shared.isEnabled(provider)
+                            shareAccessError = error.localizedDescription
+                        }
+                    }
+                ))
+                if let shareAccessError {
+                    Text(shareAccessError)
+                        .font(.caption)
+                        .foregroundStyle(DS.StatusText.error)
+                }
+
+                ForEach(provider.customHeaders) { header in
+                    HStack(spacing: 10) {
+                        Button {
+                            editingHeaderID = header.id
+                            newHeaderKey = header.key
+                            newHeaderValue = header.isSecret ? "" : header.value
+                            newHeaderIsSecret = header.isSecret
+                            showHeaderEditorSheet = true
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 4) {
+                                    Text(header.key)
+                                        .font(.caption.monospaced().weight(.semibold))
+                                        .foregroundStyle(header.isEnabled ? .primary : .secondary)
+                                    if header.isSecret {
+                                        Image(systemName: "lock.fill")
+                                            .font(.caption2)
+                                            .foregroundStyle(DS.StatusText.success)
+                                    }
+                                }
+                                Text(header.isSecret ? String(localized: "••••••••（已存入钥匙串）") : header.value)
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        Toggle("启用请求头 \(header.key)", isOn: Binding(
+                            get: { header.isEnabled },
+                            set: { val in
+                                var headers = provider.customHeaders
+                                if let idx = headers.firstIndex(where: { $0.id == header.id }) {
+                                    headers[idx].isEnabled = val
+                                    provider.customHeaders = headers
+                                    try? modelContext.save()
+                                }
+                            }
+                        ))
+                        .labelsHidden()
+                        .controlSize(.small)
+
+                        Button(role: .destructive) {
+                            provider.removeCustomHeader(id: header.id)
+                            try? modelContext.save()
+                        } label: {
+                            Image(systemName: "minus.circle.fill")
+                                .foregroundStyle(DS.StatusText.error)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("删除请求头 \(header.key)")
+                    }
+                }
+
+                Button {
+                    editingHeaderID = nil
+                    newHeaderKey = ""
+                    newHeaderValue = ""
+                    newHeaderIsSecret = false
+                    showHeaderEditorSheet = true
+                } label: {
+                    Label("添加自定义 HTTP Header", systemImage: "plus.circle")
+                        .font(.footnote)
+                }
+
+                Button {
+                    let cleared = GatewayCapabilityCache.shared.clear(
+                        protocolType: provider.protocolType,
+                        baseURL: provider.baseURL,
+                        modelIDs: provider.models.map(\.id)
+                    )
+                    fetchBannerIsError = false
+                    fetchBannerMessage = cleared > 0
+                        ? String(localized: "已重置 \(cleared) 个模型的网关参数兼容缓存。")
+                        : String(localized: "当前服务商没有被降级屏蔽的网关参数。")
+                } label: {
+                    HStack {
+                        Label("重置网关参数兼容缓存", systemImage: "arrow.counterclockwise")
+                            .font(.footnote)
+                        if degradedCount > 0 {
+                            Spacer()
+                            Text("\(degradedCount) 项已降级")
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                }
+            } label: {
+                HStack {
+                    Label("连接参数、请求头与备注", systemImage: "slider.horizontal.3")
+                    Spacer()
+                    let activeHeaders = provider.customHeaders.filter(\.isEnabled).count
+                    if activeHeaders > 0 {
+                        DSBadge(text: "Header \(activeHeaders)", style: .neutral)
+                    }
+                }
+            }
+        } footer: {
+            Text("包含图标配色、服务商备注、系统分享授权、流式超时、自定义 HTTP Header 与网关兼容性排障。")
+        }
+    }
+
+    @ViewBuilder
+    var firstSetupSections: some View {
+        if !provider.isEnabled {
+            Section {
+                Toggle("启用该服务商", isOn: $provider.isEnabled)
+                    .accessibilityIdentifier("provider.enabled")
+            } footer: {
+                Text("启用后才能验证并使用此服务商。")
+            }
+        }
+        apiKeySection
+        if let onVerifiedModel {
+            Section {
+                ModelCatalogPicker(catalog: catalog, request: catalogRequest, fallback: provider.models.filter { $0.catalogStatus != .unlisted },
+                                   fallbackTitle: "已配置的模型", selected: setupSelection, refresh: { refreshModels() },
+                                   choose: { chooseSetupModel($0) })
+                ModelCatalogRefreshButton(catalog: catalog, request: catalogRequest, refresh: { refreshModels() })
+                Button {
+                    newModelID = ""
+                    newModelDisplayName = ""
+                    newModelVision = true
+                    newModelReasoning = false
+                    showAddModelSheet = true
+                } label: {
+                    Label("手动添加模型 ID", systemImage: "plus")
+                }
+                Button {
+                    flushPendingAPIKey()
+                    guard !keyWriteFailed else { return }
+                    let id = setupSelection
+                    saveError = nil
+                    isPinging = true
+                    setupTask = Task {
+                        defer { isPinging = false }
+                        do {
+                            let target = try await ModelSetup.verify(provider: provider, modelID: id, context: modelContext)
+                            onVerifiedModel(target)
+                        } catch {
+                            if !Task.isCancelled { saveError = ModelSetup.verificationAdvice(for: error, checkingModel: true) }
+                        }
+                    }
+                } label: {
+                    if isPinging {
+                        HStack { ProgressView(); Text("正在验证连接…") }
+                    } else {
+                        Text("验证连接并使用此模型").fontWeight(.semibold)
+                    }
+                }
+                .accessibilityIdentifier("provider.setup.verify")
+                .disabled(!isReadyWithDraftKey || setupSelection.isEmpty || keyWriteFailed || catalog.isLoading || mismatchedIssuer != nil)
+                if let saveError {
+                    Text(saveError).foregroundStyle(DS.StatusText.error)
+                }
+            } header: {
+                Text("选择模型并验证")
+            } footer: {
+                Text("验证仅发送一条固定测试消息，可能产生少量 API 费用。验证成功后返回对话。")
+            }
+        }
+        Section {
+            NavigationLink {
+                ProviderDetailView(provider: provider, correctKey: correctKey)
+            } label: {
+                Label("高级设置", systemImage: "slider.horizontal.3")
+            }
+            .accessibilityIdentifier("provider.setup.advanced")
+        } footer: {
+            Text("修改接口地址、协议、请求头或管理模型。")
+        }
+    }
+
+    var apiKeySection: some View {
+        Section {
+            HStack(spacing: 8) {
+                Group {
+                    if revealAPIKey {
+                        TextField("输入或粘贴 API Key", text: $apiKeyInput)
+                    } else {
+                        SecureField("输入或粘贴 API Key", text: $apiKeyInput)
+                    }
+                }
+                .focused($isAPIKeyFocused)
+                .accessibilityIdentifier("provider.setup.key")
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .font(.subheadline.monospaced())
+                .submitLabel(.done)
+                .onSubmit { isAPIKeyFocused = false }
+                .onChange(of: isAPIKeyFocused) { _, focused in
+                    if !focused { flushPendingAPIKey() }
+                }
+                .onChange(of: apiKeyInput) { _, newValue in
+                    let coordinator = ensureKeyCoordinator()
+                    if mismatchedIssuer != nil {
+                        coordinator.resetInitial(coordinator.lastSavedValue)
+                        keySaved = false
+                        keyWriteFailed = false
+                        return
+                    }
+                    let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed != coordinator.lastSavedValue {
+                        keySaved = false
+                    } else {
+                        keySaved = !trimmed.isEmpty
+                    }
+                    coordinator.scheduleSave(newValue)
+                }
+
+                Button {
+                    revealAPIKey.toggle()
+                } label: {
+                    Image(systemName: revealAPIKey ? "eye.slash" : "eye")
+                        .foregroundStyle(.secondary)
+                        .frame(width: DS.TouchTarget.minimum + 2, height: DS.TouchTarget.minimum + 2)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(revealAPIKey ? String(localized: "隐藏 API Key") : String(localized: "显示 API Key"))
+
+                Button {
+                    if let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !clip.isEmpty {
+                        apiKeyInput = clip
+                        flushPendingAPIKey(overrideValue: clip)
+                    }
+                } label: {
+                    Text("粘贴")
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.secondary.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+
+            if let issuer = mismatchedIssuer {
+                ProviderKeyCorrection(issuer: issuer) {
+                    let draft = ProviderSetupDraft(template: issuer, apiKey: apiKeyInput)
+                    apiKeyInput = ensureKeyCoordinator().lastSavedValue
+                    isAPIKeyFocused = false
+                    correctKey(draft)
+                }
+            }
+
+            let _ = cooldownTick
+            if onVerifiedModel == nil, !apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let primaryLabel = ProviderConnectionSettingsStore.shared.keyLabel(for: apiKeyInput, providerID: provider.id)
+                let primaryCooling = APIKeyPoolRouter.shared.remainingCooldownSeconds(
+                    key: apiKeyInput,
+                    protocolType: provider.protocolType,
+                    baseURL: provider.baseURL
+                )
+                if primaryLabel != nil || primaryCooling != nil {
+                    HStack(spacing: 8) {
+                        if let primaryLabel {
+                            DSBadge(text: primaryLabel, style: .neutral)
+                        }
+                        if let secs = primaryCooling {
+                            Text("主 Key 限流冷却剩余 \(secs)s")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.orange)
+                            Spacer()
+                            Button("解除冷却") {
+                                APIKeyPoolRouter.shared.markHealthy(
+                                    key: apiKeyInput,
+                                    protocolType: provider.protocolType,
+                                    baseURL: provider.baseURL
+                                )
+                                cooldownTick &+= 1
+                            }
+                            .font(.caption2)
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                }
+            }
+
+            if onVerifiedModel == nil {
+                ForEach(Array(extraAPIKeys.enumerated()), id: \.offset) { idx, extraKey in
+                    let digest = ProviderConnectionSettingsStore.keyDigest(for: extraKey)
+                    let customLabel = ProviderConnectionSettingsStore.shared.keyLabel(for: extraKey, providerID: provider.id)
+                    let coolingSecs = APIKeyPoolRouter.shared.remainingCooldownSeconds(
+                        key: extraKey,
+                        protocolType: provider.protocolType,
+                        baseURL: provider.baseURL
+                    )
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(customLabel ?? String(localized: "备用 Key #\(idx + 1)"))
+                                    .font(.caption.weight(.semibold))
+                                if let coolingSecs {
+                                    Text("冷却 \(coolingSecs)s")
+                                        .font(.caption2.monospacedDigit().weight(.medium))
+                                        .foregroundStyle(.orange)
+                                } else if let probe = keyProbeStatus[digest] {
+                                    Text(probe.text)
+                                        .font(.caption2.monospacedDigit().weight(.medium))
+                                        .foregroundStyle(probe.ok ? DS.StatusText.success : DS.StatusText.error)
+                                }
+                            }
+                            Text(KeychainService.maskedKeyPreview(extraKey))
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if probingKeyDigest == digest {
+                            ProgressView().controlSize(.mini)
+                        }
+                        if coolingSecs != nil {
+                            Button("恢复") {
+                                APIKeyPoolRouter.shared.markHealthy(
+                                    key: extraKey,
+                                    protocolType: provider.protocolType,
+                                    baseURL: provider.baseURL
+                                )
+                                cooldownTick &+= 1
+                            }
+                            .font(.caption2)
+                            .buttonStyle(.borderless)
+                        }
+                        Menu {
+                            if activeProbeSpec != nil {
+                                Button {
+                                    Task { await pingSpecificKey(extraKey) }
+                                } label: {
+                                    Label("单独测速此 Key", systemImage: "bolt.horizontal.circle")
+                                }
+                            }
+                            Button {
+                                keyLabelDraft = customLabel ?? ""
+                                editingLabelKeyRaw = extraKey
+                            } label: {
+                                Label("设置备注标签…", systemImage: "tag")
+                            }
+                            Button {
+                                promoteExtraKeyToPrimary(at: idx)
+                            } label: {
+                                Label("提升为主 Key", systemImage: "arrow.up.circle")
+                            }
+                            if coolingSecs != nil {
+                                Button {
+                                    APIKeyPoolRouter.shared.markHealthy(
+                                        key: extraKey,
+                                        protocolType: provider.protocolType,
+                                        baseURL: provider.baseURL
+                                    )
+                                    cooldownTick &+= 1
+                                } label: {
+                                    Label("解除限流冷却", systemImage: "flame")
+                                }
+                            }
+                            Divider()
+                            Button(role: .destructive) {
+                                ProviderConnectionSettingsStore.shared.setKeyLabel(nil, for: extraKey, providerID: provider.id)
+                                removeExtraAPIKey(at: idx)
+                            } label: {
+                                Label("移除轮询 Key", systemImage: "trash")
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                                .foregroundStyle(.secondary)
+                                .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("管理备用 Key #\(idx + 1)")
+                    }
+                }
+
+                HStack {
+                    Button {
+                        newExtraKeyInput = ""
+                        showAddExtraKeySheet = true
+                    } label: {
+                        Label("添加轮询 / 备用 API Key", systemImage: "key.radiowaves.forward")
+                            .font(.footnote)
+                    }
+                    if !apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Spacer()
+                        Button {
+                            keyLabelDraft = ProviderConnectionSettingsStore.shared.keyLabel(for: apiKeyInput, providerID: provider.id) ?? ""
+                            editingLabelKeyRaw = apiKeyInput
+                        } label: {
+                            Text("主 Key 备注")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+            } else if !extraAPIKeys.isEmpty {
+                Text("已配置备用 Key，可在高级设置中管理。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            HStack {
+                if onVerifiedModel != nil {
+                    Text("输入 API Key")
+                } else {
+                    Text("API Key（iOS 钥匙串加密存储）")
+                }
+                if keyWriteFailed {
+                    Button("重试") {
+                        flushPendingAPIKey(overrideValue: apiKeyInput)
+                    }
+                }
+                Spacer()
+                if keySaved && activePoolKeyCount > 0 {
+                    Text("已保存")
+                        .font(.caption2)
+                        .foregroundStyle(DS.StatusText.success)
+                }
+            }
+        } footer: {
+            if onVerifiedModel != nil {
+                Text("在服务商控制台创建 API Key 后粘贴到这里，密钥保存在本机钥匙串。免鉴权的局域网服务可留空。")
+            } else if activePoolKeyCount >= 2 {
+                Text("已启用 \(activePoolKeyCount) 个 Key 自动轮询，遇 429 限流或额度耗尽自动熔断切换。")
+            } else {
+                Text("支持随时修改；若使用末尾带 # 的自定义网关地址可跳过自动拼接 /v1。")
+            }
+        }
+    }
+}

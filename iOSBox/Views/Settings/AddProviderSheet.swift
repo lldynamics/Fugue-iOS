@@ -58,11 +58,11 @@ struct AddProviderSheet: View {
 
                 Section {
                     ModelCatalogPicker(catalog: catalog, request: request, fallback: draft.suggestedModels, fallbackTitle: "内置参考模型",
-                                       selected: selectedID, refresh: refreshModels) { model in
+                                       selected: selectedID, refresh: { refreshModels() }) { model in
                         draft.manualModelID = ""
                         chosenID = model.id
                     }
-                    ModelCatalogRefreshButton(catalog: catalog, request: request, refresh: refreshModels)
+                    ModelCatalogRefreshButton(catalog: catalog, request: request, refresh: { refreshModels() })
                     TextField("手动输入模型 ID", text: $draft.manualModelID)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()

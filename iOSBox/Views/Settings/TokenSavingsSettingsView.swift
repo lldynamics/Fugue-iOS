@@ -2,6 +2,7 @@ import SwiftData
 import SwiftUI
 
 struct TokenSavingsSettingsView: View {
+    @State private var showsPresetDetails = false
     @State private var preferences = AppPreferences.shared
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
     @Query private var records: [RequestRecord]
@@ -15,6 +16,33 @@ struct TokenSavingsSettingsView: View {
 
     var body: some View {
         Form {
+            Section {
+                Picker("用量方案", selection: Binding(get: { preferences.tokenSavingsPreset },
+                                                   set: { preferences.selectTokenSavingsPreset($0) })) {
+                    Text("默认").tag(TokenSavingsPreset.standard)
+                    Text("省 Token").tag(TokenSavingsPreset.economy)
+                    Text("自定义").tag(TokenSavingsPreset.custom)
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("savings.preset")
+            } footer: {
+                if preferences.tokenSavingsPreset == .economy {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("较早聊天正文预算 **2,048 token**，工具最多 **1 轮**，知识库每次最多引用 **2 段**。")
+                        Button {
+                            showsPresetDetails.toggle()
+                        } label: {
+                            showsPresetDetails ? Text("收起详情") : Text("查看详情")
+                        }
+                        .buttonStyle(.borderless)
+                        if showsPresetDetails {
+                            Text("只发送本次附件原件，重复工具结果只发引用。个人记忆按提问筛选，好友记忆每 **8 条**新消息提取一次。滚动摘要开启后合并更新。")
+                            Text("逐项调整会保存为「自定义」，切换回来即可恢复。底部的快捷设置在三个方案间共用。")
+                        }
+                    }
+                }
+            }
+
             Section {
                 Picker("历史文本预算", selection: $preferences.historyTextBudget) {
                     Text("不限").tag(0)
@@ -84,13 +112,12 @@ struct TokenSavingsSettingsView: View {
 
             Section {
                 DisclosureGroup("按用途查看本月用量") {
-                    let groups = Dictionary(grouping: records, by: \.kind)
+                    let groups = RequestLedger.tokenUsageByKind(records)
                     if groups.isEmpty { Text("暂无请求记录").foregroundStyle(.secondary) }
-                    ForEach(groups.keys.sorted { $0.rawValue < $1.rawValue }, id: \.self) { kind in
-                        let rows = groups[kind] ?? []
+                    ForEach(groups) { usage in
                         VStack(alignment: .leading, spacing: 4) {
-                            LabeledContent(kind.title) { Text("\(rows.count) 次请求") }
-                            Text("输入 \(tokenTotal(rows.compactMap(\.promptTokens))) · 输出 \(tokenTotal(rows.compactMap(\.completionTokens))) token")
+                            LabeledContent(usage.id.title) { Text("\(usage.reported)/\(usage.requests) 次请求已上报") }
+                            Text("输入 \(usage.input?.formatted() ?? "—") · 输出 \(usage.output?.formatted() ?? "—") token")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
@@ -101,9 +128,6 @@ struct TokenSavingsSettingsView: View {
             }
         }
         .navigationTitle("Token 用量与节省")
-    }
-
-    private func tokenTotal(_ values: [Int]) -> String {
-        values.isEmpty ? "—" : values.reduce(0) { LLMUsage.saturatedSum($0, $1) }.formatted()
+        .onChange(of: preferences.tokenSavingsPreset) { showsPresetDetails = false }
     }
 }

@@ -134,6 +134,7 @@ struct iOSBoxApp: App {
 
     @State private var runtime: AppRuntime
     @State private var lockController = AppLockController.shared
+    @State private var appEnvironment = AppEnvironment.shared
 
     #if DEBUG && targetEnvironment(simulator)
     private let testingWorkspaces = ProcessInfo.processInfo.arguments.contains("-ui-test-workspaces")
@@ -232,6 +233,7 @@ struct iOSBoxApp: App {
                 appContent
             #endif
             }
+            .environment(appEnvironment)
             .modelContainer(runtime.store.container)
             .onContinueUserActivity(CSSearchableItemActionType) { activity in
                 SystemEntryRouter.shared.setLocked(lockController.evaluatePendingLockIfNeeded())
@@ -330,8 +332,13 @@ struct iOSBoxApp: App {
                 SystemEntryRouter.shared.drainPendingInbox()
                 if !lockController.isLocked {
                     let context = runtime.store.container.mainContext
+                    let container = runtime.store.container
                     Task {
                         await WebDAVAutoSyncCoordinator.shared.syncIfNeeded(trigger: .foreground, context: context)
+                    }
+                    Task.detached(priority: .background) {
+                        await CASMaintenanceCoordinator.sweepOrphans(in: container)
+                        await RequestLedger.bootstrapUsageSummaryIfNeeded(in: container)
                     }
                 }
             } else if newPhase == .background {

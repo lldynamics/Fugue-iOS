@@ -33,7 +33,7 @@ struct ProviderListView: View {
     @State private var includeDraftsInBackup = false
     @State private var recoveryPlan: BackupRecoveryPlan?
     @State private var exportPassword = ""
-    @State private var pendingEncryptedImportData: Data?
+    @State private var pendingEncryptedImportURL: URL?
     @State private var importPassword = ""
     @State private var backupAlert: BackupAlert?
     @State private var providerPendingDeletion: ProviderConfig?
@@ -52,12 +52,15 @@ struct ProviderListView: View {
                             VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
                                 Text("连接模型").font(.headline)
                                 Text("OpenAI 官方、OpenRouter 或其他服务商")
-                                    .font(.subheadline).foregroundStyle(.secondary)
+                                    .font(.subheadline).foregroundStyle(Color(uiColor: .label))
                             }
                         } icon: {
                             Image(systemName: "plus.circle")
                         }
+                        .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                     .accessibilityIdentifier("settings.connectModel")
                 }
 
@@ -231,6 +234,7 @@ struct ProviderListView: View {
                     Text("导入会补回缺失的对话、附件与分支，并保留本机已有配置。普通备份会省略密钥、敏感请求头及自定义路径地址；使用「加密导出完整备份」时才会以密码加密包含 API Key 与完整连接地址。")
                 }
             }
+            .accessibilityIdentifier("settings.providerList")
             .scrollContentBackground(.hidden)
             .background(DS.Surface.grouped)
             .navigationTitle("服务商与设置")
@@ -262,7 +266,14 @@ struct ProviderListView: View {
                     navigationPath.append(created)
                 }
             }
-            .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json]) { result in
+            .fileImporter(
+                isPresented: $showImporter,
+                allowedContentTypes: [
+                    UTType(filenameExtension: FugueV2Constants.backupFileExtension) ?? .data,
+                    .zip,
+                    .json
+                ]
+            ) { result in
                 switch result {
                 case .success(let url):
                     Task { await importBackup(from: url) }
@@ -313,21 +324,28 @@ struct ProviderListView: View {
             .alert(
                 "输入备份解密密码",
                 isPresented: Binding(
-                    get: { pendingEncryptedImportData != nil },
-                    set: { if !$0 { pendingEncryptedImportData = nil; importPassword = "" } }
+                    get: { pendingEncryptedImportURL != nil },
+                    set: {
+                        if !$0 {
+                            if let temp = pendingEncryptedImportURL { try? FileManager.default.removeItem(at: temp) }
+                            pendingEncryptedImportURL = nil
+                            importPassword = ""
+                        }
+                    }
                 )
             ) {
                 SecureField("加密备份密码", text: $importPassword)
                 Button("取消", role: .cancel) {
-                    pendingEncryptedImportData = nil
+                    if let temp = pendingEncryptedImportURL { try? FileManager.default.removeItem(at: temp) }
+                    pendingEncryptedImportURL = nil
                     importPassword = ""
                 }
                 Button("解密并预览") {
-                    if let data = pendingEncryptedImportData {
+                    if let fileURL = pendingEncryptedImportURL {
                         let pwd = importPassword
-                        pendingEncryptedImportData = nil
+                        pendingEncryptedImportURL = nil
                         importPassword = ""
-                        Task { await applyEncryptedBackup(data: data, password: pwd) }
+                        Task { await applyEncryptedBackup(from: fileURL, password: pwd) }
                     }
                 }
             } message: {
@@ -426,16 +444,25 @@ struct ProviderListView: View {
         guard !targets.isEmpty else { return }
         isBatchProbing = true
         defer { isBatchProbing = false }
-        await withTaskGroup(of: Void.self) { group in
-            for item in targets {
-                group.addTask { @MainActor in
-                    await probeSingleProvider(item)
-                }
-                if ProviderBalanceService.supportsBalanceQuery(protocolType: item.protocolType, baseURL: item.baseURL) {
-                    group.addTask { @MainActor in
-                        await balanceStore.refresh(provider: item)
-                    }
-                }
+        var tasks: [Task<Void, Never>] = []
+        for item in targets {
+            tasks.append(Task { @MainActor in
+                await probeSingleProvider(item)
+            })
+            if ProviderBalanceService.supportsBalanceQuery(protocolType: item.protocolType, baseURL: item.baseURL) {
+                tasks.append(Task { @MainActor in
+                    await balanceStore.refresh(provider: item)
+                })
+            }
+        }
+        let running = tasks
+        await withTaskCancellationHandler {
+            for task in running {
+                await task.value
+            }
+        } onCancel: {
+            for task in running {
+                task.cancel()
             }
         }
     }
@@ -447,11 +474,7 @@ struct ProviderListView: View {
         isExporting = true
         defer { isExporting = false }
         do {
-            let archive = try BackupService.makeArchive(context: modelContext)
-            let url = try await Task.detached(priority: .userInitiated) {
-                try BackupService.writeToTemporaryFile(BackupService.encode(archive))
-            }.value
-            exportedJSONURL = url
+            exportedJSONURL = try await BackupService.exportPlainV2TemporaryFile(context: modelContext)
         } catch {
             backupAlert = BackupAlert(title: String(localized: "导出失败"), message: error.localizedDescription)
         }
@@ -477,25 +500,25 @@ struct ProviderListView: View {
         isImporting = true
         defer { isImporting = false }
         do {
-            let (rawData, isEncrypted) = try await Task.detached(priority: .userInitiated) {
+            let (stagedURL, isEncrypted) = try await Task.detached(priority: .userInitiated) {
                 let accessed = url.startAccessingSecurityScopedResource()
                 defer { if accessed { url.stopAccessingSecurityScopedResource() } }
                 let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
                 guard values.isRegularFile == true, let fileSize = values.fileSize else { throw BackupError.unrecognizedFormat }
                 try BackupService.validateFileSize(fileSize)
-                let handle = try FileHandle(forReadingFrom: url)
-                defer { try? handle.close() }
-                let data = try handle.read(upToCount: BackupService.maximumFileBytes + 1) ?? Data()
-                try BackupService.validateFileSize(data.count)
-                return (data, EncryptedBackupService.isEncryptedBackup(data))
+                let tempURL = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("fugue-import-\(UUID().uuidString)-\(url.lastPathComponent)")
+                try FileManager.default.copyItem(at: url, to: tempURL)
+                return (tempURL, EncryptedBackupService.isEncryptedBackupFile(at: tempURL))
             }.value
             if isEncrypted {
                 importPassword = ""
-                pendingEncryptedImportData = rawData
+                pendingEncryptedImportURL = stagedURL
                 return
             }
+            defer { try? FileManager.default.removeItem(at: stagedURL) }
             let decoded = try await Task.detached(priority: .userInitiated) {
-                try BackupService.decode(rawData)
+                try BackupService.decodeFile(at: stagedURL)
             }.value
             recoveryPlan = try BackupRecoveryPlan(.plain(decoded), in: modelContext)
         } catch {
@@ -503,12 +526,15 @@ struct ProviderListView: View {
         }
     }
 
-    private func applyEncryptedBackup(data: Data, password: String) async {
+    private func applyEncryptedBackup(from url: URL, password: String) async {
         isImporting = true
-        defer { isImporting = false }
+        defer {
+            isImporting = false
+            try? FileManager.default.removeItem(at: url)
+        }
         do {
             let payload = try await Task.detached(priority: .userInitiated) {
-                try EncryptedBackupService.decryptPayload(data: data, password: password)
+                try EncryptedBackupService.decryptFile(at: url, password: password)
             }.value
             recoveryPlan = try BackupRecoveryPlan(.encrypted(payload), in: modelContext)
         } catch {
