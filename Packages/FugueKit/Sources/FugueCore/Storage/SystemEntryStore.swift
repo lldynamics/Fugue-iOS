@@ -1,9 +1,10 @@
 import Foundation
+import FugueExtensionShared
 import Security
 
-enum SystemEntryError: LocalizedError {
+public enum SystemEntryError: LocalizedError, Sendable {
     case unavailable, noModel, invalidInput, pdfLimit, timeout, storage, importFailed, credentials(OSStatus)
-    var errorDescription: String? {
+    public var errorDescription: String? {
         switch self {
         case .unavailable: return String(localized: "共享空间不可用，请检查主 App 与分享扩展的 App Group 签名配置。")
         case .noModel: return String(localized: "没有可用模型，请先在「夜奔」的服务商设置中启用模型与系统分享。")
@@ -17,16 +18,16 @@ enum SystemEntryError: LocalizedError {
     }
 }
 
-enum SystemEntryLocation {
-    static var groupID: String {
-        Bundle.main.object(forInfoDictionaryKey: "IOSBoxAppGroup") as? String ?? "group.com.iosbox.app"
+public enum SystemEntryLocation {
+    public static var groupID: String {
+        WidgetSnapshotStore.groupID
     }
 
-    static var isSharedAppLockEnabled: Bool {
-        UserDefaults(suiteName: groupID)?.bool(forKey: "com.iosbox.sharedAppLockEnabled.v1") == true
+    public static var isSharedAppLockEnabled: Bool {
+        UserDefaults(suiteName: groupID)?.bool(forKey: WidgetSnapshotStore.sharedLockKey) == true
     }
 
-    static func sharedDirectory() throws -> URL {
+    public static func sharedDirectory() throws -> URL {
         guard let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID) else {
             throw SystemEntryError.unavailable
         }
@@ -36,21 +37,41 @@ enum SystemEntryLocation {
 
 /// Only this manifest goes into the shared file container. Endpoints, headers and keys
 /// are kept together in the shared Keychain, so even URL query credentials stay off disk.
-struct SharedModelEntry: Codable, Hashable, Identifiable {
-    var target: ResolvedModelTarget
-    var spec: ModelSpec
-    var connectionID: UUID
-    var id: String { target.id }
+public struct SharedModelEntry: Codable, Hashable, Identifiable, Sendable {
+    public var target: ResolvedModelTarget
+    public var spec: ModelSpec
+    public var connectionID: UUID
+    public var id: String { target.id }
+
+    public init(target: ResolvedModelTarget, spec: ModelSpec, connectionID: UUID) {
+        self.target = target
+        self.spec = spec
+        self.connectionID = connectionID
+    }
 }
 
-struct SharedConnection: Codable, Equatable {
-    var baseURL: String
-    var apiKey: String
-    var extraAPIKeys: [String]? = nil
-    var idleTimeoutSeconds: Int? = nil
-    var headers: [CustomHeader]
+public struct SharedConnection: Codable, Equatable, Sendable {
+    public var baseURL: String
+    public var apiKey: String
+    public var extraAPIKeys: [String]? = nil
+    public var idleTimeoutSeconds: Int? = nil
+    public var headers: [CustomHeader]
 
-    var allAPIKeys: [String] {
+    public init(
+        baseURL: String,
+        apiKey: String,
+        extraAPIKeys: [String]? = nil,
+        idleTimeoutSeconds: Int? = nil,
+        headers: [CustomHeader]
+    ) {
+        self.baseURL = baseURL
+        self.apiKey = apiKey
+        self.extraAPIKeys = extraAPIKeys
+        self.idleTimeoutSeconds = idleTimeoutSeconds
+        self.headers = headers
+    }
+
+    public var allAPIKeys: [String] {
         var result: [String] = []
         var seen = Set<String>()
         for raw in [apiKey] + (extraAPIKeys ?? []) {
@@ -62,35 +83,53 @@ struct SharedConnection: Codable, Equatable {
         return result
     }
 
-    func request(for entry: SharedModelEntry, text: String, systemPrompt: String,
-                 attachments: [MessageAttachment] = []) throws -> LLMChatRequest {
+    public func request(
+        for entry: SharedModelEntry,
+        text: String,
+        systemPrompt: String,
+        attachments: [MessageAttachment] = []
+    ) throws -> LLMChatRequest {
         guard !allAPIKeys.isEmpty || headers.contains(where: {
             $0.isEnabled && CustomHeader.looksSensitive($0.key) && !$0.value.isEmpty
         }) || NetworkLocation.isLocalOrPrivate(baseURL: baseURL) else {
             throw LLMError.missingAPIKey(entry.target.providerName)
         }
         let customTimeout = idleTimeoutSeconds.flatMap { $0 > 0 ? TimeInterval($0) : nil }
-        return LLMChatRequest(providerName: entry.target.providerName, protocolType: entry.target.protocolType,
-                              baseURL: baseURL, apiKey: apiKey, apiKeys: extraAPIKeys ?? [], customHeaders: headers,
-                              modelID: entry.target.modelID, supportsReasoning: entry.spec.supportsReasoning,
-                              systemPrompt: systemPrompt,
-                              messages: [.init(role: .user, content: text, attachments: attachments)],
-                              temperature: nil, topP: 1, maxOutputTokens: nil,
-                              enableThinking: false, thinkingBudgetTokens: 0,
-                              idleTimeoutSeconds: customTimeout)
+        return LLMChatRequest(
+            providerName: entry.target.providerName,
+            protocolType: entry.target.protocolType,
+            baseURL: baseURL,
+            apiKey: apiKey,
+            apiKeys: extraAPIKeys ?? [],
+            customHeaders: headers,
+            modelID: entry.target.modelID,
+            supportsReasoning: entry.spec.supportsReasoning,
+            systemPrompt: systemPrompt,
+            messages: [.init(role: .user, content: text, attachments: attachments)],
+            temperature: nil,
+            topP: 1,
+            maxOutputTokens: nil,
+            enableThinking: false,
+            thinkingBudgetTokens: 0,
+            idleTimeoutSeconds: customTimeout
+        )
     }
 }
 
-struct SharedConnectionKeychain {
-    var groupID = SystemEntryLocation.groupID
+public struct SharedConnectionKeychain: Sendable {
+    public var groupID: String
     private let service = "com.iosbox.system-entry-connections"
+
+    public init(groupID: String = SystemEntryLocation.groupID) {
+        self.groupID = groupID
+    }
 
     private func query(_ id: UUID) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
          kSecAttrAccount as String: id.uuidString, kSecAttrAccessGroup as String: groupID]
     }
 
-    func save(_ connection: SharedConnection, id: UUID) throws {
+    public func save(_ connection: SharedConnection, id: UUID) throws {
         let encoded = try JSONEncoder().encode(connection)
         let matchQuery = query(id)
         var addQuery = matchQuery
@@ -107,7 +146,7 @@ struct SharedConnectionKeychain {
         guard status == errSecSuccess else { throw SystemEntryError.credentials(status) }
     }
 
-    func load(id: UUID) throws -> SharedConnection {
+    public func load(id: UUID) throws -> SharedConnection {
         var q = query(id)
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -117,9 +156,9 @@ struct SharedConnectionKeychain {
         return try JSONDecoder().decode(SharedConnection.self, from: data)
     }
 
-    func delete(id: UUID) { SecItemDelete(query(id) as CFDictionary) }
+    public func delete(id: UUID) { SecItemDelete(query(id) as CFDictionary) }
 
-    func sweep(retaining activeIDs: Set<UUID>) {
+    public func sweep(retaining activeIDs: Set<UUID>) {
         let q: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -140,14 +179,14 @@ struct SharedConnectionKeychain {
 }
 
 /// A local hand-off from the share extension. Its ID also identifies the resulting draft.
-struct SharedDraftEntry: Codable {
-    var id = UUID()
-    var createdAt = Date()
-    let title: String
-    let text: String
-    let attachments: [MessageAttachment]
+public struct SharedDraftEntry: Codable, Sendable {
+    public var id = UUID()
+    public var createdAt = Date()
+    public let title: String
+    public let text: String
+    public let attachments: [MessageAttachment]
 
-    init(input: ReadingInput, link: String, question: String) throws {
+    public init(input: ReadingInput, link: String, question: String) throws {
         let cleanLink = Self.sanitizeSharedLink(link)
         let parts = [question, cleanLink, input.text].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         text = parts.filter { !$0.isEmpty }.joined(separator: "\n\n")
@@ -164,7 +203,7 @@ struct SharedDraftEntry: Codable {
         self.attachments = attachments
     }
 
-    static func sanitizeSharedLink(_ raw: String) -> String {
+    public static func sanitizeSharedLink(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               var components = URLComponents(string: trimmed),
@@ -179,18 +218,18 @@ struct SharedDraftEntry: Codable {
     }
 }
 
-struct SystemEntryStore {
-    let directory: URL
-    init(directory: URL) { self.directory = directory }
-    init() throws { directory = try SystemEntryLocation.sharedDirectory() }
+public struct SystemEntryStore: Sendable {
+    public let directory: URL
+    public init(directory: URL) { self.directory = directory }
+    public init() throws { directory = try SystemEntryLocation.sharedDirectory() }
 
-    func models() throws -> [SharedModelEntry] {
+    public func models() throws -> [SharedModelEntry] {
         let url = directory.appendingPathComponent("models.json")
         guard FileManager.default.fileExists(atPath: url.path) else { return [] }
         return try JSONDecoder().decode([SharedModelEntry].self, from: boundedData(url, limit: 2_000_000))
     }
 
-    func saveModels(_ models: [SharedModelEntry]) throws {
+    public func saveModels(_ models: [SharedModelEntry]) throws {
         try write(JSONEncoder().encode(models), to: directory.appendingPathComponent("models.json"))
     }
 
@@ -200,7 +239,7 @@ struct SystemEntryStore {
         draftInbox.appendingPathComponent("\(draftID.uuidString)-\(attachmentID.uuidString).blob")
     }
 
-    func removeDraftFiles(for draftFile: URL) {
+    public func removeDraftFiles(for draftFile: URL) {
         let stem = draftFile.deletingPathExtension().lastPathComponent
         try? FileManager.default.removeItem(at: draftFile)
         guard let all = try? FileManager.default.contentsOfDirectory(at: draftInbox, includingPropertiesForKeys: nil) else { return }
@@ -209,14 +248,14 @@ struct SystemEntryStore {
         }
     }
 
-    func saveDraft(_ draft: SharedDraftEntry) throws {
+    public func saveDraft(_ draft: SharedDraftEntry) throws {
         var slimAttachments: [MessageAttachment] = []
         var writtenSidecars: [URL] = []
         do {
             for var att in draft.attachments {
                 if let b64 = att.dataBase64, b64.utf8.count > 512 * 1024,
                    let rawBytes = autoreleasepool(invoking: { Data(base64Encoded: b64) }) {
-                    guard rawBytes.count <= ShareInputLoader.maximumSharedPDFBytes else { throw SystemEntryError.storage }
+                    guard rawBytes.count <= ShareLimits.maximumSharedPDFBytes else { throw SystemEntryError.storage }
                     let blobURL = sidecarURL(draftID: draft.id, attachmentID: att.id)
                     try write(rawBytes, to: blobURL)
                     writtenSidecars.append(blobURL)
@@ -242,13 +281,13 @@ struct SystemEntryStore {
         }
     }
 
-    func draftFiles() throws -> [URL] {
+    public func draftFiles() throws -> [URL] {
         guard FileManager.default.fileExists(atPath: draftInbox.path) else { return [] }
         return try FileManager.default.contentsOfDirectory(at: draftInbox, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "json" }
     }
 
-    func sweepOrphanedDraftBlobs(now: Date = Date(), minimumAge: TimeInterval = 180) {
+    public func sweepOrphanedDraftBlobs(now: Date = Date(), minimumAge: TimeInterval = 180) {
         guard let all = try? FileManager.default.contentsOfDirectory(
             at: draftInbox,
             includingPropertiesForKeys: [.contentModificationDateKey]
@@ -265,7 +304,7 @@ struct SystemEntryStore {
         }
     }
 
-    func readDraft(_ file: URL) throws -> SharedDraftEntry {
+    public func readDraft(_ file: URL) throws -> SharedDraftEntry {
         let entry = try JSONDecoder().decode(SharedDraftEntry.self, from: boundedData(file, limit: 32 * 1024 * 1024))
         guard file.deletingPathExtension().lastPathComponent == entry.id.uuidString else { throw SystemEntryError.importFailed }
         var hydrated: [MessageAttachment] = []
@@ -274,7 +313,7 @@ struct SystemEntryStore {
                 let rawID = String(marker.dropFirst("__SIDECAR__:".count))
                 guard let attID = UUID(uuidString: rawID), attID == att.id else { throw SystemEntryError.importFailed }
                 let blobURL = sidecarURL(draftID: entry.id, attachmentID: attID)
-                let bytes = try boundedData(blobURL, limit: ShareInputLoader.maximumSharedPDFBytes)
+                let bytes = try boundedData(blobURL, limit: ShareLimits.maximumSharedPDFBytes)
                 att.dataBase64 = autoreleasepool { bytes.base64EncodedString() }
             }
             hydrated.append(att)
@@ -288,13 +327,13 @@ struct SystemEntryStore {
         )
     }
 
-    func save(_ receipt: ExternalRunReceipt) throws {
+    public func save(_ receipt: ExternalRunReceipt) throws {
         let url = directory.appendingPathComponent("Results", isDirectory: true)
             .appendingPathComponent(receipt.id.uuidString + ".json")
         try write(JSONEncoder().encode(receipt), to: url)
     }
 
-    func receiptBatch(now: Date = Date()) throws -> (entries: [(URL, ExternalRunReceipt)], failed: [URL]) {
+    public func receiptBatch(now: Date = Date()) throws -> (entries: [(URL, ExternalRunReceipt)], failed: [URL]) {
         let folder = directory.appendingPathComponent("Results", isDirectory: true)
         guard FileManager.default.fileExists(atPath: folder.path) else { return ([], []) }
         let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
@@ -319,7 +358,7 @@ struct SystemEntryStore {
         return (entries, failed)
     }
 
-    func receipts(now: Date = Date()) throws -> [(URL, ExternalRunReceipt)] {
+    public func receipts(now: Date = Date()) throws -> [(URL, ExternalRunReceipt)] {
         let batch = try receiptBatch(now: now)
         guard batch.failed.isEmpty else { throw SystemEntryError.importFailed }
         return batch.entries

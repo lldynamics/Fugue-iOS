@@ -1,4 +1,5 @@
 import ActivityKit
+import FugueExtensionShared
 import SwiftUI
 import WidgetKit
 

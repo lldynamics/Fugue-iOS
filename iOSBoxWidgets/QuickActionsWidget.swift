@@ -1,4 +1,5 @@
 import AppIntents
+import FugueExtensionShared
 import SwiftUI
 import WidgetKit
 
@@ -8,8 +9,8 @@ enum QuickEntryActionChoice: String, AppEnum {
     case scanDocument = "scan-document"
     case bookmarks = "bookmarks"
 
-    static var typeDisplayRepresentation: TypeDisplayRepresentation = "快捷动作"
-    static var caseDisplayRepresentations: [QuickEntryActionChoice: DisplayRepresentation] = [
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "快捷动作"
+    static let caseDisplayRepresentations: [QuickEntryActionChoice: DisplayRepresentation] = [
         .newChat: DisplayRepresentation(title: "新建对话", image: .init(systemName: "square.and.pencil")),
         .voiceNote: DisplayRepresentation(title: "录音纪要", image: .init(systemName: "waveform.and.mic")),
         .scanDocument: DisplayRepresentation(title: "扫描文档", image: .init(systemName: "doc.viewfinder")),
@@ -27,8 +28,8 @@ enum QuickEntryActionChoice: String, AppEnum {
 }
 
 struct QuickActionWidgetIntent: WidgetConfigurationIntent {
-    static var title: LocalizedStringResource = "选择快捷入口"
-    static var description = IntentDescription("配置小组件点击后直达的常用功能。")
+    static let title: LocalizedStringResource = "选择快捷入口"
+    static let description = IntentDescription("配置小组件点击后直达的常用功能。")
 
     @Parameter(title: "快捷动作", default: .newChat)
     var action: QuickEntryActionChoice

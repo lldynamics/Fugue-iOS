@@ -1,0 +1,334 @@
+import Foundation
+import Security
+import Synchronization
+import os
+
+public protocol CredentialsStore: Sendable {
+    @discardableResult func saveAPIKey(_ rawKey: String, for providerID: UUID) -> Bool
+    func loadAPIKey(for providerID: UUID) -> String
+    func loadExtraAPIKeys(for providerID: UUID) -> [String]
+    @discardableResult func saveExtraAPIKeys(_ keys: [String], for providerID: UUID) -> Bool
+    func loadAllAPIKeys(for providerID: UUID) -> [String]
+    func hasAPIKey(for providerID: UUID) -> Bool
+    func deleteAPIKey(for providerID: UUID)
+    func restoreSecretIfMissing(_ value: String, account: String) -> Bool
+    @discardableResult func saveSecret(_ rawValue: String, account: String) -> Bool
+    func loadSecret(account: String) -> String
+    func deleteSecret(account: String)
+}
+
+public final class KeychainService: CredentialsStore, Sendable {
+    public static let shared = KeychainService()
+
+    private let serviceName = "com.iosbox.app.provider-keys"
+    private static var accessibilityAttribute: CFString { kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly }
+    /// Only holds values that were confirmed by the Keychain (successful read/write or a
+    /// definite "not found"), so a transient failure is never cached as "no key".
+    private let cache = Mutex<[String: String]>([:])
+    private let logger = Logger(subsystem: "com.iosbox.app", category: "Keychain")
+
+    private init() {}
+
+    // MARK: - Provider API keys (account = local credential UUID)
+
+    public static func extraKeysAccount(providerID: UUID) -> String {
+        "\(providerID.uuidString)/extra-keys"
+    }
+
+    public static func maskedKeyPreview(_ rawKey: String) -> String {
+        let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if trimmed.count <= 8 {
+            return String(repeating: "•", count: max(4, trimmed.count))
+        }
+        let prefix = String(trimmed.prefix(4))
+        let suffix = String(trimmed.suffix(4))
+        return "\(prefix)••••\(suffix)"
+    }
+
+    @discardableResult
+    public func saveAPIKey(_ rawKey: String, for providerID: UUID) -> Bool {
+        saveSecret(rawKey, account: providerID.uuidString)
+    }
+
+    public func loadAPIKey(for providerID: UUID) -> String {
+        loadSecret(account: providerID.uuidString)
+    }
+
+    public func loadExtraAPIKeys(for providerID: UUID) -> [String] {
+        let raw = loadSecret(account: Self.extraKeysAccount(providerID: providerID))
+        guard !raw.isEmpty,
+              let data = raw.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode([String].self, from: data) else {
+            return []
+        }
+        var seen = Set<String>()
+        return decoded.compactMap { item in
+            let t = item.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !t.isEmpty, seen.insert(t).inserted else { return nil }
+            return t
+        }
+    }
+
+    @discardableResult
+    public func saveExtraAPIKeys(_ keys: [String], for providerID: UUID) -> Bool {
+        guard let value = Self.encodedExtraAPIKeys(keys) else { return false }
+        return saveSecret(value, account: Self.extraKeysAccount(providerID: providerID))
+    }
+
+    public static func encodedExtraAPIKeys(_ keys: [String]) -> String? {
+        var seen = Set<String>()
+        let cleaned = keys.compactMap { item -> String? in
+            let t = item.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !t.isEmpty, seen.insert(t).inserted else { return nil }
+            return t
+        }
+        guard !cleaned.isEmpty else { return "" }
+        return (try? JSONEncoder().encode(cleaned)).flatMap { String(data: $0, encoding: .utf8) }
+    }
+
+    public func loadAllAPIKeys(for providerID: UUID) -> [String] {
+        var result: [String] = []
+        var seen = Set<String>()
+        for candidate in [loadAPIKey(for: providerID)] + loadExtraAPIKeys(for: providerID) {
+            let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && seen.insert(trimmed).inserted {
+                result.append(trimmed)
+            }
+        }
+        return result
+    }
+
+    public func hasAPIKey(for providerID: UUID) -> Bool {
+        !loadAllAPIKeys(for: providerID).isEmpty
+    }
+
+    public func deleteAPIKey(for providerID: UUID) {
+        deleteSecret(account: providerID.uuidString)
+        deleteSecret(account: Self.extraKeysAccount(providerID: providerID))
+    }
+
+    // MARK: - Secret custom header values
+
+    public static func headerAccount(providerID: UUID, headerID: UUID) -> String {
+        "\(providerID.uuidString)/header/\(headerID.uuidString)"
+    }
+
+    // MARK: - Generic secrets
+
+    /// Insert-only restore preserves a local credential even during an unavailable read or a concurrent write.
+    public func restoreSecretIfMissing(_ value: String, account: String) -> Bool {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        let item: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: serviceName,
+            kSecAttrAccount as String: account,
+            kSecAttrAccessible as String: Self.accessibilityAttribute,
+            kSecValueData as String: Data(trimmed.utf8)
+        ]
+        let status = cache.withLock { store -> OSStatus in
+            let status = SecItemAdd(item as CFDictionary, nil)
+            store[account] = status == errSecSuccess ? trimmed : nil
+            return status
+        }
+        return status == errSecSuccess || status == errSecDuplicateItem
+    }
+
+    /// Saves (or, for an empty value, deletes) a secret. Returns false if the Keychain rejected it.
+    @discardableResult
+    public func saveSecret(_ rawValue: String, account: String) -> Bool {
+        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let result: (alreadyEqual: Bool, ok: Bool, status: OSStatus) = cache.withLock { store in
+            if store[account] == trimmed {
+                return (true, true, errSecSuccess)
+            }
+            let baseQuery: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: serviceName,
+                kSecAttrAccount as String: account
+            ]
+            let ok: Bool
+            let status: OSStatus
+            if trimmed.isEmpty || trimmed.data(using: .utf8) == nil {
+                status = SecItemDelete(baseQuery as CFDictionary)
+                ok = status == errSecSuccess || status == errSecItemNotFound
+                store[account] = ok ? "" : nil
+            } else {
+                let data = Data(trimmed.utf8)
+                let updateStatus = SecItemUpdate(
+                    baseQuery as CFDictionary,
+                    [
+                        kSecValueData as String: data,
+                        kSecAttrAccessible as String: Self.accessibilityAttribute
+                    ] as CFDictionary
+                )
+                if updateStatus == errSecItemNotFound {
+                    var addQuery = baseQuery
+                    addQuery[kSecValueData as String] = data
+                    addQuery[kSecAttrAccessible as String] = Self.accessibilityAttribute
+                    status = SecItemAdd(addQuery as CFDictionary, nil)
+                } else {
+                    status = updateStatus
+                }
+                ok = status == errSecSuccess
+                store[account] = ok ? trimmed : nil
+            }
+            return (false, ok, status)
+        }
+
+        if result.alreadyEqual { return true }
+        if !result.ok {
+            if trimmed.isEmpty {
+                logger.error("Keychain delete failed: \(result.status)")
+            } else {
+                logger.error("Keychain save failed: \(result.status)")
+            }
+        } else {
+            NotificationCenter.default.post(name: .init("IOSBoxCredentialsChanged"), object: nil)
+        }
+        return result.ok
+    }
+
+    public func loadSecret(account: String) -> String {
+        let (value, status) = cache.withLock { store -> (String, OSStatus) in
+            if let cached = store[account] {
+                return (cached, errSecSuccess)
+            }
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: serviceName,
+                kSecAttrAccount as String: account,
+                kSecReturnData as String: true,
+                kSecReturnAttributes as String: true,
+                kSecMatchLimit as String: kSecMatchLimitOne
+            ]
+            var result: AnyObject?
+            let status = SecItemCopyMatching(query as CFDictionary, &result)
+            let value: String
+            switch status {
+            case errSecSuccess:
+                let dict = result as? [String: Any]
+                let data = (dict?[kSecValueData as String] as? Data) ?? (result as? Data)
+                value = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                store[account] = value
+                if let existingAccessible = dict?[kSecAttrAccessible as String] as? String,
+                   existingAccessible != (Self.accessibilityAttribute as String) {
+                    let upgradeQuery: [String: Any] = [
+                        kSecClass as String: kSecClassGenericPassword,
+                        kSecAttrService as String: serviceName,
+                        kSecAttrAccount as String: account
+                    ]
+                    _ = SecItemUpdate(
+                        upgradeQuery as CFDictionary,
+                        [kSecAttrAccessible as String: Self.accessibilityAttribute] as CFDictionary
+                    )
+                }
+            case errSecItemNotFound:
+                value = ""
+                store[account] = ""
+            default:
+                value = ""
+            }
+            return (value, status)
+        }
+        if status != errSecSuccess && status != errSecItemNotFound {
+            logger.error("Keychain read failed: \(status)")
+        }
+        return value
+    }
+
+    public func deleteSecret(account: String) {
+        let (ok, status) = cache.withLock { store -> (Bool, OSStatus) in
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: serviceName,
+                kSecAttrAccount as String: account
+            ]
+            let status = SecItemDelete(query as CFDictionary)
+            let ok = status == errSecSuccess || status == errSecItemNotFound
+            store[account] = ok ? "" : nil
+            return (ok, status)
+        }
+        if !ok {
+            logger.error("Keychain delete failed: \(status)")
+        }
+        NotificationCenter.default.post(name: .init("IOSBoxCredentialsChanged"), object: nil)
+    }
+}
+
+/// Coalesces rapid keystrokes in API key fields so typing does not write to the Keychain
+/// and republish App Group credentials on every character, while guaranteeing immediate
+/// persistence on paste, focus loss, verification, or view dismissal.
+@MainActor
+public final class APIKeySaveCoordinator {
+    private let saveHandler: (String) -> Bool
+    private let delay: Duration
+    private var pendingTask: Task<Void, Never>?
+    public private(set) var pendingValue: String?
+    public private(set) var lastSavedValue: String
+
+    public var onResult: ((Bool, String) -> Void)?
+
+    public init(
+        initialValue: String = "",
+        delay: Duration = .milliseconds(350),
+        saveHandler: @escaping (String) -> Bool
+    ) {
+        self.lastSavedValue = initialValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.delay = delay
+        self.saveHandler = saveHandler
+    }
+
+    public var hasUnsavedChanges: Bool {
+        pendingValue != nil
+    }
+
+    public func resetInitial(_ loadedValue: String) {
+        pendingTask?.cancel()
+        pendingTask = nil
+        pendingValue = nil
+        lastSavedValue = loadedValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public func scheduleSave(_ rawValue: String) {
+        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        pendingTask?.cancel()
+        pendingTask = nil
+        guard trimmed != lastSavedValue else {
+            pendingValue = nil
+            return
+        }
+        pendingValue = rawValue
+        let wait = delay
+        pendingTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: wait)
+            } catch {
+                return
+            }
+            _ = self?.flushNow()
+        }
+    }
+
+    @discardableResult
+    public func flushNow(overrideValue: String? = nil) -> Bool? {
+        pendingTask?.cancel()
+        pendingTask = nil
+        guard let raw = overrideValue ?? pendingValue else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if overrideValue == nil && trimmed == lastSavedValue {
+            pendingValue = nil
+            return true
+        }
+        pendingValue = nil
+        let ok = saveHandler(trimmed)
+        if ok {
+            lastSavedValue = trimmed
+        } else {
+            pendingValue = raw
+        }
+        onResult?(ok, trimmed)
+        return ok
+    }
+}

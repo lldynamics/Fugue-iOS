@@ -2,8 +2,8 @@ import AppIntents
 import SwiftData
 
 struct ModelEntity: AppEntity {
-    static var typeDisplayRepresentation: TypeDisplayRepresentation = "AI 模型"
-    static var defaultQuery = ModelEntityQuery()
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "AI 模型"
+    static let defaultQuery = ModelEntityQuery()
     var id: String
     var name: String
     var provider: String

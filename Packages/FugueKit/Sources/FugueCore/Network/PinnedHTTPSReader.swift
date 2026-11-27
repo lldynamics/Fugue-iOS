@@ -2,11 +2,12 @@ import Darwin
 import Foundation
 import Network
 import Security
+import Synchronization
 
 /// A single-use public-web transport. DNS supplies numeric endpoints, while TLS and HTTP still
 /// authenticate and address the original hostname. Redirects are handled by URLReader.
-enum PinnedHTTPSReader {
-    static func exchange(_ request: URLRequest, accepting types: Set<String>?) async throws -> (Data, HTTPURLResponse) {
+public enum PinnedHTTPSReader {
+    public static func exchange(_ request: URLRequest, accepting types: Set<String>?) async throws -> (Data, HTTPURLResponse) {
         guard let url = request.url, let host = url.host?.lowercased(), !host.isEmpty else {
             throw URLReaderError.unsafeURL
         }
@@ -30,7 +31,7 @@ enum PinnedHTTPSReader {
 
     private struct ConnectFailure: Error { let cause: Error }
 
-    static func publicEndpoint(_ ip: String) -> NWEndpoint.Host? {
+    public static func publicEndpoint(_ ip: String) -> NWEndpoint.Host? {
         guard !NetworkLocation.isLocalOrPrivate(host: ip) else { return nil }
         if let address = IPv4Address(ip), let first = address.rawValue.first, first < 224 {
             return .ipv4(address)
@@ -49,22 +50,25 @@ enum PinnedHTTPSReader {
 
     private static let dnsQueue = DispatchQueue(label: "com.iosbox.public-https.dns", attributes: .concurrent)
 
-    private final class DNSLookupGate: @unchecked Sendable {
-        private let lock = NSLock()
-        private var continuation: CheckedContinuation<[NWEndpoint.Host], Error>?
-        private var earlyResult: Result<[NWEndpoint.Host], Error>?
-        private var finished = false
+    private final class DNSLookupGate: Sendable {
+        private struct GateState: Sendable {
+            var continuation: CheckedContinuation<[NWEndpoint.Host], Error>?
+            var earlyResult: Result<[NWEndpoint.Host], Error>?
+            var finished = false
+        }
 
-        var isFinished: Bool { lock.withLock { finished } }
+        private let state = Mutex(GateState())
+
+        var isFinished: Bool { state.withLock { $0.finished } }
 
         func install(_ continuation: CheckedContinuation<[NWEndpoint.Host], Error>) {
-            let immediate: Result<[NWEndpoint.Host], Error>? = lock.withLock {
-                if finished {
-                    let res = earlyResult ?? .failure(CancellationError())
-                    earlyResult = nil
+            let immediate: Result<[NWEndpoint.Host], Error>? = state.withLock { s in
+                if s.finished {
+                    let res = s.earlyResult ?? .failure(CancellationError())
+                    s.earlyResult = nil
                     return res
                 }
-                self.continuation = continuation
+                s.continuation = continuation
                 return nil
             }
             if let immediate {
@@ -73,14 +77,14 @@ enum PinnedHTTPSReader {
         }
 
         func resume(with result: Result<[NWEndpoint.Host], Error>) {
-            let cont = lock.withLock { () -> CheckedContinuation<[NWEndpoint.Host], Error>? in
-                guard !finished else { return nil }
-                finished = true
-                if let current = continuation {
-                    continuation = nil
+            let cont = state.withLock { s -> CheckedContinuation<[NWEndpoint.Host], Error>? in
+                guard !s.finished else { return nil }
+                s.finished = true
+                if let current = s.continuation {
+                    s.continuation = nil
                     return current
                 }
-                earlyResult = result
+                s.earlyResult = result
                 return nil
             }
             cont?.resume(with: result)
@@ -133,7 +137,8 @@ enum PinnedHTTPSReader {
                         guard [AF_INET, AF_INET6].contains(info.pointee.ai_family) else { continue }
                         let status = getnameinfo(info.pointee.ai_addr, info.pointee.ai_addrlen, &buffer,
                                                  socklen_t(buffer.count), nil, 0, NI_NUMERICHOST)
-                        guard status == 0, let address = publicEndpoint(String(cString: buffer)) else {
+                        let ipString = String(decoding: buffer.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+                        guard status == 0, let address = publicEndpoint(ipString) else {
                             gate.resume(with: .failure(URLReaderError.unsafeURL))
                             return
                         }
@@ -280,12 +285,12 @@ enum PinnedHTTPSReader {
         }
     }
 
-    struct ResponseParser {
-        private enum Phase { case headers, fixed(Int), untilEnd, chunkSize, chunk(Int), chunkEnd, trailers }
+    public struct ResponseParser: Sendable {
+        private enum Phase: Sendable { case headers, fixed(Int), untilEnd, chunkSize, chunk(Int), chunkEnd, trailers }
         private static let newline = Data([13, 10])
         private static let headerEnd = Data([13, 10, 13, 10])
-        let url: URL
-        let types: Set<String>?
+        public let url: URL
+        public let types: Set<String>?
         private var pending = Data()
         private var response: HTTPURLResponse?
         private var body = Data()
@@ -293,9 +298,9 @@ enum PinnedHTTPSReader {
         private var received = 0
         private var interimResponses = 0
 
-        init(url: URL, types: Set<String>?) { self.url = url; self.types = types }
+        public init(url: URL, types: Set<String>?) { self.url = url; self.types = types }
 
-        mutating func receive(_ data: Data, end: Bool = false) throws -> (Data, HTTPURLResponse)? {
+        public mutating func receive(_ data: Data, end: Bool = false) throws -> (Data, HTTPURLResponse)? {
             received += data.count
             guard received <= URLReader.maximumBytes + 128 * 1024 else { throw URLReaderError.tooLarge }
             pending.append(data)

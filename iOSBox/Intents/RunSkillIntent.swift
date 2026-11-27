@@ -3,8 +3,8 @@ import SwiftData
 import UniformTypeIdentifiers
 
 struct SkillPresetEntity: AppEntity {
-    static var typeDisplayRepresentation: TypeDisplayRepresentation = "AI 技能"
-    static var defaultQuery = SkillPresetEntityQuery()
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "AI 技能"
+    static let defaultQuery = SkillPresetEntityQuery()
 
     var id: String
     var name: String
@@ -96,9 +96,9 @@ struct SkillPresetEntityQuery: EntityStringQuery {
 }
 
 struct RunSkillIntent: AppIntent {
-    static var title: LocalizedStringResource = "运行 AI 技能"
-    static var description = IntentDescription("调用「夜奔」中的自定义助手或结构化技能（如提取账单 JSON、提炼待办、翻译总结），支持绑定操作按钮与快捷指令流水线。")
-    static var authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
+    static let title: LocalizedStringResource = "运行 AI 技能"
+    static let description = IntentDescription("调用「夜奔」中的自定义助手或结构化技能（如提取账单 JSON、提炼待办、翻译总结），支持绑定操作按钮与快捷指令流水线。")
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
     #if compiler(>=6.2)
     @available(iOS 26.0, *) static var supportedModes: IntentModes { [.background, .foreground(.dynamic)] }
     #endif

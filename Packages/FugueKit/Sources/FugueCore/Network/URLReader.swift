@@ -1,16 +1,23 @@
-import Foundation
 import CoreFoundation
+import Foundation
 
-struct ReadablePage: Equatable {
-    var url: URL
-    var title: String
-    var text: String
-    var isTruncated: Bool
+public struct ReadablePage: Equatable, Sendable {
+    public var url: URL
+    public var title: String
+    public var text: String
+    public var isTruncated: Bool
+
+    public init(url: URL, title: String, text: String, isTruncated: Bool) {
+        self.url = url
+        self.title = title
+        self.text = text
+        self.isTruncated = isTruncated
+    }
 }
 
-enum URLReaderError: LocalizedError {
+public enum URLReaderError: LocalizedError, Sendable {
     case unsafeURL, destinationNotApproved, tooLarge, unsupportedType, empty, http(Int)
-    var errorDescription: String? {
+    public var errorDescription: String? {
         switch self {
         case .unsafeURL: return String(localized: "网页精读仅支持不含账号密码的公开 HTTPS 链接。")
         case .destinationNotApproved: return String(localized: "用户已拒绝访问")
@@ -22,9 +29,9 @@ enum URLReaderError: LocalizedError {
     }
 }
 
-enum URLReader {
-    static let maximumBytes = 2 * 1024 * 1024
-    static let maximumCharacters = 60_000
+public enum URLReader {
+    public static let maximumBytes = 2 * 1024 * 1024
+    public static let maximumCharacters = 60_000
 
     private static let blockedDomains: [String] = [
         "internal", "test", "localdomain", "home.arpa",
@@ -33,7 +40,7 @@ enum URLReader {
         "ts.net", "plex.direct"
     ]
 
-    static func validate(_ url: URL) throws {
+    public static func validate(_ url: URL) throws {
         guard let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
               c.scheme?.lowercased() == "https", let rawHost = c.host, !rawHost.isEmpty,
               c.user == nil, c.password == nil, c.port == nil || c.port == 443 else {
@@ -49,10 +56,10 @@ enum URLReader {
         }
     }
 
-    typealias RedirectAuthorization = @Sendable (URL) async -> Bool
-    typealias Exchange = (URLRequest, Set<String>?) async throws -> (Data, HTTPURLResponse)
+    public typealias RedirectAuthorization = @Sendable (URL) async -> Bool
+    public typealias Exchange = (URLRequest, Set<String>?) async throws -> (Data, HTTPURLResponse)
 
-    static func requestIdentity(_ url: URL) -> String {
+    public static func requestIdentity(_ url: URL) -> String {
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url.absoluteString }
         components.scheme = components.scheme?.lowercased()
         components.host = components.host?.lowercased()
@@ -62,26 +69,40 @@ enum URLReader {
         return components.string ?? url.absoluteString
     }
 
-    static func read(_ url: URL, session suppliedSession: URLSession? = nil,
-                     authorizeRedirect: RedirectAuthorization? = nil) async throws -> ReadablePage {
+    public static func read(
+        _ url: URL,
+        session suppliedSession: URLSession? = nil,
+        authorizeRedirect: RedirectAuthorization? = nil
+    ) async throws -> ReadablePage {
         var request = URLRequest(url: url)
         request.setValue("text/html, text/plain;q=0.9", forHTTPHeaderField: "Accept")
-        let (data, response) = try await fetch(request, accepting: ["text/html", "application/xhtml+xml", "text/plain"],
-                                               session: suppliedSession, authorizeRedirect: authorizeRedirect)
+        let (data, response) = try await fetch(
+            request,
+            accepting: ["text/html", "application/xhtml+xml", "text/plain"],
+            session: suppliedSession,
+            authorizeRedirect: authorizeRedirect
+        )
         let finalURL = response.url ?? url
         let source = decode(data, charset: response.textEncodingName)
         if response.mimeType?.lowercased() == "text/plain" {
             let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { throw URLReaderError.empty }
-            return ReadablePage(url: finalURL, title: finalURL.host ?? "", text: String(trimmed.prefix(maximumCharacters)),
-                                isTruncated: trimmed.count > maximumCharacters)
+            return ReadablePage(
+                url: finalURL,
+                title: finalURL.host ?? "",
+                text: String(trimmed.prefix(maximumCharacters)),
+                isTruncated: trimmed.count > maximumCharacters
+            )
         }
         return try HTMLTextExtractor.extract(source, url: finalURL)
     }
 
-    static func fetch(_ request: URLRequest, accepting types: Set<String>? = nil,
-                      session suppliedSession: URLSession? = nil,
-                      authorizeRedirect: RedirectAuthorization? = nil) async throws -> (Data, HTTPURLResponse) {
+    public static func fetch(
+        _ request: URLRequest,
+        accepting types: Set<String>? = nil,
+        session suppliedSession: URLSession? = nil,
+        authorizeRedirect: RedirectAuthorization? = nil
+    ) async throws -> (Data, HTTPURLResponse) {
         try await follow(request, accepting: types, authorizeRedirect: authorizeRedirect) { request, types in
             if let suppliedSession {
                 // In-process URLProtocol fixtures can supply a session. Production always uses pinned HTTPS.
@@ -102,8 +123,12 @@ enum URLReader {
         }
     }
 
-    static func follow(_ initial: URLRequest, accepting types: Set<String>?,
-                       authorizeRedirect: RedirectAuthorization?, exchange: Exchange) async throws -> (Data, HTTPURLResponse) {
+    public static func follow(
+        _ initial: URLRequest,
+        accepting types: Set<String>?,
+        authorizeRedirect: RedirectAuthorization?,
+        exchange: Exchange
+    ) async throws -> (Data, HTTPURLResponse) {
         guard let original = initial.url, let originalHost = original.host?.lowercased() else { throw URLReaderError.unsafeURL }
         var request = initial
         var permitted = Set([requestIdentity(original)])
@@ -135,13 +160,13 @@ enum URLReader {
         throw URLReaderError.unsafeURL
     }
 
-    static func checkResponse(_ response: HTTPURLResponse, accepting types: Set<String>?) throws {
+    public static func checkResponse(_ response: HTTPURLResponse, accepting types: Set<String>?) throws {
         guard (200..<300).contains(response.statusCode) else { throw URLReaderError.http(response.statusCode) }
         if let types, !types.contains(response.mimeType?.lowercased() ?? "") { throw URLReaderError.unsupportedType }
         guard response.expectedContentLength <= maximumBytes else { throw URLReaderError.tooLarge }
     }
 
-    static func decode(_ data: Data, charset: String?) -> String {
+    public static func decode(_ data: Data, charset: String?) -> String {
         if let charset {
             let cf = CFStringConvertIANACharSetNameToEncoding(charset as CFString)
             if cf != kCFStringEncodingInvalidId {
@@ -153,20 +178,20 @@ enum URLReader {
     }
 }
 
-private final class ReaderFixtureDelegate: NSObject, URLSessionTaskDelegate {
+private final class ReaderFixtureDelegate: NSObject, URLSessionTaskDelegate, Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)
     }
 }
 
-enum HTMLTextExtractor {
+public enum HTMLTextExtractor {
     private static let hidden: Set<String> = ["script", "style", "noscript", "nav", "header", "footer", "form", "svg", "template", "aside"]
     private static let blocks: Set<String> = ["p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "br", "hr", "tr", "blockquote", "section"]
     private static let names = ["amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'", "nbsp": " ",
                                 "ndash": "–", "mdash": "—", "hellip": "…", "lsquo": "‘", "rsquo": "’", "ldquo": "“", "rdquo": "”"]
 
-    static func extract(_ html: String, url: URL) throws -> ReadablePage {
+    public static func extract(_ html: String, url: URL) throws -> ReadablePage {
         try Task.checkCancellation()
         let bytes = Array(html.utf8.prefix(2 * 1024 * 1024))
         let sections: Set<String> = ["title", "article", "main", "body"]
@@ -188,12 +213,15 @@ enum HTMLTextExtractor {
         let text = render(bytes, in: body)
         try Task.checkCancellation()
         guard !text.isEmpty else { throw URLReaderError.empty }
-        return ReadablePage(url: url, title: String(title.prefix(300)),
-                            text: String(text.prefix(URLReader.maximumCharacters)),
-                            isTruncated: text.count > URLReader.maximumCharacters)
+        return ReadablePage(
+            url: url,
+            title: String(title.prefix(300)),
+            text: String(text.prefix(URLReader.maximumCharacters)),
+            isTruncated: text.count > URLReader.maximumCharacters
+        )
     }
 
-    static func plainText(_ html: String) -> String {
+    public static func plainText(_ html: String) -> String {
         let bytes = Array(html.utf8.prefix(2 * 1024 * 1024))
         return render(bytes, in: bytes.indices)
     }
@@ -308,7 +336,7 @@ enum HTMLTextExtractor {
         text(textStart..<end)
     }
 
-    static func decodeEntities(_ input: String) -> String {
+    public static func decodeEntities(_ input: String) -> String {
         let bytes = Array(input.utf8)
         var decoded = [UInt8]()
         decoded.reserveCapacity(bytes.count)

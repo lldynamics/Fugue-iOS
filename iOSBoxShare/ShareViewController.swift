@@ -1,3 +1,5 @@
+import FugueCore
+import FugueLLM
 import LocalAuthentication
 import UIKit
 import SwiftUI

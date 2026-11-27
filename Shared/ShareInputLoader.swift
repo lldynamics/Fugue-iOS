@@ -1,11 +1,13 @@
 import Foundation
+import FugueCore
 import ImageIO
 import UIKit
 import UniformTypeIdentifiers
 
+@MainActor
 enum ShareInputLoader {
-    private static let maximumSharedImageFileBytes = 24 * 1024 * 1024
-    static let maximumSharedPDFBytes = 16 * 1024 * 1024
+    nonisolated private static let maximumSharedImageFileBytes = 24 * 1024 * 1024
+    nonisolated static let maximumSharedPDFBytes = 16 * 1024 * 1024
 
     static func load(_ items: [NSExtensionItem]) async throws -> ReadingInput {
         let providers = items.flatMap { $0.attachments ?? [] }
@@ -18,17 +20,16 @@ enum ShareInputLoader {
         for provider in providers.prefix(12) {
             try Task.checkCancellation()
             if provider.hasItemConformingToTypeIdentifier(UTType.propertyList.identifier),
-               let value = try? await item(provider, type: UTType.propertyList.identifier) as? [String: Any],
-               let data = value[NSExtensionJavaScriptPreprocessingResultsKey] as? [String: Any] {
-                let text = (data["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                let pageURL = (data["url"] as? String).flatMap(URL.init(string:))
-                let title = String((data["title"] as? String ?? "").prefix(300))
+               let value = try? await loadPropertyList(provider, type: UTType.propertyList.identifier) {
+                let text = value.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let pageURL = value.urlString.flatMap(URL.init(string:))
+                let title = String(value.title.prefix(300))
                 if !text.isEmpty, safariInput == nil {
                     safariInput = ReadingInput(
                         text: String(text.prefix(URLReader.maximumCharacters)),
                         url: pageURL,
                         title: title,
-                        isTruncated: data["truncated"] as? Bool == true || text.count > URLReader.maximumCharacters
+                        isTruncated: value.isTruncated || text.count > URLReader.maximumCharacters
                     )
                 }
                 if let pageURL, !pageURL.isFileURL {
@@ -47,16 +48,13 @@ enum ShareInputLoader {
                 sharedImages += 1
             }
             if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier),
-               let value = try? await item(provider, type: UTType.url.identifier) {
-                if let url = value as? URL, !url.isFileURL { fallbackURL = url }
-                else if let text = value as? String { fallbackURL = URL(string: text) }
+               let parsedURL = try? await loadURL(provider, type: UTType.url.identifier),
+               !parsedURL.isFileURL {
+                fallbackURL = parsedURL
             }
             if fallbackText.isEmpty, provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier),
-               let value = try? await item(provider, type: UTType.plainText.identifier) {
-                if let text = value as? String { fallbackText = text }
-                else if let data = value as? Data, data.count <= URLReader.maximumBytes {
-                    fallbackText = String(data: data, encoding: .utf8) ?? ""
-                }
+               let text = try? await loadPlainText(provider, type: UTType.plainText.identifier) {
+                fallbackText = text
             }
         }
         if var safariInput {
@@ -146,7 +144,7 @@ enum ShareInputLoader {
         }
     }
 
-    static func downsampleImage(at url: URL, maxPixelSize: Int) -> UIImage? {
+    nonisolated static func downsampleImage(at url: URL, maxPixelSize: Int) -> UIImage? {
         guard url.isFileURL, (1...1_280).contains(maxPixelSize),
               let file = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
               file.isRegularFile == true, file.isSymbolicLink == false,
@@ -172,12 +170,64 @@ enum ShareInputLoader {
         return UIImage(cgImage: cgImage)
     }
 
-    private static func item(_ provider: NSItemProvider, type: String) async throws -> NSSecureCoding {
+    private struct SafariPageResult: Sendable {
+        let text: String
+        let urlString: String?
+        let title: String
+        let isTruncated: Bool
+    }
+
+    private static func loadPropertyList(_ provider: NSItemProvider, type: String) async throws -> SafariPageResult? {
         try await withCheckedThrowingContinuation { continuation in
             provider.loadItem(forTypeIdentifier: type, options: nil) { item, error in
-                if let error { continuation.resume(throwing: error) }
-                else if let item { continuation.resume(returning: item) }
-                else { continuation.resume(throwing: SystemEntryError.invalidInput) }
+                if let error {
+                    continuation.resume(throwing: error)
+                    return
+                }
+                guard let value = item as? [String: Any],
+                      let data = value[NSExtensionJavaScriptPreprocessingResultsKey] as? [String: Any] else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                let result = SafariPageResult(
+                    text: data["text"] as? String ?? "",
+                    urlString: data["url"] as? String,
+                    title: data["title"] as? String ?? "",
+                    isTruncated: data["truncated"] as? Bool == true
+                )
+                continuation.resume(returning: result)
+            }
+        }
+    }
+
+    private static func loadURL(_ provider: NSItemProvider, type: String) async throws -> URL? {
+        try await withCheckedThrowingContinuation { continuation in
+            provider.loadItem(forTypeIdentifier: type, options: nil) { item, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else if let url = item as? URL {
+                    continuation.resume(returning: url)
+                } else if let text = item as? String {
+                    continuation.resume(returning: URL(string: text))
+                } else {
+                    continuation.resume(returning: nil)
+                }
+            }
+        }
+    }
+
+    private static func loadPlainText(_ provider: NSItemProvider, type: String) async throws -> String? {
+        try await withCheckedThrowingContinuation { continuation in
+            provider.loadItem(forTypeIdentifier: type, options: nil) { item, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else if let text = item as? String {
+                    continuation.resume(returning: text)
+                } else if let data = item as? Data, data.count <= URLReader.maximumBytes {
+                    continuation.resume(returning: String(data: data, encoding: .utf8))
+                } else {
+                    continuation.resume(returning: nil)
+                }
             }
         }
     }

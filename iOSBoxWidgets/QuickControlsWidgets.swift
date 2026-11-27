@@ -1,3 +1,4 @@
+import FugueExtensionShared
 import SwiftUI
 import WidgetKit
 

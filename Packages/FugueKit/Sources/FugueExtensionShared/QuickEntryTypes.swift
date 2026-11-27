@@ -1,18 +1,19 @@
 import Foundation
+import Synchronization
 
-enum QuickEntryWidgetKind {
-    static let quickLaunch = "com.iosbox.widget.quick-launch"
+public enum QuickEntryWidgetKind {
+    public static let quickLaunch = "com.iosbox.widget.quick-launch"
 }
 
-enum QuickEntryAction: String, CaseIterable, Codable, Sendable, Identifiable {
+public enum QuickEntryAction: String, CaseIterable, Codable, Sendable, Identifiable {
     case newChat = "new-chat"
     case voiceNote = "voice-note"
     case scanDocument = "scan-document"
     case bookmarks = "bookmarks"
 
-    var id: String { rawValue }
+    public var id: String { rawValue }
 
-    var title: String {
+    public var title: String {
         switch self {
         case .newChat: return String(localized: "新建对话")
         case .voiceNote: return String(localized: "录音纪要")
@@ -21,7 +22,7 @@ enum QuickEntryAction: String, CaseIterable, Codable, Sendable, Identifiable {
         }
     }
 
-    var shortTitle: String {
+    public var shortTitle: String {
         switch self {
         case .newChat: return String(localized: "新对话")
         case .voiceNote: return String(localized: "录音")
@@ -30,7 +31,7 @@ enum QuickEntryAction: String, CaseIterable, Codable, Sendable, Identifiable {
         }
     }
 
-    var subtitle: String {
+    public var subtitle: String {
         switch self {
         case .newChat: return String(localized: "立即开始文字提问")
         case .voiceNote: return String(localized: "语音速记与会议纪要")
@@ -39,7 +40,7 @@ enum QuickEntryAction: String, CaseIterable, Codable, Sendable, Identifiable {
         }
     }
 
-    var systemImage: String {
+    public var systemImage: String {
         switch self {
         case .newChat: return "square.and.pencil"
         case .voiceNote: return "waveform.and.mic"
@@ -48,26 +49,26 @@ enum QuickEntryAction: String, CaseIterable, Codable, Sendable, Identifiable {
         }
     }
 
-    var deepLinkURL: URL {
+    public var deepLinkURL: URL {
         URL(string: "iosbox://action/\(rawValue)")!
     }
 
-    var shortcutItemType: String {
+    public var shortcutItemType: String {
         "com.iosbox.quickaction.\(rawValue)"
     }
 
-    init?(shortcutType: String) {
+    public init?(shortcutType: String) {
         let prefix = "com.iosbox.quickaction."
         guard shortcutType.hasPrefix(prefix) else { return nil }
         self.init(rawValue: String(shortcutType.dropFirst(prefix.count)))
     }
 }
 
-enum SystemDeepLink: Equatable, Sendable {
+public enum SystemDeepLink: Equatable, Sendable {
     case conversation(UUID)
     case action(QuickEntryAction)
 
-    static func parse(_ url: URL) -> SystemDeepLink? {
+    public static func parse(_ url: URL) -> SystemDeepLink? {
         guard url.scheme?.lowercased() == "iosbox",
               let host = url.host?.lowercased(),
               let rawSegment = url.pathComponents.first(where: { $0 != "/" && !$0.isEmpty }) else {
@@ -88,55 +89,74 @@ enum SystemDeepLink: Equatable, Sendable {
 }
 
 /// Thread-safe handoff box for foreground quick-entry AppIntents and Home Screen Quick Actions.
-final class QuickEntryInbox: @unchecked Sendable {
-    static let shared = QuickEntryInbox()
-    static let didReceiveActionNotification = Notification.Name("IOSBoxQuickEntryActionRequested")
+public final class QuickEntryInbox: Sendable {
+    public static let shared = QuickEntryInbox()
+    public static let didReceiveActionNotification = Notification.Name("IOSBoxQuickEntryActionRequested")
 
-    private let lock = NSLock()
+    private let pendingAction = Mutex<QuickEntryAction?>(nil)
     private let notificationCenter: NotificationCenter
-    private var pendingAction: QuickEntryAction?
 
-    init(notificationCenter: NotificationCenter = .default) {
+    public init(notificationCenter: NotificationCenter = .default) {
         self.notificationCenter = notificationCenter
     }
 
-    func enqueue(_ action: QuickEntryAction) {
-        lock.withLock {
-            pendingAction = action
-        }
+    public func enqueue(_ action: QuickEntryAction) {
+        pendingAction.withLock { $0 = action }
         if Thread.isMainThread {
             notificationCenter.post(name: Self.didReceiveActionNotification, object: nil)
         } else {
-            DispatchQueue.main.async { [notificationCenter] in
-                notificationCenter.post(name: Self.didReceiveActionNotification, object: nil)
+            let center = notificationCenter
+            DispatchQueue.main.async {
+                center.post(name: Self.didReceiveActionNotification, object: nil)
             }
         }
     }
 
-    func consume() -> QuickEntryAction? {
-        lock.withLock {
-            let value = pendingAction
-            pendingAction = nil
-            return value
+    public func consume() -> QuickEntryAction? {
+        pendingAction.withLock { value in
+            let current = value
+            value = nil
+            return current
         }
     }
 }
 
-struct WidgetRecentConversation: Codable, Equatable, Sendable, Identifiable {
-    var id: UUID
-    var title: String
-    var updatedAt: Date
-    var isPinned: Bool
+public struct WidgetRecentConversation: Codable, Equatable, Sendable, Identifiable {
+    public var id: UUID
+    public var title: String
+    public var updatedAt: Date
+    public var isPinned: Bool
+
+    public init(id: UUID, title: String, updatedAt: Date, isPinned: Bool) {
+        self.id = id
+        self.title = title
+        self.updatedAt = updatedAt
+        self.isPinned = isPinned
+    }
 }
 
-struct WidgetSnapshot: Codable, Equatable, Sendable {
-    var updatedAt: Date
-    var readyModelCount: Int
-    var bookmarkedCount: Int
-    var showRecentTitles: Bool
-    var recentConversations: [WidgetRecentConversation]
+public struct WidgetSnapshot: Codable, Equatable, Sendable {
+    public var updatedAt: Date
+    public var readyModelCount: Int
+    public var bookmarkedCount: Int
+    public var showRecentTitles: Bool
+    public var recentConversations: [WidgetRecentConversation]
 
-    static let empty = WidgetSnapshot(
+    public init(
+        updatedAt: Date,
+        readyModelCount: Int,
+        bookmarkedCount: Int,
+        showRecentTitles: Bool,
+        recentConversations: [WidgetRecentConversation]
+    ) {
+        self.updatedAt = updatedAt
+        self.readyModelCount = readyModelCount
+        self.bookmarkedCount = bookmarkedCount
+        self.showRecentTitles = showRecentTitles
+        self.recentConversations = recentConversations
+    }
+
+    public static let empty = WidgetSnapshot(
         updatedAt: Date.distantPast,
         readyModelCount: 0,
         bookmarkedCount: 0,
@@ -144,7 +164,7 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
         recentConversations: []
     )
 
-    func samePayload(as other: WidgetSnapshot) -> Bool {
+    public func samePayload(as other: WidgetSnapshot) -> Bool {
         readyModelCount == other.readyModelCount
             && bookmarkedCount == other.bookmarkedCount
             && showRecentTitles == other.showRecentTitles
@@ -152,18 +172,23 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
     }
 }
 
-struct WidgetSnapshotStore {
+public struct WidgetSnapshotStore: Sendable {
+    public static let sharedLockKey = "com.iosbox.sharedAppLockEnabled.v1"
+    public static let recentTitlesKey = "com.iosbox.widgetShowRecentTitles.v1"
+    public static var groupID: String {
+        Bundle.main.object(forInfoDictionaryKey: "IOSBoxAppGroup") as? String ?? "group.com.iosbox.app"
+    }
+
     private static let maxSnapshotBytes = 256 * 1024
     private let explicitFileURL: URL?
 
-    init(fileURL: URL? = nil) {
+    public init(fileURL: URL? = nil) {
         self.explicitFileURL = fileURL
     }
 
-    func resolvedFileURL() -> URL? {
+    public func resolvedFileURL() -> URL? {
         if let explicitFileURL { return explicitFileURL }
-        let groupID = Bundle.main.object(forInfoDictionaryKey: "IOSBoxAppGroup") as? String ?? "group.com.iosbox.app"
-        guard let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID) else {
+        guard let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: Self.groupID) else {
             return nil
         }
         return container
@@ -171,7 +196,7 @@ struct WidgetSnapshotStore {
             .appendingPathComponent("snapshot.json")
     }
 
-    func load() -> WidgetSnapshot {
+    public func load(appLockEnabled: Bool? = nil, recentTitlesEnabled: Bool? = nil) -> WidgetSnapshot {
         guard let url = resolvedFileURL(),
               FileManager.default.fileExists(atPath: url.path) else {
             return .empty
@@ -181,13 +206,22 @@ struct WidgetSnapshotStore {
             defer { try? handle.close() }
             let data = try handle.read(upToCount: Self.maxSnapshotBytes + 1) ?? Data()
             guard data.count <= Self.maxSnapshotBytes else { return .empty }
-            return try JSONDecoder().decode(WidgetSnapshot.self, from: data)
+            var value = try JSONDecoder().decode(WidgetSnapshot.self, from: data)
+            let shared = UserDefaults(suiteName: Self.groupID)
+            let locked = appLockEnabled ?? (shared?.bool(forKey: Self.sharedLockKey) ?? true)
+            // Older snapshots predate the shared preference and already contain the user's opt-in.
+            let titlesEnabled = recentTitlesEnabled ?? (shared?.object(forKey: Self.recentTitlesKey) as? Bool ?? value.showRecentTitles)
+            if locked || !titlesEnabled {
+                value.showRecentTitles = false
+                value.recentConversations = []
+            }
+            return value
         } catch {
             return .empty
         }
     }
 
-    func save(_ snapshot: WidgetSnapshot) throws {
+    public func save(_ snapshot: WidgetSnapshot) throws {
         guard let url = resolvedFileURL() else {
             throw CocoaError(.fileNoSuchFile)
         }

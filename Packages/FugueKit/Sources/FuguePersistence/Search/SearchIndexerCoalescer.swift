@@ -1,0 +1,126 @@
+import Foundation
+
+public struct SearchIndexerBatch: Sendable {
+    public var dirtyConversations = Set<UUID>()
+    public var removedConversations = Set<UUID>()
+    public var dirtyBooks = Set<UUID>()
+    public var removedBooks = Set<UUID>()
+    public var fullRebuild = false
+
+    public var isEmpty: Bool {
+        !fullRebuild
+            && dirtyConversations.isEmpty
+            && removedConversations.isEmpty
+            && dirtyBooks.isEmpty
+            && removedBooks.isEmpty
+    }
+
+    public init() {}
+}
+
+/// Coalesces write-side mutation events (~200ms window) and serializes background indexing work
+/// so user keystrokes during search only read SQLite FTS5 with zero full-DB SwiftData scans.
+public actor SearchIndexerCoalescer {
+    public typealias Handler = @Sendable (SearchIndexerBatch) async -> Void
+
+    private let debounceDuration: Duration
+    private var handler: Handler
+    private var pending = SearchIndexerBatch()
+    private var flushTask: Task<Void, Never>?
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var isProcessing = false
+
+    public init(
+        debounceDuration: Duration = .milliseconds(200),
+        handler: @escaping Handler = { _ in }
+    ) {
+        self.debounceDuration = debounceDuration
+        self.handler = handler
+    }
+
+    public func setHandler(_ newHandler: @escaping Handler) {
+        self.handler = newHandler
+    }
+
+    public func markConversationDirty(_ id: UUID) {
+        pending.removedConversations.remove(id)
+        pending.dirtyConversations.insert(id)
+        scheduleFlush()
+    }
+
+    public func markConversationRemoved(_ id: UUID) {
+        pending.dirtyConversations.remove(id)
+        pending.removedConversations.insert(id)
+        scheduleFlush()
+    }
+
+    public func markBookDirty(_ id: UUID) {
+        pending.removedBooks.remove(id)
+        pending.dirtyBooks.insert(id)
+        scheduleFlush()
+    }
+
+    public func markBookRemoved(_ id: UUID) {
+        pending.dirtyBooks.remove(id)
+        pending.removedBooks.insert(id)
+        scheduleFlush()
+    }
+
+    public func scheduleFullRebuild() {
+        pending.fullRebuild = true
+        scheduleFlush()
+    }
+
+    public func flushNow() async {
+        flushTask?.cancel()
+        flushTask = nil
+        await drainPending()
+    }
+
+    public func waitUntilIdle() async {
+        if pending.isEmpty && flushTask == nil && !isProcessing {
+            return
+        }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    private func scheduleFlush() {
+        guard flushTask == nil else { return }
+        let delay = debounceDuration
+        flushTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            await self?.runScheduledFlush()
+        }
+    }
+
+    private func runScheduledFlush() async {
+        flushTask = nil
+        await drainPending()
+    }
+
+    private func drainPending() async {
+        guard !isProcessing else { return }
+        isProcessing = true
+        defer {
+            isProcessing = false
+            if !pending.isEmpty {
+                scheduleFlush()
+            } else if flushTask == nil {
+                let pendingWaiters = waiters
+                waiters.removeAll(keepingCapacity: false)
+                for waiter in pendingWaiters {
+                    waiter.resume()
+                }
+            }
+        }
+
+        while !pending.isEmpty {
+            let batch = pending
+            pending = SearchIndexerBatch()
+            await handler(batch)
+        }
+    }
+}

@@ -7,30 +7,24 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		BEED00000000000000000001 /* PracticeMeter.swift */ = {isa = PBXBuildFile; fileRef = BEED00000000000000000002; };
 		AA00001B0000000000000001 /* SwiftMath in Frameworks */ = {isa = PBXBuildFile; productRef = AA00001C0000000000000001 /* SwiftMath */; };
 		AA00001B0000000000000002 /* ZIPFoundation in Frameworks */ = {isa = PBXBuildFile; productRef = AA00001C0000000000000002 /* ZIPFoundation */; };
-		BB00000000000000000000C8 /* APIProtocolType.swift */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000064; };
-		BB00000000000000000000C9 /* RequestRecord.swift */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000065; };
-		BB00000000000000000000CA /* LLMClient.swift */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000066; };
-		BB00000000000000000000CB /* OpenAICompatibleAdapter.swift */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000067; };
-		BB00000000000000000000CC /* AnthropicAdapter.swift */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000068; };
-		BB00000000000000000000CD /* GeminiAdapter.swift */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000069; };
-		BB00000000000000000000CE /* EndpointResolver.swift */ = {isa = PBXBuildFile; fileRef = BB000000000000000000006A; };
-		BB00000000000000000000CF /* NetworkLocation.swift */ = {isa = PBXBuildFile; fileRef = BB000000000000000000006B; };
-		BB00000000000000000000D0 /* SSEDecoder.swift */ = {isa = PBXBuildFile; fileRef = BB000000000000000000006C; };
-		BB00000000000000000000D1 /* ThinkTagStreamParser.swift */ = {isa = PBXBuildFile; fileRef = BB000000000000000000006D; };
+		AA00001B0000000000000003 /* FugueExtensionShared in Frameworks */ = {isa = PBXBuildFile; productRef = AA00001C0000000000000003 /* FugueExtensionShared */; };
+		AA00001B0000000000000004 /* FugueCore in Frameworks */ = {isa = PBXBuildFile; productRef = AA00001C0000000000000004 /* FugueCore */; };
+		AA00001B0000000000000005 /* FugueLLM in Frameworks */ = {isa = PBXBuildFile; productRef = AA00001C0000000000000005 /* FugueLLM */; };
+		AA00001B0000000000000006 /* FuguePersistence in Frameworks */ = {isa = PBXBuildFile; productRef = AA00001C0000000000000006 /* FuguePersistence */; };
 		BB00000000000000000000D2 /* Localizable.xcstrings */ = {isa = PBXBuildFile; fileRef = BB000000000000000000006E; };
 		BB000000000000000000000C /* Embed Share Extension */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000004; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		BB0000000000000000000190 = {isa = PBXBuildFile; fileRef = BB000000000000000000012C; };
 		BB0000000000000000000191 = {isa = PBXBuildFile; fileRef = BB000000000000000000012D; };
+		BB0000000000000000000201 /* FugueExtensionShared in Frameworks */ = {isa = PBXBuildFile; productRef = BB0000000000000000000301 /* FugueExtensionShared */; };
+		BB0000000000000000000202 /* FugueCore in Frameworks */ = {isa = PBXBuildFile; productRef = BB0000000000000000000302 /* FugueCore */; };
+		BB0000000000000000000203 /* FugueLLM in Frameworks */ = {isa = PBXBuildFile; productRef = BB0000000000000000000303 /* FugueLLM */; };
 		DD000000000000000000000C /* Embed Widgets Extension */ = {isa = PBXBuildFile; fileRef = DD0000000000000000000004; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
-		DD0000000000000000000010 /* GenerationActivityAttributes.swift */ = {isa = PBXBuildFile; fileRef = DD0000000000000000000002; };
 		DD0000000000000000000011 /* Localizable.xcstrings */ = {isa = PBXBuildFile; fileRef = BB000000000000000000006E; };
 		DD0000000000000000000012 /* InfoPlist.xcstrings */ = {isa = PBXBuildFile; fileRef = BB000000000000000000012C; };
 		DD0000000000000000000013 /* PrivacyInfo.xcprivacy */ = {isa = PBXBuildFile; fileRef = BB000000000000000000012D; };
-		DD0000000000000000000030 /* QuickEntryTypes.swift */ = {isa = PBXBuildFile; fileRef = DD0000000000000000000020; };
-		DD0000000000000000000031 /* QuickLaunchIntents.swift */ = {isa = PBXBuildFile; fileRef = DD0000000000000000000021; };
+		DD0000000000000000000201 /* FugueExtensionShared in Frameworks */ = {isa = PBXBuildFile; productRef = DD0000000000000000000301 /* FugueExtensionShared */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -51,29 +45,15 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-		BEED00000000000000000002 /* PracticeMeter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSBox/Models/PracticeMeter.swift; sourceTree = SOURCE_ROOT; };
 		AA0000030000000000000001 /* iOSBox.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = iOSBox.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA0000040000000000000001 /* iOSBoxTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = iOSBoxTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA0000050000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Config/Info.plist; sourceTree = "<group>"; };
-		BB0000000000000000000064 /* APIProtocolType.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSBox/Models/APIProtocolType.swift; sourceTree = SOURCE_ROOT; };
-		BB0000000000000000000065 /* RequestRecord.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSBox/Models/RequestRecord.swift; sourceTree = SOURCE_ROOT; };
-		BB0000000000000000000066 /* LLMClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSBox/Services/LLMClient.swift; sourceTree = SOURCE_ROOT; };
-		BB0000000000000000000067 /* OpenAICompatibleAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSBox/Services/OpenAICompatibleAdapter.swift; sourceTree = SOURCE_ROOT; };
-		BB0000000000000000000068 /* AnthropicAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSBox/Services/AnthropicAdapter.swift; sourceTree = SOURCE_ROOT; };
-		BB0000000000000000000069 /* GeminiAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSBox/Services/GeminiAdapter.swift; sourceTree = SOURCE_ROOT; };
-		BB000000000000000000006A /* EndpointResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSBox/Services/EndpointResolver.swift; sourceTree = SOURCE_ROOT; };
-		BB000000000000000000006B /* NetworkLocation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSBox/Services/NetworkLocation.swift; sourceTree = SOURCE_ROOT; };
-		BB000000000000000000006C /* SSEDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSBox/Services/SSEDecoder.swift; sourceTree = SOURCE_ROOT; };
-		BB000000000000000000006D /* ThinkTagStreamParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSBox/Services/ThinkTagStreamParser.swift; sourceTree = SOURCE_ROOT; };
 		BB000000000000000000006E /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = iOSBox/Localizable.xcstrings; sourceTree = SOURCE_ROOT; };
 		BB0000000000000000000004 /* iOSBoxShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = iOSBoxShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		BB000000000000000000012C = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = iOSBox/InfoPlist.xcstrings; sourceTree = SOURCE_ROOT; };
 		BB000000000000000000012D = {isa = PBXFileReference; lastKnownFileType = text.xml; path = iOSBox/PrivacyInfo.xcprivacy; sourceTree = SOURCE_ROOT; };
 		CC0000000000000000000001 /* iOSBoxUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = iOSBoxUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
-		DD0000000000000000000002 /* GenerationActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/GenerationActivityAttributes.swift; sourceTree = SOURCE_ROOT; };
 		DD0000000000000000000004 /* iOSBoxWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = iOSBoxWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
-		DD0000000000000000000020 /* QuickEntryTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/QuickEntryTypes.swift; sourceTree = SOURCE_ROOT; };
-		DD0000000000000000000021 /* QuickLaunchIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSBox/Intents/QuickLaunchIntents.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -100,6 +80,10 @@
 			files = (
 				AA00001B0000000000000001 /* SwiftMath in Frameworks */,
 				AA00001B0000000000000002 /* ZIPFoundation in Frameworks */,
+				AA00001B0000000000000003 /* FugueExtensionShared in Frameworks */,
+				AA00001B0000000000000004 /* FugueCore in Frameworks */,
+				AA00001B0000000000000005 /* FugueLLM in Frameworks */,
+				AA00001B0000000000000006 /* FuguePersistence in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -110,8 +94,8 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		BB000000000000000000000A = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
-		DD000000000000000000000A = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		BB000000000000000000000A = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (BB0000000000000000000201, BB0000000000000000000202, BB0000000000000000000203, ); runOnlyForDeploymentPostprocessing = 0; };
+		DD000000000000000000000A = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (DD0000000000000000000201, ); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -142,7 +126,7 @@
 			name = Products;
 			sourceTree = "<group>";
 		};
-		BB000000000000000000000F /* Extension Shared Sources */ = {isa = PBXGroup; children = (BB0000000000000000000064, BB0000000000000000000065, BB0000000000000000000066, BB0000000000000000000067, BB0000000000000000000068, BB0000000000000000000069, BB000000000000000000006A, BB000000000000000000006B, BB000000000000000000006C, BB000000000000000000006D, BB000000000000000000006E, DD0000000000000000000002, DD0000000000000000000020, DD0000000000000000000021, ); name = "Extension Shared Sources"; sourceTree = "<group>"; };
+		BB000000000000000000000F /* Extension Shared Resources */ = {isa = PBXGroup; children = (BB000000000000000000006E, BB000000000000000000012C, BB000000000000000000012D, ); name = "Extension Shared Resources"; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -169,6 +153,10 @@
 			packageProductDependencies = (
 				AA00001C0000000000000001 /* SwiftMath */,
 				AA00001C0000000000000002 /* ZIPFoundation */,
+				AA00001C0000000000000003 /* FugueExtensionShared */,
+				AA00001C0000000000000004 /* FugueCore */,
+				AA00001C0000000000000005 /* FugueLLM */,
+				AA00001C0000000000000006 /* FuguePersistence */,
 			);
 			productName = iOSBox;
 			productReference = AA0000030000000000000001 /* iOSBox.app */;
@@ -201,7 +189,9 @@
  isa = PBXNativeTarget; buildConfigurationList = BB0000000000000000000005;
  buildPhases = (BB0000000000000000000008, BB000000000000000000000A, BB0000000000000000000009, ); buildRules = (); dependencies = ();
  fileSystemSynchronizedGroups = (BB0000000000000000000001, BB0000000000000000000002, );
- name = iOSBoxShare; productName = iOSBoxShare; productReference = BB0000000000000000000004;
+ name = iOSBoxShare;
+ packageProductDependencies = (BB0000000000000000000301, BB0000000000000000000302, BB0000000000000000000303, );
+ productName = iOSBoxShare; productReference = BB0000000000000000000004;
  productType = "com.apple.product-type.app-extension";
  };
 		CC0000000000000000000003 /* iOSBoxUITests */ = {
@@ -224,6 +214,9 @@
 			dependencies = ();
 			fileSystemSynchronizedGroups = (DD0000000000000000000001, );
 			name = iOSBoxWidgets;
+			packageProductDependencies = (
+				DD0000000000000000000301 /* FugueExtensionShared */,
+			);
 			productName = iOSBoxWidgets;
 			productReference = DD0000000000000000000004;
 			productType = "com.apple.product-type.app-extension";
@@ -264,6 +257,7 @@
 			packageReferences = (
 				AA00001D0000000000000001 /* XCRemoteSwiftPackageReference "SwiftMath" */,
 				AA00001D0000000000000002 /* XCRemoteSwiftPackageReference "ZIPFoundation" */,
+				AA00001D0000000000000003 /* XCLocalSwiftPackageReference "Packages/FugueKit" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = AA00000B0000000000000001 /* Products */;
@@ -313,9 +307,9 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		BB0000000000000000000008 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (BEED00000000000000000001, BB00000000000000000000C8, BB00000000000000000000C9, BB00000000000000000000CA, BB00000000000000000000CB, BB00000000000000000000CC, BB00000000000000000000CD, BB00000000000000000000CE, BB00000000000000000000CF, BB00000000000000000000D0, BB00000000000000000000D1, ); runOnlyForDeploymentPostprocessing = 0; };
+		BB0000000000000000000008 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		CC0000000000000000000004 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
-		DD0000000000000000000008 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (DD0000000000000000000010, DD0000000000000000000030, DD0000000000000000000031, ); runOnlyForDeploymentPostprocessing = 0; };
+		DD0000000000000000000008 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -363,7 +357,7 @@
 				SDKROOT = iphoneos;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
-				SWIFT_VERSION = 5.0;
+				SWIFT_VERSION = 6.0;
 			};
 			name = Debug;
 		};
@@ -392,7 +386,7 @@
 				MTL_FAST_MATH = YES;
 				SDKROOT = iphoneos;
 				SWIFT_COMPILATION_MODE = wholemodule;
-				SWIFT_VERSION = 5.0;
+				SWIFT_VERSION = 6.0;
 				VALIDATE_PRODUCT = YES;
 			};
 			name = Release;
@@ -461,6 +455,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "$(IOSBOX_BUNDLE_ID).tests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/iOSBox.app/iOSBox";
 			};
@@ -478,6 +473,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "$(IOSBOX_BUNDLE_ID).tests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/iOSBox.app/iOSBox";
 			};
@@ -510,6 +506,7 @@
 				MARKETING_VERSION = 1.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(IOSBOX_BUNDLE_ID).uitests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_TARGET_NAME = iOSBox;
 			};
@@ -524,6 +521,7 @@
 				MARKETING_VERSION = 1.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(IOSBOX_BUNDLE_ID).uitests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_TARGET_NAME = iOSBox;
 			};
@@ -610,6 +608,13 @@
 		DD0000000000000000000005 = {isa = XCConfigurationList; buildConfigurations = (DD0000000000000000000006, DD0000000000000000000007, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 /* End XCConfigurationList section */
 
+/* Begin XCLocalSwiftPackageReference section */
+		AA00001D0000000000000003 /* XCLocalSwiftPackageReference "Packages/FugueKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/FugueKit;
+		};
+/* End XCLocalSwiftPackageReference section */
+
 /* Begin XCRemoteSwiftPackageReference section */
 		AA00001D0000000000000001 /* XCRemoteSwiftPackageReference "SwiftMath" */ = {
 			isa = XCRemoteSwiftPackageReference;
@@ -636,6 +641,46 @@
 			isa = XCSwiftPackageProductDependency;
 			package = AA00001D0000000000000002 /* XCRemoteSwiftPackageReference "ZIPFoundation" */;
 			productName = ZIPFoundation;
+		};
+		AA00001C0000000000000003 /* FugueExtensionShared */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AA00001D0000000000000003 /* XCLocalSwiftPackageReference "Packages/FugueKit" */;
+			productName = FugueExtensionShared;
+		};
+		AA00001C0000000000000004 /* FugueCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AA00001D0000000000000003 /* XCLocalSwiftPackageReference "Packages/FugueKit" */;
+			productName = FugueCore;
+		};
+		AA00001C0000000000000005 /* FugueLLM */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AA00001D0000000000000003 /* XCLocalSwiftPackageReference "Packages/FugueKit" */;
+			productName = FugueLLM;
+		};
+		AA00001C0000000000000006 /* FuguePersistence */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AA00001D0000000000000003 /* XCLocalSwiftPackageReference "Packages/FugueKit" */;
+			productName = FuguePersistence;
+		};
+		BB0000000000000000000301 /* FugueExtensionShared */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AA00001D0000000000000003 /* XCLocalSwiftPackageReference "Packages/FugueKit" */;
+			productName = FugueExtensionShared;
+		};
+		BB0000000000000000000302 /* FugueCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AA00001D0000000000000003 /* XCLocalSwiftPackageReference "Packages/FugueKit" */;
+			productName = FugueCore;
+		};
+		BB0000000000000000000303 /* FugueLLM */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AA00001D0000000000000003 /* XCLocalSwiftPackageReference "Packages/FugueKit" */;
+			productName = FugueLLM;
+		};
+		DD0000000000000000000301 /* FugueExtensionShared */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AA00001D0000000000000003 /* XCLocalSwiftPackageReference "Packages/FugueKit" */;
+			productName = FugueExtensionShared;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

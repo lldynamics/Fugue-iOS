@@ -1,24 +1,55 @@
 import CryptoKit
 import Foundation
+import FugueCore
 
 /// Native adapter for the OpenAI Responses API (`/v1/responses`), supporting SSE text deltas,
 /// reasoning summaries, native `web_search_preview`, and multi-turn `function_call` / `function_call_output`.
-enum OpenAIResponsesAdapter {
+public enum OpenAIResponsesAdapter {
     private struct WireOptions: Sendable {
         var useReasoningOption: Bool
         var useReasoningSummary: Bool
+        var includeEncryptedReasoning: Bool
         var useNativeSearch: Bool
         var useStoreFalse: Bool
         var useSamplingParams: Bool
     }
 
-    struct StreamParserState: Sendable {
-        var activeFunctionCalls: [String: (callID: String, name: String, arguments: String)] = [:]
-        var emittedToolCallIDs: Set<String> = []
-        var emittedImageIDs: Set<String> = []
-        var emittedVisibleText = false
-        var completed = false
-        var reportedFinish = false
+    public struct StreamParserState: Sendable {
+        public var activeFunctionCalls: [String: (callID: String, name: String, arguments: String)] = [:]
+        public var emittedToolCallIDs: Set<String> = []
+        public var emittedImageIDs: Set<String> = []
+        public var emittedVisibleText = false
+        public var completed = false
+        public var reportedFinish = false
+        private let retainsToolOutput: Bool
+        private var toolOutput: [Int: (data: Data, callID: String?)] = [:]
+        private var byteCount = 0
+        private var hasReasoningItem = false
+
+        public mutating func retain(_ item: [String: Any], at index: Int?) throws {
+            guard retainsToolOutput, let type = item["type"] as? String,
+                  ["reasoning", "function_call", "web_search_call", "message"].contains(type),
+                  type != "message" || item["role"] as? String == "assistant" else { return }
+            let position = index ?? ((toolOutput.keys.max() ?? -1) + 1)
+            guard (0..<128).contains(position) else { throw LLMError.interruptedStream }
+            let data = try JSONSerialization.data(withJSONObject: item)
+            byteCount += data.count - (toolOutput[position]?.data.count ?? 0)
+            guard byteCount <= 4 * 1024 * 1024 else { throw LLMError.interruptedStream }
+            if type == "reasoning" { hasReasoningItem = true }
+            toolOutput[position] = (data, type == "function_call" ? item["call_id"] as? String : nil)
+        }
+
+        public func replayEvent() -> LLMStreamEvent? {
+            guard hasReasoningItem, !emittedToolCallIDs.isEmpty else { return nil }
+            let items = toolOutput.sorted { $0.key < $1.key }.map(\.value)
+            let calls = items.compactMap(\.callID)
+            guard calls.count == emittedToolCallIDs.count, Set(calls) == emittedToolCallIDs else { return nil }
+            return .responsesToolOutput(items: items.map(\.data), orderedCallIDs: calls)
+        }
+
+        public init(retainsToolOutput: Bool = true) {
+            self.retainsToolOutput = retainsToolOutput
+        }
     }
 
     private static func isReasoningFamilyModel(_ modelID: String) -> Bool {
@@ -28,13 +59,19 @@ enum OpenAIResponsesAdapter {
         return base.contains("reasoner") || ["o1", "o3", "o4", "gpt-5", "gpt-6"].contains { base.hasPrefix($0) }
     }
 
-    static func streamChat(
+    private static func usesStatelessToolReasoning(_ request: LLMChatRequest) -> Bool {
+        request.messages.contains { !$0.responsesToolOutput.isEmpty }
+            || (!request.tools.isEmpty && (request.supportsReasoning || isReasoningFamilyModel(request.modelID)))
+    }
+
+    public static func streamChat(
         _ request: LLMChatRequest,
         capabilityCache: GatewayCapabilityCache = .shared,
         keyRouter: APIKeyPoolRouter = .shared,
         session: URLSession
     ) -> AsyncThrowingStream<LLMStreamEvent, Error> {
         let wantsReasoning = request.supportsReasoning && request.enableThinking
+        let statelessToolReasoning = usesStatelessToolReasoning(request)
         let initial = WireOptions(
             useReasoningOption: wantsReasoning && !capabilityCache.isUnsupported(
                 .reasoningParams,
@@ -48,13 +85,19 @@ enum OpenAIResponsesAdapter {
                 baseURL: request.baseURL,
                 modelID: request.modelID
             ),
+            includeEncryptedReasoning: statelessToolReasoning && !request.tools.isEmpty && !capabilityCache.isUnsupported(
+                .encryptedReasoning,
+                protocolType: .openAIResponses,
+                baseURL: request.baseURL,
+                modelID: request.modelID
+            ),
             useNativeSearch: request.enableNativeSearch && !capabilityCache.isUnsupported(
                 .nativeSearch,
                 protocolType: .openAIResponses,
                 baseURL: request.baseURL,
                 modelID: request.modelID
             ),
-            useStoreFalse: !capabilityCache.isUnsupported(
+            useStoreFalse: statelessToolReasoning || !capabilityCache.isUnsupported(
                 .storeFlag,
                 protocolType: .openAIResponses,
                 baseURL: request.baseURL,
@@ -95,6 +138,7 @@ enum OpenAIResponsesAdapter {
                     request,
                     includeReasoning: state.useReasoningOption,
                     includeReasoningSummary: state.useReasoningSummary,
+                    includeEncryptedReasoning: state.includeEncryptedReasoning,
                     includeNativeSearch: state.useNativeSearch,
                     includeStoreFalse: state.useStoreFalse,
                     includeSamplingParams: state.useSamplingParams
@@ -107,7 +151,12 @@ enum OpenAIResponsesAdapter {
                 if LLMClient.isUnrecoverable400(lower) {
                     return false
                 }
-                // Degrade `reasoning.summary` first (unverified orgs reject `summary: "auto"` while supporting `effort`).
+                if state.includeEncryptedReasoning && (lower.contains("encrypted_content")
+                    || (lower.contains("include") && LLMClient.isGenericParameterRejection400(lower))) {
+                    state.includeEncryptedReasoning = false
+                    newlyDisabled.insert(.encryptedReasoning)
+                    return true
+                }
                 if state.useReasoningOption && state.useReasoningSummary
                     && (lower.contains("summary") || lower.contains("verified") || lower.contains("organization")) {
                     state.useReasoningSummary = false
@@ -119,7 +168,7 @@ enum OpenAIResponsesAdapter {
                     newlyDisabled.insert(.reasoningParams)
                     return true
                 }
-                if state.useStoreFalse && lower.contains("store") {
+                if state.useStoreFalse && !statelessToolReasoning && lower.contains("store") {
                     state.useStoreFalse = false
                     newlyDisabled.insert(.storeFlag)
                     return true
@@ -154,7 +203,7 @@ enum OpenAIResponsesAdapter {
                         newlyDisabled.insert(.reasoningParams)
                         return true
                     }
-                    if state.useStoreFalse {
+                    if state.useStoreFalse && !statelessToolReasoning {
                         state.useStoreFalse = false
                         newlyDisabled.insert(.storeFlag)
                         return true
@@ -167,6 +216,7 @@ enum OpenAIResponsesAdapter {
                     bytes: bytes,
                     response: response,
                     expectsImage: request.wantsImage,
+                    retainsToolOutput: !request.tools.isEmpty,
                     onActivity: touch,
                     continuation: continuation
                 )
@@ -176,7 +226,7 @@ enum OpenAIResponsesAdapter {
 
     // MARK: - Request Builder
 
-    static func reasoningEffort(for budgetTokens: Int) -> String {
+    public static func reasoningEffort(for budgetTokens: Int) -> String {
         switch budgetTokens {
         case ..<4096: return "low"
         case 4096..<12288: return "medium"
@@ -184,17 +234,18 @@ enum OpenAIResponsesAdapter {
         }
     }
 
-    private static func attachmentPlaceholder(for attachments: [MessageAttachment]) -> String {
+    public static func attachmentPlaceholder(for attachments: [MessageAttachment]) -> String {
         if attachments.contains(where: { $0.kind == .image }) {
             return "[图片]"
         }
         return "[附件]"
     }
 
-    static func buildRequestBody(
+    public static func buildRequestBody(
         _ request: LLMChatRequest,
         includeReasoning: Bool = true,
         includeReasoningSummary: Bool = true,
+        includeEncryptedReasoning: Bool = true,
         includeNativeSearch: Bool = false,
         includeStoreFalse: Bool = true,
         includeSamplingParams: Bool = true
@@ -252,6 +303,13 @@ enum OpenAIResponsesAdapter {
                 ])
 
             case .assistant:
+                if !msg.responsesToolOutput.isEmpty {
+                    let originalItems = msg.responsesToolOutput.compactMap { data in
+                        (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                    }
+                    inputItems.append(contentsOf: originalItems)
+                    continue
+                }
                 if !msg.content.isEmpty {
                     inputItems.append([
                         "type": "message",
@@ -294,8 +352,12 @@ enum OpenAIResponsesAdapter {
             "input": inputItems,
             "stream": true
         ]
-        if includeStoreFalse {
+        let statelessToolReasoning = usesStatelessToolReasoning(request)
+        if includeStoreFalse || statelessToolReasoning {
             body["store"] = false
+            if includeEncryptedReasoning, statelessToolReasoning, !request.tools.isEmpty {
+                body["include"] = ["reasoning.encrypted_content"]
+            }
         }
 
         let instructions = request.systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -335,7 +397,6 @@ enum OpenAIResponsesAdapter {
                 "name": tool.name,
                 "description": tool.description,
                 "parameters": tool.parametersObject,
-                // Responses API defaults `strict` to true, which rejects optional tool properties with HTTP 400.
                 "strict": false
             ])
         }
@@ -360,6 +421,7 @@ enum OpenAIResponsesAdapter {
         bytes: URLSession.AsyncBytes,
         response: URLResponse,
         expectsImage: Bool,
+        retainsToolOutput: Bool,
         onActivity: @escaping @Sendable () -> Void,
         continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
     ) async throws {
@@ -370,14 +432,20 @@ enum OpenAIResponsesAdapter {
             continuation.yield(.nonStreamingResponse)
             let maxBytes = expectsImage ? 20 * 1024 * 1024 : 16 * 1024 * 1024
             let fullData = try await readNonStreamingData(bytes, maximumBytes: maxBytes, onActivity: onActivity)
-            try emitNonStreamingJSON(fullData, continuation: continuation)
+            for event in try parseNonStreamingResponse(fullData, retainsToolOutput: retainsToolOutput) {
+                continuation.yield(event)
+            }
             return
         }
 
-        var state = StreamParserState()
+        var state = StreamParserState(retainsToolOutput: retainsToolOutput)
         for try await dataPart in SSEDecoder.events(bytes, maximumBytes: expectsImage ? 20 * 1024 * 1024 : SSEDecoder.defaultMaximumBytes, onActivity: onActivity) {
             try Task.checkCancellation()
-            if dataPart == "[DONE]" { state.completed = true; break }
+            if dataPart == "[DONE]" {
+                if let replay = state.replayEvent() { continuation.yield(replay) }
+                state.completed = true
+                break
+            }
             if dataPart.isEmpty { continue }
             let obj = try SSEDecoder.jsonObject(dataPart)
             let events = try parseSSEEventObject(obj, state: &state)
@@ -405,14 +473,20 @@ enum OpenAIResponsesAdapter {
         }
         if state.emittedImageIDs.contains(dedupKey) { return nil }
         let padding = encoded.hasSuffix("==") ? 2 : (encoded.hasSuffix("=") ? 1 : 0)
-        let attachment = MessageAttachment(kind: .image, fileName: "edited.png", mimeType: "image/png",
-            dataBase64: encoded, extractedText: nil, byteSize: max(0, encoded.utf8.count / 4 * 3 - padding)).withBoundedImagePayload
+        let attachment = MessageAttachment(
+            kind: .image,
+            fileName: "edited.png",
+            mimeType: "image/png",
+            dataBase64: encoded,
+            extractedText: nil,
+            byteSize: max(0, encoded.utf8.count / 4 * 3 - padding)
+        ).withBoundedImagePayload
         guard attachment.dataBase64 != nil else { return nil }
         state.emittedImageIDs.insert(dedupKey)
         return .attachmentDelta(attachment)
     }
 
-    static func parseSSEEventObject(
+    public static func parseSSEEventObject(
         _ obj: [String: Any],
         state: inout StreamParserState
     ) throws -> [LLMStreamEvent] {
@@ -491,6 +565,9 @@ enum OpenAIResponsesAdapter {
             }
 
         case "response.output_item.done":
+            if let item = obj["item"] as? [String: Any] {
+                try state.retain(item, at: obj["output_index"] as? Int)
+            }
             if let item = obj["item"] as? [String: Any], let image = generatedImage(item, state: &state) { emitted.append(image) }
             if let item = obj["item"] as? [String: Any],
                (item["type"] as? String) == "function_call" {
@@ -513,7 +590,8 @@ enum OpenAIResponsesAdapter {
             if let resp = obj["response"] as? [String: Any] {
                 let outputs = resp["output"] as? [[String: Any]] ?? []
                 let allowTextFallback = !state.emittedVisibleText
-                for item in outputs {
+                for (index, item) in outputs.enumerated() {
+                    try state.retain(item, at: index)
                     if let image = generatedImage(item, state: &state) { emitted.append(image) }
                     let kind = item["type"] as? String ?? ""
                     if kind == "function_call" {
@@ -547,6 +625,7 @@ enum OpenAIResponsesAdapter {
                 }
                 emitted.append(contentsOf: extractUsageAndFinishEvents(from: resp, state: &state))
             }
+            if let replay = state.replayEvent() { emitted.append(replay) }
 
         case "response.failed":
             let resp = obj["response"] as? [String: Any]
@@ -595,7 +674,7 @@ enum OpenAIResponsesAdapter {
         return events
     }
 
-    static func readNonStreamingData<Bytes: AsyncSequence>(
+    public static func readNonStreamingData<Bytes: AsyncSequence>(
         _ bytes: Bytes,
         maximumBytes: Int = 16 * 1024 * 1024,
         onActivity: @escaping @Sendable () -> Void
@@ -617,17 +696,18 @@ enum OpenAIResponsesAdapter {
         return fullData
     }
 
-    static func parseNonStreamingResponse(_ data: Data) throws -> [LLMStreamEvent] {
+    public static func parseNonStreamingResponse(_ data: Data, retainsToolOutput: Bool = true) throws -> [LLMStreamEvent] {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw LLMError.emptyResponse
         }
         if let err = obj["error"] as? [String: Any], let msg = err["message"] as? String {
             throw LLMError.apiError(msg)
         }
-        var state = StreamParserState()
+        var state = StreamParserState(retainsToolOutput: retainsToolOutput)
         var events: [LLMStreamEvent] = []
         if let outputs = obj["output"] as? [[String: Any]] {
-            for item in outputs {
+            for (index, item) in outputs.enumerated() {
+                try state.retain(item, at: index)
                 let kind = item["type"] as? String ?? ""
                 if let image = generatedImage(item, state: &state) { events.append(image) }
                 else if kind == "message", let content = item["content"] as? [[String: Any]] {
@@ -667,15 +747,7 @@ enum OpenAIResponsesAdapter {
             events.append(.contentDelta(refusal))
         }
         events.append(contentsOf: extractUsageAndFinishEvents(from: obj, state: &state))
+        if let replay = state.replayEvent() { events.append(replay) }
         return events
-    }
-
-    private static func emitNonStreamingJSON(
-        _ data: Data,
-        continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
-    ) throws {
-        for ev in try parseNonStreamingResponse(data) {
-            continuation.yield(ev)
-        }
     }
 }

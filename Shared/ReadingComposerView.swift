@@ -1,3 +1,5 @@
+import FugueCore
+import FugueLLM
 import SwiftUI
 
 struct ReadingComposerView: View {

@@ -16,9 +16,9 @@ private extension AppIntent {
 }
 
 struct AskModelIntent: AppIntent {
-    static var title: LocalizedStringResource = "询问指定模型"
-    static var description = IntentDescription("将问题发送给你配置的模型并返回文字结果；较长请求可转入「夜奔」继续。")
-    static var authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
+    static let title: LocalizedStringResource = "询问指定模型"
+    static let description = IntentDescription("将问题发送给你配置的模型并返回文字结果；较长请求可转入「夜奔」继续。")
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
     #if compiler(>=6.2)
     @available(iOS 26.0, *) static var supportedModes: IntentModes { [.background, .foreground(.dynamic)] }
     #endif
@@ -60,9 +60,9 @@ struct AskModelIntent: AppIntent {
 }
 
 struct AnalyzeImageIntent: AppIntent {
-    static var title: LocalizedStringResource = "分析图片"
-    static var description = IntentDescription("接收截图或照片，发送给指定的视觉模型并返回分析结果。")
-    static var authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
+    static let title: LocalizedStringResource = "分析图片"
+    static let description = IntentDescription("接收截图或照片，发送给指定的视觉模型并返回分析结果。")
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
     #if compiler(>=6.2)
     @available(iOS 26.0, *) static var supportedModes: IntentModes { [.background, .foreground(.dynamic)] }
     #endif
