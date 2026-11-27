@@ -1,11 +1,93 @@
 import Foundation
+import FugueCore
+import FuguePersistence
 import SQLite3
 import SwiftData
 import Testing
 import ZIPFoundation
 @testable import iOSBox
 
-private final class AuditWebDAVMockURLProtocol: URLProtocol {
+enum FugueV2TestServerHelpers {
+    @MainActor
+    static func makeV2Files(
+        context: ModelContext,
+        passphrase: String
+    ) throws -> [String: Data] {
+        let payload = try EncryptedBackupService.makeExportPayload(context: context, tombstoneStore: .shared)
+        let partitioned = try FugueV2Packager.partitionPayload(payload, isEncrypted: true, casStore: .shared)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+
+        let salt = try FugueV2Crypto.randomSalt()
+        let key = try FugueV2Crypto.deriveKey(password: passphrase, salt: salt, iterations: 10_000)
+        var files: [String: Data] = [:]
+        files[FugueV2Constants.kdfFileName] = try encoder.encode(
+            FugueV2KDFDocument(iterations: 10_000, saltBase64: salt.base64EncodedString(), isEncrypted: true)
+        )
+        files[FugueV2Constants.hotStateEncryptedFileName] = try FugueV2Crypto.compressAndSeal(
+            partitioned.hotData, using: key, aadContext: "hot-state"
+        )
+        if let cold = partitioned.coldData {
+            files[FugueV2Constants.coldArchiveEncryptedFileName] = try FugueV2Crypto.compressAndSeal(
+                cold, using: key, aadContext: "cold-archive"
+            )
+        }
+        for digest in partitioned.blobDigests {
+            if let raw = CASBlobStore.shared.loadData(forDigest: digest) {
+                files["\(FugueV2Constants.blobsDirectoryName)/\(digest).enc"] = try FugueV2Crypto.sealBlob(
+                    raw, digest: digest, using: key
+                )
+            }
+        }
+        let manifestData = try encoder.encode(partitioned.manifest)
+        files[FugueV2Constants.manifestEncryptedFileName] = try FugueV2Crypto.compressAndSeal(
+            manifestData, using: key, aadContext: "manifest"
+        )
+        return files
+    }
+
+    static func decryptV2Files(
+        _ files: [String: Data],
+        passphrase: String
+    ) throws -> EncryptedBackupService.FullPayload {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let kdfData = files[FugueV2Constants.kdfFileName],
+              let kdf = try? decoder.decode(FugueV2KDFDocument.self, from: kdfData),
+              let salt = Data(base64Encoded: kdf.saltBase64),
+              let manifestEnc = files[FugueV2Constants.manifestEncryptedFileName],
+              let hotEnc = files[FugueV2Constants.hotStateEncryptedFileName] else {
+            throw EncryptedBackupError.invalidEnvelope
+        }
+        let key = try FugueV2Crypto.deriveKey(password: passphrase, salt: salt, iterations: kdf.iterations)
+        let manifestRaw = try FugueV2Crypto.openAndDecompress(manifestEnc, using: key, aadContext: "manifest")
+        let manifest = try decoder.decode(FugueV2Manifest.self, from: manifestRaw)
+        for digest in manifest.knownBlobDigests {
+            let lower = digest.lowercased()
+            if CASBlobStore.shared.contains(digest: lower) { continue }
+            if let enc = files["\(FugueV2Constants.blobsDirectoryName)/\(lower).enc"] {
+                let raw = try FugueV2Crypto.openBlob(enc, digest: lower, using: key)
+                _ = try CASBlobStore.shared.storeData(raw)
+            }
+        }
+        let hotRaw = try FugueV2Crypto.openAndDecompress(hotEnc, using: key, aadContext: "hot-state")
+        let coldRaw = try files[FugueV2Constants.coldArchiveEncryptedFileName].map {
+            try FugueV2Crypto.openAndDecompress($0, using: key, aadContext: "cold-archive")
+        }
+        return try FugueV2Packager.assembleFullPayload(hotData: hotRaw, coldData: coldRaw, casStore: .shared)
+    }
+
+    static func relativeV2Key(from url: URL) -> String {
+        let path = url.path
+        if let range = path.range(of: "\(FugueV2Constants.blobsDirectoryName)/") {
+            return String(path[range.lowerBound...])
+        }
+        return url.lastPathComponent
+    }
+}
+
+final class AuditWebDAVMockURLProtocol: URLProtocol {
     nonisolated(unsafe) static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -190,9 +272,9 @@ struct AuditP0StorageSyncPerfTests {
         )
     }
 
-    // MARK: - 2. WebDAV Dirty Flag Persistence, Missing-ETag Refresh, & File-Backed Streaming Upload
+    // MARK: - 2. WebDAV Dirty Flag Persistence, PUT Validators, & File-Backed Streaming Upload
 
-    @Test("WebDAVAutoSyncCoordinator persists dirty state across relaunch, refreshes missing PUT ETag, and orders lastSyncAt")
+    @Test("WebDAVAutoSyncCoordinator persists dirty state across relaunch, uses only the PUT response validator, and orders lastSyncAt")
     func webDAVDirtyFlagPersistenceMissingETagAndSyncTimestampOrdering() async throws {
         let suiteName = "audit.webdav.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
@@ -237,21 +319,35 @@ struct AuditP0StorageSyncPerfTests {
             let lock = NSLock()
             var currentETag = "\"etag-old\""
             var lastModified = "Wed, 25 Nov 2026 10:00:00 GMT"
-            var storedPayload = Data()
-            var getCount = 0
-            var putCount = 0
-            var headCount = 0
+            var files: [String: Data]
+            var manifestGetCount = 0
+            var manifestPutCount = 0
+            var manifestHeadCount = 0
             var sawStreamingBody = false
             var failPut = false
+
+            init(files: [String: Data]) {
+                self.files = files
+            }
         }
-        let server = ServerState()
+        let emptyRemote = try makeInMemoryContainer()
+        let initialRemoteFiles = try FugueV2TestServerHelpers.makeV2Files(
+            context: emptyRemote.mainContext,
+            passphrase: passphrase
+        )
+        let server = ServerState(files: initialRemoteFiles)
 
         AuditWebDAVMockURLProtocol.handler = { req in
+            let key = FugueV2TestServerHelpers.relativeV2Key(from: req.url!)
+            let isManifest = (key == FugueV2Constants.manifestEncryptedFileName)
             switch req.httpMethod {
             case "HEAD":
-                let (etag, lastMod) = server.lock.withLock { () -> (String, String) in
-                    server.headCount += 1
-                    return (server.currentETag, server.lastModified)
+                let (exists, etag, lastMod) = server.lock.withLock { () -> (Bool, String, String) in
+                    if isManifest { server.manifestHeadCount += 1 }
+                    return (server.files[key] != nil, server.currentETag, server.lastModified)
+                }
+                guard exists else {
+                    return (HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)!, Data())
                 }
                 let resp = HTTPURLResponse(
                     url: req.url!,
@@ -266,20 +362,22 @@ struct AuditP0StorageSyncPerfTests {
 
             case "PUT":
                 let shouldFail = server.lock.withLock { server.failPut }
-                if shouldFail {
+                if shouldFail && isManifest {
                     return (HTTPURLResponse(url: req.url!, statusCode: 503, httpVersion: "HTTP/1.1", headerFields: nil)!, Data())
                 }
                 let streamed = (req.httpBody == nil && req.httpBodyStream != nil)
                 let body = AuditWebDAVMockURLProtocol.readUploadedBody(from: req)
                 let updatedLastMod = "Wed, 25 Nov 2026 10:05:00 GMT"
                 server.lock.withLock {
-                    server.putCount += 1
-                    server.sawStreamingBody = streamed
-                    server.storedPayload = body
-                    server.currentETag = "\"etag-after-put\""
-                    server.lastModified = updatedLastMod
+                    server.files[key] = body
+                    if isManifest {
+                        server.manifestPutCount += 1
+                        server.sawStreamingBody = streamed
+                        server.currentETag = "\"etag-after-put\""
+                        server.lastModified = updatedLastMod
+                    }
                 }
-                // Deliberately omit ETag on PUT (only Last-Modified returned, like Nextcloud/Nginx WebDAV).
+                // Deliberately omit ETag on manifest PUT (only Last-Modified returned, like Nextcloud/Nginx WebDAV).
                 let resp = HTTPURLResponse(
                     url: req.url!,
                     statusCode: 204,
@@ -289,9 +387,12 @@ struct AuditP0StorageSyncPerfTests {
                 return (resp, Data())
 
             case "GET":
-                let (etag, payload) = server.lock.withLock { () -> (String, Data) in
-                    server.getCount += 1
-                    return (server.currentETag, server.storedPayload)
+                let (etag, payload) = server.lock.withLock { () -> (String, Data?) in
+                    if isManifest { server.manifestGetCount += 1 }
+                    return (server.currentETag, server.files[key])
+                }
+                guard let payload else {
+                    return (HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)!, Data())
                 }
                 let resp = HTTPURLResponse(
                     url: req.url!,
@@ -306,7 +407,7 @@ struct AuditP0StorageSyncPerfTests {
             }
         }
 
-        // First foreground sync pushes the persisted dirty change, streams from file, and refreshes ETag via HEAD.
+        // First foreground sync pushes the persisted dirty change, streams manifest from file, and retains only the validator that accompanied its PUT.
         await relaunchedCoordinator.syncIfNeeded(
             trigger: .foreground,
             context: localContainer.mainContext,
@@ -317,12 +418,15 @@ struct AuditP0StorageSyncPerfTests {
 
         #expect(relaunchedCoordinator.lastSyncError == nil)
         #expect(relaunchedCoordinator.hasLocalChangesPending == false)
-        #expect(server.lock.withLock { server.putCount } == 1)
+        #expect(server.lock.withLock { server.manifestPutCount } == 1)
         #expect(server.lock.withLock { server.sawStreamingBody } == true)
-        #expect(prefs.webDAVLastRemoteETag == "\"etag-after-put\"")
+        #expect(prefs.webDAVLastRemoteETag.isEmpty)
+        #expect(prefs.webDAVLastRemoteModifiedAt == WebDAVSyncService.parseHTTPDate("Wed, 25 Nov 2026 10:05:00 GMT"))
+        #expect(server.lock.withLock { server.manifestHeadCount } == 1)
         #expect(prefs.webDAVLastSyncAt != nil)
 
-        // Immediate follow-up manualSmart sync with clean local state must NOT falsely re-download!
+        // Only a timestamp was acknowledged. Re-read once to learn a strong tag from the body response.
+        let manifestGetsBeforeSecondSync = server.lock.withLock { server.manifestGetCount }
         prefs.webDAVLastSyncAt = Date(timeIntervalSince1970: 1_000)
         await relaunchedCoordinator.syncIfNeeded(
             trigger: .foreground,
@@ -331,22 +435,22 @@ struct AuditP0StorageSyncPerfTests {
             credentials: (password: "dav-secret", passphrase: passphrase),
             session: session
         )
-        #expect(server.lock.withLock { server.getCount } == 0)
+        #expect(server.lock.withLock { server.manifestGetCount } > manifestGetsBeforeSecondSync)
 
         // Verify pullMergeThenPush does NOT advance webDAVLastSyncAt if push fails after pull succeeds.
         let remoteContainer = try makeInMemoryContainer()
         let remoteConv = Conversation(title: "远端新增对话")
         remoteContainer.mainContext.insert(remoteConv)
         try remoteContainer.mainContext.save()
-        let remoteBytes = try EncryptedBackupService.exportEncryptedData(
+        let remoteFiles = try FugueV2TestServerHelpers.makeV2Files(
             context: remoteContainer.mainContext,
-            password: passphrase
+            passphrase: passphrase
         )
         let priorSyncDate = Date(timeIntervalSince1970: 2_000)
         prefs.webDAVLastSyncAt = priorSyncDate
         relaunchedCoordinator.markLocalDataChanged()
         server.lock.withLock {
-            server.storedPayload = remoteBytes
+            server.files = remoteFiles
             server.currentETag = "\"etag-remote-v3\""
             server.failPut = true
         }

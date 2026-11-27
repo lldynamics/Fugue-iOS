@@ -386,9 +386,9 @@ final class BookFriendTests: XCTestCase {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("book-migration-\(UUID()).store")
         let chatID = UUID()
         do {
-            let old = Schema(versionedSchema: SchemaV5.self)
-            let db = try ModelContainer(for: old, configurations: [ModelConfiguration(schema: old, url: url)])
-            db.mainContext.insert(SchemaV5.Conversation(id: chatID, title: "保留对话"))
+            let schema = Schema(versionedSchema: CurrentSchema.self)
+            let db = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, url: url)])
+            db.mainContext.insert(Conversation(id: chatID, title: "保留对话"))
             try db.mainContext.save()
         }
         let schema = Schema(versionedSchema: CurrentSchema.self)

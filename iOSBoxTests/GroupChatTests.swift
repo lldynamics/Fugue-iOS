@@ -50,6 +50,43 @@ final class GroupChatTests: XCTestCase {
         }
     }
 
+    func testGroupOpeningPricesEachPlannedSpeakerAndUsesTheSameFollowUpOrderAsTheRelay() throws {
+        let container = try makeInMemoryContainer()
+        let context = container.mainContext
+        let provider = makeLocalProvider()
+        context.insert(provider)
+        var spec = provider.models[0]
+        spec.inputPricePerMillion = 10
+        spec.priceCurrency = "USD"
+        provider.models = [spec]
+        let target = provider.makeTarget(for: spec)
+        let first = GroupMember(name: "Lin", rolePrompt: "Short", target: target)
+        let second = GroupMember(name: "Yu", rolePrompt: String(repeating: "extended instructions ", count: 200), target: target)
+        let muted = GroupMember(name: "Mo", rolePrompt: "", target: target, isMuted: true)
+        let chat = Conversation(title: "Group")
+        chat.assistanceSettings = AssistanceSettings(isGroupMode: true, groupMembers: [first, muted, second])
+        context.insert(chat)
+        let answer = ChatMessage(role: .assistant, content: "Earlier response", target: target)
+        answer.assistanceMetadata.groupMemberID = first.id
+        answer.conversation = chat
+        context.insert(answer)
+        try context.save()
+        let engine = ChatEngine()
+        let vote = try XCTUnwrap(engine.groupOpening(.followUp(.vote), in: chat, providers: [provider],
+                                                     prior: [answer], speakingMode: .roundRobin))
+        XCTAssertEqual(vote.steps.map(\.member.id), [first.id, second.id])
+        XCTAssertEqual(vote.maxTurns, 2)
+        let estimates = engine.estimateGroupOpening(vote, history: [answer], in: chat, providers: [provider],
+                                                   baseSystemPrompt: "", omitMemory: true)
+        XCTAssertEqual(estimates.count, 2)
+        XCTAssertGreaterThan(estimates[1].inputTokens, estimates[0].inputTokens + 500)
+        XCTAssertGreaterThan(try XCTUnwrap(estimates[1].cost).amount, try XCTUnwrap(estimates[0].cost).amount)
+        let next = try XCTUnwrap(engine.groupOpening(.followUp(.continueDiscussion), in: chat, providers: [provider],
+                                                     prior: [answer], speakingMode: .mentionOnly))
+        XCTAssertEqual(next.steps.map(\.member.id), [second.id])
+        XCTAssertEqual(next.maxTurns, 1)
+    }
+
     func testStreamSanitizerHoldsBackMetaTagAndStripsSelfPrefix() {
         var sanitizer = GroupStreamSanitizer(
             speakerName: "老王",

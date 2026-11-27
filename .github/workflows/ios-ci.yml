@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   test-ios:
-    name: Build & Unit Tests (iOS Simulator)
+    name: Build, Unit Tests & UI Smoke Tests (iOS Simulator)
     runs-on: macos-15
     timeout-minutes: 30
 
@@ -100,6 +100,10 @@ jobs:
           print(f"String catalogs OK ({', '.join(expected_langs)}): {len(loc['strings'])} Localizable, {len(info['strings'])} InfoPlist, {len(shortcuts['strings'])} AppShortcuts.")
           PY
 
+      - name: Run FugueKit SwiftPM package tests
+        run: |
+          swift test --package-path Packages/FugueKit
+
       - name: Pick available iPhone Simulator
         id: sim
         run: |
@@ -172,7 +176,7 @@ jobs:
             --extract-from build/ci-derived-data/Build/Intermediates.noindex \
             --verify-synced
 
-      - name: Run iOSBoxTests
+      - name: Run unit tests
         run: |
           set -o pipefail
           xcodebuild test-without-building \
@@ -182,3 +186,15 @@ jobs:
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.id }}" \
             -parallel-testing-enabled NO \
             -only-testing:iOSBoxTests
+
+      - name: Run draft and send-review UI flows
+        run: |
+          set -o pipefail
+          xcodebuild test-without-building \
+            -project iOSBox.xcodeproj \
+            -scheme iOSBox \
+            -derivedDataPath build/ci-derived-data \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.id }}" \
+            -parallel-testing-enabled NO \
+            -only-testing:iOSBoxUITests/PhoneInboxFlowTests/testResumeAndNewQuestionKeepIndependentDrafts \
+            -only-testing:iOSBoxUITests/ModelPickerFlowTests/testArenaSendReviewShowsModelsAndCancelPreservesDraft

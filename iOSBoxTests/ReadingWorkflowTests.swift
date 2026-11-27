@@ -127,10 +127,10 @@ extension ReadingWorkflowTests {
         let file = directory.appendingPathComponent("migration.store")
         let id = UUID()
         do {
-            let schema = Schema(versionedSchema: SchemaV9.self)
+            let schema = Schema(versionedSchema: CurrentSchema.self)
             let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, url: file)])
-            let memory = SchemaV6.PersonalMemory(id: id, content: "保留")
-            let shelf = SchemaV8.ShelfReadingState(bookID: id)
+            let memory = PersonalMemory(id: id, content: "保留")
+            let shelf = ShelfReadingState(bookID: id)
             shelf.chapter = 3
             shelf.paragraph = 7
             container.mainContext.insert(memory)

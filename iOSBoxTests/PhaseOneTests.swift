@@ -320,6 +320,8 @@ final class PhaseOneTests: XCTestCase {
     }
 
     func testRollingSummarySendsOnlyOlderTurnsAndRevalidatesTheModel() async throws {
+        let restoreSettings = useStandardTokenSavingsForTest()
+        defer { restoreSettings() }
         let settings = AppPreferences.shared
         let wasEnabled = settings.autoRollingSummaryEnabled
         settings.autoRollingSummaryEnabled = true
@@ -358,6 +360,109 @@ final class PhaseOneTests: XCTestCase {
         XCTAssertNoThrow(try validate())
         p.models[0].isEnabled = false
         XCTAssertThrowsError(try validate())
+    }
+
+    func testRollingSummaryCoalescesTriggersDrainsBoundedBatchesAndUsesPrimaryFallback() async throws {
+        let restoreSettings = useStandardTokenSavingsForTest()
+        defer { restoreSettings() }
+        let p = provider(), c = conversation(provider: p)
+        let prefs = AppPreferences.shared
+        let previous = (prefs.autoRollingSummaryEnabled, prefs.batchRollingSummaries, prefs.defaultUtilityTargetID)
+        defer {
+            (prefs.autoRollingSummaryEnabled, prefs.batchRollingSummaries, prefs.defaultUtilityTargetID) = previous
+            RollingContextSummaryStore.shared.remove(for: c.id)
+        }
+        prefs.autoRollingSummaryEnabled = true
+        prefs.batchRollingSummaries = true
+        prefs.defaultUtilityTargetID = "deleted-model"
+        c.contextMessageLimit = 1
+        let count = 24
+        for index in 0..<count {
+            let padding = index == 0 ? String(repeating: " ", count: 1_000) : ""
+            let content = padding + "[turn-\(index)]" + String(repeating: "甲", count: 900)
+            append(ChatMessage(role: index.isMultiple(of: 2) ? .user : .assistant, content: content, sortIndex: index), to: c)
+        }
+        try context.save()
+        let capture = RequestCapture()
+        let first = AsyncThrowingStream<LLMStreamEvent, Error>.makeStream()
+        defer { first.continuation.finish() }
+        let engine = ChatEngine { request in
+            capture.append(request)
+            if capture.requests.count == 1 { return first.stream }
+            return AsyncThrowingStream { continuation in
+                continuation.yield(.contentDelta("checkpoint"))
+                continuation.finish()
+            }
+        }
+        engine.scheduleRollingSummaryIfNeeded(for: c, providers: [p])
+        let firstTask = try XCTUnwrap(engine.activeSummaryTasks[c.id])
+        let deadline = ContinuousClock.now + .seconds(5)
+        while capture.requests.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(capture.requests.count, 1)
+        append(ChatMessage(role: .user, content: "CURRENT", sortIndex: count), to: c)
+        for _ in 0..<3 { engine.scheduleRollingSummaryIfNeeded(for: c, providers: [p]) }
+        XCTAssertFalse(firstTask.isCancelled)
+        first.continuation.yield(.contentDelta("checkpoint"))
+        first.continuation.finish()
+        while let task = engine.activeSummaryTasks[c.id] { await task.value }
+        let requests = capture.requests
+        XCTAssertGreaterThan(requests.count, 1)
+        let transcripts = requests.flatMap { $0.messages.map(\.content) }
+        for request in requests {
+            XCTAssertEqual(request.modelID, p.models[0].id)
+            let tokens = TokenEstimator.estimateTokens(for: request.systemPrompt + request.messages.map(\.content).joined())
+            XCTAssertLessThanOrEqual(tokens, RollingContextSummaryStore.batchInputTokenBudget)
+        }
+        XCTAssertTrue(transcripts.dropFirst().allSatisfy { $0.contains("Previous summary:\ncheckpoint") })
+        let joined = transcripts.joined()
+        for i in 0..<count { XCTAssertEqual(joined.components(separatedBy: "[turn-\(i)]").count, 2) }
+        XCTAssertFalse(joined.contains("CURRENT"))
+        XCTAssertEqual(RollingContextSummaryStore.shared.summary(for: c.id)?.coveredMessageCount, count)
+    }
+
+    func testReviewSelectionPricesOnlyScopedMemoryForEachModel() throws {
+        let p = provider(), c = conversation(provider: p)
+        let selected = PersonalMemory(content: "记住这次走访的日期。"), other = PersonalMemory(content: "不在此对话范围")
+        context.insert(selected)
+        context.insert(other)
+        c.assistanceSettings.usePersonalMemory = true
+        c.assistanceSettings.scopedMemoryIDs = [selected.id]
+        try context.save()
+        for arena in [true, false] {
+            c.isArenaMode = arena
+            c.isGroupMode = !arena
+            func estimate(_ ids: Set<UUID>) -> TokenEstimator.Estimate {
+                TokenEstimator.estimateUpcomingInput(conversation: c, providers: [p], draftText: "问题", attachments: [],
+                    quotedText: nil, target: c.primaryTarget, selectedMemoryIDs: ids)
+            }
+            let empty = estimate([]), full = estimate([selected.id, other.id])
+            let prompt = ChatEngine.shared.prepareMemory(conversation: c, omitMemory: false,
+                selectedIDs: [selected.id, other.id], context: context)
+            XCTAssertEqual(full.inputTokens - empty.inputTokens, TokenEstimator.estimateTokens(for: prompt.systemPrompt))
+            XCTAssertEqual(estimate([other.id]).inputTokens, empty.inputTokens)
+            XCTAssertGreaterThan(try XCTUnwrap(full.cost?.amount), try XCTUnwrap(empty.cost?.amount))
+        }
+    }
+
+    func testMonthlyTokenUsageReportsCoverageAndSortsByKnownTotal() throws {
+        let p = provider(), target = p.makeTarget(for: p.models[0])
+        func row(_ kind: RequestKind, _ input: Int?, _ output: Int?) -> RequestRecord {
+            let row = RequestRecord(target: target, spec: nil, conversationID: UUID(), messageID: UUID(), kind: kind)
+            row.promptTokens = input
+            row.completionTokens = output
+            return row
+        }
+        let sparse = (0..<8).map { _ in row(.answer, nil, nil) }
+        let records = sparse + [row(.answer, 5, nil), row(.answer, nil, 4), row(.rollingSummary, 7, 4),
+                                row(.agentTool, -1, nil), row(.titleGeneration, 0, nil)]
+        let groups = RequestLedger.tokenUsageByKind(records)
+        XCTAssertEqual(groups.map(\.id), [.rollingSummary, .answer, .titleGeneration, .agentTool])
+        let answers = try XCTUnwrap(groups.first { $0.id == .answer })
+        XCTAssertEqual([answers.reported, answers.requests], [2, 10])
+        XCTAssertEqual(answers.input, 5)
+        XCTAssertEqual(answers.output, 4)
+        XCTAssertNil(groups.last?.input)
+        XCTAssertEqual(groups.last?.reported, 0)
     }
 
     func testCompatibilityRetryRechecksTheModelBeforeIssuingHTTP() async throws {
@@ -445,12 +550,20 @@ final class PhaseOneTests: XCTestCase {
         let blob = Data(repeating: 42, count: 320_000)
         let groupID = UUID()
         do {
-            let schema = Schema(versionedSchema: SchemaV2.self)
+            let schema = Schema(versionedSchema: CurrentSchema.self)
             let old = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, url: url))
             let context = ModelContext(old)
-            let c = SchemaV2.Conversation(title: "V2 history")
-            let m = SchemaV2.ChatMessage(role: .assistant, content: "kept", comparisonGroupID: groupID)
-            m.attachmentsData = blob
+            let c = Conversation(title: "V1 history")
+            let m = ChatMessage(role: .assistant, content: "kept", comparisonGroupID: groupID)
+            m.attachments = [
+                MessageAttachment(
+                    kind: .document,
+                    fileName: "data.bin",
+                    mimeType: "application/octet-stream",
+                    dataBase64: blob.base64EncodedString(),
+                    byteSize: blob.count
+                )
+            ]
             m.promptTokens = 123
             m.conversation = c
             context.insert(c)
@@ -462,7 +575,7 @@ final class PhaseOneTests: XCTestCase {
         let verify = ModelContext(migrated)
         let message = try XCTUnwrap(verify.fetch(FetchDescriptor<ChatMessage>()).first)
         XCTAssertEqual(message.content, "kept")
-        XCTAssertEqual(message.attachmentsData, blob)
+        XCTAssertEqual(message.attachments.first?.hydratedData(from: .shared), blob)
         XCTAssertEqual(message.comparisonGroupID, groupID)
         XCTAssertTrue(message.isSelectedInGroup)
         XCTAssertEqual(message.promptTokens, 123)

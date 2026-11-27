@@ -199,7 +199,7 @@ import XCTest
         for _ in 0..<4 where !history.isHittable { app.swipeUp() }
         history.tap()
         app.buttons["practice.record"].firstMatch.tap()
-        let usage = app.buttons["practice.usage.practiceVoice"]
+        let usage = app.buttons["陪练语音"]
         for _ in 0..<3 where !usage.isHittable { app.swipeUp() }
         XCTAssertTrue(usage.exists)
         usage.tap()
@@ -238,7 +238,7 @@ import XCTest
         app.launch()
         app.openWorkspaceLibrary()
         app.selectWorkshopSection("书架")
-        app.buttons["书架语义检索"].tap()
+        app.buttons["bookshelf.semanticSearch"].tap()
         let toggle = app.switches["山路手记"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 6), app.debugDescription)
         let nested = toggle.switches.firstMatch
@@ -247,7 +247,8 @@ import XCTest
         field.tap()
         field.typeText("晒茶的竹匾")
         app.buttons["按意思搜索"].tap()
-        let hit = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "山路手记", "溪边的旧路")).firstMatch
+        let hit = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@ AND label CONTAINS %@",
+                                                   "semanticSearch.result.", "山路手记", "溪边的旧路")).firstMatch
         XCTAssertTrue(hit.waitForExistence(timeout: 12), app.debugDescription)
         hit.tap()
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "reading.highlight", "晒茶的竹匾")).firstMatch.waitForExistence(timeout: 6))

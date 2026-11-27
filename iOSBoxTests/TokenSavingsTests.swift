@@ -2,6 +2,22 @@ import SwiftData
 import XCTest
 @testable import iOSBox
 
+/// These integration tests exercise the shared engine with explicitly chosen defaults.
+@MainActor
+func useStandardTokenSavingsForTest() -> () -> Void {
+    let prefs = AppPreferences.shared
+    let preset = prefs.tokenSavingsPreset
+    let options = TokenSavingsOptions(prefs)
+    let customKey = "iosbox.pref.customTokenSavings"
+    let savedCustom = UserDefaults.standard.data(forKey: customKey)
+    prefs.selectTokenSavingsPreset(.standard)
+    return {
+        prefs.selectTokenSavingsPreset(preset)
+        if preset == .custom { options.apply(to: prefs) }
+        UserDefaults.standard.set(savedCustom, forKey: customKey)
+    }
+}
+
 @MainActor
 final class TokenSavingsTests: XCTestCase {
     func testSettingsRoundTrip() throws {
@@ -35,6 +51,60 @@ final class TokenSavingsTests: XCTestCase {
         XCTAssertEqual(next.historyTextBudget, 2048)
         XCTAssertFalse(next.excerptHistoricalDocuments)
         XCTAssertTrue(next.batchRollingSummaries && next.relevantMemoryOnly && next.deduplicateToolResults)
+    }
+
+    func testPresetSwitchingAndCustomRestoreAcrossLaunches() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let prefs = AppPreferences(defaults: defaults)
+        XCTAssertEqual(prefs.tokenSavingsPreset, .standard)
+        XCTAssertEqual(TokenSavingsOptions(prefs), .standard)
+
+        prefs.selectTokenSavingsPreset(.economy)
+        XCTAssertEqual(prefs.tokenSavingsPreset, .economy)
+        XCTAssertEqual(TokenSavingsOptions(prefs), .economy)
+        prefs.defaultUtilityTargetID = "chosen-provider/model"
+        prefs.imageUploadQuality = .high
+        XCTAssertEqual(prefs.tokenSavingsPreset, .economy)
+
+        prefs.selectTokenSavingsPreset(.custom)
+        XCTAssertEqual(prefs.tokenSavingsPreset, .custom)
+        XCTAssertEqual(TokenSavingsOptions(prefs), .economy)
+        prefs.historyTextBudget = 8192
+        prefs.autoRollingSummaryEnabled = true
+        let custom = TokenSavingsOptions(prefs)
+        prefs.selectTokenSavingsPreset(.standard)
+        XCTAssertEqual(TokenSavingsOptions(prefs), .standard)
+
+        let reopened = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reopened.tokenSavingsPreset, .standard)
+        reopened.selectTokenSavingsPreset(.economy)
+        reopened.selectTokenSavingsPreset(.custom)
+        XCTAssertEqual(TokenSavingsOptions(reopened), custom)
+        XCTAssertEqual(reopened.defaultUtilityTargetID, "chosen-provider/model")
+        XCTAssertEqual(reopened.imageUploadQuality, .high)
+        reopened.selectTokenSavingsPreset(.economy)
+        reopened.toolRoundLimit = 3
+        XCTAssertEqual(reopened.tokenSavingsPreset, .custom)
+        XCTAssertEqual(AppPreferences(defaults: defaults).toolRoundLimit, 3)
+        XCTAssertEqual(AppPreferences(defaults: defaults).tokenSavingsPreset, .custom)
+    }
+
+    func testExistingIndividualSettingsBecomeCustomWithoutReapplyingDefaults() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(8, forKey: "iosbox.pref.friendMemoryInterval")
+        let prefs = AppPreferences(defaults: defaults)
+        XCTAssertEqual(prefs.tokenSavingsPreset, .custom)
+        XCTAssertEqual(prefs.friendMemoryInterval, 8)
+        XCTAssertEqual(prefs.historyTextBudget, 0)
+        prefs.selectTokenSavingsPreset(.standard)
+        XCTAssertEqual(prefs.friendMemoryInterval, 4)
+        prefs.selectTokenSavingsPreset(.custom)
+        XCTAssertEqual(prefs.friendMemoryInterval, 8)
+        XCTAssertEqual(prefs.historyTextBudget, 0)
     }
 
     func testBudgetProtectsCurrentQuestionAndPendingSummaryMessages() {
@@ -105,5 +175,62 @@ final class TokenSavingsTests: XCTestCase {
         XCTAssertFalse(text.contains(passage.excerpt))
         XCTAssertTrue(text.contains(other.excerpt))
         XCTAssertTrue(text.contains(ReadingCitation(passage).marker))
+    }
+
+    func testOldToolOutputIsRestoredOnlyWhenReferenced() {
+        var refs = ToolResultReferences()
+        let page = String(repeating: "page ", count: 1_200)
+        let passage = KnowledgePassage(id: 1, volumeID: UUID(), documentTitle: "Book", sectionTitle: "Part",
+                                      excerpt: String(repeating: "excerpt ", count: 700))
+        let evidence = KnowledgeEvidence(query: "topic", passages: [passage])
+        func result(_ id: String, _ text: String, evidence: KnowledgeEvidence? = nil) -> LLMPromptMessage {
+            let name = evidence == nil ? "read_webpage" : "search_documents"
+            let call = LLMToolCall(id: id, name: name, argumentsJSON: "{}")
+            let record = ToolCallRecord(id: id, name: name, argumentsSummary: "", resultSummary: "", succeeded: true)
+            let output = AgentToolRunner.ExecutionOutput(toolOutputJSON: text, record: record, knowledgeEvidence: evidence)
+            return LLMPromptMessage(role: .tool, content: refs.content(for: output, call: call), toolCallID: id, toolName: name)
+        }
+        let round = LLMPromptMessage(role: .assistant, content: "")
+        let original = result("original", page), document = result("document", "", evidence: evidence)
+        let other = result("unrelated", String(repeating: "other ", count: 1_200))
+        var history = [round, original, document, other, round, result("latest", "last")]
+        let before = refs.compactHistory(history)
+        XCTAssertLessThan(before[1].content.count, original.content.count)
+        XCTAssertLessThan(before[2].content.count, document.content.count)
+        history += [round, result("repeatPage", page), result("repeatDocument", "", evidence: evidence)]
+        let after = refs.compactHistory(history)
+        XCTAssertEqual(after[1].content, original.content)
+        XCTAssertEqual(after[2].content, document.content)
+        XCTAssertLessThan(after[3].content.count, other.content.count)
+        XCTAssertTrue(after[7].content.contains("original"))
+        XCTAssertTrue(after[8].content.contains("excerpt_previously_supplied"))
+        XCTAssertFalse(after[8].content.contains(passage.excerpt))
+    }
+
+    func testPDFEstimateFollowsFileExtractedTextAndPlaceholderAcrossProtocols() {
+        var pdf = MessageAttachment(kind: .document, fileName: "report.pdf", mimeType: "application/pdf",
+                                    dataBase64: "AA==", extractedText: nil, byteSize: 900_000,
+                                    textCoverage: .init(totalPages: 20, pagesWithText: 0, ocrPages: 0, isTruncated: false))
+        func estimate(_ api: APIProtocolType) -> Int {
+            TokenEstimator.estimateTokens(for: "", attachments: [pdf], api: api)
+        }
+        let placeholder = LLMClient.composeTextWithDocuments(text: "", attachments: [pdf], includePDFText: true)
+        XCTAssertEqual(estimate(.openAICompatible), TokenEstimator.estimateTokens(for: placeholder))
+        pdf.sendOriginalPDF = true
+        for api in APIProtocolType.allCases { XCTAssertEqual(estimate(api), 30_000) }
+        pdf.dataBase64 = nil
+        for api in APIProtocolType.allCases {
+            XCTAssertGreaterThan(estimate(api), 0)
+            XCTAssertLessThan(estimate(api), 100)
+        }
+        pdf.extractedText = String(repeating: "报告", count: 150)
+        for api in APIProtocolType.allCases {
+            XCTAssertGreaterThan(estimate(api), 350)
+            XCTAssertLessThan(estimate(api), 500)
+        }
+        pdf.dataBase64 = "AA=="
+        pdf.sendOriginalPDF = false
+        XCTAssertLessThan(estimate(.openAICompatible), 500)
+        for api in [APIProtocolType.openAIResponses, .anthropic, .gemini] { XCTAssertEqual(estimate(api), 30_000) }
     }
 }

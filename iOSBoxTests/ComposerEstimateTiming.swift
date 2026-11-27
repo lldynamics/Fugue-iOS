@@ -5,6 +5,8 @@ import SwiftData
 @MainActor
 final class ComposerEstimateTiming: XCTestCase {
     func testEstimateWhileTyping() throws {
+        let restoreSettings = useStandardTokenSavingsForTest()
+        defer { restoreSettings() }
         let schema = Schema(versionedSchema: CurrentSchema.self)
         let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
         let database = try ModelContainer(for: schema, configurations: config)
@@ -14,12 +16,18 @@ final class ComposerEstimateTiming: XCTestCase {
         var textOnlySamples: [Int] = []
         for withMedia in [false, true] {
             let chat = Conversation()
+            var placeholderTokens = 0
             context.insert(chat)
             for index in 0..<8 {
                 let attachments = withMedia ? [MessageAttachment(
                     kind: .image, fileName: "fixture-\(index).jpg", mimeType: "image/jpeg",
                     dataBase64: encoded, extractedText: nil, byteSize: binarySize
                 )] : []
+                if index < 6, let image = attachments.first {
+                    let placeholder = LLMClient.composeTextWithDocuments(text: "", attachments: [ChatEngine.textOnlyVersion(of: image)],
+                                                                        includePDFText: true)
+                    placeholderTokens += TokenEstimator.estimateTokens(for: placeholder)
+                }
                 let question = ChatMessage(role: .user, content: "Describe the scene", attachments: attachments, sortIndex: index * 2)
                 let answer = ChatMessage(role: .assistant, content: "Sample response", sortIndex: index * 2 + 1)
                 for item in [question, answer] {
@@ -38,7 +46,7 @@ final class ComposerEstimateTiming: XCTestCase {
                 let ms = Double(parts.seconds) * 1000 + Double(parts.attoseconds) / 1e15
                 XCTAssertGreaterThan(result.inputTokens, 0)
                 if withMedia {
-                    XCTAssertEqual(result.inputTokens, textOnlySamples[iteration] + 2 * 850 + 6 * 400)
+                    XCTAssertEqual(result.inputTokens, textOnlySamples[iteration] + 2 * 850 + placeholderTokens)
                 } else {
                     textOnlySamples.append(result.inputTokens)
                 }

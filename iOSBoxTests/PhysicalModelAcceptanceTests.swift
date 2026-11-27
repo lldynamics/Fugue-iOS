@@ -9,7 +9,7 @@ import FoundationModels
 @testable import iOSBox
 
 /// Log the ordering of real turn events without recording microphone samples or learner transcripts.
-private final class PracticeEventSocket: LiveVoiceSocket {
+private final class PracticeEventSocket: LiveVoiceSocket, @unchecked Sendable {
     let task: URLSessionWebSocketTask
     init(session: URLSession, request: URLRequest) {
         task = session.webSocketTask(with: request)

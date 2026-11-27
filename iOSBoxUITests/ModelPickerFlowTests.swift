@@ -6,7 +6,8 @@ final class ModelPickerFlowTests: XCTestCase {
     func testArenaSendReviewShowsModelsAndCancelPreservesDraft() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-ui-test-workspaces", "-ui-test-personas", "-ui-test-model-details",
+        app.launchArguments = ["-ui-test-workspaces", "-ui-test-personas", "-ui-test-model-details", "-ui-test-review-memory",
+                               "-iosbox.pref.monthlyBudgetLimit", "1", "-iosbox.pref.monthlyBudgetCurrency", "USD",
                                "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
         if UIDevice.current.userInterfaceIdiom == .phone { app.buttons["inbox.resume"].tap() }
@@ -35,6 +36,17 @@ final class ModelPickerFlowTests: XCTestCase {
         let review = app.navigationBars["发送前确认"]
         XCTAssertTrue(review.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "约 2 次模型请求")).firstMatch.exists)
+        let budget = app.staticTexts["sendReview.budget"]
+        XCTAssertTrue(budget.waitForExistence(timeout: 4), app.debugDescription)
+        let initialBudget = budget.label
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "个人记忆")).firstMatch.tap()
+        let row = app.switches["走访笔记优先记录原话。"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 3), app.debugDescription)
+        let toggle = row.switches.firstMatch.exists ? row.switches.firstMatch : row
+        toggle.tap()
+        XCTAssertNotEqual(budget.label, initialBudget)
+        toggle.tap()
+        XCTAssertEqual(budget.label, initialBudget)
         review.buttons["取消"].tap()
         XCTAssertEqual(field.value as? String, draft)
     }
@@ -83,12 +95,22 @@ final class ModelPickerFlowTests: XCTestCase {
         app.buttons["chatComposer.model"].tap()
         app.buttons["导入连接信息"].tap()
         let config = app.descendants(matching: .any).matching(identifier: "quickSetup.configInput").firstMatch
-        XCTAssertTrue(config.waitForExistence(timeout: 8), app.debugDescription)
+        let form = app.collectionViews["quickSetup.form"]
+        for _ in 0..<4 where !config.isHittable { form.swipeUp() }
+        XCTAssertTrue(config.isHittable, app.debugDescription)
         config.tap()
-        config.typeText("http://127.0.0.1:\(try XCTUnwrap(listener.port).rawValue)/v1")
-        app.buttons["识别"].tap()
+        let localURL = "http://127.0.0.1:\(try XCTUnwrap(listener.port).rawValue)/v1"
+        config.typeText(localURL)
+        XCTAssertEqual(config.value as? String, localURL)
+        let recognize = app.buttons["quickSetup.recognizeImport"]
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            XCTAssertTrue(app.navigationBars["连接模型"].buttons["quickSetup.recognizeImport"].exists, app.debugDescription)
+        }
+        waitForSettledKeyboard(in: app, nextTo: recognize)
+        recognize.tap()
+        XCTAssertTrue(config.waitForNonExistence(timeout: 5), app.debugDescription)
         let verify = app.buttons["quickSetup.verify"]
-        for _ in 0..<5 where !verify.isHittable { app.swipeDown() }
+        for _ in 0..<5 where !verify.isHittable { form.swipeDown() }
         XCTAssertTrue(verify.isHittable, app.debugDescription)
         verify.tap()
         wait(for: [initialProbe], timeout: 10)
@@ -96,13 +118,12 @@ final class ModelPickerFlowTests: XCTestCase {
         XCTAssertTrue(done.waitForExistence(timeout: 10), app.debugDescription)
 
         let key = app.secureTextFields["quickSetup.apiKey"]
-        for _ in 0..<5 where !key.isHittable { app.swipeDown() }
+        for _ in 0..<5 where !key.isHittable { form.swipeDown() }
         XCTAssertTrue(key.isHittable, app.debugDescription)
-        key.tap()
-        key.typeText("changed-key\n")
+        enterSetupKey("changed-key", in: app)
         XCTAssertTrue(verify.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertFalse(done.exists)
-        for _ in 0..<4 where !verify.isHittable { app.swipeUp() }
+        for _ in 0..<4 where !verify.isHittable { form.swipeUp() }
         XCTAssertTrue(verify.isHittable, app.debugDescription)
         verify.tap()
         wait(for: [editedKeyProbe], timeout: 10)
@@ -206,13 +227,11 @@ final class ModelPickerFlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["api.openai.com · Responses API"].exists)
         service.tap()
         XCTAssertFalse(app.buttons["OpenAI Responses API"].exists)
-        app.buttons["OpenRouter"].tap()
+        selectOpenRouter(in: app)
         XCTAssertTrue(app.staticTexts["openrouter.ai · Chat Completions"].exists)
 
-        let key = app.secureTextFields["quickSetup.apiKey"]
-        key.tap()
-        key.typeText("sk-proj-fixture\n")
-        XCTAssertFalse(app.buttons["quickSetup.verify"].isEnabled)
+        enterSetupKey("sk-proj-fixture", in: app)
+        XCTAssertFalse(app.buttons["quickSetup.verify"].isEnabled, app.debugDescription)
         let correction = app.buttons["providerSetup.correctIssuer"]
         XCTAssertTrue(correction.isHittable, app.debugDescription)
         correction.tap()
@@ -239,7 +258,7 @@ final class ModelPickerFlowTests: XCTestCase {
 
         app.buttons["手动添加服务商"].tap()
         app.buttons["providerSetup.service"].tap()
-        app.buttons["OpenRouter"].tap()
+        selectOpenRouter(in: app)
         app.buttons["创建"].tap()
         XCTAssertTrue(app.navigationBars["OpenRouter"].waitForExistence(timeout: 5))
         let key = app.secureTextFields["provider.setup.key"]
@@ -254,5 +273,36 @@ final class ModelPickerFlowTests: XCTestCase {
         app.navigationBars["连接模型"].buttons["关闭"].tap()
         XCTAssertTrue(app.navigationBars["OpenRouter"].waitForExistence(timeout: 5))
         XCTAssertEqual(key.value as? String, original)
+    }
+
+    private func selectOpenRouter(in app: XCUIApplication) {
+        let templates = app.collectionViews["providerSetup.templates"]
+        XCTAssertTrue(templates.waitForExistence(timeout: 5), app.debugDescription)
+        let openRouter = templates.buttons["OpenRouter"]
+        for _ in 0..<5 where !openRouter.isHittable { templates.swipeUp() }
+        XCTAssertTrue(openRouter.isHittable, app.debugDescription)
+        openRouter.tap()
+    }
+
+    private func enterSetupKey(_ value: String, in app: XCUIApplication) {
+        let key = app.secureTextFields["quickSetup.apiKey"]
+        key.tap()
+        waitForSettledKeyboard(in: app, nextTo: key)
+        key.typeText(value)
+        XCTAssertTrue(app.buttons["清除 API Key"].waitForExistence(timeout: 5), app.debugDescription)
+        key.typeText("\n")
+    }
+
+    private func waitForSettledKeyboard(in app: XCUIApplication, nextTo element: XCUIElement) {
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5), app.debugDescription)
+        var previous: [CGRect]?
+        let settled = NSPredicate { _, _ in
+            guard keyboard.exists, element.isHittable else { return false }
+            let frames = [keyboard.frame, element.frame]
+            defer { previous = frames }
+            return previous == frames
+        }
+        wait(for: [XCTNSPredicateExpectation(predicate: settled, object: nil)], timeout: 8)
     }
 }

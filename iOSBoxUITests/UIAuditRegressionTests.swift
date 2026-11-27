@@ -21,9 +21,48 @@ final class UIAuditRegressionTests: XCTestCase {
         }
         XCTAssertTrue(entry.isHittable, app.debugDescription)
         entry.tap()
+        let explanation = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "较早聊天正文预算")).firstMatch
         let row = app.switches["重复工具结果只发引用"]
         XCTAssertTrue(row.waitForExistence(timeout: 6), app.debugDescription)
         let control = row.switches.firstMatch.exists ? row.switches.firstMatch : row
+        let preset = app.segmentedControls["savings.preset"]
+        let standard = preset.buttons["默认"]
+        let economy = preset.buttons["省 Token"]
+        let custom = preset.buttons["自定义"]
+        let initial = [standard, economy, custom].first(where: { $0.isSelected })
+        XCTAssertNotNil(initial)
+        let details = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "重复工具结果只发引用。个人记忆")).firstMatch
+        let showDetails = app.buttons["查看详情"]
+        let hideDetails = app.buttons["收起详情"]
+        func assertExplanationHidden() {
+            XCTAssertFalse(explanation.exists)
+            XCTAssertFalse(showDetails.exists)
+            XCTAssertFalse(hideDetails.exists)
+            XCTAssertFalse(details.exists)
+        }
+
+        custom.tap()
+        assertExplanationHidden()
+        let customValue = control.value as? String
+        economy.tap()
+        XCTAssertTrue(explanation.waitForExistence(timeout: 3) && explanation.isHittable)
+        XCTAssertEqual(control.value as? String, "1")
+        XCTAssertFalse(details.exists)
+        showDetails.tap()
+        XCTAssertTrue(details.waitForExistence(timeout: 3))
+        XCTAssertTrue(economy.isSelected)
+        standard.tap()
+        assertExplanationHidden()
+        XCTAssertEqual(control.value as? String, "0")
+        economy.tap()
+        XCTAssertTrue(showDetails.isHittable)
+        XCTAssertFalse(details.exists)
+        showDetails.tap()
+        hideDetails.tap()
+        XCTAssertFalse(details.exists)
+        custom.tap()
+        assertExplanationHidden()
+        XCTAssertEqual(control.value as? String, customValue)
         let before = control.value as? String
         control.tap()
         XCTAssertNotEqual(control.value as? String, before)
@@ -52,6 +91,14 @@ final class UIAuditRegressionTests: XCTestCase {
                 app.buttons[original].firstMatch.tap()
             }
         }
+        if let initial {
+            for _ in 0..<6 where !preset.exists || !initial.isHittable {
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.35))
+                let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.80))
+                start.press(forDuration: 0.05, thenDragTo: end)
+            }
+            if !initial.isSelected { initial.tap() }
+        }
     }
 
     private func capture(_ name: String, app: XCUIApplication) {
@@ -59,6 +106,15 @@ final class UIAuditRegressionTests: XCTestCase {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+
+    private func visibleProviderButton(_ name: String, in app: XCUIApplication) -> XCUIElement {
+        let details = app.collectionViews["provider.detail.form"]
+        XCTAssertTrue(details.waitForExistence(timeout: 5), app.debugDescription)
+        let button = details.buttons[name]
+        for _ in 0..<12 where !button.isHittable { details.swipeUp(velocity: .slow) }
+        XCTAssertTrue(button.isHittable, app.debugDescription)
+        return button
     }
 
     func testUnavailableGroupModelSurvivesOpeningAndSaving() {
@@ -108,9 +164,7 @@ final class UIAuditRegressionTests: XCTestCase {
         let provider = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "币种缺失测试")).firstMatch
         XCTAssertTrue(provider.waitForExistence(timeout: 10))
         provider.tap()
-        let model = app.buttons["provider.inspect.legacy-pricing"]
-        for _ in 0..<6 where !model.isHittable { app.swipeUp() }
-        XCTAssertTrue(model.isHittable)
+        let model = visibleProviderButton("provider.inspect.legacy-pricing", in: app)
         XCTAssertTrue(model.label.contains("语音输出"))
         model.tap()
         XCTAssertTrue(app.navigationBars["模型详情与测速"].waitForExistence(timeout: 8))
@@ -137,9 +191,7 @@ final class UIAuditRegressionTests: XCTestCase {
         let provider = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "币种缺失测试")).firstMatch
         XCTAssertTrue(provider.waitForExistence(timeout: 10), app.debugDescription)
         provider.tap()
-        let price = app.buttons["legacy-pricing 的单价：单价未完整设置"]
-        for _ in 0..<6 where !price.isHittable { app.swipeUp() }
-        XCTAssertTrue(price.isHittable, app.debugDescription)
+        let price = visibleProviderButton("legacy-pricing 的单价：单价未完整设置", in: app)
         XCTAssertGreaterThanOrEqual(price.frame.height, 44)
         capture("Incomplete currency", app: app)
     }
@@ -169,9 +221,7 @@ final class UIAuditRegressionTests: XCTestCase {
             }
         }
         try auditVisibleControls()
-        let vision = app.buttons["sample-a 的识图能力"]
-        for _ in 0..<6 where !vision.isHittable { app.swipeUp() }
-        XCTAssertTrue(vision.isHittable, app.debugDescription)
+        let vision = visibleProviderButton("sample-a 的识图能力", in: app)
         let modelSwitch = app.switches["启用 sample-a"]
         XCTAssertTrue(modelSwitch.exists, app.debugDescription)
         XCTAssertEqual(vision.value as? String, "已开启")
@@ -246,9 +296,7 @@ final class UIAuditRegressionTests: XCTestCase {
         let provider = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "本地模型")).firstMatch
         XCTAssertTrue(provider.waitForExistence(timeout: 10), app.debugDescription)
         provider.tap()
-        let vision = app.buttons["sample-a 的识图能力"]
-        for _ in 0..<12 where !vision.isHittable { app.swipeUp() }
-        XCTAssertTrue(vision.isHittable, app.debugDescription)
+        let vision = visibleProviderButton("sample-a 的识图能力", in: app)
         let price = app.buttons["sample-a 的单价：USD 0.1/1"]
         let reasoning = app.buttons["sample-a 的思考能力"]
         XCTAssertTrue(price.exists && reasoning.exists, app.debugDescription)

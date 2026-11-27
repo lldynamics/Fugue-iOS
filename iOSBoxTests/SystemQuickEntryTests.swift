@@ -181,7 +181,14 @@ final class SystemQuickEntryTests: XCTestCase {
         )
 
         try store.save(visibleSnapshot)
-        let loaded = store.load()
+        let locked = store.load(appLockEnabled: true)
+        XCTAssertTrue(locked.recentConversations.isEmpty)
+        XCTAssertFalse(locked.showRecentTitles)
+        XCTAssertEqual(locked.bookmarkedCount, visibleSnapshot.bookmarkedCount)
+        let optedOut = store.load(appLockEnabled: false, recentTitlesEnabled: false)
+        XCTAssertTrue(optedOut.recentConversations.isEmpty)
+        XCTAssertFalse(optedOut.showRecentTitles)
+        let loaded = store.load(appLockEnabled: false, recentTitlesEnabled: true)
         XCTAssertEqual(loaded, visibleSnapshot)
         XCTAssertTrue(loaded.samePayload(as: visibleSnapshot))
     }

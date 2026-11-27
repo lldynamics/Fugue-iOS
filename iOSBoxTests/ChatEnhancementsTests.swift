@@ -270,6 +270,7 @@ final class ChatEnhancementsTests: XCTestCase {
         XCTAssertEqual(outcome, .sent)
         try await wait(engine, conv)
 
+        XCTAssertTrue(conv.backupState.messageChanges?.isEmpty ?? true)
         let activeBranch2 = ConversationTree.activeMessages(in: conv)
         XCTAssertEqual(activeBranch2.map(\.content), ["Q1-edited", "Reply#3 to Q1-edited"])
 
@@ -531,18 +532,24 @@ final class ChatEnhancementsTests: XCTestCase {
         // Allow the activity's throttled update window to open before each distinct phase.
         try await Task.sleep(for: .milliseconds(1250))
         output.yield(.reasoningDelta("Private reasoning"))
-        for _ in 0..<100 where reply.reasoningContent.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertEqual(reply.reasoningContent, "Private reasoning")
+        for _ in 0..<100 where (ConversationSessionStore.shared.slotState(for: reply.id)?.liveReasoning ?? reply.reasoningContent).isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(ConversationSessionStore.shared.slotState(for: reply.id)?.liveReasoning, "Private reasoning")
         let thinking = try XCTUnwrap(live.activeStates[chat.id])
         XCTAssertEqual(thinking.phaseText, String(localized: "深度思考中…"))
         XCTAssertNil(thinking.visibleSnippet)
         try await Task.sleep(for: .milliseconds(1250))
         output.yield(.contentDelta("Visible reply"))
-        for _ in 0..<100 where reply.content.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<100 where (ConversationSessionStore.shared.slotState(for: reply.id)?.liveContent ?? reply.content).isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         XCTAssertEqual(live.activeStates[chat.id]?.visibleSnippet, "Visible reply")
         output.yield(.done)
         output.finish()
         try await wait(engine, chat)
+        XCTAssertEqual(reply.reasoningContent, "Private reasoning")
+        XCTAssertEqual(reply.content, "Visible reply")
     }
 
     func testCompareWithAnotherModelCreatesComparisonGroup() async throws {

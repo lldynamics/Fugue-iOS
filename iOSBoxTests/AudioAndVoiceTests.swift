@@ -90,6 +90,61 @@ final class AudioAndVoiceTests: XCTestCase {
         return (defaults, suite)
     }
 
+    @MainActor
+    func testIdleCoachAndRecorderPreserveAnotherAudioSession() async {
+        let session = VoiceAudioSession(configure: { _, _, _ in XCTFail("Unexpected activation") },
+                                       deactivate: { XCTFail("Idle exit released another session") })
+        let owner = UUID()
+        let ready = expectation(description: "other audio session ready")
+        session.activate(owner: owner, perform: {}) { error in
+            XCTAssertNil(error)
+            ready.fulfill()
+        }
+        let coach = EnglishSpeechCoachService(audioSession: session)
+        let recorder = AudioRecorderService(audioSession: session)
+        coach.stopSpeaking()
+        coach.stopRecording()
+        recorder.togglePreviewPlayback()
+        recorder.stopPreviewPlayback()
+        XCTAssertNil(recorder.stopRecording())
+        recorder.cancelAndDelete()
+        XCTAssertEqual(session.owner, owner)
+        await fulfillment(of: [ready], timeout: 3)
+    }
+
+    @MainActor
+    func testCancelledCoachAndPreviewCannotRestartOrReleaseNewOwner() async {
+        let configured = expectation(description: "both starts configure off the main thread")
+        configured.expectedFulfillmentCount = 2
+        let released = expectation(description: "only the cancelled coach releases the audio hardware")
+        let session = VoiceAudioSession(configure: { _, _, _ in
+            XCTAssertFalse(Thread.isMainThread)
+            configured.fulfill()
+        }, deactivate: {
+            XCTAssertFalse(Thread.isMainThread)
+            released.fulfill()
+        })
+        let coach = EnglishSpeechCoachService(audioSession: session)
+        coach.speakEnglish("Test")
+        XCTAssertTrue(coach.isSpeaking)
+        coach.stopSpeaking()
+        let recorder = AudioRecorderService(audioSession: session)
+        recorder.togglePreviewPlayback(data: Data([0]))
+        let replacement = UUID()
+        let ready = expectation(description: "new owner activated")
+        session.activate(owner: replacement, perform: {}) { error in
+            XCTAssertNil(error)
+            ready.fulfill()
+        }
+        recorder.cancelAndDelete()
+        coach.stopRecording()
+        await fulfillment(of: [configured, released, ready], timeout: 3)
+        XCTAssertFalse(coach.isSpeaking)
+        XCTAssertFalse(recorder.isPlayingPreview)
+        XCTAssertNil(recorder.errorMessage)
+        XCTAssertEqual(session.owner, replacement)
+    }
+
     func testAudioEndpointResolution() throws {
         XCTAssertEqual(
             try EndpointResolver.audioTranscriptionsEndpoint(baseURL: "https://api.openai.com").absoluteString,

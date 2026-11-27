@@ -14,8 +14,11 @@ final class UIFollowupFixTests: XCTestCase {
         return app
     }
 
-    private func reveal(_ element: XCUIElement, in app: XCUIApplication, swipes: Int = 8) {
-        for _ in 0..<swipes where !element.isHittable { app.swipeUp() }
+    private func reveal(_ element: XCUIElement, in container: XCUIElement, swipes: Int = 8) {
+        for _ in 0..<swipes {
+            if element.exists && element.isHittable { return }
+            container.swipeUp()
+        }
     }
 
     private func capture(_ name: String, app: XCUIApplication) {
@@ -29,6 +32,21 @@ final class UIFollowupFixTests: XCTestCase {
         app.openWorkspaceDrawerIfNeeded()
         let chat = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "山路手记")).firstMatch
         XCTAssertTrue(chat.waitForExistence(timeout: 10), app.debugDescription)
+        chat.tap()
+    }
+
+    private func openHistoryChat(_ title: String, in app: XCUIApplication) {
+        app.openWorkspaceDrawerIfNeeded()
+        let chat = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
+        XCTAssertTrue(chat.waitForExistence(timeout: 8), app.debugDescription)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            let sidebar = app.collectionViews.containing(.button, identifier: "pad.space.chat").firstMatch
+            let footer = app.buttons["设置"].firstMatch
+            for _ in 0..<3 where sidebar.exists && footer.exists && chat.frame.maxY > footer.frame.minY {
+                sidebar.swipeUp()
+            }
+        }
+        XCTAssertTrue(chat.isHittable, app.debugDescription)
         chat.tap()
     }
 
@@ -74,6 +92,10 @@ final class UIFollowupFixTests: XCTestCase {
         XCTAssertTrue(title.waitForExistence(timeout: 8), app.debugDescription)
         title.tap()
         let member = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "测试成员")).firstMatch
+        let mix = app.buttons["一键混搭模型"]
+        reveal(mix, in: app)
+        XCTAssertTrue(mix.isHittable, app.debugDescription)
+        XCTAssertGreaterThanOrEqual(mix.frame.height, 44)
         reveal(member, in: app)
         XCTAssertTrue(member.isHittable, app.debugDescription)
         member.tap()
@@ -90,35 +112,30 @@ final class UIFollowupFixTests: XCTestCase {
         second.tap()
         XCTAssertTrue(second.isSelected)
         capture("Group color choices", app: app)
-        let mix = app.buttons["一键混搭模型"]
-        XCTAssertGreaterThanOrEqual(mix.frame.height, 44)
     }
 
     func testSimpleModeHidesGroupInvitationsAndKeepsUsageReachable() {
-        let app = launch(simple: true)
-        app.openWorkspaceDrawerIfNeeded()
+        let groupsEnabled = ["-iosbox.pref.moduleGroupChatEnabled", "YES"]
+        let app = launch(groupsEnabled, simple: true)
         app.openWorkspaceLibrary()
         app.selectWorkshopSection("好友")
         XCTAssertTrue(app.buttons["与 林舟 私聊"].waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertFalse(app.buttons["邀请 林舟 进群"].exists)
         XCTAssertFalse(app.buttons["邀请 旅人 进群"].exists)
-        app.navigationBars.buttons["完成"].tap()
-        app.openWorkspaceDrawerIfNeeded()
-        XCTAssertFalse(app.buttons["用量"].exists)
+        let closeFriends = app.navigationBars.buttons["完成"]
+        if closeFriends.exists { closeFriends.tap() }
+        let isPhone = UIDevice.current.userInterfaceIdiom == .phone
+        XCTAssertFalse(app.buttons[isPhone ? "workspace.usage" : "用量"].exists)
         app.openWorkspaceSettings()
         let usage = app.buttons["用量与费用账本"]
         reveal(usage, in: app)
         XCTAssertTrue(usage.isHittable, app.debugDescription)
-        app.navigationBars["服务商与设置"].buttons["完成"].tap()
-        app.openWorkspaceDrawerIfNeeded()
-        let existingGroup = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "读书小组")).firstMatch
-        XCTAssertTrue(existingGroup.waitForExistence(timeout: 8), app.debugDescription)
-        existingGroup.tap()
+        if isPhone { app.navigationBars["服务商与设置"].buttons["完成"].tap() }
+        openHistoryChat("读书小组", in: app)
         XCTAssertTrue(app.navigationBars.buttons.matching(NSPredicate(format: "label CONTAINS %@", "读书小组")).firstMatch.waitForExistence(timeout: 8))
 
         app.terminate()
-        let full = launch(simple: false)
-        full.openWorkspaceDrawerIfNeeded()
+        let full = launch(groupsEnabled, simple: false)
         full.openWorkspaceLibrary()
         full.selectWorkshopSection("好友")
         XCTAssertTrue(full.buttons["邀请 林舟 进群"].waitForExistence(timeout: 8), full.debugDescription)
@@ -193,20 +210,37 @@ final class UIFollowupFixTests: XCTestCase {
     }
 
     func testLargeTextSettingsUseReadableControls() {
-        let app = launch(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"])
-        app.openWorkspaceSettings()
-        let provider = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "本地模型")).firstMatch
-        XCTAssertTrue(provider.waitForExistence(timeout: 8), app.debugDescription)
-        let count = app.staticTexts["已启用 2 个模型"]
-        XCTAssertTrue(count.exists, app.debugDescription)
-        XCTAssertGreaterThan(count.frame.width, app.frame.width * 0.35)
+        let device = XCUIDevice.shared
+        let originalOrientation = device.orientation
+        if UIDevice.current.userInterfaceIdiom == .pad && !originalOrientation.isLandscape {
+            device.orientation = .landscapeLeft
+            addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = originalOrientation }
+        }
+        func openSettings(at size: String) -> (XCUIApplication, XCUIElement, XCUIElement) {
+            let app = launch(["-UIPreferredContentSizeCategoryName", size])
+            app.openWorkspaceSettings()
+            let row = app.collectionViews.buttons.matching(NSPredicate(format: "label CONTAINS %@", "本地模型")).firstMatch
+            let count = row.staticTexts["已启用 2 个模型"]
+            XCTAssertTrue(count.waitForExistence(timeout: 8), app.debugDescription)
+            return (app, row, count)
+        }
+        let (standard, _, standardCount) = openSettings(at: "UICTContentSizeCategoryL")
+        let standardFrame = standardCount.frame
+        standard.terminate()
+        let (app, provider, count) = openSettings(at: "UICTContentSizeCategoryAccessibilityL")
+        XCTAssertGreaterThan(count.frame.height, standardFrame.height)
+        XCTAssertGreaterThan(count.frame.width, standardFrame.width)
+        XCTAssertLessThanOrEqual(count.frame.maxX, provider.frame.maxX)
         capture("Large type provider row", app: app)
-        let appearance = app.buttons["阅读与交互偏好"]
-        reveal(appearance, in: app)
+        let directory = app.collectionViews["settings.providerList"]
+        let appearance = directory.buttons["阅读与交互偏好"]
+        reveal(appearance, in: directory)
         XCTAssertTrue(appearance.isHittable, app.debugDescription)
         appearance.tap()
-        let large = app.buttons["大字"]
-        reveal(large, in: app)
+        let form = app.collectionViews["settings.appearance.form"]
+        XCTAssertTrue(form.waitForExistence(timeout: 8), app.debugDescription)
+        let large = form.buttons["大字"]
+        reveal(large, in: form)
         XCTAssertTrue(large.isHittable, app.debugDescription)
         XCTAssertGreaterThanOrEqual(large.frame.height, 44)
         capture("Large type reading size choices", app: app)
@@ -215,11 +249,9 @@ final class UIFollowupFixTests: XCTestCase {
     }
 
     func testSimpleModeAlsoHidesInvitationsInBookFriendChat() {
-        let app = launch(simple: true)
-        app.openWorkspaceDrawerIfNeeded()
-        let chat = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "旅人私聊")).firstMatch
-        XCTAssertTrue(chat.waitForExistence(timeout: 8), app.debugDescription)
-        chat.tap()
+        let app = launch(["-iosbox.pref.moduleGroupChatEnabled", "YES"], simple: true)
+        openHistoryChat("旅人私聊", in: app)
+        XCTAssertTrue(app.buttons["bookChat.progress"].waitForExistence(timeout: 8), app.debugDescription)
         let menu = app.buttons["更多操作"].firstMatch
         XCTAssertTrue(menu.waitForExistence(timeout: 8), app.debugDescription)
         menu.tap()

@@ -44,6 +44,37 @@ final class ConversationExportSelectionTests: XCTestCase {
         XCTAssertTrue(ConversationExporter.makeMarkdown(for: chat).contains("selected body 0"))
     }
 
+    func testBatchPreviewProtectsEachTranscriptAndHonorsExplicitOptionsInBothFormats() async throws {
+        let schema = Schema(versionedSchema: CurrentSchema.self)
+        let container = try ModelContainer(for: schema, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let context = container.mainContext
+        var ids = Set<UUID>()
+        for index in 1...2 {
+            let chat = Conversation(title: "Chat \(index)", systemPrompt: "private directive")
+            context.insert(chat)
+            let message = ChatMessage(role: .assistant, content: "Body \(index)", reasoningContent: "private reasoning")
+            message.assistanceMetadata.groupReplyToExcerpt = "private reference"
+            message.conversation = chat
+            context.insert(message)
+            ids.insert(chat.id)
+        }
+        try context.save()
+        for asPDF in [false, true] {
+            let plain = try await BatchArchiveExporter.writePreview(ids: ids, container: container, asPDF: asPDF)
+            defer { try? FileManager.default.removeItem(at: plain.deletingLastPathComponent()) }
+            let full = try await BatchArchiveExporter.writePreview(ids: ids, container: container, asPDF: asPDF, options: .archive)
+            defer { try? FileManager.default.removeItem(at: full.deletingLastPathComponent()) }
+            XCTAssertNotEqual(plain.deletingLastPathComponent(), full.deletingLastPathComponent())
+            for (url, includesExtras) in [(plain, false), (full, true)] {
+                let text = asPDF ? try XCTUnwrap(PDFDocument(url: url)?.string) : try String(contentsOf: url, encoding: .utf8)
+                for index in 1...2 { XCTAssertTrue(text.contains("Body \(index)")) }
+                for extra in ["private directive", "private reasoning", "private reference"] {
+                    XCTAssertEqual(text.contains(extra), includesExtras, extra)
+                }
+            }
+        }
+    }
+
     func testImageCountsOnlyOmittedEligibleMessagesAndTruncatedVisibleBodies() throws {
         let schema = Schema(versionedSchema: CurrentSchema.self)
         let container = try ModelContainer(for: schema, configurations: ModelConfiguration(isStoredInMemoryOnly: true))

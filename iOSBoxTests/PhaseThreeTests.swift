@@ -86,6 +86,8 @@ final class PhaseThreeTests: XCTestCase {
     }
 
     func testMemoryIsExplicitSharedAcrossModelsAndCanBeOmittedPerSend() async throws {
+        let restoreSettings = useStandardTokenSavingsForTest()
+        defer { restoreSettings() }
         let a = provider("a"), b = provider("b"), c = conversation(a)
         context.insert(PersonalMemory(content: "MY_SWIFT_PREFERENCE"))
         context.insert(PersonalMemory(content: "DISABLED_FACT", isEnabled: false))
@@ -340,6 +342,23 @@ final class PhaseThreeTests: XCTestCase {
         XCTAssertThrowsError(try TavilySearchClient.decode(Data("not json".utf8),query:"q"))
     }
 
+    func testMultipleSearchesKeepQueriesAndSumOnlyKnownCredits() throws {
+        var combined = SearchEvidence(query: "native", searchedAt: Date(), sources: [], credits: nil, tavilyQueries: [])
+        var first = Self.evidence("first")
+        first.credits = 2
+        combined.appendSearch(first)
+        combined.appendSearch(Self.evidence("second"))
+        let restored = try JSONDecoder().decode(SearchEvidence.self, from: JSONEncoder().encode(combined))
+        XCTAssertEqual(restored.displayedQueries, "first\nsecond")
+        XCTAssertEqual(restored.credits, 3)
+        XCTAssertEqual(restored.sources.map(\.id), [1, 2])
+        var missingUsage = Self.evidence("third")
+        missingUsage.credits = nil
+        combined.appendSearch(missingUsage)
+        combined.appendSearch(first)
+        XCTAssertNil(combined.credits)
+    }
+
     func testBackupRoundTripPreservesMemoriesRoutingEvidenceAndOlderFormatDefaults() throws {
         let a=provider("a"),b=provider("b"),c=conversation(a,backups:[b])
         c.assistanceSettings.usePersonalMemory=true
@@ -381,12 +400,12 @@ final class PhaseThreeTests: XCTestCase {
         let url=directory.appendingPathComponent("store"), operation=UUID(), messageID=UUID(), conversationID=UUID()
         let p=provider("fixture"), model=target(p)
         do {
-            let schema=Schema(versionedSchema:SchemaV3.self)
+            let schema=Schema(versionedSchema:CurrentSchema.self)
             let old=try ModelContainer(for:schema,configurations:ModelConfiguration(schema:schema,url:url))
             let context=ModelContext(old)
-            let c=SchemaV3.Conversation(id:conversationID,title:"V3")
-            let m=SchemaV3.ChatMessage(id:messageID,role:.assistant,content:"Summary")
-            let record=SchemaV3.RequestRecord(target:model,spec:p.models[0],conversationID:conversationID,messageID:messageID,kind:.synthesis,operationID:operation)
+            let c=Conversation(id:conversationID,title:"V1")
+            let m=ChatMessage(id:messageID,role:.assistant,content:"Summary")
+            let record=RequestRecord(target:model,spec:p.models[0],conversationID:conversationID,messageID:messageID,kind:.synthesis,operationID:operation)
             record.statusRaw="succeeded"; record.promptTokens=10; record.completionTokens=20
             m.latestRequest=record; m.synthesisSourceDigest="digest"; m.conversation=c
             context.insert(c); context.insert(m); context.insert(record); try context.save()

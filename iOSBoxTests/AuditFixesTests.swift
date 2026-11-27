@@ -44,13 +44,13 @@ final class AuditFixesTests: XCTestCase {
         return try ModelContainer(for: schema, configurations: config)
     }
 
-    func testFrozenSchemaV5AndV6AreDistinctAndMigrateToV7() throws {
-        XCTAssertFalse(SchemaV5.models.contains { $0 == Conversation.self }, "SchemaV5 must use frozen model snapshots")
-        XCTAssertFalse(SchemaV6.models.contains { $0 == Conversation.self }, "SchemaV6 must use frozen model snapshots")
-        XCTAssertTrue(SchemaV7.models.contains { $0 == Conversation.self })
-        XCTAssertTrue(SchemaV7.models.contains { $0 == BookVolume.self })
+    func testCleanSchemaV1BaselinePreservesAllCoreEntities() throws {
+        XCTAssertEqual(SchemaV1.versionIdentifier, Schema.Version(1, 0, 0))
+        XCTAssertTrue(IOSBoxMigrationPlan.stages.isEmpty)
+        XCTAssertTrue(CurrentSchema.models.contains { $0 == Conversation.self })
+        XCTAssertTrue(CurrentSchema.models.contains { $0 == BookVolume.self })
 
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("v5-freeze-\(UUID().uuidString)")
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("v1-baseline-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let storeURL = dir.appendingPathComponent("iosbox.store")
@@ -58,15 +58,16 @@ final class AuditFixesTests: XCTestCase {
         let chatID = UUID()
         let memID = UUID()
         do {
-            let v5Schema = Schema(versionedSchema: SchemaV5.self)
-            let db = try ModelContainer(for: v5Schema, configurations: [ModelConfiguration(schema: v5Schema, url: storeURL)])
-            let chat = SchemaV5.Conversation(id: chatID, title: "冻结 V5 迁移测试", folderTag: "工作")
-            let msg = SchemaV5.ChatMessage(role: .user, content: "Hello V5", sortIndex: 0)
+            let v1Schema = Schema(versionedSchema: CurrentSchema.self)
+            let db = try ModelContainer(for: v1Schema, configurations: [ModelConfiguration(schema: v1Schema, url: storeURL)])
+            let chat = Conversation(id: chatID, title: "洁净 V1 基线测试")
+            chat.folderTag = "工作"
+            let msg = ChatMessage(role: .user, content: "Hello V1", sortIndex: 0)
             msg.conversation = chat
             chat.messages.append(msg)
             db.mainContext.insert(chat)
             db.mainContext.insert(msg)
-            db.mainContext.insert(SchemaV5.PersonalMemory(id: memID, content: "偏好 Swift"))
+            db.mainContext.insert(PersonalMemory(id: memID, content: "偏好 Swift"))
             try db.mainContext.save()
         }
 
@@ -78,7 +79,7 @@ final class AuditFixesTests: XCTestCase {
         let chats = try migrated.mainContext.fetch(FetchDescriptor<Conversation>())
         XCTAssertEqual(chats.first?.id, chatID)
         XCTAssertEqual(chats.first?.folderTag, "工作")
-        XCTAssertEqual(chats.first?.messages.first?.content, "Hello V5")
+        XCTAssertEqual(chats.first?.messages.first?.content, "Hello V1")
         let memories = try migrated.mainContext.fetch(FetchDescriptor<PersonalMemory>())
         XCTAssertEqual(memories.first?.id, memID)
     }

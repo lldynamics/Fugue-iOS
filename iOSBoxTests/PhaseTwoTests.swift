@@ -176,7 +176,11 @@ final class PhaseTwoTests: XCTestCase {
         let entry = try inbox.readDraft(XCTUnwrap(inbox.draftFiles().first))
         let drafts = ChatDraftStore(directory: directory.appendingPathComponent("drafts"))
         try ExternalReceiptImporter.importDraft(entry, context: context, drafts: drafts, tombstones: SyncTombstoneStore(fileURL: nil))
-        XCTAssertEqual(try drafts.load(handoff.id).attachments, [file])
+        let importedAttachments = try drafts.load(handoff.id).attachments
+        XCTAssertNotNil(importedAttachments.first?.blobDigest)
+        XCTAssertEqual(importedAttachments.first?.hydratedData(from: .shared), original)
+        XCTAssertEqual(importedAttachments.first?.fileName, file.fileName)
+        XCTAssertEqual(importedAttachments.first?.hasRequestedPDFFile, true)
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<ChatMessage>()), 0)
     }
 

@@ -5,31 +5,29 @@ import SwiftUI
 
 final class SchemaMigrationTests: XCTestCase {
 
-    /// Simulates an existing install: a store written by the original (unversioned) V1 schema
-    /// must open with the current schema + migration plan without losing data.
-    func testV1StoreMigratesToCurrentSchemaPreservingData() throws {
+    func testV1StorePreservesCASAttachmentsAndSelection() throws {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("migration-\(UUID().uuidString).store")
         let attachmentBlob = Data(repeating: 7, count: 300_000)
 
         do {
-            let v1Schema = Schema([
-                SchemaV1.ProviderConfig.self,
-                SchemaV1.AssistantPreset.self,
-                SchemaV1.Conversation.self,
-                SchemaV1.ChatMessage.self
-            ])
+            let schema = Schema(versionedSchema: CurrentSchema.self)
             let container = try ModelContainer(
-                for: v1Schema,
-                configurations: [ModelConfiguration(schema: v1Schema, url: url)]
+                for: schema,
+                configurations: [ModelConfiguration(schema: schema, url: url)]
             )
             let context = ModelContext(container)
-            let conversation = SchemaV1.Conversation()
-            conversation.title = "旧对话"
-            let message = SchemaV1.ChatMessage()
-            message.roleRaw = "assistant"
-            message.content = "旧消息"
-            message.attachmentsData = attachmentBlob
+            let conversation = Conversation(title: "洁净对话")
+            let message = ChatMessage(role: .assistant, content: "消息")
+            message.attachments = [
+                MessageAttachment(
+                    kind: .document,
+                    fileName: "sample.bin",
+                    mimeType: "application/octet-stream",
+                    dataBase64: attachmentBlob.base64EncodedString(),
+                    byteSize: attachmentBlob.count
+                )
+            ]
             message.conversation = conversation
             context.insert(conversation)
             context.insert(message)
@@ -46,28 +44,28 @@ final class SchemaMigrationTests: XCTestCase {
 
         XCTAssertEqual(messages.count, 1)
         let migrated = try XCTUnwrap(messages.first)
-        XCTAssertEqual(migrated.content, "旧消息")
-        XCTAssertEqual(migrated.attachmentsData, attachmentBlob)
+        XCTAssertEqual(migrated.content, "消息")
+        XCTAssertEqual(migrated.attachments.first?.hydratedData(from: .shared), attachmentBlob)
         XCTAssertNil(migrated.finishReason)
-        XCTAssertEqual(migrated.conversation?.title, "旧对话")
+        XCTAssertEqual(migrated.conversation?.title, "洁净对话")
     }
 
-    func testV4StoreMigratesToV5PreservingAllEntitiesAndNewDefaults() throws {
+    func testSchemaV1PreservesConversationTreeAndPersonalMemory() throws {
         let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("migration-v4-\(UUID().uuidString).store")
+            .appendingPathComponent("migration-v1-tree-\(UUID().uuidString).store")
         let convID = UUID()
         let msgID = UUID()
         do {
-            let v4Schema = Schema(versionedSchema: SchemaV4.self)
+            let schema = Schema(versionedSchema: CurrentSchema.self)
             let container = try ModelContainer(
-                for: v4Schema,
-                configurations: [ModelConfiguration(schema: v4Schema, url: url)]
+                for: schema,
+                configurations: [ModelConfiguration(schema: schema, url: url)]
             )
             let context = ModelContext(container)
-            let conv = SchemaV4.Conversation(id: convID, title: "V4对话")
-            let msg = SchemaV4.ChatMessage(id: msgID, role: .assistant, content: "V4回复")
+            let conv = Conversation(id: convID, title: "分支对话")
+            let msg = ChatMessage(id: msgID, role: .assistant, content: "回复")
             msg.conversation = conv
-            let mem = SchemaV4.PersonalMemory(content: "V4记忆")
+            let mem = PersonalMemory(content: "核心记忆")
             context.insert(conv)
             context.insert(msg)
             context.insert(mem)
@@ -84,13 +82,13 @@ final class SchemaMigrationTests: XCTestCase {
         let msg = try XCTUnwrap(verify.fetch(FetchDescriptor<ChatMessage>()).first)
         let mem = try XCTUnwrap(verify.fetch(FetchDescriptor<PersonalMemory>()).first)
         XCTAssertEqual(conv.id, convID)
-        XCTAssertEqual(conv.title, "V4对话")
+        XCTAssertEqual(conv.title, "分支对话")
         XCTAssertNil(conv.activeLeafMessageID)
         XCTAssertNil(conv.folderTag)
         XCTAssertEqual(msg.id, msgID)
         XCTAssertNil(msg.parentMessageID)
         XCTAssertNil(msg.cachedTokens)
-        XCTAssertEqual(mem.content, "V4记忆")
+        XCTAssertEqual(mem.content, "核心记忆")
     }
 }
 

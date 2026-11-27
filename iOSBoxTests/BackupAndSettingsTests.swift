@@ -82,7 +82,7 @@ final class BackupServiceTests: XCTestCase {
         XCTAssertEqual(restored.assistanceSettings.codeTarget, restored.primaryTarget)
         let messages = restored.sortedMessages
         XCTAssertEqual(messages.map(\.content), ["看图", "一只猫"])
-        XCTAssertEqual(messages.first?.attachments.first?.dataBase64, onePixelPNGFixture)
+        XCTAssertEqual(messages.first?.attachments.first?.hydratedData(from: .shared)?.base64EncodedString(), onePixelPNGFixture)
         XCTAssertEqual(messages.last?.reasoningContent, "观察")
         XCTAssertEqual(messages.last?.finishReasonValue, .length)
         XCTAssertEqual(messages.last?.completionTokens, 42)
@@ -136,17 +136,17 @@ final class BackupServiceTests: XCTestCase {
         XCTAssertEqual(keys.loadSecret(account: oldHeaderAccount), "header-fixture")
     }
 
-    func testProviderMigrationPreservesExistingCredentialAccount() throws {
+    func testProviderPersistencePreservesExistingCredentialAccount() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("migration.store")
         let id = UUID()
         do {
-            let schema = Schema(versionedSchema: SchemaV8.self)
-            let store = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, url: url)])
-            let provider = SchemaV6.ProviderConfig(id: id, name: "Existing", protocolType: .openAICompatible,
-                                                   baseURL: "https://gateway.example/v1", models: [ModelSpec(id: "saved")])
+            let schema = Schema(versionedSchema: CurrentSchema.self)
+            let store = try PersistenceController.open(schema: schema, configuration: ModelConfiguration(schema: schema, url: url))
+            let provider = ProviderConfig(id: id, name: "Existing", protocolType: .openAICompatible,
+                                          baseURL: "https://gateway.example/v1", models: [ModelSpec(id: "saved")])
             store.mainContext.insert(provider)
             try store.mainContext.save()
         }
@@ -155,8 +155,8 @@ final class BackupServiceTests: XCTestCase {
         XCTAssertTrue(keys.saveAPIKey("migration-fixture", for: id))
 
         let schema = Schema(versionedSchema: CurrentSchema.self)
-        let migrated = try PersistenceController.open(schema: schema, configuration: ModelConfiguration(schema: schema, url: url))
-        let provider = try XCTUnwrap(migrated.mainContext.fetch(FetchDescriptor<ProviderConfig>()).first)
+        let reopened = try PersistenceController.open(schema: schema, configuration: ModelConfiguration(schema: schema, url: url))
+        let provider = try XCTUnwrap(reopened.mainContext.fetch(FetchDescriptor<ProviderConfig>()).first)
         XCTAssertEqual(provider.id, id)
         XCTAssertEqual(provider.credentialID, id)
         XCTAssertEqual(provider.apiKey, "migration-fixture")
@@ -246,18 +246,22 @@ final class BackupServiceTests: XCTestCase {
         XCTAssertEqual(decodedArchive.books?.first?.id, prepared.id)
         XCTAssertEqual(decodedArchive.tombstones?.first?.id, deletedID)
 
-        // 4. Encrypted envelope matches IOSBOX_ENCRYPTED_BACKUP_V1 contract (PBKDF2 600k + AES-256-GCM + AAD).
+        // 4. Encrypted .fuguebackup v2 streaming ZIP container matches Fugue/v2 contract (PBKDF2 600k + LZFSE + AES-256-GCM + per-blob AEAD).
         let payload = try EncryptedBackupService.makeExportPayload(context: source, knowledgeStore: kb, tombstoneStore: tombstones)
-        let encryptedData = try EncryptedBackupService.encryptPayload(payload, password: "InteropPass!2026")
-        XCTAssertTrue(EncryptedBackupService.isEncryptedBackup(encryptedData))
-        let envObj = try XCTUnwrap(try JSONSerialization.jsonObject(with: encryptedData) as? [String: Any])
-        XCTAssertEqual(envObj["magic"] as? String, "IOSBOX_ENCRYPTED_BACKUP_V1")
-        XCTAssertEqual(envObj["iterations"] as? Int, 600_000)
-        XCTAssertEqual(Data(base64Encoded: envObj["saltBase64"] as? String ?? "")?.count, 16)
-        let combined = try XCTUnwrap(Data(base64Encoded: envObj["combinedCiphertextBase64"] as? String ?? ""))
-        XCTAssertGreaterThan(combined.count, 12 + 16)
+        let zipURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("interop-\(UUID().uuidString).\(FugueV2Constants.backupFileExtension)")
+        defer { try? FileManager.default.removeItem(at: zipURL) }
+        try FugueV2Packager.writeStreamingArchiveFile(fullPayload: payload, password: "InteropPass!2026", to: zipURL)
+        XCTAssertTrue(EncryptedBackupService.isEncryptedBackupFile(at: zipURL))
 
-        let decrypted = try EncryptedBackupService.decryptPayload(data: encryptedData, password: "InteropPass!2026")
+        let reader = try ZIPFoundationContainerReader(openingAt: zipURL)
+        let kdfData = try XCTUnwrap(try reader.readEntry(path: FugueV2Constants.kdfFileName))
+        let kdfObj = try XCTUnwrap(try JSONSerialization.jsonObject(with: kdfData) as? [String: Any])
+        XCTAssertEqual(kdfObj["formatVersion"] as? Int, 2)
+        XCTAssertEqual(kdfObj["iterations"] as? Int, 600_000)
+        XCTAssertEqual(Data(base64Encoded: kdfObj["saltBase64"] as? String ?? "")?.count, 16)
+
+        let decrypted = try EncryptedBackupService.decryptFile(at: zipURL, password: "InteropPass!2026")
         XCTAssertEqual(decrypted.providerSecrets.first?.apiKey, "interop-secret-key")
         XCTAssertEqual(decrypted.archive.books?.first?.id, prepared.id)
         XCTAssertEqual(decrypted.archive.tombstones?.first?.id, deletedID)

@@ -39,6 +39,8 @@ final class WorkspaceUpgradeTests: XCTestCase {
     }
 
     func testMemorySelectionIntersectsScopeAndPersistsExplicitEmptyChoices() throws {
+        let restoreSettings = useStandardTokenSavingsForTest()
+        defer { restoreSettings() }
         let container = try workspace()
         let context = container.mainContext
         let work = PersonalMemory(content: "work-only"), writing = PersonalMemory(content: "writing-only")

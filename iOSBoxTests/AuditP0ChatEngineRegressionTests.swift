@@ -98,6 +98,133 @@ struct AuditP0ChatEngineRegressionTests {
 
     // MARK: - 1. Rolling Summary Divider Reset, Branch/Regeneration Anchor Isolation & Ledger Accounting
 
+    @Test("Stopping partial answers does not start auxiliary requests or prevent the next send", arguments: [false, true])
+    func stoppingAfterPartialOutput(arena: Bool) async throws {
+        let container = try makeInMemoryContainer()
+        let context = container.mainContext
+        let provider = makeLocalProvider(models: [ModelSpec(id: "a"), ModelSpec(id: "b")])
+        let targets = provider.models.map { provider.makeTarget(for: $0) }
+        context.insert(provider)
+        let chat = Conversation(isArenaMode: arena, primaryTarget: targets[0], arenaTargets: arena ? targets : [])
+        chat.assistanceSettings.autoGenerateTitle = true
+        context.insert(chat)
+        try context.save()
+
+        let recorder = AuditRequestRecorder()
+        let engine = ChatEngine(stream: { request in
+            recorder.record(request)
+            return AsyncThrowingStream { output in
+                output.yield(.contentDelta("Partial reply"))
+                output.yield(.usage(promptTokens: 1, completionTokens: 1))
+                if request.messages.last?.content != "First question" { output.finish() }
+            }
+        })
+        let count = arena ? 2 : 1
+        #expect(engine.sendUserMessage(text: "First question", attachments: [], in: chat, providers: [provider], context: context) == .sent)
+        let generation = try #require(engine.activeGenerations[chat.id]?.task)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while chat.messages.filter({ $0.role == .assistant && $0.promptTokens == 1 }).count < count, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(chat.messages.filter { $0.role == .assistant && $0.promptTokens == 1 }.count == count)
+        engine.stopGeneration(for: chat.id)
+        await generation.value
+        await engine.activeTitleTasks[chat.id]?.value
+        #expect(recorder.requests.count == count)
+        #expect(chat.messages.filter { $0.role == .assistant && $0.content == "Partial reply" }.count == count)
+        #expect(engine.sendUserMessage(text: "Next question", attachments: [], in: chat, providers: [provider], context: context) == .sent)
+        await waitUntilIdle(engine, conversationID: chat.id)
+        #expect(recorder.requests.count == count * 2)
+    }
+
+    @Test("A cancelled title task cannot unregister the new task for the same chat")
+    func replacingTitleTaskKeepsNewTaskCancellable() async throws {
+        let container = try makeInMemoryContainer()
+        let context = container.mainContext
+        let provider = makeLocalProvider()
+        context.insert(provider)
+        let chat = Conversation(title: "Original", primaryTarget: provider.makeTarget(for: provider.models[0]))
+        context.insert(chat)
+        appendMessage(ChatMessage(role: .user, content: "Question", sortIndex: 1), to: chat, in: context)
+        appendMessage(ChatMessage(role: .assistant, content: "Answer", sortIndex: 2), to: chat, in: context)
+        try context.save()
+
+        let engine = ChatEngine(stream: { _ in AsyncThrowingStream { _ in } })
+        engine.scheduleAutoTitleGeneration(for: chat, providers: [provider], context: context, expectedUnchangedTitle: chat.title)
+        let first = try #require(engine.activeTitleTasks[chat.id])
+        engine.scheduleAutoTitleGeneration(for: chat, providers: [provider], context: context, expectedUnchangedTitle: chat.title)
+        let replacement = try #require(engine.activeTitleTasks[chat.id])
+        await first.value
+        #expect(engine.activeTitleTasks[chat.id] == replacement)
+        engine.stopGeneration(for: chat.id)
+        #expect(replacement.isCancelled)
+        replacement.cancel()
+        await replacement.value
+        #expect(engine.activeTitleTasks[chat.id] == nil)
+    }
+
+    @Test("Responses tool follow-up replays the original reasoning and calls only for this turn", arguments: [false, true])
+    func responsesToolReasoningStaysWithinTurn(streamed: Bool) async throws {
+        let container = try makeInMemoryContainer()
+        let context = container.mainContext
+        let provider = makeLocalProvider(models: [ModelSpec(id: "o3", supportsReasoning: true)])
+        provider.protocolType = .openAIResponses
+        context.insert(provider)
+        let conversation = Conversation(primaryTarget: provider.makeTarget(for: provider.models[0]))
+        conversation.assistanceSettings.enableAgentTools = true
+        context.insert(conversation)
+        try context.save()
+
+        let call = ["type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "propose_memory", "arguments": #"{"fact":"blue"}"#]
+        let another = ["type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "propose_memory", "arguments": #"{"fact":"green"}"#]
+        let intro: [String: Any] = ["type": "message", "role": "assistant", "content": [["type": "output_text", "text": "Checking"]]]
+        let first: [String: Any] = ["type": "reasoning", "id": "r1", "encrypted_content": "opaque-first", "summary": []]
+        let second: [String: Any] = ["type": "reasoning", "id": "r2", "encrypted_content": "opaque-second", "summary": []]
+        let output: [[String: Any]] = [intro, first, call, second, another]
+        let events: [LLMStreamEvent]
+        if streamed {
+            var state = OpenAIResponsesAdapter.StreamParserState()
+            var parsed: [LLMStreamEvent] = []
+            for index in [4, 3, 0, 1, 2] {
+                parsed += try OpenAIResponsesAdapter.parseSSEEventObject(
+                    ["type": "response.output_item.done", "output_index": index, "item": output[index]], state: &state)
+            }
+            parsed += try OpenAIResponsesAdapter.parseSSEEventObject(["type": "response.completed", "response": ["output": output]], state: &state)
+            events = parsed
+        } else {
+            events = try OpenAIResponsesAdapter.parseNonStreamingResponse(JSONSerialization.data(withJSONObject: ["output": output]))
+        }
+        let recorder = AuditRequestRecorder()
+        let engine = ChatEngine(stream: { request in
+            recorder.record(request)
+            return AsyncThrowingStream { continuation in
+                if request.messages.last?.content == "Remember blue" {
+                    for event in events { continuation.yield(event) }
+                } else {
+                    continuation.yield(.contentDelta("Finished"))
+                }
+                continuation.finish()
+            }
+        })
+        #expect(engine.sendUserMessage(text: "Remember blue", attachments: [], in: conversation, providers: [provider], context: context) == .sent)
+        await waitUntilIdle(engine, conversationID: conversation.id)
+        let requests = recorder.requests
+        try #require(requests.count == 2)
+        let firstBody = OpenAIResponsesAdapter.buildRequestBody(requests[0])
+        #expect(firstBody["store"] as? Bool == false)
+        #expect(firstBody["include"] as? [String] == ["reasoning.encrypted_content"])
+        let nextBody = OpenAIResponsesAdapter.buildRequestBody(requests[1], includeStoreFalse: false)
+        #expect(nextBody["store"] as? Bool == false)
+        let input = try #require(nextBody["input"] as? [[String: Any]])
+        #expect(input.compactMap { $0["type"] as? String } == ["message", "message", "reasoning", "function_call", "reasoning", "function_call", "function_call_output", "function_call_output"])
+        #expect(input.compactMap { $0["encrypted_content"] as? String } == ["opaque-first", "opaque-second"])
+        #expect(input.compactMap { $0["call_id"] as? String } == ["call_1", "call_2", "call_1", "call_2"])
+        #expect(engine.sendUserMessage(text: "New turn", attachments: [], in: conversation, providers: [provider], context: context) == .sent)
+        await waitUntilIdle(engine, conversationID: conversation.id)
+        let next = try #require(recorder.requests.last)
+        #expect(next.messages.allSatisfy { $0.responsesToolOutput.isEmpty })
+    }
+
     @Test("Context divider clears rolling summary and legacy summary JSON decodes cleanly")
     func contextDividerClearsRollingSummaryAndLegacyDecodes() throws {
         let legacyJSON = """
@@ -147,6 +274,8 @@ struct AuditP0ChatEngineRegressionTests {
 
     @Test("Rolling summary records ledger usage and invalidates stale branch, regeneration, and group-mode anchors")
     func rollingSummaryAnchorValidationAndLedgerAccounting() async throws {
+        let restoreSettings = useStandardTokenSavingsForTest()
+        defer { restoreSettings() }
         let prefs = AppPreferences.shared
         let wasAutoSummary = prefs.autoRollingSummaryEnabled
         prefs.autoRollingSummaryEnabled = true

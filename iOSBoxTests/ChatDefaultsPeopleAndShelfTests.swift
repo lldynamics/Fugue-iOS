@@ -364,8 +364,8 @@ final class ChatDefaultsPeopleAndShelfTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let file = directory.appendingPathComponent("test.store"), id = UUID()
         do {
-            let old = Schema(versionedSchema: SchemaV7.self)
-            let db = try ModelContainer(for: old, configurations: [ModelConfiguration(schema: old, url: file)])
+            let initial = Schema(versionedSchema: CurrentSchema.self)
+            let db = try ModelContainer(for: initial, configurations: [ModelConfiguration(schema: initial, url: file)])
             let chat = Conversation(title: "Preserved")
             chat.id = id
             db.mainContext.insert(chat)

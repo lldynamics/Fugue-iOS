@@ -71,7 +71,7 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         let price = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "单价未完整设置")).firstMatch
         XCTAssertTrue(price.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "USD 输入", "输出")).firstMatch.exists)
-        XCTAssertTrue(app.staticTexts["识图"].exists)
+        XCTAssertTrue(app.staticTexts["识图（本地标记）"].exists)
         XCTAssertTrue(app.staticTexts["思考"].exists)
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "模型能力可能根据名称推测")).firstMatch.exists)
         capture("Model details in picker")
@@ -94,7 +94,11 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         input.tap()
         input.typeText("x" + XCUIKeyboardKey.delete.rawValue)
         XCTAssertEqual(input.value as? String, expected)
+        tapAfterKeyboardLayout(control, beside: input, in: app)
+        return input
+    }
 
+    private func tapAfterKeyboardLayout(_ control: XCUIElement, beside input: XCUIElement, in app: XCUIApplication) {
         var previousLayout: [CGRect]?
         let settled = NSPredicate { _, _ in
             guard input.isHittable, control.exists, control.isHittable else {
@@ -120,7 +124,6 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         let button = control.frame
         app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: button.midX - app.frame.minX,
                                                                         dy: button.midY - app.frame.minY)).tap()
-        return input
     }
 
     func testComposerUsesOneWebMenuAndOneVoiceMenu() {
@@ -252,7 +255,7 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         let input = app.descendants(matching: .any).matching(identifier: "chatComposer.input").firstMatch
         input.tap()
         input.typeText("draft")
-        model.tap()
+        tapAfterKeyboardLayout(model, beside: input, in: app)
         let other = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "sample-b")).firstMatch
         XCTAssertTrue(other.waitForExistence(timeout: 8), app.debugDescription)
         other.tap()
@@ -403,7 +406,11 @@ final class ReadingAndBallotFlowTests: XCTestCase {
     func testReplyActionsRemainUsableAtLargeType() {
         let app = launch(extraArguments: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL",
                                           "-iosbox.pref.fontScale", "1.18"])
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "山路手记")).firstMatch.tap()
+        let history = app.collectionViews["chat.history.list"]
+        let chat = history.staticTexts["山路手记"]
+        for _ in 0..<6 where !chat.isHittable { history.swipeUp() }
+        XCTAssertTrue(chat.isHittable, app.debugDescription)
+        chat.tap()
         let more = app.buttons["reply.more"]
         XCTAssertTrue(more.waitForExistence(timeout: 8), app.debugDescription)
         let input = app.descendants(matching: .any).matching(identifier: "chatComposer.input").firstMatch
@@ -430,11 +437,13 @@ final class ReadingAndBallotFlowTests: XCTestCase {
 
     func testLargeTextKeepsConversationTitlesSeparateFromBadges() {
         let app = launch(extraArguments: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"])
-        let title = app.staticTexts["访谈笔记对比"]
-        let badge = app.staticTexts["对比"]
+        let history = app.collectionViews["chat.history.list"]
+        let row = history.cells.containing(.staticText, identifier: "访谈笔记对比").firstMatch
+        let title = row.staticTexts["访谈笔记对比"]
+        let badge = row.staticTexts["对比"]
         XCTAssertTrue(title.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(badge.exists)
-        XCTAssertGreaterThan(title.frame.width, app.frame.width * 0.35)
+        XCTAssertGreaterThan(title.frame.width, row.frame.width * 0.35)
         XCTAssertGreaterThanOrEqual(badge.frame.minY, title.frame.maxY - 1)
         capture("Conversation titles at large text")
     }
@@ -483,7 +492,15 @@ final class ReadingAndBallotFlowTests: XCTestCase {
 
     private func openUsage(in app: XCUIApplication) {
         app.openWorkspaceSettings()
-        app.buttons["用量与费用账本"].tap()
+        tapUsageLedger(in: app)
+    }
+
+    private func tapUsageLedger(in app: XCUIApplication) {
+        let usage = app.buttons["用量与费用账本"]
+        let list = app.collectionViews["settings.providerList"]
+        for _ in 0..<6 where !usage.isHittable && list.exists { list.swipeUp() }
+        XCTAssertTrue(usage.isHittable, app.debugDescription)
+        usage.tap()
     }
 
     func testUnpricedRequestShowsItsCountAndPricingState() {
@@ -503,9 +520,7 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         let details = app.navigationBars["本地模型"]
         XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
         details.buttons.firstMatch.tap()
-        let usage = app.buttons["用量与费用账本"]
-        XCTAssertTrue(usage.waitForExistence(timeout: 8), app.debugDescription)
-        usage.tap()
+        tapUsageLedger(in: app)
         XCTAssertTrue(app.navigationBars["用量与测速"].waitForExistence(timeout: 8), app.debugDescription)
     }
 
@@ -556,7 +571,7 @@ final class ReadingAndBallotFlowTests: XCTestCase {
     }
 
     func testSettingsListConfiguredModelsAndDirectoryOpensPrivatePersona() throws {
-        let app = launch(personas: true)
+        let app = launch(personas: true, extraArguments: ["-iosbox.pref.moduleGroupChatEnabled", "YES"])
         app.openWorkspaceSettings()
         app.buttons["新对话默认设置"].tap()
         let model = app.buttons["newChat.defaultModel"]

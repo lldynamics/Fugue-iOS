@@ -88,11 +88,11 @@ final class ComprehensiveReviewFixesTests: XCTestCase {
         XCTAssertTrue(PersistenceController.shouldRebuildCorruptedStore(after: sqliteNotADB, isProtectedDataAvailable: true))
         XCTAssertTrue(PersistenceController.shouldRebuildCorruptedStore(after: wrappedCorrupt, isProtectedDataAvailable: true))
 
-        // SchemaV6 -> SchemaV7 store migration preserves conversation settings, message metadata & book byte counts
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("v6-to-v7-\(UUID().uuidString)")
+        // Clean SchemaV1 round-trip preserves conversation settings, message metadata & sharded CAS book byte counts
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("schema-v1-roundtrip-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let storeURL = dir.appendingPathComponent("iosbox-v6.store")
+        let storeURL = dir.appendingPathComponent("iosbox-v1.store")
 
         let convID = UUID()
         let bookID = UUID()
@@ -102,34 +102,38 @@ final class ComprehensiveReviewFixesTests: XCTestCase {
         let metaPayload = try JSONEncoder().encode(sampleMeta)
 
         do {
-            let v6Schema = Schema(versionedSchema: SchemaV6.self)
-            let v6Container = try ModelContainer(for: v6Schema, configurations: [ModelConfiguration(schema: v6Schema, url: storeURL)])
-            let v6Conv = SchemaV6.Conversation(id: convID, title: "V6 会话")
-            v6Conv.assistanceSettingsData = settingsPayload
-            let v6Msg = SchemaV6.ChatMessage(role: .assistant, content: "V6 回答", sortIndex: 1)
-            v6Msg.assistanceMetadataData = metaPayload
-            v6Msg.conversation = v6Conv
-            v6Conv.messages.append(v6Msg)
-            let v6Book = SchemaV6.BookVolume(id: bookID, title: "旧书卷", chapterTitles: ["一"], manuscript: Data("正文".utf8))
-            v6Container.mainContext.insert(v6Conv)
-            v6Container.mainContext.insert(v6Msg)
-            v6Container.mainContext.insert(v6Book)
-            try v6Container.mainContext.save()
+            let v1Schema = Schema(versionedSchema: CurrentSchema.self)
+            let v1Container = try ModelContainer(for: v1Schema, configurations: [ModelConfiguration(schema: v1Schema, url: storeURL)])
+            let conv = Conversation(id: convID, title: "SchemaV1 会话")
+            conv.assistanceSettingsData = settingsPayload
+            let msg = ChatMessage(role: .assistant, content: "SchemaV1 回答", sortIndex: 1)
+            msg.assistanceMetadataData = metaPayload
+            msg.conversation = conv
+            conv.messages.append(msg)
+            conv.recomputeSummary()
+            let prepared = try PreparedBook(BookManuscript(title: "新书卷", chapters: [BookChapter(title: "一", text: "正文")]))
+            let book = BookVolume(id: bookID, title: prepared.title, chapterManifest: prepared.chapterManifest)
+            v1Container.mainContext.insert(conv)
+            v1Container.mainContext.insert(msg)
+            v1Container.mainContext.insert(book)
+            try v1Container.mainContext.save()
         }
 
-        let v7Schema = Schema(versionedSchema: CurrentSchema.self)
-        let migrated = try PersistenceController.open(
-            schema: v7Schema,
-            configuration: ModelConfiguration(schema: v7Schema, url: storeURL)
+        let currentSchema = Schema(versionedSchema: CurrentSchema.self)
+        let reopened = try PersistenceController.open(
+            schema: currentSchema,
+            configuration: ModelConfiguration(schema: currentSchema, url: storeURL)
         )
-        let migratedConv = try XCTUnwrap(migrated.mainContext.fetch(FetchDescriptor<Conversation>()).first)
-        XCTAssertEqual(migratedConv.id, convID)
-        XCTAssertTrue(migratedConv.assistanceSettings.usePersonalMemory)
-        XCTAssertTrue(migratedConv.assistanceSettings.enableAgentTools)
-        XCTAssertEqual(migratedConv.messages.first?.assistanceMetadata.isBookmarked, true)
+        let reopenedConv = try XCTUnwrap(reopened.mainContext.fetch(FetchDescriptor<Conversation>()).first)
+        XCTAssertEqual(reopenedConv.id, convID)
+        XCTAssertTrue(reopenedConv.assistanceSettings.usePersonalMemory)
+        XCTAssertTrue(reopenedConv.assistanceSettings.enableAgentTools)
+        XCTAssertEqual(reopenedConv.bookmarkedCount, 1)
+        XCTAssertEqual(reopenedConv.messages.first?.assistanceMetadata.isBookmarked, true)
 
-        let migratedBook = try XCTUnwrap(migrated.mainContext.fetch(FetchDescriptor<BookVolume>()).first)
-        XCTAssertEqual(migratedBook.displayByteCount, Data("正文".utf8).count)
+        let reopenedBook = try XCTUnwrap(reopened.mainContext.fetch(FetchDescriptor<BookVolume>()).first)
+        XCTAssertEqual(reopenedBook.displayByteCount, Data("正文".utf8).count)
+        XCTAssertEqual(reopenedBook.chapterText(at: 0), "正文")
     }
 
     // MARK: - 2. Redirect Credential Protection, Endpoint Sanitization & XML Attribute Escaping

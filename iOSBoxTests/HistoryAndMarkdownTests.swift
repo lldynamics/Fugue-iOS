@@ -23,6 +23,8 @@ final class PromptHistoryTests: XCTestCase {
     }
 
     func testOnlyMostRecentMediaTurnsResendBinaryData() {
+        let restoreSettings = useStandardTokenSavingsForTest()
+        defer { restoreSettings() }
         let messages = [
             ChatMessage(role: .user, content: "旧图", attachments: [image("old.jpg"), pdf("old.pdf")], sortIndex: 0),
             ChatMessage(role: .assistant, content: "看到了", sortIndex: 1),
@@ -68,7 +70,7 @@ final class PromptHistoryTests: XCTestCase {
         XCTAssertEqual(originals([first, second, followUp]), ["b"])
         prefs.mediaMessageLimit = 2
         XCTAssertEqual(originals([first, second, followUp]), ["a", "b"])
-        XCTAssertNotNil(first.attachments.first?.dataBase64)
+        XCTAssertNotNil(first.attachments.first?.hydratedData(from: .shared))
     }
 
     func testOlderDocumentExcerptsReduceInputAcrossChatAndGroupHistory() throws {
@@ -107,7 +109,7 @@ final class PromptHistoryTests: XCTestCase {
                 }
             }
         }
-        XCTAssertEqual(upload.attachments.first?.extractedText, original)
+        XCTAssertEqual(upload.attachments.first?.hydratedExtractedText(from: .shared), original)
     }
 }
 

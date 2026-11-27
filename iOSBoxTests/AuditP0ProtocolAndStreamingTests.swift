@@ -545,6 +545,34 @@ struct AuditP0ProtocolAndStreamingTests {
 
     // MARK: - 3. OpenAIResponsesAdapter Turn Preservation, Safety Refusals & Non-Streaming Watchdog
 
+    @Test("A cached gateway limitation cannot remove store:false from stateless tool reasoning")
+    func statelessToolRequestRejectsStorageDowngrade() async throws {
+        let host = "store-\(UUID().uuidString.lowercased()).invalid"
+        let baseURL = "https://\(host)/v1"
+        let cache = GatewayCapabilityCache(defaults: nil)
+        cache.markUnsupported([.storeFlag], protocolType: .openAIResponses, baseURL: baseURL, modelID: "o3")
+        let registry = AuditP0MockRegistry.shared
+        defer { registry.unregister(host: host) }
+        registry.register(host: host) { req, _, _, proto, client in
+            let response = HTTPURLResponse(url: req.url!, statusCode: 400, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+            client.urlProtocol(proto, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(proto, didLoad: Data(#"{"error":{"message":"unsupported parameter: store"}}"#.utf8))
+            client.urlProtocolDidFinishLoading(proto)
+        }
+        let request = LLMChatRequest(providerName: "Gateway", protocolType: .openAIResponses, baseURL: baseURL, apiKey: "fixture",
+            customHeaders: [], modelID: "o3", supportsReasoning: true, systemPrompt: "", messages: [.init(role: .user, content: "test")],
+            temperature: nil, topP: 1, maxOutputTokens: nil, enableThinking: false, thinkingBudgetTokens: 0,
+            tools: [.init(name: "lookup", description: "Lookup", parametersSchemaJSON: #"{"type":"object"}"#)])
+        do {
+            for try await _ in OpenAIResponsesAdapter.streamChat(request, capabilityCache: cache, session: makeSession()) {}
+            Issue.record("Expected the store rejection to propagate")
+        } catch LLMError.httpError(let code, _) {
+            #expect(code == 400)
+        }
+        #expect(registry.capturedBodies(for: host).count == 1)
+        #expect(registry.capturedBodies(for: host).first?["store"] as? Bool == false)
+    }
+
     @Test("OpenAIResponsesAdapter preserves stripped-attachment turns, surfaces refusals, and feeds watchdog in non-streaming mode")
     func openAIResponsesTurnPreservationRefusalsAndNonStreamingWatchdog() async throws {
         // 3a. Historical turns whose image/document payloads were stripped emit compact placeholders instead of dropping turns

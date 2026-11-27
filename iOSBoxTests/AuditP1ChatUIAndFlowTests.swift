@@ -185,6 +185,23 @@ struct AuditP1ChatUIAndFlowTests {
         #expect(!AppCompliance.hasAcceptedAIDisclosure(defaults: defaults))
     }
 
+    @Test("A later partial dictation result preserves a manual draft edit")
+    func partialDictationAfterManualEdit() {
+        let folder = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let draft = ChatDraftStore(directory: folder).state(for: UUID())
+        draft.text = "Start"
+        let speech = SpeechService.shared
+        defer { speech.stopDictation() }
+        speech.beginSimulatedDictationForTesting(onTranscript: ComposerBarView.dictationHandler(for: draft, speech: speech))
+        speech.emitSimulatedTranscriptForTesting("first")
+        #expect(draft.text == "Start first")
+        draft.text = "Start corrected"
+        speech.emitSimulatedTranscriptForTesting("first second")
+        #expect(!speech.isDictationActive)
+        #expect(draft.text == "Start corrected")
+    }
+
     @Test("Switching conversations stops active voice dictation so transcript never leaks across drafts")
     func switchingConversationStopsDictationAndProtectsNextDraft() {
         let speech = SpeechService.shared

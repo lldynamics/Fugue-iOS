@@ -221,6 +221,8 @@ final class ProjectReviewChecks: XCTestCase {
     }
 
     func testHistoryEstimateRespondsToEditsAttachmentsAndContextBoundaries() throws {
+        let restoreSettings = useStandardTokenSavingsForTest()
+        defer { restoreSettings() }
         let database = try container()
         let ctx = database.mainContext
         let chat = Conversation()
@@ -342,6 +344,7 @@ final class ProjectReviewChecks: XCTestCase {
         XCTAssertFalse(generator.isGenerating(in: chat.id))
         XCTAssertEqual(chat.sortedMessages.map(\.id), [original.id, reply.id])
         XCTAssertEqual(try ctx.fetch(FetchDescriptor<ChatMessage>()).count, 2)
+        XCTAssertNil(chat.backupState.messageChanges)
         XCTAssertEqual(chat.folderTag, "Keep preexisting edit")
         XCTAssertEqual(try ctx.fetchCount(FetchDescriptor<RequestRecord>()), 0)
         canSave = true
@@ -349,6 +352,7 @@ final class ProjectReviewChecks: XCTestCase {
         XCTAssertEqual(retried, .sent)
         try await waitForCompletion(generator, in: chat)
         XCTAssertEqual(chat.sortedMessages.map(\.content), ["New", "New reply"])
+        XCTAssertEqual(Set(chat.backupState.messageChanges?.filter { $0.value.deleted }.map(\.key) ?? []), Set([original.id, reply.id]))
         XCTAssertEqual(try ctx.fetchCount(FetchDescriptor<RequestRecord>()), 1)
     }
 

@@ -44,6 +44,50 @@ final class PhoneInboxFlowTests: XCTestCase {
         XCTAssertEqual(input.value as? String, original)
     }
 
+    func testGroupActionsPreviewBudgetAndCancelWithoutCreatingAnotherTurn() throws {
+        let app = try launch(["-ui-test-personas", "-ui-test-model-details", "-ui-test-group-cost",
+                              "-iosbox.pref.monthlyBudgetLimit", "1", "-iosbox.pref.monthlyBudgetCurrency", "USD"])
+        let chat = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "费用确认圆桌")).firstMatch
+        XCTAssertTrue(chat.waitForExistence(timeout: 5))
+        chat.tap()
+        for title in ["继续聊一轮", "发起表决"] {
+            let action = app.buttons[title]
+            XCTAssertTrue(action.waitForExistence(timeout: 5), app.debugDescription)
+            action.tap()
+            let review = app.navigationBars["发送前确认"]
+            XCTAssertTrue(review.waitForExistence(timeout: 5), app.debugDescription)
+            XCTAssertTrue(app.staticTexts["sendReview.budget"].waitForExistence(timeout: 4))
+            if title == "发起表决" {
+                XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "本次最多 2 轮发言")).firstMatch.exists)
+            }
+            review.buttons["取消"].tap()
+        }
+    }
+
+    func testBatchExportPreviewsBeforeShowingShareAction() throws {
+        let app = try launch()
+        app.buttons["inbox.archive"].tap()
+        let manage = app.buttons["批量管理"]
+        let filters = app.scrollViews.containing(.button, identifier: "全部").firstMatch
+        for _ in 0..<3 where !manage.isHittable && filters.exists { filters.swipeLeft() }
+        XCTAssertTrue(manage.isHittable, app.debugDescription)
+        manage.tap()
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "访谈笔记对比")).firstMatch
+        for _ in 0..<3 where !row.isHittable { app.swipeUp() }
+        row.tap()
+        app.buttons["批量导出"].tap()
+        app.buttons["导出为 Markdown"].tap()
+        XCTAssertTrue(app.navigationBars["批量导出"].waitForExistence(timeout: 5))
+        for name in ["思考过程", "系统提示词", "引文与来源"] {
+            let row = app.switches[name].firstMatch
+            let toggle = row.switches.firstMatch.exists ? row.switches.firstMatch : row
+            XCTAssertEqual(toggle.value as? String, "0")
+        }
+        app.buttons["预览导出文件"].tap()
+        XCTAssertTrue(app.navigationBars["导出预览"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.buttons["分享"].waitForExistence(timeout: 5))
+    }
+
     func testToolsSearchAndLibraryUseTheInboxRoutes() throws {
         let app = try launch()
         app.buttons["inbox.attach"].tap()
