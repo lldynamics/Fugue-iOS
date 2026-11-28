@@ -1,11 +1,25 @@
 import SwiftUI
 import SwiftData
 
-struct WebDAVDraftConfig: Equatable {
+struct WebDAVDraftConfig: Equatable, Codable {
     static let defaultRemotePath = "Fugue/fugue-sync.enc.json"
 
-    var serverURL: String = ""
-    var username: String = ""
+    var serverURL: String = "" {
+        didSet {
+            if oldValue != serverURL && !ProviderSetupDraft.sameOrigin(oldValue, serverURL) {
+                password = ""
+                syncPassphrase = ""
+            }
+        }
+    }
+    var username: String = "" {
+        didSet {
+            if oldValue.trimmingCharacters(in: .whitespacesAndNewlines) != normalizedUsername {
+                password = ""
+                syncPassphrase = ""
+            }
+        }
+    }
     var password: String = ""
     var remotePath: String = Self.defaultRemotePath
     var syncPassphrase: String = ""
@@ -96,13 +110,25 @@ struct WebDAVDraftConfig: Equatable {
         passwordAccount: String = WebDAVSyncService.webDAVPasswordAccount,
         passphraseAccount: String = WebDAVSyncService.webDAVPassphraseAccount
     ) -> WebDAVDraftConfig {
-        WebDAVDraftConfig(
+        var draft = WebDAVDraftConfig(
             serverURL: preferences.webDAVServerURL,
             username: preferences.webDAVUsername,
-            password: KeychainService.shared.loadSecret(account: passwordAccount),
+            password: "",
             remotePath: preferences.webDAVRemotePath,
-            syncPassphrase: KeychainService.shared.loadSecret(account: passphraseAccount)
+            syncPassphrase: ""
         ).normalized
+        if preferences.webDAVUsesBoundCredentials {
+            let record = KeychainService.shared.loadSecret(account: passwordAccount + "/configuration")
+            if let saved = try? JSONDecoder().decode(Self.self, from: Data(record.utf8)),
+               saved.serverURL == draft.serverURL, saved.username == draft.username,
+               saved.remotePath == draft.remotePath {
+                draft = saved
+            }
+        } else {
+            draft.password = KeychainService.shared.loadSecret(account: passwordAccount)
+            draft.syncPassphrase = KeychainService.shared.loadSecret(account: passphraseAccount)
+        }
+        return draft
     }
 
     @MainActor
@@ -113,19 +139,15 @@ struct WebDAVDraftConfig: Equatable {
         passphraseAccount: String = WebDAVSyncService.webDAVPassphraseAccount
     ) -> Bool {
         let clean = normalized
+        let previous = Self.load(from: preferences, passwordAccount: passwordAccount, passphraseAccount: passphraseAccount)
         guard clean.validationError == nil else { return false }
-        var ok = true
-        if clean.password.isEmpty {
-            KeychainService.shared.deleteSecret(account: passwordAccount)
-        } else if !KeychainService.shared.saveSecret(clean.password, account: passwordAccount) {
-            ok = false
-        }
-        if clean.syncPassphrase.isEmpty {
-            KeychainService.shared.deleteSecret(account: passphraseAccount)
-        } else if !KeychainService.shared.saveSecret(clean.syncPassphrase, account: passphraseAccount) {
-            ok = false
-        }
-        guard ok else { return false }
+        guard let data = try? JSONEncoder().encode(clean),
+              let value = String(data: data, encoding: .utf8),
+              KeychainService.shared.saveSecret(value, account: passwordAccount + "/configuration") else { return false }
+        if clean != previous { preferences.didChangeWebDAVConfiguration() }
+        preferences.webDAVUsesBoundCredentials = true
+        KeychainService.shared.deleteSecret(account: passwordAccount)
+        KeychainService.shared.deleteSecret(account: passphraseAccount)
         if preferences.webDAVServerURL != clean.serverURL || preferences.webDAVUsername != clean.username ||
             preferences.webDAVRemotePath != clean.remotePath {
             preferences.webDAVLastRemoteETag = ""
@@ -199,7 +221,7 @@ struct WebDAVSyncView: View {
             } header: {
                 Text("服务器连接")
             } footer: {
-                Text("支持坚果云、Nextcloud、群晖 NAS 等标准 WebDAV。公网仅允许 HTTPS；局域网可使用 HTTP。")
+                Text("支持坚果云、Nextcloud、群晖 NAS 等标准 WebDAV。连接其他设备时请使用 HTTPS。")
             }
 
             Section {
@@ -444,6 +466,11 @@ struct WebDAVSyncView: View {
 
     private func clearAllCredentials() {
         let cleared = WebDAVDraftConfig()
+        guard cleared.persist(to: preferences) else {
+            statusIsError = true
+            statusMessage = String(localized: "无法写入系统钥匙串，请解锁设备后重试。")
+            return
+        }
         draft = cleared
         savedDraft = cleared
         preferences.webDAVServerURL = ""
@@ -467,6 +494,7 @@ struct WebDAVSyncView: View {
                 username: candidate.username,
                 password: candidate.password
             )
+            guard draft.normalized == candidate else { return }
             if candidate.validationError == nil, candidate.persist(to: preferences) {
                 if draft.normalized == candidate {
                     draft = candidate

@@ -443,6 +443,7 @@ struct PadSettingsSplitView: View {
         case .provider(let id):
             if let provider = providers.first(where: { $0.id == id }) {
                 ProviderDetailView(provider: provider, correctKey: { connectionDraft = $0 })
+                    .id(provider.credentialID)
             } else {
                 providersOverviewPanel
             }
@@ -729,10 +730,11 @@ struct PadSettingsSplitView: View {
                 return
             }
             defer { try? FileManager.default.removeItem(at: stagedURL) }
+            let staging = ZIPFoundationContainerReader.isZipFile(at: stagedURL) ? BackupBlobStaging() : nil
             let decoded = try await Task.detached(priority: .userInitiated) {
-                try BackupService.decodeFile(at: stagedURL)
+                try BackupService.decodeFile(at: stagedURL, staging: staging)
             }.value
-            recoveryPlan = try BackupRecoveryPlan(.plain(decoded), in: modelContext)
+            recoveryPlan = try BackupRecoveryPlan(.plain(decoded), in: modelContext, staging: staging)
         } catch {
             backupAlert = BackupAlert(title: String(localized: "导入失败"), message: error.localizedDescription)
         }
@@ -745,10 +747,11 @@ struct PadSettingsSplitView: View {
             try? FileManager.default.removeItem(at: url)
         }
         do {
+            let staging = ZIPFoundationContainerReader.isZipFile(at: url) ? BackupBlobStaging() : nil
             let payload = try await Task.detached(priority: .userInitiated) {
-                try EncryptedBackupService.decryptFile(at: url, password: password)
+                try EncryptedBackupService.decryptFile(at: url, password: password, staging: staging)
             }.value
-            recoveryPlan = try BackupRecoveryPlan(.encrypted(payload), in: modelContext)
+            recoveryPlan = try BackupRecoveryPlan(.encrypted(payload), in: modelContext, staging: staging)
         } catch {
             backupAlert = BackupAlert(title: String(localized: "导入失败"), message: error.localizedDescription)
         }

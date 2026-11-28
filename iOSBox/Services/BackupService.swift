@@ -1,4 +1,6 @@
 import Foundation
+import FugueCore
+import FuguePersistence
 import SwiftData
 
 
@@ -7,6 +9,23 @@ import SwiftData
 enum BackupService {
     static let maximumFileBytes = 256 * 1024 * 1024
     static let maximumImportedMessagesPerConversation = 50_000
+    static let maximumRevisionsPerMessage = 256
+    static let maximumArchiveRevisions = 50_000
+
+    static func countRevisions(in message: MessageBackup, remaining: inout Int) throws {
+        let count = message.assistanceMetadata?.revisions.count ?? 0
+        guard count <= maximumRevisionsPerMessage, count <= remaining else { throw BackupError.fileTooLarge }
+        remaining -= count
+    }
+
+    static func portableHeader(_ header: CustomHeader) -> CustomHeader {
+        var copy = header
+        if copy.isSecret || CustomHeader.looksSensitive(copy.key) {
+            copy.isSecret = true
+            copy.value = ""
+        }
+        return copy
+    }
 
     static func validateFileSize(_ bytes: Int) throws {
         guard bytes <= maximumFileBytes else { throw BackupError.fileTooLarge }
@@ -16,6 +35,7 @@ enum BackupService {
     // bound before encoding the entire archive. The final size check includes all other fields.
     struct ContentBudget {
         var remaining: Int
+        var remainingRevisions = BackupService.maximumArchiveRevisions
 
         mutating func count(_ value: String?) throws {
             let size = value?.utf8.count ?? 0
@@ -40,6 +60,7 @@ enum BackupService {
 
         mutating func count(_ chat: ConversationBackup) throws {
             for message in chat.messages {
+                try BackupService.countRevisions(in: message, remaining: &remainingRevisions)
                 try count(message.content)
                 try count(message.reasoningContent)
                 for decision in message.assistanceMetadata?.arenaDecisions ?? [] {
@@ -165,21 +186,19 @@ enum BackupService {
                     id: p.id, name: p.name, protocolRaw: p.protocolRaw, baseURL: portableBaseURL(p.baseURL),
                     iconSymbol: p.iconSymbol, accentHex: p.accentHex, isEnabled: p.isEnabled,
                     sortOrder: p.sortOrder, models: p.models,
-                    customHeaders: p.customHeaders.map { header in
-                        var copy = header
-                        if copy.isSecret || CustomHeader.looksSensitive(copy.key) {
-                            copy.isSecret = true
-                            copy.value = ""
-                        }
-                        return copy
-                    },
+                    customHeaders: p.customHeaders.map(portableHeader),
                     notes: p.notes,
                     updatedAt: p.updatedAt
                 )
             },
             presets: presets.map { presetSnapshot($0, bindings: bindings) },
             conversations: try conversations.map {
-                let chat = snapshot($0, forExport: true)
+                var chat = snapshot($0, forExport: true)
+                // Pre-fix share drafts copied the source title to the otherwise empty conversation.
+                if isPersistent, chat.messages.isEmpty, chat.organizationEdits?.title == nil,
+                   ChatDraftStore.shared.hasDraftFile(for: chat.id) {
+                    chat.title = String(localized: "分享草稿")
+                }
                 try budget.count(chat)
                 return chat
             },
@@ -293,6 +312,10 @@ enum BackupService {
     }
 
     static func encode(_ archive: BackupArchive) throws -> Data {
+        var archive = archive
+        archive.removePrivateSubscriptionURLs()
+        var content = InlineContent(exportStore: .shared, remaining: maximumFileBytes)
+        try content.prepare(&archive)
         try checkContentSize(archive, limit: maximumFileBytes)
         let data = try makeEncoder().encode(archive)
         try validateFileSize(data.count)
@@ -327,7 +350,7 @@ enum BackupService {
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyyMMdd-HHmmss"
         let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Fugue-Backup-\(formatter.string(from: now)).\(FugueV2Constants.backupFileExtension)")
+            .appendingPathComponent("Fugue-Backup-\(formatter.string(from: now))-\(UUID().uuidString).\(FugueV2Constants.backupFileExtension)")
         try await Task.detached(priority: .userInitiated) {
             try FugueV2Packager.writeStreamingArchiveFile(
                 fullPayload: fullPayload,
@@ -337,5 +360,115 @@ enum BackupService {
             )
         }.value
         return url
+    }
+}
+
+extension BackupService {
+    /// Legacy JSON files carry their own bytes. Only a local export may resolve a CAS reference.
+    struct InlineContent {
+        let exportStore: CASBlobStore?
+        var remaining: Int
+
+        private mutating func bytes(_ digest: String, inline: Data?, base64: Bool) throws -> Data {
+            let data: Data
+            if let inline {
+                data = inline
+            } else if let exportStore {
+                let file = try exportStore.fileURL(forDigest: digest)
+                let handle = try FileHandle(forReadingFrom: file)
+                defer { try? handle.close() }
+                let limit = base64 ? remaining / 4 * 3 : remaining
+                guard try handle.seekToEnd() <= UInt64(limit) else { throw BackupError.fileTooLarge }
+                try handle.seek(toOffset: 0)
+                data = try handle.read(upToCount: limit + 1) ?? Data()
+            } else {
+                throw BackupError.unrecognizedFormat
+            }
+            let size = base64 ? ((data.count + 2) / 3) * 4 : data.count
+            guard size <= remaining else { throw BackupError.fileTooLarge }
+            remaining -= size
+            guard CASBlobStore.sha256Hex(of: data) == digest.lowercased() else { throw BackupError.unrecognizedFormat }
+            return data
+        }
+
+        mutating func attachment(_ item: MessageAttachment) throws -> MessageAttachment {
+            var copy = item
+            if let digest = copy.blobDigest {
+                let inline = copy.dataBase64.flatMap { Data(base64Encoded: $0) }
+                copy.dataBase64 = try bytes(digest, inline: inline, base64: true).base64EncodedString()
+                copy.blobDigest = nil
+            }
+            copy.thumbnailDigest = nil
+            if let digest = copy.extractedTextDigest {
+                let raw = try bytes(digest, inline: copy.extractedText.map { Data($0.utf8) }, base64: false)
+                guard let text = String(data: raw, encoding: .utf8) else { throw BackupError.unrecognizedFormat }
+                copy.extractedText = text
+                copy.extractedTextDigest = nil
+            }
+            if var versions = copy.editedVersions {
+                for i in versions.indices {
+                    if let digest = versions[i].blobDigest {
+                        versions[i].png = try bytes(digest, inline: versions[i].png.isEmpty ? nil : versions[i].png, base64: true)
+                        versions[i].blobDigest = nil
+                    }
+                }
+                copy.editedVersions = versions
+            }
+            return copy
+        }
+
+        mutating func prepare(_ archive: inout BackupArchive) throws {
+            for ci in archive.conversations.indices {
+                for mi in archive.conversations[ci].messages.indices {
+                    var msg = archive.conversations[ci].messages[mi]
+                    msg.attachments = try msg.attachments.map { try attachment($0) }
+                    if var meta = msg.assistanceMetadata {
+                        for ri in meta.revisions.indices {
+                            meta.revisions[ri].attachments = try meta.revisions[ri].attachments.map { try attachment($0) }
+                        }
+                        if var decisions = meta.arenaDecisions {
+                            for di in decisions.indices {
+                                for ai in decisions[di].answers.indices {
+                                    decisions[di].answers[ai].attachments = try decisions[di].answers[ai].attachments.map { try attachment($0) }
+                                }
+                            }
+                            meta.arenaDecisions = decisions
+                        }
+                        msg.assistanceMetadata = meta
+                    }
+                    archive.conversations[ci].messages[mi] = msg
+                }
+            }
+            if var books = archive.books {
+                for i in books.indices {
+                    guard let manifest = books[i].chapterManifest, !manifest.isEmpty else { continue }
+                    guard manifest.count <= BookManuscript.maximumChapters else { throw BackupError.fileTooLarge }
+                    if books[i].chapters.isEmpty {
+                        guard exportStore != nil else { throw BackupError.unrecognizedFormat }
+                        var chapterBudget = BookManuscript.maximumTextBytes
+                        for meta in manifest {
+                            let raw = try bytes(meta.blobDigest, inline: nil, base64: false)
+                            guard raw.count <= chapterBudget, let text = String(data: raw, encoding: .utf8) else { throw BackupError.fileTooLarge }
+                            chapterBudget -= raw.count
+                            books[i].chapters.append(BookChapter(title: meta.title, text: text))
+                        }
+                    }
+                    books[i].chapterManifest = nil
+                }
+                archive.books = books
+            }
+        }
+
+        mutating func prepare(_ payload: inout EncryptedBackupService.FullPayload) throws {
+            try prepare(&payload.archive)
+            if var drafts = payload.drafts {
+                for id in drafts.keys {
+                    guard var draft = drafts[id] else { continue }
+                    draft.attachments = try draft.attachments.map { try attachment($0) }
+                    drafts[id] = draft
+                }
+                payload.drafts = drafts
+            }
+        }
     }
 }

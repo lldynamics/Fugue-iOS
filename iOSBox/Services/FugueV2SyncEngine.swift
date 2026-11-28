@@ -51,6 +51,22 @@ struct FugueV2SyncPullResult {
 
 // MARK: - Partitioning & Digest Helpers
 
+/// Owns verified import files for the life of a recovery preview.
+final class BackupBlobStaging: Sendable {
+    let store = CASBlobStore(rootDirectory: FileManager.default.temporaryDirectory
+        .appendingPathComponent("fugue-preview-" + UUID().uuidString, isDirectory: true))
+
+    deinit { try? FileManager.default.removeItem(at: store.rootDirectory) }
+
+    func commit(archive: BackupArchive, drafts: [UUID: ChatDraft]?, to destination: CASBlobStore = .shared) throws {
+        for digest in FugueV2Packager.referencedDigests(in: archive, drafts: drafts) {
+            guard let bytes = store.loadData(forDigest: digest),
+                  FugueV2Crypto.sha256Hex(of: bytes) == digest else { throw BackupError.unrecognizedFormat }
+            try destination.restoreData(bytes, digest: digest)
+        }
+    }
+}
+
 enum FugueV2Packager {
     private static func makeEncoder(pretty: Bool = false) -> JSONEncoder {
         let encoder = JSONEncoder()
@@ -146,6 +162,7 @@ enum FugueV2Packager {
         blobDigests: [String]
     ) {
         var mutableArchive = fullPayload.archive
+        if !isEncrypted { mutableArchive.removePrivateSubscriptionURLs() }
         var mutableDrafts = fullPayload.drafts
         let digests = try collectAndExternalizeBlobs(
             archive: &mutableArchive,
@@ -204,12 +221,15 @@ enum FugueV2Packager {
             coldDigest = FugueV2Crypto.sha256Hex(of: encodedCold)
         }
 
+        guard hotJSON.count <= FugueV2Constants.maximumArchiveBytes - (coldJSON?.count ?? 0) else {
+            throw BackupError.fileTooLarge
+        }
         let sortedDigests = digests.sorted()
         let manifest = FugueV2Manifest(
             formatVersion: FugueV2Constants.formatVersion,
             exportedAt: mutableArchive.exportedAt,
             appVersion: mutableArchive.appVersion,
-            deviceID: deviceID,
+            deviceID: isEncrypted ? deviceID : UUID().uuidString,
             hotRevisionDigest: hotDigest,
             coldRevisionDigest: coldDigest,
             knownBlobDigests: sortedDigests,
@@ -221,12 +241,55 @@ enum FugueV2Packager {
         return (manifest, hotJSON, coldJSON, sortedDigests)
     }
 
+    static func referencedDigests(in archive: BackupArchive, drafts: [UUID: ChatDraft]?) -> Set<String> {
+        var digests = Set<String>()
+        func collect(_ attachments: [MessageAttachment]) {
+            for attachment in attachments { digests.formUnion(attachment.referencedCASDigests()) }
+        }
+        for chat in archive.conversations {
+            for message in chat.messages {
+                collect(message.attachments)
+                if let metadata = message.assistanceMetadata {
+                    for revision in metadata.revisions { collect(revision.attachments) }
+                    for decision in metadata.arenaDecisions ?? [] {
+                        for answer in decision.answers { collect(answer.attachments) }
+                    }
+                }
+            }
+        }
+        for book in archive.books ?? [] {
+            for chapter in book.chapterManifest ?? [] { digests.insert(chapter.blobDigest.lowercased()) }
+        }
+        if let drafts { for draft in drafts.values { collect(draft.attachments) } }
+        return digests
+    }
+
+    static func validateManifest(_ manifest: FugueV2Manifest, encrypted: Bool) throws {
+        guard [FugueV2Constants.formatVersion, FugueV2Constants.revisionedFormatVersion].contains(manifest.formatVersion),
+              manifest.isEncrypted == encrypted,
+              CASBlobStore.isValidDigest(manifest.hotRevisionDigest),
+              manifest.coldRevisionDigest.map(CASBlobStore.isValidDigest) ?? true,
+              manifest.knownBlobDigests.allSatisfy(CASBlobStore.isValidDigest),
+              Set(manifest.knownBlobDigests).count == manifest.knownBlobDigests.count else {
+            throw FugueV2CryptoError.invalidManifest
+        }
+    }
+
     static func assembleFullPayload(
         hotData: Data,
         coldData: Data?,
+        manifest: FugueV2Manifest? = nil,
+        loadChapters: Bool = true,
         casStore: CASBlobStore = .shared
     ) throws -> EncryptedBackupService.FullPayload {
         let decoder = makeDecoder()
+        guard hotData.count <= FugueV2Constants.maximumArchiveBytes - (coldData?.count ?? 0) else { throw BackupError.fileTooLarge }
+        if let manifest {
+            guard FugueV2Crypto.sha256Hex(of: hotData) == manifest.hotRevisionDigest,
+                  coldData.map(FugueV2Crypto.sha256Hex(of:)) == manifest.coldRevisionDigest else {
+                throw FugueV2CryptoError.invalidManifest
+            }
+        }
         let hot = try decoder.decode(FugueV2HotStatePayload.self, from: hotData)
         guard hot.formatVersion <= FugueV2Constants.formatVersion else {
             throw BackupError.newerFormat(hot.formatVersion)
@@ -245,18 +308,7 @@ enum FugueV2Packager {
             conversations[index].assistanceSettings = conversations[index].assistanceSettings?.forPersonaBackup
         }
 
-        let books = hot.books?.map { snap -> BookVolume.Snapshot in
-            var copy = snap
-            if copy.chapters.isEmpty, let manifest = copy.chapterManifest {
-                let loaded = BookChapterCASHelper.loadChapters(manifest: manifest, from: casStore)
-                if !loaded.isEmpty {
-                    copy.chapters = loaded
-                }
-            }
-            return copy
-        }
-
-        let archive = BackupArchive(
+        var archive = BackupArchive(
             formatVersion: BackupArchive.currentFormatVersion,
             exportedAt: hot.exportedAt,
             appVersion: hot.appVersion,
@@ -265,7 +317,7 @@ enum FugueV2Packager {
             conversations: conversations,
             requests: hot.requests,
             memories: hot.memories,
-            books: books,
+            books: hot.books,
             personaProfiles: hot.personaProfiles,
             shelfPositions: hot.shelfPositions,
             tombstones: hot.tombstones,
@@ -274,6 +326,32 @@ enum FugueV2Packager {
             memoryCollections: hot.memoryCollections,
             friendMemories: hot.friendMemories
         )
+        if let manifest {
+            let hotIDs = hot.hotConversations.map(\.id)
+            let coldIDs = conversations.dropFirst(hotIDs.count).map(\.id)
+            guard hotIDs == manifest.hotConversationIDs, coldIDs == manifest.coldConversationIDs,
+                  referencedDigests(in: archive, drafts: hot.drafts).isSubset(of: Set(manifest.knownBlobDigests)) else {
+                throw FugueV2CryptoError.invalidManifest
+            }
+        }
+        if loadChapters, var books = archive.books {
+            var remaining = FugueV2Constants.maximumArchiveBytes
+            for i in books.indices where books[i].chapters.isEmpty {
+                let chapters = books[i].chapterManifest ?? []
+                guard chapters.count <= BookManuscript.maximumChapters else { throw BackupError.fileTooLarge }
+                var bookRemaining = BookManuscript.maximumTextBytes
+                for chapter in chapters {
+                    let url = try casStore.fileURL(forDigest: chapter.blobDigest)
+                    let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+                    guard let size, size <= remaining, size <= bookRemaining else { throw BackupError.fileTooLarge }
+                    remaining -= size
+                    bookRemaining -= size
+                    guard let text = casStore.loadText(forDigest: chapter.blobDigest) else { throw BackupError.unrecognizedFormat }
+                    books[i].chapters.append(BookChapter(title: chapter.title, text: text))
+                }
+            }
+            archive.books = books
+        }
         return EncryptedBackupService.FullPayload(
             archive: archive,
             providerSecrets: hot.providerSecrets ?? [],
@@ -295,7 +373,9 @@ enum FugueV2Packager {
 
         let partitioned = try partitionPayload(fullPayload, isEncrypted: isEncrypted, casStore: casStore)
         let encoder = makeEncoder()
-        let writer = try ZIPFoundationContainerWriter(creatingAt: outputURL)
+        let stagingURL = outputURL.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: stagingURL) }
+        let writer = try ZIPFoundationContainerWriter(creatingAt: stagingURL)
 
         if let password {
             let salt = try FugueV2Crypto.randomSalt()
@@ -305,6 +385,7 @@ enum FugueV2Packager {
                 iterations: FugueV2Constants.pbkdf2Iterations
             )
             let kdf = FugueV2KDFDocument(
+                formatVersion: FugueV2Constants.revisionedFormatVersion,
                 saltBase64: salt.base64EncodedString(),
                 isEncrypted: true
             )
@@ -320,13 +401,19 @@ enum FugueV2Packager {
 
             for digest in partitioned.blobDigests {
                 try autoreleasepool {
-                    guard let raw = casStore.loadData(forDigest: digest) else { return }
+                    guard let raw = casStore.loadData(forDigest: digest), FugueV2Crypto.sha256Hex(of: raw) == digest else {
+                        throw BackupError.unrecognizedFormat
+                    }
+                    let name = FugueV2Crypto.blobFileName(digest, key: key, keyed: true)
                     let enc = try FugueV2Crypto.sealBlob(raw, digest: digest, using: key)
-                    try writer.writeEntry(path: "\(FugueV2Constants.blobsDirectoryName)/\(digest).enc", data: enc, compressed: false)
+                    try writer.writeEntry(path: "\(FugueV2Constants.blobsDirectoryName)/\(name)", data: enc, compressed: false)
                 }
             }
 
-            let manifestData = try encoder.encode(partitioned.manifest)
+            var manifest = partitioned.manifest
+            manifest.formatVersion = FugueV2Constants.revisionedFormatVersion
+            manifest.usesKeyedBlobNames = true
+            let manifestData = try encoder.encode(manifest)
             let manifestEnc = try FugueV2Crypto.compressAndSeal(manifestData, using: key, aadContext: "manifest")
             try writer.writeEntry(path: FugueV2Constants.manifestEncryptedFileName, data: manifestEnc, compressed: false)
         } else {
@@ -338,11 +425,21 @@ enum FugueV2Packager {
             }
             for digest in partitioned.blobDigests {
                 try autoreleasepool {
-                    guard let raw = casStore.loadData(forDigest: digest) else { return }
+                    guard let raw = casStore.loadData(forDigest: digest), FugueV2Crypto.sha256Hex(of: raw) == digest else {
+                        throw BackupError.unrecognizedFormat
+                    }
                     try writer.writeEntry(path: "\(FugueV2Constants.blobsDirectoryName)/\(digest)", data: raw, compressed: true)
                 }
             }
             try writer.writeEntry(path: FugueV2Constants.manifestPlainFileName, data: try encoder.encode(partitioned.manifest), compressed: true)
+        }
+        let size = try stagingURL.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        guard let size else { throw BackupError.unrecognizedFormat }
+        try BackupService.validateFileSize(size)
+        if FileManager.default.fileExists(atPath: outputURL.path) {
+            _ = try FileManager.default.replaceItemAt(outputURL, withItemAt: stagingURL)
+        } else {
+            try FileManager.default.moveItem(at: stagingURL, to: outputURL)
         }
     }
 
@@ -372,7 +469,7 @@ enum FugueV2Packager {
             throw BackupError.unrecognizedFormat
         }
         let kdf = try decoder.decode(FugueV2KDFDocument.self, from: kdfData)
-        guard kdf.formatVersion <= FugueV2Constants.formatVersion else {
+        guard kdf.formatVersion <= FugueV2Constants.revisionedFormatVersion else {
             throw BackupError.newerFormat(kdf.formatVersion)
         }
 
@@ -387,19 +484,20 @@ enum FugueV2Packager {
             }
             let manifestRaw = try FugueV2Crypto.openAndDecompress(manifestEnc, using: key, aadContext: "manifest")
             let manifest = try decoder.decode(FugueV2Manifest.self, from: manifestRaw)
-            guard manifest.formatVersion <= FugueV2Constants.formatVersion else {
+            guard manifest.formatVersion <= FugueV2Constants.revisionedFormatVersion else {
                 throw BackupError.newerFormat(manifest.formatVersion)
             }
 
+            try validateManifest(manifest, encrypted: kdf.isEncrypted)
             for digest in manifest.knownBlobDigests {
                 try autoreleasepool {
-                    if casStore.contains(digest: digest) { return }
-                    guard let blobEnc = try reader.readEntry(path: "\(FugueV2Constants.blobsDirectoryName)/\(digest).enc") else { return }
+                    let name = FugueV2Crypto.blobFileName(digest, key: key, keyed: manifest.usesKeyedBlobNames == true)
+                    guard let blobEnc = try reader.readEntry(path: "\(FugueV2Constants.blobsDirectoryName)/\(name)") else { throw BackupError.unrecognizedFormat }
                     let raw = try FugueV2Crypto.openBlob(blobEnc, digest: digest, using: key)
                     guard FugueV2Crypto.sha256Hex(of: raw) == digest.lowercased() else {
                         throw EncryptedBackupError.wrongPasswordOrCorrupted
                     }
-                    _ = try casStore.storeData(raw)
+                    try casStore.restoreData(raw, digest: digest.lowercased())
                 }
             }
 
@@ -409,34 +507,35 @@ enum FugueV2Packager {
             let hotRaw = try FugueV2Crypto.openAndDecompress(hotEnc, using: key, aadContext: "hot-state")
             let coldRaw: Data?
             if let coldEnc = try reader.readEntry(path: FugueV2Constants.coldArchiveEncryptedFileName) {
-                coldRaw = try FugueV2Crypto.openAndDecompress(coldEnc, using: key, aadContext: "cold-archive")
+                coldRaw = try FugueV2Crypto.openAndDecompress(coldEnc, using: key, aadContext: "cold-archive",
+                                                               maxBytes: FugueV2Constants.maximumArchiveBytes - hotRaw.count)
             } else {
                 coldRaw = nil
             }
-            return try assembleFullPayload(hotData: hotRaw, coldData: coldRaw, casStore: casStore)
+            return try assembleFullPayload(hotData: hotRaw, coldData: coldRaw, manifest: manifest, casStore: casStore)
         } else {
             guard let manifestData = try reader.readEntry(path: FugueV2Constants.manifestPlainFileName) else {
                 throw BackupError.unrecognizedFormat
             }
             let manifest = try decoder.decode(FugueV2Manifest.self, from: manifestData)
-            guard manifest.formatVersion <= FugueV2Constants.formatVersion else {
+            guard manifest.formatVersion <= FugueV2Constants.revisionedFormatVersion else {
                 throw BackupError.newerFormat(manifest.formatVersion)
             }
+            try validateManifest(manifest, encrypted: kdf.isEncrypted)
             for digest in manifest.knownBlobDigests {
                 try autoreleasepool {
-                    if casStore.contains(digest: digest) { return }
-                    guard let raw = try reader.readEntry(path: "\(FugueV2Constants.blobsDirectoryName)/\(digest)") else { return }
+                    guard let raw = try reader.readEntry(path: "\(FugueV2Constants.blobsDirectoryName)/\(digest)") else { throw BackupError.unrecognizedFormat }
                     guard FugueV2Crypto.sha256Hex(of: raw) == digest.lowercased() else {
                         throw BackupError.unrecognizedFormat
                     }
-                    _ = try casStore.storeData(raw)
+                    try casStore.restoreData(raw, digest: digest.lowercased())
                 }
             }
             guard let hotData = try reader.readEntry(path: FugueV2Constants.hotStatePlainFileName) else {
                 throw BackupError.unrecognizedFormat
             }
             let coldData = try reader.readEntry(path: FugueV2Constants.coldArchivePlainFileName)
-            return try assembleFullPayload(hotData: hotData, coldData: coldData, casStore: casStore)
+            return try assembleFullPayload(hotData: hotData, coldData: coldData, manifest: manifest, casStore: casStore)
         }
     }
 
@@ -460,8 +559,11 @@ enum FugueV2WebDAVSyncEngine {
             .map(String.init)
         guard let last = clean.last else { return "Fugue/v2" }
         var segments = clean
-        if last.hasSuffix(".enc") || last.hasSuffix(".json") || last.hasSuffix(".\(FugueV2Constants.backupFileExtension)") {
+        if last == "fugue-sync.enc.json" {
             segments.removeLast()
+        } else if ["enc", "json", FugueV2Constants.backupFileExtension].contains((last as NSString).pathExtension.lowercased()) {
+            // Keep the old file itself available for legacy import.
+            segments[segments.count - 1] += ".sync"
         }
         if segments.last?.lowercased() != "v2" {
             segments.append("v2")
@@ -495,12 +597,13 @@ enum FugueV2WebDAVSyncEngine {
             remotePath: kdfPath,
             username: username,
             password: password,
-            session: session
+            maxBytes: 4096, session: session
         )
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let kdf = try decoder.decode(FugueV2KDFDocument.self, from: kdfData)
-        guard kdf.formatVersion <= FugueV2Constants.formatVersion,
+        guard kdf.isEncrypted, kdf.algorithm == FugueV2Constants.kdfAlgorithm,
+              kdf.formatVersion == FugueV2Constants.formatVersion,
               let salt = Data(base64Encoded: kdf.saltBase64) else {
             throw WebDAVSyncError.notEncryptedBackup
         }
@@ -513,8 +616,9 @@ enum FugueV2WebDAVSyncEngine {
             password: password,
             session: session
         )
-        let manifestRaw = try FugueV2Crypto.openAndDecompress(manifestEnc, using: key, aadContext: "manifest")
+        let manifestRaw = try FugueV2Crypto.openRemoteManifest(manifestEnc, using: key)
         let manifest = try decoder.decode(FugueV2Manifest.self, from: manifestRaw)
+        try FugueV2Packager.validateManifest(manifest, encrypted: true)
         return (kdf, key, manifest, manifestMeta)
     }
 
@@ -529,14 +633,13 @@ enum FugueV2WebDAVSyncEngine {
         writeLock: WebDAVSyncService.WriteLock? = nil,
         overwriteUnconditionally: Bool = false,
         casStore: CASBlobStore = .shared,
+        validateConfiguration: @MainActor @Sendable () throws -> Void = {},
         session: URLSession? = nil
     ) async throws -> (metadata: WebDAVRemoteMetadata, manifest: FugueV2Manifest, stats: FugueV2SyncPushStats) {
+        try await validateConfiguration()
         let root = v2DirectoryPath(from: remotePath)
         let kdfPath = "\(root)/\(FugueV2Constants.kdfFileName)"
         let manifestPath = "\(root)/\(FugueV2Constants.manifestEncryptedFileName)"
-        let hotPath = "\(root)/\(FugueV2Constants.hotStateEncryptedFileName)"
-        let coldPath = "\(root)/\(FugueV2Constants.coldArchiveEncryptedFileName)"
-
         // Reuse remote KDF + manifest if available so already-uploaded immutable blobs and unchanged
         // cold archives remain decryptable under the exact same key and never get re-uploaded.
         let remoteInfo: (kdf: FugueV2KDFDocument, key: SymmetricKey, manifest: FugueV2Manifest, metadata: WebDAVRemoteMetadata)?
@@ -580,21 +683,28 @@ enum FugueV2WebDAVSyncEngine {
             key = existing.key
         } else {
             let salt = try FugueV2Crypto.randomSalt()
-            key = try FugueV2Crypto.deriveKey(
-                password: passphrase,
-                salt: salt,
-                iterations: FugueV2Constants.pbkdf2Iterations
-            )
-            let kdf = FugueV2KDFDocument(saltBase64: salt.base64EncodedString(), isEncrypted: true)
-            _ = try await WebDAVSyncService.uploadRawData(
-                try encoder.encode(kdf),
-                contentType: "application/json; charset=utf-8",
-                serverURL: serverURL,
-                remotePath: kdfPath,
-                username: username,
-                password: password,
-                session: session
-            )
+            let proposed = FugueV2KDFDocument(saltBase64: salt.base64EncodedString(), isEncrypted: true)
+            let kdf: FugueV2KDFDocument
+            do {
+                try await validateConfiguration()
+                _ = try await WebDAVSyncService.uploadRawData(
+                    try encoder.encode(proposed), contentType: "application/json; charset=utf-8",
+                    serverURL: serverURL, remotePath: kdfPath, username: username, password: password,
+                    ifNoneMatchStar: true, session: session
+                )
+                kdf = proposed
+            } catch WebDAVSyncError.preconditionFailed {
+                // Another writer, or an interrupted first upload, already created this collection.
+                let (data, _) = try await WebDAVSyncService.downloadRawData(
+                    serverURL: serverURL, remotePath: kdfPath, username: username, password: password,
+                    maxBytes: 4096, session: session
+                )
+                kdf = try JSONDecoder().decode(FugueV2KDFDocument.self, from: data)
+            }
+            guard kdf.formatVersion == FugueV2Constants.formatVersion, kdf.isEncrypted,
+                  kdf.algorithm == FugueV2Constants.kdfAlgorithm,
+                  let effectiveSalt = Data(base64Encoded: kdf.saltBase64) else { throw FugueV2CryptoError.invalidKDF }
+            key = try FugueV2Crypto.deriveKey(password: passphrase, salt: effectiveSalt, iterations: kdf.iterations)
         }
 
         let partitioned = try FugueV2Packager.partitionPayload(
@@ -602,24 +712,35 @@ enum FugueV2WebDAVSyncEngine {
             isEncrypted: true,
             casStore: casStore
         )
-        let knownRemoteBlobs = Set((remoteInfo?.manifest.knownBlobDigests ?? []).map { $0.lowercased() })
+        let knownRemoteBlobs = Set(remoteInfo?.manifest.knownBlobDigests ?? [])
+        let migrateNames = remoteInfo?.manifest.usesKeyedBlobNames != true
         var pushStats = FugueV2SyncPushStats()
 
         // 1. Upload only new immutable blobs.
         for digest in partitioned.blobDigests {
             try Task.checkCancellation()
+            try await validateConfiguration()
             let lower = digest.lowercased()
-            if knownRemoteBlobs.contains(lower) {
-                pushStats.skippedBlobCount += 1
-                continue
+            let name = FugueV2Crypto.blobFileName(lower, key: key, keyed: true)
+            let blobPath = "\(root)/\(FugueV2Constants.blobsDirectoryName)/\(name)"
+            if knownRemoteBlobs.contains(lower) && !migrateNames {
+                let found = try await WebDAVSyncService.fetchRemoteMetadata(
+                    serverURL: serverURL, remotePath: blobPath, username: username, password: password, session: session
+                )
+                if found.exists {
+                    pushStats.skippedBlobCount += 1
+                    continue
+                }
             }
-            guard let rawBlob = casStore.loadData(forDigest: lower) else { continue }
+            guard let rawBlob = casStore.loadData(forDigest: lower), FugueV2Crypto.sha256Hex(of: rawBlob) == lower else {
+                throw BackupError.unrecognizedFormat
+            }
             let sealedBlob = try FugueV2Crypto.sealBlob(rawBlob, digest: lower, using: key)
             _ = try await WebDAVSyncService.uploadRawData(
                 sealedBlob,
                 contentType: "application/octet-stream",
                 serverURL: serverURL,
-                remotePath: "\(root)/\(FugueV2Constants.blobsDirectoryName)/\(lower).enc",
+                remotePath: blobPath,
                 username: username,
                 password: password,
                 session: session
@@ -629,7 +750,10 @@ enum FugueV2WebDAVSyncEngine {
 
         // 2. Upload cold archive only if membership/digest changed.
         if let coldData = partitioned.coldData,
-           partitioned.manifest.coldRevisionDigest != remoteInfo?.manifest.coldRevisionDigest {
+           let digest = partitioned.manifest.coldRevisionDigest,
+           remoteInfo?.manifest.usesRevisionPaths != true || digest != remoteInfo?.manifest.coldRevisionDigest {
+            try await validateConfiguration()
+            let coldPath = "\(root)/cold-\(digest).enc"
             let coldEnc = try FugueV2Crypto.compressAndSeal(coldData, using: key, aadContext: "cold-archive")
             _ = try await WebDAVSyncService.uploadRawData(
                 coldEnc,
@@ -644,6 +768,8 @@ enum FugueV2WebDAVSyncEngine {
         }
 
         // 3. Upload hot state.
+        try await validateConfiguration()
+        let hotPath = "\(root)/hot-\(partitioned.manifest.hotRevisionDigest).enc"
         let hotEnc = try FugueV2Crypto.compressAndSeal(partitioned.hotData, using: key, aadContext: "hot-state")
         _ = try await WebDAVSyncService.uploadRawData(
             hotEnc,
@@ -657,20 +783,22 @@ enum FugueV2WebDAVSyncEngine {
         pushStats.uploadedHotState = true
 
         // 4. Commit manifest.enc last with optimistic lock / ETag check.
-        var mergedKnownBlobs = knownRemoteBlobs.union(partitioned.blobDigests.map { $0.lowercased() })
         var committedManifest = partitioned.manifest
-        committedManifest.knownBlobDigests = mergedKnownBlobs.sorted()
+        committedManifest.formatVersion = FugueV2Constants.revisionedFormatVersion
+        committedManifest.usesRevisionPaths = true
+        committedManifest.usesKeyedBlobNames = true
 
         let manifestEnc = try FugueV2Crypto.compressAndSeal(
             try encoder.encode(committedManifest),
             using: key,
-            aadContext: "manifest"
+            aadContext: "revisioned-manifest"
         )
         let tempManifestURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("fugue-v2-manifest-\(UUID().uuidString).enc")
         try manifestEnc.write(to: tempManifestURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         defer { try? FileManager.default.removeItem(at: tempManifestURL) }
 
+        try await validateConfiguration()
         let putMeta = try await WebDAVSyncService.uploadRawFile(
             tempManifestURL,
             contentType: "application/octet-stream",
@@ -685,7 +813,6 @@ enum FugueV2WebDAVSyncEngine {
             session: session
         )
         pushStats.uploadedManifest = true
-        mergedKnownBlobs.removeAll()
         return (putMeta, committedManifest, pushStats)
     }
 
@@ -712,28 +839,9 @@ enum FugueV2WebDAVSyncEngine {
         }
 
         let root = v2DirectoryPath(from: remotePath)
-        let hotPath = "\(root)/\(FugueV2Constants.hotStateEncryptedFileName)"
-        let coldPath = "\(root)/\(FugueV2Constants.coldArchiveEncryptedFileName)"
-
-        var downloadedBlobs = 0
-        for digest in fetched.manifest.knownBlobDigests {
-            try Task.checkCancellation()
-            let lower = digest.lowercased()
-            if casStore.contains(digest: lower) { continue }
-            let (encBlob, _) = try await WebDAVSyncService.downloadRawData(
-                serverURL: serverURL,
-                remotePath: "\(root)/\(FugueV2Constants.blobsDirectoryName)/\(lower).enc",
-                username: username,
-                password: password,
-                session: session
-            )
-            let raw = try FugueV2Crypto.openBlob(encBlob, digest: lower, using: fetched.key)
-            guard FugueV2Crypto.sha256Hex(of: raw) == lower else {
-                throw EncryptedBackupError.wrongPasswordOrCorrupted
-            }
-            _ = try casStore.storeData(raw)
-            downloadedBlobs += 1
-        }
+        let versioned = fetched.manifest.usesRevisionPaths == true
+        let hotFile = versioned ? "hot-\(fetched.manifest.hotRevisionDigest).enc" : FugueV2Constants.hotStateEncryptedFileName
+        let hotPath = "\(root)/\(hotFile)"
 
         let (hotEnc, _) = try await WebDAVSyncService.downloadRawData(
             serverURL: serverURL,
@@ -751,6 +859,8 @@ enum FugueV2WebDAVSyncEngine {
                 coldRaw = cachedColdPlainData
                 reusedCold = true
             } else {
+                let coldFile = versioned ? "cold-\(remoteColdDigest).enc" : FugueV2Constants.coldArchiveEncryptedFileName
+                let coldPath = "\(root)/\(coldFile)"
                 let (coldEnc, _) = try await WebDAVSyncService.downloadRawData(
                     serverURL: serverURL,
                     remotePath: coldPath,
@@ -758,13 +868,41 @@ enum FugueV2WebDAVSyncEngine {
                     password: password,
                     session: session
                 )
-                coldRaw = try FugueV2Crypto.openAndDecompress(coldEnc, using: fetched.key, aadContext: "cold-archive")
+                coldRaw = try FugueV2Crypto.openAndDecompress(coldEnc, using: fetched.key, aadContext: "cold-archive",
+                                                               maxBytes: FugueV2Constants.maximumArchiveBytes - hotRaw.count)
             }
         } else {
             coldRaw = nil
         }
 
-        let payload = try FugueV2Packager.assembleFullPayload(hotData: hotRaw, coldData: coldRaw, casStore: casStore)
+        let index = try FugueV2Packager.assembleFullPayload(
+            hotData: hotRaw, coldData: coldRaw, manifest: fetched.manifest, loadChapters: false, casStore: casStore
+        )
+        let referenced = FugueV2Packager.referencedDigests(in: index.archive, drafts: index.drafts)
+        var downloadedBlobs = 0
+        for digest in referenced {
+            try Task.checkCancellation()
+            let lower = digest.lowercased()
+            if try casStore.retainVerifiedBlob(digest: lower) { continue }
+            let name = FugueV2Crypto.blobFileName(lower, key: fetched.key, keyed: fetched.manifest.usesKeyedBlobNames == true)
+            let (encBlob, _) = try await WebDAVSyncService.downloadRawData(
+                serverURL: serverURL,
+                remotePath: "\(root)/\(FugueV2Constants.blobsDirectoryName)/\(name)",
+                username: username,
+                password: password,
+                session: session
+            )
+            let raw = try FugueV2Crypto.openBlob(encBlob, digest: lower, using: fetched.key)
+            guard FugueV2Crypto.sha256Hex(of: raw) == lower else {
+                throw EncryptedBackupError.wrongPasswordOrCorrupted
+            }
+            try casStore.restoreData(raw, digest: digest.lowercased())
+            downloadedBlobs += 1
+        }
+
+        let payload = try FugueV2Packager.assembleFullPayload(
+            hotData: hotRaw, coldData: coldRaw, manifest: fetched.manifest, casStore: casStore
+        )
         return FugueV2SyncPullResult(
             payload: payload,
             manifest: fetched.manifest,
@@ -781,14 +919,27 @@ enum FugueV2WebDAVSyncEngine {
 private actor CASDigestScanner {
     func collectReferencedDigests() throws -> Set<String> {
         var digests = Set<String>()
-        if modelContainer.schema.entities.contains(where: { $0.name == "ChatMessage" }) {
+        guard PersistenceController.canCommitUserData(in: modelContext),
+              modelContainer.schema.entities.contains(where: { $0.name == "ChatMessage" }),
+              modelContainer.schema.entities.contains(where: { $0.name == "BookVolume" }) else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        for config in modelContainer.configurations where !config.isStoredInMemoryOnly {
+            let directory = config.url.deletingLastPathComponent()
+            let files = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            guard !files.contains(where: { $0.hasPrefix("StoreBackup-") || $0.hasSuffix(".archive-in-progress") }) else {
+                throw CocoaError(.fileReadUnknown)
+            }
+        }
+        do {
             let messages = try modelContext.fetch(FetchDescriptor<ChatMessage>())
             for msg in messages {
-                for attachment in msg.attachments {
+                let attachments = msg.attachmentsData.isEmpty ? [] : try JSONDecoder().decode([MessageAttachment].self, from: msg.attachmentsData)
+                for attachment in attachments {
                     digests.formUnion(attachment.referencedCASDigests())
                 }
-                if msg.assistanceMetadataData != nil {
-                    let meta = msg.assistanceMetadata
+                if let data = msg.assistanceMetadataData, !data.isEmpty {
+                    let meta = try JSONDecoder().decode(AssistanceMetadata.self, from: data)
                     for rev in meta.revisions {
                         for att in rev.attachments {
                             digests.formUnion(att.referencedCASDigests())
@@ -804,10 +955,13 @@ private actor CASDigestScanner {
                 }
             }
         }
-        if modelContainer.schema.entities.contains(where: { $0.name == "BookVolume" }) {
+        do {
             let books = try modelContext.fetch(FetchDescriptor<BookVolume>())
             for book in books {
-                digests.formUnion(book.referencedCASDigests)
+                if !book.chapterManifestData.isEmpty {
+                    let chapters = try JSONDecoder().decode([BookChapterMeta].self, from: book.chapterManifestData)
+                    digests.formUnion(chapters.map { $0.blobDigest.lowercased() })
+                }
             }
         }
         return digests
@@ -822,21 +976,29 @@ enum CASMaintenanceCoordinator {
         casStore: CASBlobStore = .shared,
         gracePeriod: TimeInterval = 86_400
     ) async -> CASGarbageCollectionReport {
+        let scanStarted = Date()
         let scanner = CASDigestScanner(modelContainer: container)
-        var referenced = (try? await scanner.collectReferencedDigests()) ?? Set<String>()
-
-        let targetDraftDir = draftDirectory ?? URL.applicationSupportDirectory.appendingPathComponent("Drafts")
-        if let files = try? FileManager.default.contentsOfDirectory(at: targetDraftDir, includingPropertiesForKeys: nil) {
-            let decoder = JSONDecoder()
-            for file in files where file.pathExtension == "json" {
-                if let data = try? Data(contentsOf: file),
-                   let draft = try? decoder.decode(ChatDraft.self, from: data) {
-                    for att in draft.attachments {
-                        referenced.formUnion(att.referencedCASDigests())
-                    }
-                }
+        do {
+            var referenced = try await scanner.collectReferencedDigests()
+            let target = draftDirectory ?? URL.applicationSupportDirectory.appendingPathComponent("Drafts")
+            let files: [URL]
+            do {
+                files = try FileManager.default.contentsOfDirectory(at: target, includingPropertiesForKeys: nil)
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                files = []
             }
+            for file in files where file.pathExtension == "json" {
+                let draft = try JSONDecoder().decode(ChatDraft.self, from: Data(contentsOf: file))
+                for attachment in draft.attachments { referenced.formUnion(attachment.referencedCASDigests()) }
+            }
+            let libraryDigests = try await MainActor.run {
+                try BlindLibrary.read().flatMap { $0.attachments.flatMap { $0.referencedCASDigests() } }
+            }
+            referenced.formUnion(libraryDigests)
+            try Task.checkCancellation()
+            return casStore.sweepOrphans(referencedDigests: referenced, gracePeriod: gracePeriod, now: scanStarted)
+        } catch {
+            return CASGarbageCollectionReport(scannedCount: 0, deletedCount: 0, reclaimedBytes: 0)
         }
-        return casStore.sweepOrphans(referencedDigests: referenced, gracePeriod: gracePeriod)
     }
 }

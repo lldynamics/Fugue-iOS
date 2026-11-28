@@ -8,6 +8,12 @@ enum SyncEntityKind: String, Codable, Hashable, CaseIterable, Sendable {
     case personaProfile
     case provider
     case readingAnnotation
+
+    var retainsDeletionIndefinitely: Bool { self == .conversation || self == .memory }
+
+    func retainsDeletion(at date: Date, cutoff: Date) -> Bool {
+        retainsDeletionIndefinitely || date >= cutoff
+    }
 }
 
 struct SyncTombstoneKey: Hashable, Sendable {
@@ -130,7 +136,7 @@ final class SyncTombstoneStore: @unchecked Sendable {
             var map = loadLocked(now: now)
             let cutoff = now.addingTimeInterval(-Self.retentionInterval)
             var mutated = false
-            for item in incoming where item.deletedAt >= cutoff {
+            for item in incoming where item.kind.retainsDeletion(at: item.deletedAt, cutoff: cutoff) {
                 if let existing = map[item.key], existing >= item.deletedAt {
                     continue
                 }
@@ -227,10 +233,12 @@ final class SyncTombstoneStore: @unchecked Sendable {
     private func pruneLocked(_ map: inout [SyncTombstoneKey: Date], now: Date) -> Bool {
         let initialCount = map.count
         let cutoff = now.addingTimeInterval(-Self.retentionInterval)
-        map = map.filter { $0.value >= cutoff }
+        map = map.filter { $0.key.kind.retainsDeletion(at: $0.value, cutoff: cutoff) }
         if map.count > Self.maximumEntries {
-            let kept = Self.sortedList(from: map).prefix(Self.maximumEntries)
-            map = Dictionary(uniqueKeysWithValues: kept.map { ($0.key, $0.deletedAt) })
+            let expiring = map.filter { !$0.key.kind.retainsDeletionIndefinitely }
+            for expired in Self.sortedList(from: expiring).dropFirst(Self.maximumEntries) {
+                map.removeValue(forKey: expired.key)
+            }
         }
         return map.count != initialCount
     }

@@ -20,7 +20,7 @@ enum WebDAVSyncError: LocalizedError, Equatable {
         case .invalidURL:
             return String(localized: "WebDAV 服务器地址无效，请输入完整 URL（如 https://dav.jianguoyun.com/dav/）。")
         case .insecurePublicHTTP:
-            return String(localized: "出于安全考虑，公网 WebDAV 地址仅支持 HTTPS；局域网 NAS / 本机可使用 HTTP。")
+            return String(localized: "请使用 HTTPS 连接 WebDAV。仅本机回环地址可使用 HTTP。")
         case .invalidRemotePath:
             return String(localized: "云端同步文件路径无效，不能包含 .. 或特殊查询字符。")
         case .missingCredentials:
@@ -100,13 +100,15 @@ private final class WebDAVRedirectGuardDelegate: NSObject, URLSessionTaskDelegat
 
 private final class WebDAVBoundedDownloadDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let maxBytes: Int
+    private let validateDownload: Bool
     private let lock = NSLock()
     private var continuation: CheckedContinuation<(Data, HTTPURLResponse), Error>?
     private var httpResponse: HTTPURLResponse?
     private var data = Data()
     private var terminalError: Error?
 
-    init(maxBytes: Int, continuation: CheckedContinuation<(Data, HTTPURLResponse), Error>) {
+    init(maxBytes: Int, validateDownload: Bool = true, continuation: CheckedContinuation<(Data, HTTPURLResponse), Error>) {
+        self.validateDownload = validateDownload
         self.maxBytes = maxBytes
         self.continuation = continuation
     }
@@ -146,19 +148,19 @@ private final class WebDAVBoundedDownloadDelegate: NSObject, URLSessionDataDeleg
             completionHandler(.cancel)
             return
         }
-        if http.statusCode == 404 {
+        if validateDownload && http.statusCode == 404 {
             lock.withLock { terminalError = WebDAVSyncError.remoteNotFound }
             completionHandler(.cancel)
             return
         }
         do {
-            try WebDAVSyncService.validateStatusCode(http.statusCode, allow207: false)
+            if validateDownload { try WebDAVSyncService.validateStatusCode(http.statusCode, allow207: false) }
         } catch {
             lock.withLock { terminalError = error }
             completionHandler(.cancel)
             return
         }
-        if http.expectedContentLength > Int64(maxBytes) {
+        if dataTask.originalRequest?.httpMethod != "HEAD", http.expectedContentLength > Int64(maxBytes) {
             lock.withLock { terminalError = WebDAVSyncError.payloadTooLarge }
             completionHandler(.cancel)
             return
@@ -175,7 +177,7 @@ private final class WebDAVBoundedDownloadDelegate: NSObject, URLSessionDataDeleg
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
         let exceeded = lock.withLock { () -> Bool in
             guard terminalError == nil else { return true }
-            if data.count + chunk.count > maxBytes {
+            if chunk.count > maxBytes - data.count {
                 terminalError = WebDAVSyncError.payloadTooLarge
                 data.removeAll(keepingCapacity: false)
                 return true
@@ -267,7 +269,7 @@ enum WebDAVSyncService {
               components.fragment == nil else {
             throw WebDAVSyncError.invalidURL
         }
-        if NetworkLocation.isPlainHTTPToPublicHost(baseURL: trimmed) {
+        if NetworkLocation.isInsecureServiceURL(trimmed) {
             throw WebDAVSyncError.insecurePublicHTTP
         }
         let normalizedString = trimmed.hasSuffix("/") ? trimmed : "\(trimmed)/"
@@ -331,10 +333,7 @@ enum WebDAVSyncService {
         request.httpMethod = "OPTIONS"
         request.setValue(basicAuthHeader(username: cleanUser, password: password), forHTTPHeaderField: "Authorization")
 
-        let (_, response) = try await (session ?? defaultSession).data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw WebDAVSyncError.httpError(0)
-        }
+        let (_, http) = try await boundedResponse(to: request, session: session)
         try validateStatusCode(http.statusCode, allow207: true)
     }
 
@@ -407,10 +406,7 @@ enum WebDAVSyncService {
         head.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control")
         head.setValue(basicAuthHeader(username: cleanUser, password: password), forHTTPHeaderField: "Authorization")
 
-        let (_, response) = try await (session ?? defaultSession).data(for: head)
-        guard let http = response as? HTTPURLResponse else {
-            throw WebDAVSyncError.httpError(0)
-        }
+        let (_, http) = try await boundedResponse(to: head, session: session)
         if http.statusCode == 404 {
             return .missing
         }
@@ -434,8 +430,7 @@ enum WebDAVSyncService {
         request.setValue("*", forHTTPHeaderField: "If-Match") // Never create a lock-null resource.
         request.setValue("application/xml; charset=utf-8", forHTTPHeaderField: "Content-Type")
         request.httpBody = Data(#"<lockinfo xmlns="DAV:"><lockscope><exclusive/></lockscope><locktype><write/></locktype></lockinfo>"#.utf8)
-        let (_, reply) = try await (session ?? defaultSession).data(for: request)
-        guard let http = reply as? HTTPURLResponse else { throw WebDAVSyncError.httpError(0) }
+        let (_, http) = try await boundedResponse(to: request, session: session)
         switch http.statusCode {
         case 200: break
         case 404, 412: throw WebDAVSyncError.preconditionFailed
@@ -458,8 +453,7 @@ enum WebDAVSyncService {
         request.httpMethod = "UNLOCK"
         request.setValue(basicAuthHeader(username: username, password: password), forHTTPHeaderField: "Authorization")
         request.setValue(lock.token, forHTTPHeaderField: "Lock-Token")
-        let (_, reply) = try await (session ?? defaultSession).data(for: request)
-        guard let http = reply as? HTTPURLResponse else { throw WebDAVSyncError.httpError(0) }
+        let (_, http) = try await boundedResponse(to: request, session: session)
         if http.statusCode == 404 || http.statusCode == 409 { return } // Already expired or removed.
         try validateStatusCode(http.statusCode, allow207: false)
     }
@@ -588,14 +582,12 @@ enum WebDAVSyncService {
             var mkcol = URLRequest(url: dirURL)
             mkcol.httpMethod = "MKCOL"
             mkcol.setValue(auth, forHTTPHeaderField: "Authorization")
-            let (_, mkcolResp) = try await activeSession.data(for: mkcol)
-            if let http = mkcolResp as? HTTPURLResponse {
-                if http.statusCode == 401 || http.statusCode == 403 {
-                    throw WebDAVSyncError.unauthorized
-                }
-                if (300...399).contains(http.statusCode) {
-                    throw WebDAVSyncError.crossHostRedirect
-                }
+            let (_, http) = try await boundedResponse(to: mkcol, session: activeSession)
+            if http.statusCode == 401 || http.statusCode == 403 {
+                throw WebDAVSyncError.unauthorized
+            }
+            if (300...399).contains(http.statusCode) {
+                throw WebDAVSyncError.crossHostRedirect
             }
         }
 
@@ -616,10 +608,7 @@ enum WebDAVSyncService {
             put.setValue(formatHTTPDate(mod), forHTTPHeaderField: "If-Unmodified-Since")
         }
 
-        let (_, response) = try await activeSession.upload(for: put, fromFile: fileURL)
-        guard let http = response as? HTTPURLResponse else {
-            throw WebDAVSyncError.httpError(0)
-        }
+        let (_, http) = try await boundedResponse(to: put, session: activeSession, uploadFile: fileURL)
         if http.statusCode == 412 {
             throw WebDAVSyncError.preconditionFailed
         }
@@ -646,15 +635,29 @@ enum WebDAVSyncService {
         get.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control")
         get.setValue(basicAuthHeader(username: cleanUser, password: password), forHTTPHeaderField: "Authorization")
 
+        let (data, http) = try await boundedResponse(to: get, session: session, maxBytes: maxBytes, validateDownload: true)
+        return (data, metadata(from: http, exists: true))
+    }
+
+    /// Limit both download and control replies; HEAD advertises the resource size, not the response size.
+    private static func boundedResponse(
+        to request: URLRequest, session: URLSession?, uploadFile: URL? = nil,
+        maxBytes: Int = 1024 * 1024, validateDownload: Bool = false
+    ) async throws -> (Data, HTTPURLResponse) {
         let activeSession = session ?? defaultSession
         let taskBox = WebDAVCancellableTaskBox()
         let (data, http): (Data, HTTPURLResponse) = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 let delegate = WebDAVBoundedDownloadDelegate(
-                    maxBytes: maxBytes,
+                    maxBytes: maxBytes, validateDownload: validateDownload,
                     continuation: continuation
                 )
-                let task = activeSession.dataTask(with: get)
+                let task: URLSessionDataTask
+                if let uploadFile {
+                    task = activeSession.uploadTask(with: request, fromFile: uploadFile)
+                } else {
+                    task = activeSession.dataTask(with: request)
+                }
                 task.delegate = delegate
                 if taskBox.bind(task: task, delegate: delegate) {
                     task.cancel()
@@ -666,7 +669,7 @@ enum WebDAVSyncService {
         } onCancel: {
             taskBox.cancel()
         }
-        return (data, metadata(from: http, exists: true))
+        return (data, http)
     }
 
     static func downloadEncryptedBackup(

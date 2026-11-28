@@ -156,6 +156,7 @@ struct AuditP1SettingsUXTests {
         let passphraseAccount = "test/audit-p1-webdav-pass/\(UUID().uuidString)"
         defer {
             defaults.removePersistentDomain(forName: suiteName)
+            KeychainService.shared.deleteSecret(account: passwordAccount + "/configuration")
             KeychainService.shared.deleteSecret(account: passwordAccount)
             KeychainService.shared.deleteSecret(account: passphraseAccount)
         }
@@ -209,6 +210,15 @@ struct AuditP1SettingsUXTests {
         #expect(persisted.serverURL == "https://dav.jianguoyun.com/dav/")
         #expect(persisted.username == "alice@example.com")
         #expect(persisted.password == "app-specific-secret")
+        var moved = persisted
+        moved.serverURL = "https://different.example.org/dav/"
+        #expect(moved.password.isEmpty && moved.syncPassphrase.isEmpty)
+        var switched = persisted
+        switched.username = "another-user"
+        #expect(switched.password.isEmpty && switched.syncPassphrase.isEmpty)
+        prefs.webDAVUsername = "another-user"
+        #expect(WebDAVDraftConfig.load(from: prefs, passwordAccount: passwordAccount, passphraseAccount: passphraseAccount).password.isEmpty)
+        prefs.webDAVUsername = persisted.username
         #expect(persisted.syncPassphrase == "strong-passphrase-2026")
         #expect(!draft.hasUnsavedChanges(comparedTo: persisted))
         #expect(!draft.canSave(comparedTo: persisted))

@@ -196,16 +196,32 @@ final class AppPreferences {
         }
     }
 
+    private(set) var webDAVConfigurationGeneration: UInt64 = 0
+
+    func didChangeWebDAVConfiguration() { webDAVConfigurationGeneration &+= 1 }
+
+    var webDAVUsesBoundCredentials: Bool {
+        get { defaults.bool(forKey: "iosbox.pref.webDAVUsesBoundCredentials") }
+        set { defaults.set(newValue, forKey: "iosbox.pref.webDAVUsesBoundCredentials") }
+    }
+
     var webDAVServerURL: String {
-        didSet { defaults.set(webDAVServerURL.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Keys.webDAVServerURL) }
+        didSet {
+            if oldValue != webDAVServerURL { didChangeWebDAVConfiguration() }
+            defaults.set(webDAVServerURL.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Keys.webDAVServerURL)
+        }
     }
 
     var webDAVUsername: String {
-        didSet { defaults.set(webDAVUsername.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Keys.webDAVUsername) }
+        didSet {
+            if oldValue != webDAVUsername { didChangeWebDAVConfiguration() }
+            defaults.set(webDAVUsername.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Keys.webDAVUsername)
+        }
     }
 
     var webDAVRemotePath: String {
         didSet {
+            if oldValue != webDAVRemotePath { didChangeWebDAVConfiguration() }
             let clean = webDAVRemotePath.trimmingCharacters(in: .whitespacesAndNewlines)
             defaults.set(clean.isEmpty ? "Fugue/fugue-sync.enc.json" : clean, forKey: Keys.webDAVRemotePath)
         }

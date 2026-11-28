@@ -116,11 +116,12 @@ final class Phase3BookmarksBudgetWebDAVTests: XCTestCase {
         XCTAssertEqual(resolved.targetURL.absoluteString, "https://dav.jianguoyun.com/dav/Fugue/fugue-sync.enc.json")
         XCTAssertEqual(resolved.parentDirectories.map(\.absoluteString), ["https://dav.jianguoyun.com/dav/Fugue/"])
 
+        XCTAssertThrowsError(try WebDAVSyncService.resolvedTarget(serverURL: "http://192.168.1.50:5005/webdav/", remotePath: "sync.enc.json"))
         let lan = try WebDAVSyncService.resolvedTarget(
-            serverURL: "http://192.168.1.50:5005/webdav/",
+            serverURL: "http://127.0.0.1:5005/webdav/",
             remotePath: "sync.enc.json"
         )
-        XCTAssertEqual(lan.targetURL.absoluteString, "http://192.168.1.50:5005/webdav/sync.enc.json")
+        XCTAssertEqual(lan.targetURL.absoluteString, "http://127.0.0.1:5005/webdav/sync.enc.json")
         XCTAssertTrue(lan.parentDirectories.isEmpty)
 
         XCTAssertThrowsError(

@@ -30,7 +30,8 @@ extension BackupService {
             if case .enforce(let store) = tombstonePolicy {
                 enforcingTombstones = true
                 mergedTombstones = store.tombstoneMap()
-                let incoming = archive.tombstones ?? []
+                let cutoff = Date().addingTimeInterval(-SyncTombstoneStore.retentionInterval)
+                let incoming = (archive.tombstones ?? []).filter { $0.kind.retainsDeletion(at: $0.deletedAt, cutoff: cutoff) }
                 sidecars.incomingTombstones = incoming
                 for mark in incoming {
                     if let existing = mergedTombstones[mark.key], existing >= mark.deletedAt { continue }
@@ -58,11 +59,29 @@ extension BackupService {
                 throw BackupError.conversationMessageLimit
             }
             let incomingMessages = archive.conversations.flatMap(\.messages)
+            var remainingRevisionBudget = maximumArchiveRevisions
+            for message in incomingMessages {
+                try countRevisions(in: message, remaining: &remainingRevisionBudget)
+            }
             let incomingRequests = archive.requests ?? []
             let latestByMessage = Dictionary(grouping: incomingRequests, by: \.messageID)
                 .compactMapValues { $0.max(by: { $0.attempt < $1.attempt })?.id }
             let incomingMemories = archive.memories ?? []
             let incomingBooks = archive.books ?? []
+            if let learning = archive.englishCoach {
+                guard learning.memory.weakWords.count <= 50, learning.memory.grammarBlindspots.count <= 40,
+                      learning.memory.masteredChunks.count <= 120, learning.recentTopicTitles.count <= 20 else {
+                    throw BackupError.unrecognizedFormat
+                }
+            }
+            for record in (archive.friendMemories?.records ?? [:]).values {
+                let range = 0..<BookManuscript.maximumChapters
+                guard record.entries.count <= FriendMemoryStore.maximumEntriesPerFriend,
+                      record.summaryThroughChapter.map(range.contains) != false,
+                      record.entries.allSatisfy({ $0.throughChapter.map(range.contains) != false }) else {
+                    throw BackupError.unrecognizedFormat
+                }
+            }
             let collections = archive.memoryCollections ?? []
             guard unique(collections.map(\.id)), collections.allSatisfy(\.isValid) else { throw BackupError.unrecognizedFormat }
             let annotations = archive.annotations ?? []
@@ -90,7 +109,16 @@ extension BackupService {
             var existingMessages = Dictionary(uniqueKeysWithValues:
                 try txContext.fetch(FetchDescriptor<ChatMessage>()).map { ($0.id, $0) })
             for conversation in archive.conversations {
+                var groupParents: [UUID: UUID] = [:]
+                for msg in existingConversations[conversation.id]?.messages ?? [] {
+                    if let group = msg.comparisonGroupID { groupParents[group] = msg.parentMessageID ?? ConversationTree.virtualRootID }
+                }
                 for incoming in conversation.messages {
+                    if let group = incoming.comparisonGroupID {
+                        let parent = incoming.parentMessageID ?? ConversationTree.virtualRootID
+                        if let existing = groupParents[group], existing != parent { throw BackupError.conflictingIDs }
+                        groupParents[group] = parent
+                    }
                     if let local = existingMessages[incoming.id], local.conversation?.id != conversation.id {
                         throw BackupError.conflictingIDs
                     }
@@ -128,8 +156,9 @@ extension BackupService {
                         summary.deleted += 1
                     }
                 }
+                let incomingProviderDates = Dictionary(uniqueKeysWithValues: archive.providers.compactMap { p in p.updatedAt.map { (p.id, $0) } })
                 for localProvider in localProviders {
-                    if isBlockedByTombstone(kind: .provider, id: localProvider.id, timestamp: localProvider.updatedAt) {
+                    if isBlockedByTombstone(kind: .provider, id: localProvider.id, timestamp: max(localProvider.updatedAt, incomingProviderDates[localProvider.id] ?? .distantPast)) {
                         let credID = localProvider.credentialID
                         sidecars.deletedKeychainAccounts.append(credID.uuidString)
                         sidecars.deletedKeychainAccounts.append(KeychainService.extraKeysAccount(providerID: credID))
@@ -199,9 +228,16 @@ extension BackupService {
                     continue
                 }
                 if let local = try BookLibrary.find(book.id, in: txContext) {
-                    if let updated = try mergePDFPages(book, into: local) {
-                        chapterCounts[book.id] = updated
-                        sidecars.enrichedBookIDs.append(book.id)
+                    // Imported OCR text cannot establish that new pages came from the local PDF.
+                    // Keep the local citation target stable and retain a distinct manuscript by its content ID.
+                    if prepared.id != local.id, prepared.chapterManifest != local.chapterManifest,
+                       try BookLibrary.find(prepared.id, in: txContext) == nil {
+                        txContext.insert(BookVolume(id: prepared.id, title: book.title,
+                                                   chapterManifest: prepared.chapterManifest,
+                                                   byteCount: prepared.data.count, importedAt: book.importedAt))
+                        chapterCounts[prepared.id] = prepared.chapterTitles.count
+                        summary.books += 1
+                        if !enforcingTombstones { sidecars.manuallyRestoredItems.append((.book, prepared.id)) }
                     }
                 } else {
                     txContext.insert(BookVolume(
@@ -273,13 +309,17 @@ extension BackupService {
                     for i in settings.groupMembers.indices {
                         let member = settings.groupMembers[i]
                         if let pid = member.profileID, updatedProfileIDs.contains(pid), let updated = linkedProfiles[pid] {
-                            settings.groupMembers[i] = updated.inRoom(replacing: member)
+                            var merged = updated.inRoom(replacing: member)
+                            merged.target = member.target
+                            merged.bookFriend = member.bookFriend
+                            settings.groupMembers[i] = merged
                             touched = true
                         }
                     }
                     if let old = settings.privatePersona, let pid = old.profileID, updatedProfileIDs.contains(pid), let updated = linkedProfiles[pid] {
                         var mergedPersona = updated.preservingFeedProgress(from: old, keepEnabled: true)
                         mergedPersona.target = old.target
+                        mergedPersona.bookFriend = old.bookFriend
                         settings.privatePersona = mergedPersona
                         if localConv.title == old.name { localConv.title = updated.name }
                         localConv.assistantEmoji = updated.avatarEmoji
@@ -329,6 +369,7 @@ extension BackupService {
                     local.updatedTimestamp = timestamp
                     continue
                 }
+                guard existingMemories.count < PersonalMemory.maximumCount else { throw BackupError.unrecognizedFormat }
                 let memory = PersonalMemory(
                     id: mem.id,
                     content: mem.content,
@@ -365,7 +406,7 @@ extension BackupService {
                     baseURL: p.baseURL, iconSymbol: p.iconSymbol, accentHex: p.accentHex,
                     isEnabled: false,
                     sortOrder: p.sortOrder, models: p.models,
-                    customHeaders: p.customHeaders, notes: p.notes, isRestored: true
+                    customHeaders: p.customHeaders.map(BackupService.portableHeader), notes: p.notes, isRestored: true
                 )
                 if let incomingUpdated = p.updatedAt {
                     provider.updatedAt = incomingUpdated
@@ -377,6 +418,7 @@ extension BackupService {
             }
 
             for var p in archive.presets {
+                p.thinkingBudgetTokens = min(max(0, p.thinkingBudgetTokens), 32768)
                 if isBlockedByTombstone(kind: .preset, id: p.id, timestamp: nil) { continue }
                 if existingPresets.contains(p.id) {
                     guard enforcingTombstones, let local = localPresetsByID[p.id] else { summary.skipped += 1; continue }
@@ -418,11 +460,16 @@ extension BackupService {
             }
 
             for var c in archive.conversations {
+                c.thinkingBudgetTokens = min(max(0, c.thinkingBudgetTokens), 32768)
+                var seenTargets = Set<String>()
+                c.arenaTargets = Array(c.arenaTargets.filter { seenTargets.insert($0.id).inserted }.prefix(4))
                 if isBlockedByTombstone(kind: .conversation, id: c.id, timestamp: c.updatedAt) {
                     continue
                 }
                 c.resolveLinkedPersonas(linkedProfiles)
                 if var settings = c.assistanceSettings {
+                    let callSeconds = PracticeMeter.validSeconds(settings.voicePractice?.callSeconds)
+                    settings.voicePractice?.callSeconds = callSeconds
                     settings.bookFriend = checkedProgress(settings.bookFriend)
                     if var persona = settings.privatePersona {
                         persona.bookFriend = checkedProgress(persona.bookFriend)
@@ -435,7 +482,7 @@ extension BackupService {
                 }
                 let localChat = existingConversations[c.id]
                 var changes = localChat?.backupState.messageChanges ?? [:]
-                if enforcingTombstones || localChat == nil {
+                if enforcingTombstones {
                     for (id, remote) in c.messageChanges ?? [:] where remote.supersedes(changes[id]) {
                         changes[id] = remote
                     }
@@ -531,7 +578,7 @@ extension BackupService {
                     if c.updatedAt > local.updatedAt { local.updatedAt = c.updatedAt; updatedExisting = true }
                     for incomingMsg in c.messages {
                         guard let localMsg = existingMessages[incomingMsg.id] else { continue }
-                        let incomingMeta = incomingMsg.assistanceMetadata ?? AssistanceMetadata()
+                        let incomingMeta = sanitizedRestoredMetadata(incomingMsg.assistanceMetadata ?? AssistanceMetadata())
                         var localMeta = localMsg.assistanceMetadata
                         var metaMutated = mergeReplies(incomingMsg, into: localMsg, metadata: &localMeta,
                                                        requests: recordsByID)
@@ -543,22 +590,32 @@ extension BackupService {
                         }
                         if enforcingTombstones, let timestamp = incomingMeta.bookmarkUpdatedTimestamp,
                            timestamp > (localMeta.bookmarkUpdatedTimestamp ?? 0) {
+                            if !incomingMeta.isBookmarked { sidecars.removedBookmarks.append((c.id, localMsg.id)) }
                             localMeta.isBookmarked = incomingMeta.isBookmarked
                             localMeta.bookmarkUpdatedTimestamp = timestamp
                             metaMutated = true
-                        } else if incomingMeta.isBookmarked && !localMeta.isBookmarked &&
+                        } else if incomingMsg.role == localMsg.roleRaw && incomingMsg.content == localMsg.content &&
+                                    incomingMeta.isBookmarked && !localMeta.isBookmarked &&
                                     localMeta.bookmarkUpdatedTimestamp == nil && incomingMeta.bookmarkUpdatedTimestamp == nil {
                             localMeta.isBookmarked = true
                             metaMutated = true
                         }
                         if let incoming = incomingMeta.arenaDecisions, !incoming.isEmpty {
-                            let decisions = ArenaDecision.merged(localMeta.arenaDecisions ?? [], incoming)
+                            let saved = localMeta.arenaDecisions ?? []
+                            let savedIDs = Set(saved.map(\.id))
+                            let allowed = incoming.filter {
+                                $0.selectedID == localMsg.id && $0.groupID == localMsg.comparisonGroupID &&
+                                    (enforcingTombstones || ($0.isDeleted != true && !savedIDs.contains($0.id)))
+                            }
+                            let decisions = ArenaDecision.merged(saved, allowed)
                             if decisions != localMeta.arenaDecisions {
                                 localMeta.arenaDecisions = decisions
                                 metaMutated = true
                             }
                         }
-                        for reaction in incomingMeta.groupReactions where !localMeta.groupReactions.contains(where: { $0.id == reaction.id }) {
+                        for reaction in incomingMeta.groupReactions {
+                            guard localMeta.groupReactions.count < 2,
+                                  !localMeta.groupReactions.contains(where: { $0.memberID == reaction.memberID }) else { continue }
                             localMeta.groupReactions.append(reaction)
                             metaMutated = true
                         }
@@ -584,6 +641,10 @@ extension BackupService {
                     c.assistanceSettings?.automaticRouting = false
                     c.assistanceSettings?.fallbackEnabled = false
                     c.assistanceSettings?.autoGenerateTitle = false
+                    if !enforcingTombstones {
+                        c.assistanceSettings?.enableAgentTools = false
+                        c.assistanceSettings?.enableNativeGrounding = false
+                    }
                     conversation = try restoredConversation(c, exportedAt: archive.exportedAt)
                     txContext.insert(conversation)
                     localIDs = []
@@ -634,9 +695,11 @@ extension BackupService {
                     if let originalMeta = m.assistanceMetadata {
                         message.assistanceMetadata = sanitizedRestoredMetadata(originalMeta)
                     }
-                    if let reqID = m.latestRequestID, let linked = recordsByID[reqID] {
+                    if let reqID = m.latestRequestID, let linked = recordsByID[reqID],
+                       linked.conversationID == c.id, linked.messageID == m.id {
                         message.latestRequest = linked
-                    } else if let latestID = latestByMessage[m.id], let fallbackLinked = recordsByID[latestID] {
+                    } else if let latestID = latestByMessage[m.id], let fallbackLinked = recordsByID[latestID],
+                              fallbackLinked.conversationID == c.id, fallbackLinked.messageID == m.id {
                         message.latestRequest = fallbackLinked
                     }
                     if let group = m.comparisonGroupID, groupsWithLocalSelection.contains(group) {

@@ -1,4 +1,5 @@
 import CommonCrypto
+import Compression
 import CryptoKit
 import Foundation
 import FugueCore
@@ -6,11 +7,13 @@ import Security
 
 public enum FugueV2Constants {
     public static let formatVersion = 2
+    public static let revisionedFormatVersion = 3
     public static let kdfAlgorithm = "PBKDF2-HMAC-SHA256"
     public static let pbkdf2Iterations: UInt32 = 600_000
     public static let minimumIterations: UInt32 = 10_000
     public static let maximumIterations: UInt32 = 2_000_000
     public static let minimumPasswordCharacters = 8
+    public static let maximumArchiveBytes = 256 * 1024 * 1024
     public static let hotWindowDays = 30
     public static let hotCutoffSeconds: TimeInterval = TimeInterval(hotWindowDays) * 86_400
 
@@ -84,6 +87,9 @@ public struct FugueV2Manifest: Codable, Equatable, Sendable {
     public var deviceID: String
     public var hotRevisionDigest: String
     public var coldRevisionDigest: String?
+    /// Absent in the original fixed-path format.
+    public var usesRevisionPaths: Bool? = nil
+    public var usesKeyedBlobNames: Bool? = nil
     public var knownBlobDigests: [String]
     public var hotConversationIDs: [UUID]
     public var coldConversationIDs: [UUID]
@@ -166,15 +172,26 @@ public enum FugueV2Crypto {
         }
     }
 
-    public static func decompressLZFSE(_ data: Data) throws -> Data {
+    public static func decompressLZFSE(_ data: Data, maxBytes: Int = FugueV2Constants.maximumArchiveBytes) throws -> Data {
         do {
-            return try (data as NSData).decompressed(using: .lzfse) as Data
+            var result = Data()
+            let filter = try OutputFilter(.decompress, using: .lzfse) { chunk in
+                guard let chunk else { return }
+                guard chunk.count <= maxBytes - result.count else {
+                    throw FugueV2CryptoError.decompressionFailed
+                }
+                result.append(chunk)
+            }
+            try filter.write(data)
+            try filter.finalize()
+            return result
         } catch {
             throw FugueV2CryptoError.decompressionFailed
         }
     }
 
     public static func compressAndSeal(_ plaintext: Data, using key: SymmetricKey, aadContext: String) throws -> Data {
+        guard plaintext.count <= FugueV2Constants.maximumArchiveBytes else { throw FugueV2CryptoError.compressionFailed }
         let compressed = try compressLZFSE(plaintext)
         let aad = Data("fugue.v2.\(aadContext)".utf8)
         let sealed = try AES.GCM.seal(compressed, using: key, authenticating: aad)
@@ -182,17 +199,31 @@ public enum FugueV2Crypto {
         return combined
     }
 
-    public static func openAndDecompress(_ combinedCiphertext: Data, using key: SymmetricKey, aadContext: String) throws -> Data {
+    public static func openAndDecompress(_ combinedCiphertext: Data, using key: SymmetricKey, aadContext: String, maxBytes: Int = FugueV2Constants.maximumArchiveBytes) throws -> Data {
         let aad = Data("fugue.v2.\(aadContext)".utf8)
         do {
             let box = try AES.GCM.SealedBox(combined: combinedCiphertext)
             let compressed = try AES.GCM.open(box, using: key, authenticating: aad)
-            return try decompressLZFSE(compressed)
+            return try decompressLZFSE(compressed, maxBytes: maxBytes)
         } catch let err as FugueV2CryptoError {
             throw err
         } catch {
             throw FugueV2CryptoError.wrongPasswordOrCorrupted
         }
+    }
+
+    public static func openRemoteManifest(_ ciphertext: Data, using key: SymmetricKey) throws -> Data {
+        do {
+            return try openAndDecompress(ciphertext, using: key, aadContext: "revisioned-manifest")
+        } catch FugueV2CryptoError.wrongPasswordOrCorrupted {
+            return try openAndDecompress(ciphertext, using: key, aadContext: "manifest")
+        }
+    }
+
+    public static func blobFileName(_ digest: String, key: SymmetricKey, keyed: Bool) -> String {
+        guard keyed else { return digest + ".enc" }
+        let tag = HMAC<SHA256>.authenticationCode(for: Data(("fugue.blob.name." + digest).utf8), using: key)
+        return tag.map { String(format: "%02x", $0) }.joined() + ".enc"
     }
 
     public static func sealBlob(_ rawData: Data, digest: String, using key: SymmetricKey) throws -> Data {

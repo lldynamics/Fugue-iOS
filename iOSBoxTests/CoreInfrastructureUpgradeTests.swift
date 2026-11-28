@@ -48,6 +48,58 @@ final class CoreInfrastructureUpgradeTests: XCTestCase {
         XCTAssertEqual(store.count(now: now), 0)
     }
 
+    func testLongOfflineSyncKeepsConversationAndMemoryDeletesAndExpiresUnversionedDeletes() throws {
+        let source = try makeInMemoryContainer()
+        let offlineDevice = try makeInMemoryContainer()
+        let bindings = PresetKnowledgeStore(fileURL: nil)
+        let localMarks = SyncTombstoneStore(fileURL: nil)
+        let remoteMarks = SyncTombstoneStore(fileURL: nil)
+        let oldDelete = Date().addingTimeInterval(-SyncTombstoneStore.retentionInterval - 86_400)
+        let beforeDelete = oldDelete.addingTimeInterval(-300)
+        let afterDelete = oldDelete.addingTimeInterval(300)
+        let staleChat = Conversation(title: "Old chat")
+        let revisedChat = Conversation(title: "Edited offline")
+        staleChat.updatedAt = beforeDelete
+        revisedChat.updatedAt = afterDelete
+        let staleMemory = PersonalMemory(content: "Old memory", createdAt: beforeDelete)
+        let revisedMemory = PersonalMemory(content: "Edited memory", createdAt: beforeDelete)
+        revisedMemory.updatedTimestamp = afterDelete.timeIntervalSince1970
+        let preset = AssistantPreset(name: "Offline preset")
+        let target = ResolvedModelTarget(providerID: UUID(), providerName: "Fixture", protocolType: .openAICompatible,
+                                         modelID: "model", modelDisplayName: "Model", accentHex: "#000000",
+                                         supportsVision: false, supportsReasoning: false)
+        let profile = try PersonaProfile(GroupMember(name: "Offline profile", rolePrompt: "", target: target))
+        let context = offlineDevice.mainContext
+        context.insert(staleChat)
+        context.insert(revisedChat)
+        context.insert(staleMemory)
+        context.insert(revisedMemory)
+        context.insert(preset)
+        context.insert(profile)
+        try context.save()
+        remoteMarks.recordDeletions(kind: .conversation, ids: [staleChat.id, revisedChat.id], at: oldDelete)
+        remoteMarks.recordDeletions(kind: .memory, ids: [staleMemory.id, revisedMemory.id], at: oldDelete)
+        remoteMarks.recordDeletions(kind: .book, ids: (0...SyncTombstoneStore.maximumEntries).map { _ in UUID() })
+        var remote = try BackupService.makeArchive(context: source.mainContext, knowledgeStore: bindings, tombstoneStore: remoteMarks)
+        XCTAssertEqual(remote.tombstones?.filter { $0.kind == .conversation || $0.kind == .memory }.count, 4)
+        XCTAssertEqual(remote.tombstones?.filter { $0.kind == .book }.count, SyncTombstoneStore.maximumEntries)
+        // Simulate a backup from an older client that still transmits expired unversioned marks.
+        remote.tombstones?.append(SyncTombstone(kind: .preset, id: preset.id, deletedAt: oldDelete))
+        remote.tombstones?.append(SyncTombstone(kind: .personaProfile, id: profile.id, deletedAt: oldDelete))
+        let staleSnapshot = try BackupService.makeArchive(context: context, knowledgeStore: bindings, tombstoneStore: localMarks)
+        let imported = try BackupService.apply(.full(remote), to: context, knowledgeStore: bindings, tombstonePolicy: .enforce(localMarks))
+        XCTAssertEqual(imported.deleted, 2)
+        _ = try BackupService.apply(.full(staleSnapshot), to: context, knowledgeStore: bindings, tombstonePolicy: .enforce(localMarks))
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Conversation>()).map(\.id), [revisedChat.id])
+        XCTAssertEqual(try context.fetch(FetchDescriptor<PersonalMemory>()).map(\.id), [revisedMemory.id])
+        XCTAssertEqual(try context.fetch(FetchDescriptor<AssistantPreset>()).map(\.id), [preset.id])
+        XCTAssertEqual(try context.fetch(FetchDescriptor<PersonaProfile>()).map(\.id), [profile.id])
+        XCTAssertNil(localMarks.latestDeletion(kind: .conversation, id: revisedChat.id))
+        XCTAssertNil(localMarks.latestDeletion(kind: .memory, id: revisedMemory.id))
+        XCTAssertNil(localMarks.latestDeletion(kind: .preset, id: preset.id))
+        XCTAssertNil(localMarks.latestDeletion(kind: .personaProfile, id: profile.id))
+    }
+
     func testBackupSyncMergeWithTombstonesPropagatesDeletesAndRespectsNewerEdits() throws {
         let deviceA = try makeInMemoryContainer()
         let deviceB = try makeInMemoryContainer()

@@ -5,6 +5,8 @@ import ZIPFoundation
 final class ZIPFoundationContainerWriter: FugueV2ArchiveContainerWriter {
     private let archive: Archive
 
+    private var remainingBytes = FugueV2Constants.maximumArchiveBytes
+
     init(creatingAt url: URL) throws {
         let fm = FileManager.default
         if fm.fileExists(atPath: url.path) {
@@ -14,6 +16,8 @@ final class ZIPFoundationContainerWriter: FugueV2ArchiveContainerWriter {
     }
 
     func writeEntry(path: String, data: Data, compressed: Bool) throws {
+        guard data.count <= remainingBytes else { throw BackupError.fileTooLarge }
+        remainingBytes -= data.count
         try autoreleasepool {
             let method: CompressionMethod = compressed ? .deflate : .none
             let byteCount = Int64(data.count)
@@ -34,7 +38,11 @@ final class ZIPFoundationContainerWriter: FugueV2ArchiveContainerWriter {
 final class ZIPFoundationContainerReader: FugueV2ArchiveContainerReader {
     private let archive: Archive
 
+    private var remainingBytes = FugueV2Constants.maximumArchiveBytes
+
     init(openingAt url: URL) throws {
+        let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        guard let size, size <= FugueV2Constants.maximumArchiveBytes else { throw BackupError.fileTooLarge }
         self.archive = try Archive(url: url, accessMode: .read)
     }
 
@@ -51,11 +59,18 @@ final class ZIPFoundationContainerReader: FugueV2ArchiveContainerReader {
 
     func readEntry(path: String) throws -> Data? {
         guard let entry = archive[path] else { return nil }
+        let limit = min(remainingBytes, path == FugueV2Constants.kdfFileName ? 4096 : remainingBytes)
+        guard entry.type == .file, entry.uncompressedSize <= UInt64(limit) else { throw BackupError.fileTooLarge }
         var collected = Data()
         collected.reserveCapacity(Int(min(entry.uncompressedSize, 4 * 1024 * 1024)))
-        _ = try archive.extract(entry) { chunk in
+        let checksum = try archive.extract(entry) { chunk in
+            guard chunk.count <= limit - collected.count else { throw BackupError.fileTooLarge }
             collected.append(chunk)
         }
+        guard checksum == entry.checksum, collected.count == entry.uncompressedSize else {
+            throw BackupError.unrecognizedFormat
+        }
+        remainingBytes -= collected.count
         return collected
     }
 }

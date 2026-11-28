@@ -2,7 +2,7 @@ import SwiftData
 import SwiftUI
 
 enum BackupDataGroup: String, CaseIterable, Identifiable {
-    case conversations, books, people, memories, providers, requests, english, credentials, drafts
+    case conversations, books, people, memories, friendMemories, providers, requests, english, credentials, drafts
     var id: Self { self }
 
     var title: LocalizedStringKey {
@@ -11,6 +11,7 @@ enum BackupDataGroup: String, CaseIterable, Identifiable {
         case .books: "书架、进度与摘录"
         case .people: "助手与人物档案"
         case .memories: "个人长期记忆"
+        case .friendMemories: "好友记忆"
         case .providers: "服务商与模型"
         case .requests: "用量记录"
         case .english: "英语学习资料"
@@ -29,6 +30,7 @@ struct BackupRecoveryPlan: Identifiable {
 
     let id = UUID()
     let content: Content
+    let staging: BackupBlobStaging?
     var counts: [BackupDataGroup: Int] = [:]
     var existingConversations = 0
     var existingProviders = 0
@@ -41,7 +43,8 @@ struct BackupRecoveryPlan: Identifiable {
     var previouslyRecoveredDrafts = 0
     var unreadableDrafts = 0
 
-    init(_ content: Content, in context: ModelContext, draftStore: ChatDraftStore? = nil) throws {
+    init(_ content: Content, in context: ModelContext, draftStore: ChatDraftStore? = nil, staging: BackupBlobStaging? = nil) throws {
+        self.staging = staging
         self.content = content
         let archive: BackupArchive
         let localProviders = try context.fetch(FetchDescriptor<ProviderConfig>())
@@ -88,6 +91,7 @@ struct BackupRecoveryPlan: Identifiable {
         readingPositionCount = archive.shelfPositions?.count ?? 0
         counts[.people] = archive.presets.count + (archive.personaProfiles?.count ?? 0)
         counts[.memories] = archive.memories?.count ?? 0
+        counts[.friendMemories] = archive.friendMemories?.records.count ?? 0
         memoryCollectionCount = archive.memoryCollections?.count ?? 0
         counts[.providers] = archive.providers.count
         counts[.requests] = archive.requests?.count ?? 0
@@ -114,7 +118,7 @@ struct BackupRecoveryPlan: Identifiable {
             if !selected.contains(.memories) { copy.memories = nil; copy.memoryCollections = nil }
             if !selected.contains(.providers) { copy.providers = [] }
             if !selected.contains(.requests) { copy.requests = nil }
-            if !selected.contains(.people) && !selected.contains(.books) && !selected.contains(.memories) {
+            if !selected.contains(.friendMemories) {
                 copy.friendMemories = nil
             }
             if !selected.contains(.english) { copy.englishCoach = nil }
@@ -124,7 +128,9 @@ struct BackupRecoveryPlan: Identifiable {
         case .plain(.legacy(let chats)):
             return try BackupService.apply(.legacy(selected.contains(.conversations) ? chats : []), to: context, knowledgeStore: knowledgeStore)
         case .plain(.full(let archive)):
-            return try BackupService.apply(.full(filtered(archive)), to: context, knowledgeStore: knowledgeStore)
+            let selectedArchive = filtered(archive)
+            try staging?.commit(archive: selectedArchive, drafts: nil)
+            return try BackupService.apply(.full(selectedArchive), to: context, knowledgeStore: knowledgeStore)
         case .encrypted(var payload):
             payload.archive = filtered(payload.archive)
             if !selected.contains(.credentials) {
@@ -134,6 +140,7 @@ struct BackupRecoveryPlan: Identifiable {
                 payload.providerSecrets = []
             }
             if !selected.contains(.drafts) || !selected.contains(.conversations) { payload.drafts = nil }
+            try staging?.commit(archive: payload.archive, drafts: payload.drafts)
             return try EncryptedBackupService.applyDecryptedPayload(payload, to: context, knowledgeStore: knowledgeStore)
         }
     }

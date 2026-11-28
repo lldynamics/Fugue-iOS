@@ -56,23 +56,26 @@ enum FugueV2TestServerHelpers {
         guard let kdfData = files[FugueV2Constants.kdfFileName],
               let kdf = try? decoder.decode(FugueV2KDFDocument.self, from: kdfData),
               let salt = Data(base64Encoded: kdf.saltBase64),
-              let manifestEnc = files[FugueV2Constants.manifestEncryptedFileName],
-              let hotEnc = files[FugueV2Constants.hotStateEncryptedFileName] else {
+              let manifestEnc = files[FugueV2Constants.manifestEncryptedFileName] else {
             throw EncryptedBackupError.invalidEnvelope
         }
         let key = try FugueV2Crypto.deriveKey(password: passphrase, salt: salt, iterations: kdf.iterations)
-        let manifestRaw = try FugueV2Crypto.openAndDecompress(manifestEnc, using: key, aadContext: "manifest")
+        let manifestRaw = try FugueV2Crypto.openRemoteManifest(manifestEnc, using: key)
         let manifest = try decoder.decode(FugueV2Manifest.self, from: manifestRaw)
+        let hotName = manifest.usesRevisionPaths == true ? "hot-\(manifest.hotRevisionDigest).enc" : FugueV2Constants.hotStateEncryptedFileName
+        guard let hotEnc = files[hotName] else { throw EncryptedBackupError.invalidEnvelope }
         for digest in manifest.knownBlobDigests {
             let lower = digest.lowercased()
             if CASBlobStore.shared.contains(digest: lower) { continue }
-            if let enc = files["\(FugueV2Constants.blobsDirectoryName)/\(lower).enc"] {
+            let name = FugueV2Crypto.blobFileName(lower, key: key, keyed: manifest.usesKeyedBlobNames == true)
+            if let enc = files["\(FugueV2Constants.blobsDirectoryName)/\(name)"] {
                 let raw = try FugueV2Crypto.openBlob(enc, digest: lower, using: key)
                 _ = try CASBlobStore.shared.storeData(raw)
             }
         }
         let hotRaw = try FugueV2Crypto.openAndDecompress(hotEnc, using: key, aadContext: "hot-state")
-        let coldRaw = try files[FugueV2Constants.coldArchiveEncryptedFileName].map {
+        let coldName = manifest.usesRevisionPaths == true ? manifest.coldRevisionDigest.map { "cold-\($0).enc" } : FugueV2Constants.coldArchiveEncryptedFileName
+        let coldRaw = try coldName.flatMap { files[$0] }.map {
             try FugueV2Crypto.openAndDecompress($0, using: key, aadContext: "cold-archive")
         }
         return try FugueV2Packager.assembleFullPayload(hotData: hotRaw, coldData: coldRaw, casStore: .shared)
@@ -695,7 +698,10 @@ struct AuditP0StorageSyncPerfTests {
         let archiveFromA = try BackupService.makeArchive(context: containerA.mainContext, knowledgeStore: kb)
         _ = try BackupService.apply(.full(archiveFromA), to: containerB.mainContext, knowledgeStore: kb)
         let mergedBookB = try #require(try BookLibrary.find(prepared.id, in: containerB.mainContext))
-        #expect(mergedBookB.chapterTitles == ["Page 1", "Page 2"])
+        #expect(mergedBookB.chapterTitles == ["Page 1"])
+        let importedID = try PreparedBook(BookManuscript(title: bookA.title, chapters: enrichedZh)).id
+        let imported = try #require(try BookLibrary.find(importedID, in: containerB.mainContext))
+        #expect(try imported.snapshot().chapters == enrichedZh)
 
         // Progressive OCR enrichment updates global FTS5 book search results cleanly, even after initial indexing.
         let search = ConversationHistorySearch(index: index)
@@ -707,12 +713,12 @@ struct AuditP0StorageSyncPerfTests {
         #expect(firstBookHits.books.first?.chapterIndex == 1)
 
         let afterPage3 = BackgroundPDFOCRQueue.mergeChaptersInPageOrder(
-            existing: try mergedBookB.snapshot().chapters,
+            existing: try imported.snapshot().chapters,
             additions: [BookChapter(title: "第 3 页", text: "Third page background OCR addition")]
         )
-        mergedBookB.manuscript = try BookManuscript(title: mergedBookB.title, chapters: afterPage3).encoded()
-        mergedBookB.chapterTitles = afterPage3.map(\.title)
-        mergedBookB.manuscriptByteCount = mergedBookB.manuscript.count
+        imported.manuscript = try BookManuscript(title: imported.title, chapters: afterPage3).encoded()
+        imported.chapterTitles = afterPage3.map(\.title)
+        imported.manuscriptByteCount = imported.manuscript.count
         try containerB.mainContext.save()
 
         let enrichedBookHits = try await search.searchAll(

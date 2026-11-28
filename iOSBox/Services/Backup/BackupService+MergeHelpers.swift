@@ -5,9 +5,9 @@ import SwiftData
 extension BackupService {
     // MARK: Import
 
-    static func decodeFile(at url: URL) throws -> DecodedBackup {
+    static func decodeFile(at url: URL, staging: BackupBlobStaging? = nil) throws -> DecodedBackup {
         if ZIPFoundationContainerReader.isZipFile(at: url) {
-            let payload = try FugueV2Packager.readStreamingArchiveFile(at: url, password: nil, casStore: .shared)
+            let payload = try FugueV2Packager.readStreamingArchiveFile(at: url, password: nil, casStore: staging?.store ?? .shared)
             return .full(payload.archive)
         }
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
@@ -31,6 +31,8 @@ extension BackupService {
             for index in archive.conversations.indices {
                 archive.conversations[index].assistanceSettings = archive.conversations[index].assistanceSettings?.forPersonaBackup
             }
+            var content = InlineContent(exportStore: nil, remaining: maximumFileBytes)
+            try content.prepare(&archive)
             return .full(archive)
         }
         if let legacy = try? decoder.decode([LegacyExportConversation].self, from: data) {
@@ -55,7 +57,7 @@ extension BackupService {
         var updatedPresetMemoryBindings: [UUID: Set<UUID>?] = [:]
         var deletedConversationIDs: [UUID] = []
         var clearedHistoryIDs: [UUID] = []
-        var enrichedBookIDs: [UUID] = []
+        var removedBookmarks: [(UUID, UUID)] = []
         var deletedBookIDs: [UUID] = []
         var deletedPresetIDs: [UUID] = []
         var deletedMemoryIDs: [UUID] = []
@@ -127,6 +129,9 @@ extension BackupService {
         for presetID in sidecars.deletedPresetIDs {
             try? knowledgeStore.setBindings(volumes: [], memories: nil, for: presetID) {}
         }
+        if isPersistent {
+            for (chat, message) in sidecars.removedBookmarks { SpotlightIndexService.shared.removeMessage(conversationID: chat, messageID: message) }
+        }
         for bookID in sidecars.deletedBookIDs {
             try? knowledgeStore.removeVolume(bookID)
             Task {
@@ -134,13 +139,6 @@ extension BackupService {
                 if isPersistent {
                     await FullTextSearchIndex.shared.removeBookVolume(volumeID: bookID)
                 }
-            }
-        }
-        for bookID in sidecars.enrichedBookIDs where isPersistent {
-            Task {
-                await ProjectKnowledgeSearch.shared.invalidate(volumeID: bookID)
-                await BookReferenceSearch.shared.invalidate(bookID: bookID)
-                try? await FullTextSearchIndex.shared.invalidateBookVolume(bookID)
             }
         }
         for id in sidecars.clearedHistoryIDs where isPersistent {
@@ -333,33 +331,6 @@ extension BackupService {
         return changed
     }
 
-    static func mergePDFPages(_ incoming: BookVolume.Snapshot, into local: BookVolume) throws -> Int? {
-        let incomingChapters = incoming.resolvedChapters()
-        guard BookVolume.Snapshot.isPDFManuscript(incomingChapters) else { return nil }
-        let existing = (try? local.loadChapters()) ?? []
-        guard BookVolume.Snapshot.isPDFManuscript(existing) else { return nil }
-        let localStyle = existing.first.flatMap { BackgroundPDFOCRQueue.PageTitleStyle.detect(from: $0.title) } ?? .simplifiedChinese
-        var pages: [Int: BookChapter] = [:]
-        for chapter in existing {
-            if let page = BackgroundPDFOCRQueue.extractPageNumber(from: chapter.title), pages[page] == nil {
-                pages[page] = chapter
-            }
-        }
-        for chapter in incomingChapters {
-            guard let page = BackgroundPDFOCRQueue.extractPageNumber(from: chapter.title) else { continue }
-            if pages[page] == nil {
-                var normalized = chapter
-                normalized.title = localStyle.format(page: page)
-                pages[page] = normalized
-            }
-        }
-        guard pages.count != existing.count else { return nil }
-        let merged = pages.sorted { $0.key < $1.key }.map(\.value)
-        let data = try BookManuscript(title: local.title, chapters: merged).encoded()
-        try local.setChapters(merged, canonicalByteCount: data.count)
-        return merged.count
-    }
-
     static func mergeOrganization(_ incoming: ConversationBackup, into local: Conversation) -> Bool {
         let remote = incoming.organizationEdits ?? .init()
         var edits = local.backupState.organizationEdits ?? .init()
@@ -394,6 +365,8 @@ extension BackupService {
 
     static func sanitizedRestoredMetadata(_ source: AssistanceMetadata) -> AssistanceMetadata {
         var metadata = source
+        var reactingMembers = Set<UUID>()
+        metadata.groupReactions = source.groupReactions.prefix(2).filter { reactingMembers.insert($0.memberID).inserted }
         metadata.knowledgeEvidence = sanitized(source.knowledgeEvidence)
         metadata.bookReply = sanitized(source.bookReply)
         metadata.revisions = source.revisions.map { item in
@@ -461,32 +434,47 @@ extension BackupService {
             added = true
         }
         let selected = metadata.activeRevisionIndex
-        var insertAt = selected == nil ? metadata.revisions.count : max(0, metadata.revisions.count - 1)
+        let insertAt = selected == nil ? metadata.revisions.count : max(0, metadata.revisions.count - 1)
+        let indexesByID = Dictionary(metadata.revisions.indices.map { (metadata.revisions[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
+        let indexesByContent = Dictionary(grouping: metadata.revisions.indices, by: { metadata.revisions[$0].content })
+        var newVersions: [MessageRevision] = []
         for incomingVersion in history + [remote] {
             var version = incomingVersion
-            if promote && current.representsSameReply(as: version) {
+            if promote && current.representsSameReply(as: version), current.knowledgeEvidence == version.knowledgeEvidence {
                 version.claimChecks = ClaimCheckRecord.merging(current.claimChecks, version.claimChecks)
             }
             let isActive = (promote ? remote : current).representsSameReply(as: version)
-            if !promote && isActive {
+            if !promote && isActive, current.knowledgeEvidence == version.knowledgeEvidence {
                 let checks = ClaimCheckRecord.merging(metadata.claimChecks, version.claimChecks)
                 if checks != metadata.claimChecks { metadata.claimChecks = checks; added = true }
             }
-            if let index = metadata.revisions.firstIndex(where: { $0.id == version.id || $0.representsSameReply(as: version) }) {
+            if let index = indexesByID[version.id] ?? indexesByContent[version.content]?.first(where: { metadata.revisions[$0].representsSameReply(as: version) }) {
+                guard metadata.revisions[index].representsSameReply(as: version),
+                      metadata.revisions[index].knowledgeEvidence == version.knowledgeEvidence else { continue }
                 let checks = ClaimCheckRecord.merging(metadata.revisions[index].claimChecks, version.claimChecks)
                 if checks != metadata.revisions[index].claimChecks { metadata.revisions[index].claimChecks = checks; added = true }
                 continue
             }
             guard version.hasContent, !isActive else { continue }
-            metadata.revisions.insert(version, at: insertAt)
-            if let index = metadata.activeRevisionIndex, index >= insertAt { metadata.activeRevisionIndex = index + 1 }
-            insertAt += 1
+            if let index = newVersions.firstIndex(where: { $0.id == version.id || $0.representsSameReply(as: version) }) {
+                guard newVersions[index].representsSameReply(as: version),
+                      newVersions[index].knowledgeEvidence == version.knowledgeEvidence else { continue }
+                newVersions[index].claimChecks = ClaimCheckRecord.merging(newVersions[index].claimChecks, version.claimChecks)
+            } else {
+                newVersions.append(version)
+            }
+        }
+        if !newVersions.isEmpty {
+            metadata.revisions.insert(contentsOf: newVersions, at: insertAt)
+            if let index = metadata.activeRevisionIndex, index >= insertAt { metadata.activeRevisionIndex = index + newVersions.count }
             added = true
         }
         if promote {
             local.applyRevision(remote, metadata: &metadata)
             local.errorMessage = incoming.errorMessage
-            local.latestRequest = incoming.latestRequestID.flatMap { requests[$0] }
+            local.latestRequest = incoming.latestRequestID.flatMap { requests[$0] }.flatMap {
+                $0.messageID == local.id && $0.conversationID == local.conversation?.id ? $0 : nil
+            }
             metadata.knowledgeEvidence = remoteMeta.knowledgeEvidence
             metadata.search = remoteMeta.search
             metadata.toolCalls = remoteMeta.toolCalls

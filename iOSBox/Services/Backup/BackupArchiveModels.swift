@@ -27,6 +27,42 @@ struct BackupArchive: Codable {
     var friendMemories: FriendMemoryStore.PersistedState? = nil
 }
 
+extension BackupArchive {
+    /// Public exports cannot determine whether a feed path itself grants access.
+    mutating func removePrivateSubscriptionURLs() {
+        func redacted(_ member: GroupMember) -> GroupMember {
+            var result = member
+            result.persona?.feeds = (member.persona?.feeds ?? []).map {
+                PersonaFeed(id: $0.id, kind: $0.kind, address: $0.kind == .blog ? "" : $0.address, enabled: false)
+            }
+            return result
+        }
+        personaProfiles = personaProfiles?.map(redacted)
+        for index in conversations.indices {
+            if var settings = conversations[index].assistanceSettings {
+                settings.groupMembers = settings.groupMembers.map(redacted)
+                settings.privatePersona = settings.privatePersona.map(redacted)
+                conversations[index].assistanceSettings = settings
+            }
+            for mi in conversations[index].messages.indices {
+                guard var notice = conversations[index].messages[mi].assistanceMetadata?.sourceNotice else { continue }
+                notice.title = notice.publicTitle
+                var origin = URLComponents()
+                origin.scheme = "https"
+                origin.host = notice.url.host
+                guard let host = origin.host, !host.isEmpty, let url = origin.url else {
+                    conversations[index].messages[mi].content = notice.excerptBody
+                    conversations[index].messages[mi].assistanceMetadata?.sourceNotice = nil
+                    continue
+                }
+                notice.url = url
+                conversations[index].messages[mi].content = notice.excerptBody
+                conversations[index].messages[mi].assistanceMetadata?.sourceNotice = notice
+            }
+        }
+    }
+}
+
 struct ProviderBackup: Codable {
     var id: UUID
     var name: String
@@ -115,6 +151,13 @@ struct ConversationBackup: Codable {
             return
         }
         settings.usePersonalMemory = localSettings.usePersonalMemory
+        settings.scopedMemoryIDs = localSettings.scopedMemoryIDs
+        settings.enableAgentTools = localSettings.enableAgentTools
+        settings.enableNativeGrounding = localSettings.enableNativeGrounding
+        settings.voicePractice = localSettings.voicePractice
+        settings.knowledgeVolumeIDs = localSettings.knowledgeVolumeIDs
+        settings.companionBookID = localSettings.companionBookID
+        settings.bookFriend = localSettings.bookFriend
         settings.automaticRouting = localSettings.automaticRouting
         settings.imageTarget = localSettings.imageTarget
         settings.codeTarget = localSettings.codeTarget
@@ -130,6 +173,7 @@ struct ConversationBackup: Codable {
                     $0.profileID == member.profileID
             }) else { return member }
             imported.target = member.target
+            imported.bookFriend = member.bookFriend
             return imported.preservingFeedProgress(from: member, keepEnabled: true)
         }
         let approvedTargets = Dictionary(localMembers.filter { !$0.isMuted }.map { ($0.target.id, $0.target) },
@@ -142,6 +186,7 @@ struct ConversationBackup: Codable {
             } else {
                 member.isMuted = true
             }
+            member.bookFriend = nil
             let portableFeeds = member.portableProfile.persona?.feeds ?? []
             member.persona?.feeds = portableFeeds
             settings.groupMembers.append(member)

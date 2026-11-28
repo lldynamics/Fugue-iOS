@@ -163,6 +163,13 @@ final class WebDAVAutoSyncCoordinator {
     }
 
     @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private var activeConfigurationGeneration: UInt64?
+
+    private func requireCurrentConfiguration(_ preferences: AppPreferences) throws {
+        try Task.checkCancellation()
+        guard activeConfigurationGeneration == preferences.webDAVConfigurationGeneration else { throw CancellationError() }
+    }
+
     private(set) var isSyncing = false
     private(set) var localChangeGeneration: UInt64 {
         didSet { defaults.set(NSNumber(value: localChangeGeneration), forKey: StorageKeys.localChangeGeneration) }
@@ -205,7 +212,8 @@ final class WebDAVAutoSyncCoordinator {
         let serverURL = preferences.webDAVServerURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let username = preferences.webDAVUsername.trimmingCharacters(in: .whitespacesAndNewlines)
         let remotePath = preferences.webDAVRemotePath.trimmingCharacters(in: .whitespacesAndNewlines)
-        let password = KeychainService.shared.loadSecret(account: WebDAVSyncService.webDAVPasswordAccount)
+        let generation = preferences.webDAVConfigurationGeneration
+        let password = WebDAVDraftConfig.load(from: preferences).password
 
         guard !serverURL.isEmpty, !username.isEmpty, !password.isEmpty else {
             return nil
@@ -220,10 +228,12 @@ final class WebDAVAutoSyncCoordinator {
                 password: password,
                 session: session
             )
+            guard generation == preferences.webDAVConfigurationGeneration else { return nil }
             remoteMetadata = meta
             lastSyncError = nil
             return meta
         } catch {
+            guard generation == preferences.webDAVConfigurationGeneration else { return nil }
             lastSyncError = error.localizedDescription
             return nil
         }
@@ -245,8 +255,9 @@ final class WebDAVAutoSyncCoordinator {
         let serverURL = preferences.webDAVServerURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let username = preferences.webDAVUsername.trimmingCharacters(in: .whitespacesAndNewlines)
         let remotePath = preferences.webDAVRemotePath.trimmingCharacters(in: .whitespacesAndNewlines)
-        let password = suppliedCredentials?.password ?? KeychainService.shared.loadSecret(account: WebDAVSyncService.webDAVPasswordAccount)
-        let passphrase = suppliedCredentials?.passphrase ?? KeychainService.shared.loadSecret(account: WebDAVSyncService.webDAVPassphraseAccount)
+        let configured = WebDAVDraftConfig.load(from: preferences)
+        let password = suppliedCredentials?.password ?? configured.password
+        let passphrase = suppliedCredentials?.passphrase ?? configured.syncPassphrase
 
         guard !serverURL.isEmpty,
               !username.isEmpty,
@@ -264,9 +275,10 @@ final class WebDAVAutoSyncCoordinator {
         }
         defer { backgroundGuard.finish() }
 
+        activeConfigurationGeneration = preferences.webDAVConfigurationGeneration
         isSyncing = true
         lastSyncError = nil
-        defer { isSyncing = false }
+        defer { isSyncing = false; activeConfigurationGeneration = nil }
 
         let syncTask = Task { @MainActor in
             await self.performSync(
@@ -301,7 +313,7 @@ final class WebDAVAutoSyncCoordinator {
         session: URLSession?
     ) async {
         do {
-            try Task.checkCancellation()
+            try requireCurrentConfiguration(preferences)
             let generationAtStart = localChangeGeneration
             let manifestPath = "\(FugueV2WebDAVSyncEngine.v2DirectoryPath(from: remotePath))/\(FugueV2Constants.manifestEncryptedFileName)"
             let remoteMeta = try await WebDAVSyncService.fetchRemoteMetadata(
@@ -311,8 +323,8 @@ final class WebDAVAutoSyncCoordinator {
                 password: password,
                 session: session
             )
+            try requireCurrentConfiguration(preferences)
             remoteMetadata = remoteMeta
-            try Task.checkCancellation()
 
             let cooldown = TimeInterval(preferences.webDAVAutoSyncIntervalMinutes * 60)
             let requiresRebuildPull = defaults.bool(forKey: StorageKeys.requiresInitialPullAfterRebuild)
@@ -333,6 +345,7 @@ final class WebDAVAutoSyncCoordinator {
 
             case .upToDate:
                 let message = String(localized: "云端备份已处于最新一致状态。")
+                try requireCurrentConfiguration(preferences)
                 lastStatusMessage = message
                 preferences.webDAVLastAutoSyncSummary = message
                 return
@@ -354,9 +367,11 @@ final class WebDAVAutoSyncCoordinator {
                                                              expectedRemoteMeta: pulledMeta, alreadyMerged: true, context: context,
                                                              preferences: preferences, session: session)
                 } else {
+                    try requireCurrentConfiguration(preferences)
                     syncedChangeGeneration = generationAtStart
                 }
                 let message = String(localized: "已从云端合并：\(summary.title)")
+                try requireCurrentConfiguration(preferences)
                 lastStatusMessage = message
                 preferences.webDAVLastAutoSyncSummary = message
 
@@ -381,6 +396,7 @@ final class WebDAVAutoSyncCoordinator {
                 } else {
                     message = String(localized: "已自动加密上传最新备份。")
                 }
+                try requireCurrentConfiguration(preferences)
                 lastStatusMessage = message
                 preferences.webDAVLastAutoSyncSummary = message
 
@@ -398,12 +414,14 @@ final class WebDAVAutoSyncCoordinator {
                     context: context, preferences: preferences, session: session)
                 let summary = retriedMerge ?? initialMerge ?? ImportSummary()
                 let message = String(localized: "已双向合并并上传更新：\(summary.title)")
+                try requireCurrentConfiguration(preferences)
                 lastStatusMessage = message
                 preferences.webDAVLastAutoSyncSummary = message
             }
         } catch is CancellationError {
             return
         } catch {
+            guard activeConfigurationGeneration == preferences.webDAVConfigurationGeneration else { return }
             lastSyncError = error.localizedDescription
             preferences.webDAVLastAutoSyncSummary = error.localizedDescription
         }
@@ -466,10 +484,12 @@ final class WebDAVAutoSyncCoordinator {
         }
 
         func upload(_ version: WebDAVRemoteMetadata, lock: WebDAVSyncService.WriteLock? = nil) async throws {
+            try requireCurrentConfiguration(preferences)
             let generation = localChangeGeneration
             try await exportAndPush(serverURL: serverURL, remotePath: remotePath, username: username, password: password,
                                     passphrase: passphrase, expectedRemoteMeta: version, writeLock: lock,
                                     context: context, preferences: preferences, session: session)
+            try requireCurrentConfiguration(preferences)
             syncedChangeGeneration = generation
         }
 
@@ -498,7 +518,7 @@ final class WebDAVAutoSyncCoordinator {
             }
             let summary: ImportSummary
             do {
-                try Task.checkCancellation()
+                try requireCurrentConfiguration(preferences)
                 let (latest, actual) = try await pull()
                 summary = latest
                 try await upload(actual, lock: lock)
@@ -513,10 +533,11 @@ final class WebDAVAutoSyncCoordinator {
         do {
             return try await push(expectedRemoteMeta, alreadyRead: alreadyMerged)
         } catch WebDAVSyncError.preconditionFailed {
-            try Task.checkCancellation()
+            try requireCurrentConfiguration(preferences)
             let manifestPath = "\(FugueV2WebDAVSyncEngine.v2DirectoryPath(from: remotePath))/\(FugueV2Constants.manifestEncryptedFileName)"
             let latest = try await WebDAVSyncService.fetchRemoteMetadata(serverURL: serverURL, remotePath: manifestPath,
                                                                          username: username, password: password, session: session)
+            try requireCurrentConfiguration(preferences)
             remoteMetadata = latest
             if latest.exists, WebDAVSyncService.isStrongETag(latest.etag) {
                 let (summary, actual) = try await pull()
@@ -540,9 +561,10 @@ final class WebDAVAutoSyncCoordinator {
         guard !isSyncing else { throw CancellationError() }
         guard PersistenceController.canCommitUserData(in: context) else { throw BackupError.storageUnavailable }
         let preferences = suppliedPreferences ?? .shared
+        activeConfigurationGeneration = preferences.webDAVConfigurationGeneration
         isSyncing = true
         lastSyncError = nil
-        defer { isSyncing = false }
+        defer { isSyncing = false; activeConfigurationGeneration = nil }
 
         let pushGen = localChangeGeneration
         let workspaceChangeID = preferences.webDAVWorkspaceChangeID
@@ -559,8 +581,10 @@ final class WebDAVAutoSyncCoordinator {
             passphrase: passphrase,
             expectedManifestMeta: .missing,
             overwriteUnconditionally: true,
+            validateConfiguration: { try self.requireCurrentConfiguration(preferences) },
             session: session
         )
+        try requireCurrentConfiguration(preferences)
         try SyncTombstoneStore.shared.profileBaselines.record(SyncProfileBaseline(archive: payload.archive),
                                                               scope: Self.profileScope(serverURL, remotePath, username))
         recordSyncedRemoteMetadata(pushed.metadata, uploadedWorkspaceChangeID: workspaceChangeID, preferences: preferences)
@@ -581,9 +605,10 @@ final class WebDAVAutoSyncCoordinator {
         guard !isSyncing else { throw CancellationError() }
         guard PersistenceController.canCommitUserData(in: context) else { throw BackupError.storageUnavailable }
         let preferences = suppliedPreferences ?? .shared
+        activeConfigurationGeneration = preferences.webDAVConfigurationGeneration
         isSyncing = true
         lastSyncError = nil
-        defer { isSyncing = false }
+        defer { isSyncing = false; activeConfigurationGeneration = nil }
 
         let (summary, _) = try await pullAndMerge(
             serverURL: serverURL,
@@ -617,7 +642,7 @@ final class WebDAVAutoSyncCoordinator {
             passphrase: passphrase,
             session: session
         )
-        try Task.checkCancellation()
+        try requireCurrentConfiguration(preferences)
 
         isApplyingRemoteMerge = true
         let summary: ImportSummary
@@ -662,7 +687,7 @@ final class WebDAVAutoSyncCoordinator {
         preferences: AppPreferences,
         session: URLSession?
     ) async throws {
-        try Task.checkCancellation()
+        try requireCurrentConfiguration(preferences)
         if expectedRemoteMeta.exists, !WebDAVSyncService.isStrongETag(expectedRemoteMeta.etag), writeLock == nil {
             throw WebDAVSyncError.missingRemoteValidator
         }
@@ -681,10 +706,12 @@ final class WebDAVAutoSyncCoordinator {
             passphrase: passphrase,
             expectedManifestMeta: expectedRemoteMeta,
             writeLock: writeLock,
+            validateConfiguration: { try self.requireCurrentConfiguration(preferences) },
             session: session
         )
 
         // A later HEAD could already describe a different device's upload.
+        try requireCurrentConfiguration(preferences)
         try SyncTombstoneStore.shared.profileBaselines.record(SyncProfileBaseline(archive: payload.archive),
                                                               scope: Self.profileScope(serverURL, remotePath, username))
         recordSyncedRemoteMetadata(pushed.metadata, uploadedWorkspaceChangeID: workspaceChangeID, preferences: preferences)

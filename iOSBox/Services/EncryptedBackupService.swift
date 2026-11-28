@@ -231,6 +231,9 @@ enum EncryptedBackupService {
         guard isValidExportPassword(password) else { throw EncryptedBackupError.emptyPassword }
         // Base64 needs at least four bytes per three bytes of ciphertext.
         let maximumPlaintext = BackupService.maximumFileBytes / 4 * 3
+        var payload = payload
+        var content = BackupService.InlineContent(exportStore: .shared, remaining: maximumPlaintext)
+        try content.prepare(&payload)
         try BackupService.checkContentSize(payload.archive, limit: maximumPlaintext)
 
         var salt = Data(count: 16)
@@ -300,7 +303,7 @@ enum EncryptedBackupService {
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")
             formatter.dateFormat = "yyyyMMdd-HHmmss"
-            let name = "Fugue-Backup-\(formatter.string(from: Date())).\(FugueV2Constants.backupFileExtension)"
+            let name = "Fugue-Backup-\(formatter.string(from: Date()))-\(UUID().uuidString).\(FugueV2Constants.backupFileExtension)"
             let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
             try FugueV2Packager.writeStreamingArchiveFile(
                 fullPayload: payload,
@@ -325,9 +328,9 @@ enum EncryptedBackupService {
         return text.contains(envelopeMagic)
     }
 
-    nonisolated static func decryptFile(at url: URL, password: String) throws -> FullPayload {
+    nonisolated static func decryptFile(at url: URL, password: String, staging: BackupBlobStaging? = nil) throws -> FullPayload {
         if ZIPFoundationContainerReader.isZipFile(at: url) {
-            return try FugueV2Packager.readStreamingArchiveFile(at: url, password: password, casStore: .shared)
+            return try FugueV2Packager.readStreamingArchiveFile(at: url, password: password, casStore: staging?.store ?? .shared)
         }
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
         guard values.isRegularFile == true, let fileSize = values.fileSize else {
@@ -392,6 +395,8 @@ enum EncryptedBackupService {
             decoder.dateDecodingStrategy = .iso8601
             return try decoder.decode(FullPayload.self, from: plaintext)
         }
+        var content = BackupService.InlineContent(exportStore: nil, remaining: BackupService.maximumFileBytes)
+        try content.prepare(&payload)
         for index in payload.archive.conversations.indices {
             payload.archive.conversations[index].assistanceSettings = payload.archive.conversations[index].assistanceSettings?.forPersonaBackup
         }

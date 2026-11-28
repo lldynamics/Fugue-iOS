@@ -257,7 +257,7 @@ final class BackupServiceTests: XCTestCase {
         let reader = try ZIPFoundationContainerReader(openingAt: zipURL)
         let kdfData = try XCTUnwrap(try reader.readEntry(path: FugueV2Constants.kdfFileName))
         let kdfObj = try XCTUnwrap(try JSONSerialization.jsonObject(with: kdfData) as? [String: Any])
-        XCTAssertEqual(kdfObj["formatVersion"] as? Int, 2)
+        XCTAssertEqual(kdfObj["formatVersion"] as? Int, FugueV2Constants.revisionedFormatVersion)
         XCTAssertEqual(kdfObj["iterations"] as? Int, 600_000)
         XCTAssertEqual(Data(base64Encoded: kdfObj["saltBase64"] as? String ?? "")?.count, 16)
 
