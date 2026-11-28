@@ -7515,6 +7515,40 @@
         }
       }
     },
+    "上一页": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previous page"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previous page"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "前のページ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上一页"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上一頁"
+          }
+        }
+      }
+    },
     "上下文主回复": {
       "localizations": {
         "en": {
@@ -7885,6 +7919,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "下一問"
+          }
+        }
+      }
+    },
+    "下一页": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next page"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next page"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "次のページ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下一页"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下一頁"
           }
         }
       }
@@ -18181,40 +18249,6 @@
         }
       }
     },
-    "出于安全考虑，公网 WebDAV 地址仅支持 HTTPS；局域网 NAS / 本机可使用 HTTP。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "For security, public WebDAV servers must use HTTPS; HTTP is allowed only for local LAN NAS or localhost."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "For security, public WebDAV servers must use HTTPS; HTTP is allowed only for local LAN NAS or localhost."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "セキュリティ上の理由から、公開 WebDAV サーバーには HTTPS のみ対応しています。ローカル LAN の NAS や localhost では HTTP を使用できます。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "出于安全考虑，公网 WebDAV 地址仅支持 HTTPS；局域网 NAS / 本机可使用 HTTP。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "基於安全考量，公網 WebDAV 位址僅支援 HTTPS；區域網路 NAS／本機可使用 HTTP。"
-          }
-        }
-      }
-    },
     "出现 %lld 次": {
       "localizations": {
         "en": {
@@ -22767,6 +22801,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "傳送所選資料並擷取"
+          }
+        }
+      }
+    },
+    "发送正文预览": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Text to send"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Text to send"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "送信する本文"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发送正文预览"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "傳送正文預覽"
           }
         }
       }
@@ -48917,36 +48985,36 @@
         }
       }
     },
-    "支持坚果云、Nextcloud、群晖 NAS 等标准 WebDAV。公网仅允许 HTTPS；局域网可使用 HTTP。": {
+    "支持坚果云、Nextcloud、群晖 NAS 等标准 WebDAV。连接其他设备时请使用 HTTPS。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Supports Jianguoyun, Nextcloud, Synology NAS, and standard WebDAV servers (HTTPS on public hosts; HTTP allowed on LAN)."
+            "value": "Supports Jianguoyun, Nextcloud, Synology NAS, and other WebDAV servers. Use HTTPS to connect to another device."
           }
         },
         "en-US": {
           "stringUnit": {
             "state": "translated",
-            "value": "Supports Jianguoyun, Nextcloud, Synology NAS, and standard WebDAV servers (HTTPS on public hosts; HTTP allowed on LAN)."
+            "value": "Supports Jianguoyun, Nextcloud, Synology NAS, and other WebDAV servers. Use HTTPS to connect to another device."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Jianguoyun、Nextcloud、Synology NAS などの標準 WebDAV に対応しています。インターネット経由は HTTPS のみ、LAN 内では HTTP を使用できます。"
+            "value": "Jianguoyun、Nextcloud、Synology NAS などの WebDAV に対応しています。別のデバイスには HTTPS で接続してください。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "支持坚果云、Nextcloud、群晖 NAS 等标准 WebDAV。公网仅允许 HTTPS；局域网可使用 HTTP。"
+            "value": "支持坚果云、Nextcloud、群晖 NAS 等标准 WebDAV。连接其他设备时请使用 HTTPS。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "支援堅果雲、Nextcloud、群暉 NAS 等標準 WebDAV。公網僅允許 HTTPS；區域網路可使用 HTTP。"
+            "value": "支援堅果雲、Nextcloud、群暉 NAS 等標準 WebDAV。連接其他裝置時請使用 HTTPS。"
           }
         }
       }
@@ -50715,6 +50783,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "無法儲存訊息。請檢查裝置儲存空間後重試。"
+          }
+        }
+      }
+    },
+    "无法保存草稿": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t save draft"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t save draft"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下書きを保存できません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法保存草稿"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法儲存草稿"
           }
         }
       }
@@ -56839,36 +56941,36 @@
         }
       }
     },
-    "本对话始终允许 %@": {
+    "本对话记住此链接": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Always Allow %@ in This Chat"
+            "value": "Remember this link for this chat"
           }
         },
         "en-US": {
           "stringUnit": {
             "state": "translated",
-            "value": "Always Allow %@ in This Chat"
+            "value": "Remember this link for this chat"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "このチャットで %@ を常に許可"
+            "value": "このチャットでこのリンクを記憶"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "本对话始终允许 %@"
+            "value": "本对话记住此链接"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "本對話始終允許 %@"
+            "value": "在此對話記住此連結"
           }
         }
       }
@@ -67549,6 +67651,40 @@
         }
       }
     },
+    "确认发送搜索词？": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send this search query?"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send this search query?"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この検索語を送信しますか？"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认发送搜索词？"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "確認傳送搜尋詞？"
+          }
+        }
+      }
+    },
     "确认恢复": {
       "localizations": {
         "en": {
@@ -75155,6 +75291,74 @@
         }
       }
     },
+    "表态者姓名": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reaction authors"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reaction authors"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リアクションした人の名前"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "表态者姓名"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "表態者姓名"
+          }
+        }
+      }
+    },
+    "表格过大，请分批提取。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The table is too large. Extract it in smaller batches."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The table is too large. Extract it in smaller batches."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "表が大きすぎます。分割して抽出してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "表格过大，请分批提取。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "表格過大，請分批擷取。"
+          }
+        }
+      }
+    },
     "表达升格对照": {
       "localizations": {
         "en": {
@@ -77433,40 +77637,6 @@
         }
       }
     },
-    "该地址使用 http:// 且指向公网：iOS 会阻止此类明文连接，API Key 与对话内容也会以明文传输。请改用 https:// 地址；局域网内的 http 服务（如 Ollama）不受影响。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This address uses http:// on the public internet: iOS blocks such unencrypted connections, and your API key and messages would travel in plain text. Use an https:// address instead; http services on your local network (such as Ollama) still work."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This address uses http:// on the public internet: iOS blocks such unencrypted connections, and your API key and messages would travel in plain text. Use an https:// address instead; http services on your local network (such as Ollama) still work."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "このアドレスはインターネット上で http:// を使用しています。iOS はこのような暗号化されていない接続をブロックし、APIキーやチャット内容も平文で送信されます。代わりに https:// のアドレスを使用してください。ローカルネットワーク内の http サービス（Ollama など）は引き続き利用できます。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "该地址使用 http:// 且指向公网：iOS 会阻止此类明文连接，API Key 与对话内容也会以明文传输。请改用 https:// 地址；局域网内的 http 服务（如 Ollama）不受影响。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "該網址使用 http:// 且指向公網：iOS 會阻擋此類明文連線，API Key 與對話內容也會以明文傳輸。請改用 https:// 網址；區域網路內的 http 服務（如 Ollama）不受影響。"
-          }
-        }
-      }
-    },
     "该备份来自更新版本的「夜奔」（格式 v%lld），请先升级 App 再导入。": {
       "localizations": {
         "en": {
@@ -78589,6 +78759,74 @@
         }
       }
     },
+    "请使用 HTTPS 保护密钥和对话内容。仅本机回环地址可使用 HTTP。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use HTTPS to protect your keys and conversations. HTTP is allowed only for loopback addresses on this device."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use HTTPS to protect your keys and conversations. HTTP is allowed only for loopback addresses on this device."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キーと会話を保護するため、HTTPS を使用してください。HTTP はこのデバイスのループバックアドレスにのみ使用できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请使用 HTTPS 保护密钥和对话内容。仅本机回环地址可使用 HTTP。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請使用 HTTPS 保護密鑰和對話內容。僅本機迴路位址可使用 HTTP。"
+          }
+        }
+      }
+    },
+    "请使用 HTTPS 连接 WebDAV。仅本机回环地址可使用 HTTP。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect to WebDAV using HTTPS. HTTP is allowed only for loopback addresses on this device."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect to WebDAV using HTTPS. HTTP is allowed only for loopback addresses on this device."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WebDAV には HTTPS で接続してください。HTTP はこのデバイスのループバックアドレスにのみ使用できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请使用 HTTPS 连接 WebDAV。仅本机回环地址可使用 HTTP。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請使用 HTTPS 連接 WebDAV。僅本機迴路位址可使用 HTTP。"
+          }
+        }
+      }
+    },
     "请允许麦克风访问": {
       "localizations": {
         "en": {
@@ -79609,36 +79847,36 @@
         }
       }
     },
-    "请填写有效的 HTTPS 接口地址或局域网地址。": {
+    "请填写有效的 HTTPS 接口地址或本机回环地址。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Enter a valid HTTPS endpoint or local LAN address."
+            "value": "Enter a valid HTTPS endpoint or a loopback address on this device."
           }
         },
         "en-US": {
           "stringUnit": {
             "state": "translated",
-            "value": "Enter a valid HTTPS endpoint or local LAN address."
+            "value": "Enter a valid HTTPS endpoint or a loopback address on this device."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "有効なHTTPSエンドポイントまたはローカルLANアドレスを入力してください。"
+            "value": "有効な HTTPS エンドポイント、またはこのデバイスのループバックアドレスを入力してください。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请填写有效的 HTTPS 接口地址或局域网地址。"
+            "value": "请填写有效的 HTTPS 接口地址或本机回环地址。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "請填寫有效的 HTTPS 端點位址或區域網路位址。"
+            "value": "請填寫有效的 HTTPS 端點位址或本機迴路位址。"
           }
         }
       }
@@ -89639,6 +89877,40 @@
         }
       }
     },
+    "附件名称": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attachment names"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attachment names"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添付ファイル名"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "附件名称"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "附件名稱"
+          }
+        }
+      }
+    },
     "附件提示": {
       "localizations": {
         "en": {
@@ -91165,6 +91437,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "預覽匯出檔案"
+          }
+        }
+      }
+    },
+    "预览将发送的正文": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview text to send"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview text to send"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "送信する本文をプレビュー"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预览将发送的正文"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "預覽將傳送的正文"
           }
         }
       }
