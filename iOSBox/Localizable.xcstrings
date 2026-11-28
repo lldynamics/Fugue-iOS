@@ -49903,6 +49903,40 @@
         }
       }
     },
+    "数据库升级未完成，原有数据已保留。请检查存储空间或更新 App 后重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The database upgrade could not finish. Your data has been preserved. Check available storage or update the app, then try again."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The database upgrade could not finish. Your data has been preserved. Check available storage or update the app, then try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "データベースの更新を完了できませんでした。元のデータは保持されています。空き容量を確認するか、アプリを更新してからもう一度お試しください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "数据库升级未完成，原有数据已保留。请检查存储空间或更新 App 后重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "資料庫升級未完成，原有資料已保留。請檢查儲存空間或更新 App 後重試。"
+          }
+        }
+      }
+    },
     "数据库可能正被占用、权限受限或存储空间不足。请检查设备存储空间后重试。": {
       "localizations": {
         "en": {

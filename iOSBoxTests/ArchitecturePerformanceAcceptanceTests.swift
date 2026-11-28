@@ -475,8 +475,8 @@ struct ArchitecturePerformanceAcceptanceTests {
         #expect(cachedHit != nil)
     }
 
-    @Test("Mirrored underlying migration error triggers rebuild even when SQLite file is healthy")
-    func mirroredUnderlyingMigrationErrorTriggersRebuild() throws {
+    @Test("A migration error preserves a healthy SQLite store")
+    func mirroredMigrationErrorPreservesHealthyStore() throws {
         struct MirroredSwiftDataError: Error {
             let _explanation: String
             let _underlyingCocoaError: Error?
@@ -507,7 +507,7 @@ struct ArchitecturePerformanceAcceptanceTests {
                 after: migrationError,
                 storeURL: healthyURL,
                 isProtectedDataAvailable: true
-            ) == true
+            ) == false
         )
         #expect(
             PersistenceController.shouldRebuildCorruptedStore(

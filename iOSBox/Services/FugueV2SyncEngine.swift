@@ -958,8 +958,8 @@ private actor CASDigestScanner {
         do {
             let books = try modelContext.fetch(FetchDescriptor<BookVolume>())
             for book in books {
-                if !book.chapterManifestData.isEmpty {
-                    let chapters = try JSONDecoder().decode([BookChapterMeta].self, from: book.chapterManifestData)
+                if let manifest = book.chapterManifestData, !manifest.isEmpty {
+                    let chapters = try JSONDecoder().decode([BookChapterMeta].self, from: manifest)
                     digests.formUnion(chapters.map { $0.blobDigest.lowercased() })
                 }
             }

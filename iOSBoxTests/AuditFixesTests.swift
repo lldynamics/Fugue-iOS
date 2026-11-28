@@ -44,9 +44,7 @@ final class AuditFixesTests: XCTestCase {
         return try ModelContainer(for: schema, configurations: config)
     }
 
-    func testCleanSchemaV1BaselinePreservesAllCoreEntities() throws {
-        XCTAssertEqual(SchemaV1.versionIdentifier, Schema.Version(1, 0, 0))
-        XCTAssertTrue(IOSBoxMigrationPlan.stages.isEmpty)
+    func testCurrentSchemaPreservesAllCoreEntities() throws {
         XCTAssertTrue(CurrentSchema.models.contains { $0 == Conversation.self })
         XCTAssertTrue(CurrentSchema.models.contains { $0 == BookVolume.self })
 

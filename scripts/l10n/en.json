@@ -1478,6 +1478,7 @@
     "数据与隐私安全": "Data & Privacy",
     "数据与隐私确认": "Data & Privacy",
     "数据发送到哪里": "Where Data Is Sent",
+    "数据库升级未完成，原有数据已保留。请检查存储空间或更新 App 后重试。": "The database upgrade could not finish. Your data has been preserved. Check available storage or update the app, then try again.",
     "数据库可能正被占用、权限受限或存储空间不足。请检查设备存储空间后重试。": "The database may be busy, access may be restricted, or storage may be full. Check your available storage and try again.",
     "数据库归档尚未复原。可恢复的文件保存在 Application Support/%@，请检查可用空间和文件权限后重试。": "Database recovery is pending. Recoverable files are in Application Support/%@. Check free space and file permissions, then try again.",
     "整理为口述笔记": "Clean as Voice Note",

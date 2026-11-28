@@ -11,7 +11,9 @@ final class BookVolume {
     var chapterTitles: [String]
     var importedAt: Date
     var manuscriptByteCount: Int?
-    @Attribute(.externalStorage) var chapterManifestData: Data = Data()
+    // Core Data can add this nullable binary column to a V11 store in place.
+    // New books and the manuscript migration both write an explicit manifest.
+    @Attribute(.externalStorage) var chapterManifestData: Data?
 
     @Transient private var cachedManifestSource: Data?
     @Transient private var cachedManifestDecoded: [BookChapterMeta]?
@@ -60,8 +62,7 @@ final class BookVolume {
 
     var chapterManifest: [BookChapterMeta] {
         get {
-            let raw = chapterManifestData
-            guard !raw.isEmpty else { return [] }
+            guard let raw = chapterManifestData, !raw.isEmpty else { return [] }
             if let cached = cachedManifestDecoded, cachedManifestSource == raw {
                 return cached
             }

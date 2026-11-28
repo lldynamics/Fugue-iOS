@@ -1,3 +1,4 @@
+import CoreData
 import Foundation
 import SQLite3
 import SwiftData
@@ -6,8 +7,7 @@ import os
 
 /// Builds the app's `ModelContainer`. Transient environment errors (locked device before first unlock,
 /// file lock contention, or out-of-space) fall back to an in-memory recovery container without touching
-/// the user's on-disk database. Only confirmed store corruption or incompatible schema errors archive
-/// the damaged files and initialize a clean store.
+/// the user's on-disk database. Confirmed corruption triggers archiving and initialization of a clean store.
 enum PersistenceController {
     struct Result {
         let container: ModelContainer
@@ -48,19 +48,18 @@ enum PersistenceController {
         defaults.removeObject(forKey: pendingRebuildNoticeKey)
     }
 
-    /// Returns `true` only when `error` indicates actual SQLite corruption or an unrecoverable
-    /// schema/migration incompatibility, rather than device lock protection, disk full, or lock contention.
+    /// Migration and metadata errors alone are insufficient evidence to replace a store.
     static func shouldRebuildCorruptedStore(
         after error: Error,
         storeURL: URL? = nil,
         isProtectedDataAvailable: Bool
     ) -> Bool {
-        guard isProtectedDataAvailable else { return false }
+        guard isProtectedDataAvailable, !(error is LegacyStoreMigration.Failure) else { return false }
 
         var queue: [NSError] = [error as NSError] + extractMirroredErrors(from: error)
         var visited = Set<ObjectIdentifier>()
         var seenSignatures = Set<String>()
-        var sawExplicitCorruptionOrMigration = false
+        var sawExplicitCorruption = false
         var needsOnDiskIntegrityVerification = false
 
         while let current = queue.first {
@@ -83,15 +82,18 @@ enum PersistenceController {
             if isTransientOrEnvironmentalError(current) {
                 return false
             }
-            if isExplicitCorruptionOrMigrationError(current) {
-                sawExplicitCorruptionOrMigration = true
-            } else if current.domain.contains("SwiftData")
-                || (current.domain == NSCocoaErrorDomain && [134060, 134070, 134080, 134180].contains(current.code)) {
+            if isExplicitCorruptionError(current) {
+                sawExplicitCorruption = true
+            } else if current.domain.contains("SwiftData") {
+                needsOnDiskIntegrityVerification = true
+            } else if current.domain == NSCocoaErrorDomain,
+                      current.code == NSFileReadCorruptFileError ||
+                      (NSPersistentStoreInvalidTypeError...NSInferredMappingModelError).contains(current.code) {
                 needsOnDiskIntegrityVerification = true
             }
         }
 
-        if sawExplicitCorruptionOrMigration {
+        if sawExplicitCorruption {
             return true
         }
         if needsOnDiskIntegrityVerification, let storeURL {
@@ -194,7 +196,7 @@ enum PersistenceController {
         return false
     }
 
-    private static func isExplicitCorruptionOrMigrationError(_ nsError: NSError) -> Bool {
+    private static func isExplicitCorruptionError(_ nsError: NSError) -> Bool {
         if let embeddedSQLite = (nsError.userInfo["NSSQLiteErrorDomain"] as? NSNumber)?.intValue {
             let baseCode = embeddedSQLite & 0xFF
             if baseCode == Int(SQLITE_CORRUPT) || baseCode == Int(SQLITE_NOTADB) {
@@ -205,25 +207,6 @@ enum PersistenceController {
             let baseCode = nsError.code & 0xFF
             // 11 = SQLITE_CORRUPT, 26 = SQLITE_NOTADB
             if baseCode == 11 || baseCode == 26 { return true }
-        }
-        if nsError.domain == NSCocoaErrorDomain {
-            // Explicit CoreData / SwiftData corrupt store or schema/migration incompatibility codes
-            // (generic 134060/134070/134080/134180 must pass through on-disk SQLite integrity verification).
-            let explicitCocoaCodes: Set<Int> = [
-                NSFileReadCorruptFileError, // 259
-                134020,                     // NSPersistentStoreInvalidTypeError / metadata mismatch
-                134100,                     // NSPersistentStoreIncompatibleVersionHashError
-                134110,                     // NSMigrationError
-                134130,                     // NSMigrationMissingSourceModelError
-                134140,                     // NSMigrationMissingMappingModelError
-                134150,                     // NSMigrationManagerSourceStoreError
-                134160,                     // NSMigrationManagerDestinationStoreError
-                134170,                     // NSEntityMigrationPolicyError
-                134190                      // inferred mapping model creation error
-            ]
-            if explicitCocoaCodes.contains(nsError.code) {
-                return true
-            }
         }
         let combinedMessage = errorDiagnosticText(nsError)
         let corruptionPhrases = [
@@ -339,19 +322,23 @@ enum PersistenceController {
             logger.error("Failed to open store: \(String(describing: error), privacy: .public)")
         }
 
+        if initialError is LegacyStoreMigration.Failure {
+            return fallbackRecoveryResult(schema: schema, notice: String(localized: "数据库升级未完成，原有数据已保留。请检查存储空间或更新 App 后重试。"))
+        }
+
         guard shouldRebuildCorruptedStore(
             after: initialError,
             storeURL: configuration.url,
             isProtectedDataAvailable: UIApplication.shared.isProtectedDataAvailable
         ) else {
-            logger.warning("Transient/environmental store open failure; preserving on-disk store without rebuild.")
+            logger.warning("Store open failed without confirmed corruption; preserving the on-disk store.")
             return fallbackRecoveryResult(
                 schema: schema,
                 notice: String(localized: "数据库可能正被占用、权限受限或存储空间不足。请检查设备存储空间后重试。")
             )
         }
 
-        // Confirmed corruption / incompatible migration: atomically archive all store files first.
+        // Confirmed corruption: atomically archive all store files first.
         // If backup fails, never overwrite the unarchived user database.
         let backupFolder: URL
         do {
@@ -394,9 +381,9 @@ enum PersistenceController {
     }
 
     static func open(schema: Schema, configuration: ModelConfiguration) throws -> ModelContainer {
+        try LegacyStoreMigration.prepareIfNeeded(configuration)
         let container = try ModelContainer(
             for: schema,
-            migrationPlan: IOSBoxMigrationPlan.self,
             configurations: [configuration]
         )
         // Runs exactly once per process, before any UI or generation exists.
