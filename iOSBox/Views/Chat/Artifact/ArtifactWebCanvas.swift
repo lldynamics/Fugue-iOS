@@ -2,7 +2,7 @@ import SwiftUI
 import WebKit
 import UIKit
 
-@MainActor
+@MainActor @Observable
 final class ActiveInlineWebViewLimiter {
     static let shared = ActiveInlineWebViewLimiter()
     static let maxLiveWebViews = 2

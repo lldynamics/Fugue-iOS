@@ -596,7 +596,15 @@ struct MarkdownTable: Equatable {
     }
 
     func toTSV() -> String {
-        ([header] + rows).map { $0.joined(separator: "\t") }.joined(separator: "\n")
+        ([header] + rows).map { row in
+            row.map { value in
+                let flat = value.components(separatedBy: .newlines).joined(separator: " ").replacingOccurrences(of: "\t", with: " ")
+                if let first = flat.trimmingCharacters(in: .whitespaces).first, "=+-@".contains(first), Double(flat) == nil {
+                    return "'" + flat
+                }
+                return flat
+            }.joined(separator: "\t")
+        }.joined(separator: "\n")
     }
 
     private static func estimatedWidth(_ text: String) -> CGFloat {
@@ -959,7 +967,10 @@ enum MarkdownBlockParser {
             }
             var body: [String] = afterOpen.trimmingCharacters(in: .whitespaces).isEmpty ? [] : [afterOpen]
             var index = start + 1
-            while index < lines.count {
+            var bytes = afterOpen.utf8.count
+            while index < lines.count && index - start <= 128 {
+                bytes += lines[index].utf8.count + 1
+                guard bytes <= 8000 else { return nil }
                 let trimmed = lines[index].trimmingCharacters(in: .whitespaces)
                 if trimmed.hasSuffix(close) {
                     let lastPart = String(trimmed.dropLast(close.count))

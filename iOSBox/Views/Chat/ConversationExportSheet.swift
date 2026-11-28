@@ -71,6 +71,8 @@ struct ConversationExportSheet: View {
                         Toggle("思考过程", isOn: $options.includesReasoning)
                         Toggle("系统提示词", isOn: $options.includesSystemPrompt)
                         Toggle("引文与来源", isOn: $options.includesReferences)
+                    Toggle("附件名称", isOn: $options.includesAttachmentNames)
+                    Toggle("表态者姓名", isOn: $options.includesReactionNames)
                     }
                 }
                 Section {
@@ -101,7 +103,7 @@ struct ConversationExportSheet: View {
         let ids = selectedIDs
         guard !ids.isEmpty else { return }
         var selection = options
-        selection.messageIDs = ids
+        selection.messageIDs = selectsMessages ? ids : nil
         do {
             switch format {
             case .markdown:
@@ -109,7 +111,7 @@ struct ConversationExportSheet: View {
             case .pdf:
                 previewURL = try await ConversationExporter.writePDFFile(for: conversation, options: selection)
             case .image:
-                guard let url = try ConversationExporter.writeShareImageFile(for: conversation, colorScheme: colorScheme, selectedIDs: ids) else {
+                guard let url = try ConversationExporter.writeShareImageFile(for: conversation, colorScheme: colorScheme, selectedIDs: selection.messageIDs) else {
                     error = String(localized: "当前对话暂无可生成分享图的消息内容。")
                     return
                 }
@@ -145,6 +147,8 @@ struct BatchExportPreviewSheet: View {
                     Toggle("思考过程", isOn: $options.includesReasoning)
                     Toggle("系统提示词", isOn: $options.includesSystemPrompt)
                     Toggle("引文与来源", isOn: $options.includesReferences)
+                    Toggle("附件名称", isOn: $options.includesAttachmentNames)
+                    Toggle("表态者姓名", isOn: $options.includesReactionNames)
                 }
                 Section {
                     Button { preparing = true } label: {

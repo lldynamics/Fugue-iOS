@@ -241,7 +241,7 @@ enum InlineMathParser {
 
     private static func find(_ pattern: [Character], in chars: [Character], from start: Int) -> Int? {
         guard !pattern.isEmpty, start <= chars.count - pattern.count else { return nil }
-        let limit = chars.count - pattern.count
+        let limit = min(chars.count - pattern.count, start + MathRenderer.maximumInputCharacters)
         var j = start
         outer: while j <= limit {
             for k in 0..<pattern.count where chars[j + k] != pattern[k] {
@@ -257,7 +257,7 @@ enum InlineMathParser {
         let first = open + 1
         guard first < chars.count, !chars[first].isWhitespace, chars[first] != "$" else { return nil }
         var j = first
-        while j < chars.count {
+        while j < chars.count && j <= first + MathRenderer.maximumInputCharacters {
             let c = chars[j]
             if c == "\n" { return nil } // inline math doesn't span lines
             if c == "\\" { j += 2; continue }

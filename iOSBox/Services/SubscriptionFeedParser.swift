@@ -33,7 +33,7 @@ final class SubscriptionFeedParser: NSObject, XMLParserDelegate {
     }
 
     static func parse(_ data: Data, url: URL) throws -> [PersonaFeedItem] {
-        guard data.count <= URLReader.maximumBytes else { throw URLReaderError.tooLarge }
+        guard data.count <= URLReader.maximumBytes, url.absoluteString.utf8.count <= 8192 else { throw URLReaderError.tooLarge }
         let delegate = SubscriptionFeedParser(url: url)
         let parser = XMLParser(data: data)
         parser.delegate = delegate
@@ -50,7 +50,11 @@ final class SubscriptionFeedParser: NSObject, XMLParserDelegate {
         let name = elementName.split(separator: ":").last?.lowercased() ?? ""
         stack.append(name)
         let parentURL = bases.last!
-        bases.append(attrs["xml:base"].flatMap { URL(string: $0, relativeTo: parentURL)?.absoluteURL } ?? parentURL)
+        if let base = attrs["xml:base"] {
+            guard base.utf8.count <= 8192, let resolved = URL(string: base, relativeTo: parentURL)?.absoluteURL,
+                  resolved.absoluteString.utf8.count <= 8192 else { parser.abortParsing(); return }
+            bases.append(resolved)
+        } else { bases.append(parentURL) }
         if stack.count == 1 { recognized = ["rss", "feed", "rdf"].contains(name) }
         guard recognized, stack.count < 100 else { parser.abortParsing(); return }
         guard items.count < Self.maximumParsedItems else { return }
@@ -92,7 +96,7 @@ final class SubscriptionFeedParser: NSObject, XMLParserDelegate {
                     let excerpt = HTMLTextExtractor.plainText(fields["summary"] ?? fields["description"] ?? fields["content"] ?? "")
                     let stamp = fields["published"] ?? fields["pubdate"] ?? fields["date"] ?? fields["updated"] ?? ""
                     let date = isoDate.date(from: stamp) ?? (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(stamp)) ?? rssDate.date(from: stamp)
-                    items.append(PersonaFeedItem(id: id, title: String((title.isEmpty ? url.absoluteString : title).prefix(350)),
+                    items.append(PersonaFeedItem(id: id, title: String((title.isEmpty ? (url.host ?? "") : title).prefix(350)),
                                                  url: url, excerpt: String(excerpt.prefix(350)), published: date))
                 }
             }
@@ -106,7 +110,7 @@ final class SubscriptionFeedParser: NSObject, XMLParserDelegate {
     func parser(_ parser: XMLParser, foundExternalEntityDeclarationWithName name: String, publicID: String?, systemID: String?) { parser.abortParsing() }
 
     private func publicLink(_ value: String) -> URL? {
-        guard !value.isEmpty, let url = URL(string: value, relativeTo: bases.last)?.absoluteURL,
+        guard !value.isEmpty, value.utf8.count <= 8192, let url = URL(string: value, relativeTo: bases.last)?.absoluteURL, url.absoluteString.utf8.count <= 8192,
               (try? URLReader.validate(url)) != nil else { return nil }
         return url
     }

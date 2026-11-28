@@ -8,14 +8,20 @@ enum ConversationExporter {
         var includesReasoning = false
         var includesSystemPrompt = false
         var includesReferences = false
+        var includesAttachmentNames = false
+        var includesReactionNames = false
 
         // Keep the full transcript contract used by multi-conversation archives.
-        static let archive = Options(includesReasoning: true, includesSystemPrompt: true, includesReferences: true)
+        static let archive = Options(includesReasoning: true, includesSystemPrompt: true, includesReferences: true, includesAttachmentNames: true, includesReactionNames: true)
     }
 
     static func messages(in conversation: Conversation, selectedIDs: Set<UUID>?) -> [ChatMessage] {
         let active = ConversationTree.activeMessages(in: conversation)
         return selectedIDs.map { ids in active.filter { ids.contains($0.id) } } ?? active
+    }
+
+    private static func exportTitle(_ conversation: Conversation, selectedIDs: Set<UUID>?) -> String {
+        selectedIDs == nil ? conversation.title : String(localized: "对话")
     }
 
     static func makeMarkdown(for conversation: Conversation, options: Options = .archive, forPDF: Bool = false) -> String {
@@ -24,7 +30,7 @@ enum ConversationExporter {
         formatter.timeStyle = .short
 
         var lines: [String] = []
-        if !forPDF { lines.append("# \(conversation.title)") }
+        if !forPDF { lines.append("# \(exportTitle(conversation, selectedIDs: options.messageIDs))") }
         lines.append("")
         lines.append("- \(String(localized: "更新时间：\(formatter.string(from: conversation.updatedAt))"))")
         if let target = conversation.primaryTarget, !conversation.isArenaMode {
@@ -50,7 +56,7 @@ enum ConversationExporter {
             if let notice = msg.assistanceMetadata.sourceNotice {
                 lines.append("### \(notice.byline)")
                 lines.append("")
-                lines.append(notice.body)
+                lines.append(options.includesReferences ? notice.body : notice.excerptBody)
                 continue
             }
             switch msg.role {
@@ -64,7 +70,7 @@ enum ConversationExporter {
                     for: msg.id,
                     data: msg.attachmentsData
                 )
-                if !attachmentFileNames.isEmpty {
+                if options.includesAttachmentNames, !attachmentFileNames.isEmpty {
                     let names = attachmentFileNames.joined(separator: ", ")
                     lines.append("")
                     lines.append("*\(String(localized: "附件：\(names)"))*")
@@ -74,7 +80,7 @@ enum ConversationExporter {
                     lines.append(msg.content)
                 }
                 let userReactions = msg.assistanceMetadata.groupReactions
-                if !userReactions.isEmpty {
+                if options.includesReactionNames, !userReactions.isEmpty {
                     let summary = userReactions.map { "\($0.emoji) \($0.memberName)" }.joined(separator: " · ")
                     lines.append("")
                     lines.append("*\(summary)*")
@@ -114,7 +120,7 @@ enum ConversationExporter {
                     lines.append(msg.content)
                 }
 
-                if !meta.groupReactions.isEmpty {
+                if options.includesReactionNames, !meta.groupReactions.isEmpty {
                     let summary = meta.groupReactions.map { "\($0.emoji) \($0.memberName)" }.joined(separator: " · ")
                     lines.append("")
                     lines.append("*\(summary)*")
@@ -161,7 +167,7 @@ enum ConversationExporter {
 
     static func writeMarkdownFile(for conversation: Conversation, options: Options = .archive) throws -> URL {
         let markdown = makeMarkdown(for: conversation, options: options)
-        let sanitized = sanitizedFileName(conversation.title)
+        let sanitized = sanitizedFileName(exportTitle(conversation, selectedIDs: options.messageIDs))
         let url = try exportDirectory()
             .appendingPathComponent("\(sanitized).md")
         try Data(markdown.utf8).write(to: url, options: [.atomic, .completeFileProtection])
@@ -171,7 +177,7 @@ enum ConversationExporter {
     @MainActor
     static func writePDFFile(for conversation: Conversation, options: Options) async throws -> URL {
         let transcript = makeMarkdown(for: conversation, options: options, forPDF: true)
-        let title = conversation.title, date = conversation.updatedAt
+        let title = exportTitle(conversation, selectedIDs: options.messageIDs), date = conversation.updatedAt
         return try await Task.detached(priority: .userInitiated) {
             try MessageExportRenderer.writePDFFile(title: title, speaker: String(localized: "对话"), date: date, markdown: transcript)
         }.value
@@ -188,13 +194,9 @@ enum ConversationExporter {
 
             init(_ message: ChatMessage) {
                 self.message = message
-                var body = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                var body = (message.assistanceMetadata.sourceNotice?.excerptBody ?? message.content).trimmingCharacters(in: .whitespacesAndNewlines)
                 if body.isEmpty {
-                    let names = AttachmentSearchMetadataCache.shared.fileNames(
-                        for: message.id,
-                        data: message.attachmentsData
-                    ).joined(separator: ", ")
-                    body = names.isEmpty ? String(localized: "[附件消息]") : String(localized: "附件：\(names)")
+                    body = String(localized: "[附件消息]")
                 }
                 let prefix = body.prefix(shareCardCharacterCap)
                 truncated = prefix.endIndex != body.endIndex
@@ -242,7 +244,7 @@ enum ConversationExporter {
         guard !content.entries.isEmpty else { return nil }
 
         let card = ShareConversationCardView(
-            title: conversation.title,
+            title: exportTitle(conversation, selectedIDs: selectedIDs),
             emoji: conversation.assistantEmoji,
             content: content,
             includesReplyExcerpt: selectedIDs == nil,
@@ -263,7 +265,7 @@ enum ConversationExporter {
               let data = image.pngData() else {
             return nil
         }
-        let sanitized = sanitizedFileName(conversation.title)
+        let sanitized = sanitizedFileName(exportTitle(conversation, selectedIDs: selectedIDs))
         let url = try exportDirectory()
             .appendingPathComponent("\(sanitized).png")
         try data.write(to: url, options: [.atomic, .completeFileProtection])
@@ -380,18 +382,7 @@ private struct ShareConversationCardView: View {
                         )
                     }
 
-                    if !meta.groupReactions.isEmpty {
-                        HStack(spacing: 4) {
-                            ForEach(meta.groupReactions) { item in
-                                Text("\(item.emoji) \(item.memberName)")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2)
-                                    .background(cardFill, in: Capsule())
-                            }
-                        }
-                    }
+
                 }
             }
 

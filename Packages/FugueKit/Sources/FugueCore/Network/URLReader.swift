@@ -330,7 +330,11 @@ public enum HTMLTextExtractor {
                 index = next + 1
                 textStart = index
             } else {
+                // The unfinished tag may contain private attributes. Only preceding bytes are visible text.
+                text(textStart..<start)
+                if next == end || next - start >= 8192 { return }
                 index = max(start + 1, next)
+                textStart = index
             }
         }
         text(textStart..<end)

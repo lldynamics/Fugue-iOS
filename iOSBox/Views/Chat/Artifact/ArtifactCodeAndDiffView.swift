@@ -500,7 +500,7 @@ enum ArtifactDocumentBuilder {
                 }
               }
 
-              if (!nodes.size) { renderFallback(); return; }
+              if (!nodes.size || nodes.size > 256 || edges.length > 512) { renderFallback(); return; }
               for (let pass = 0; pass < nodes.size; pass++) {
                 for (const e of edges) {
                   const f = nodes.get(e.from), t = nodes.get(e.to);

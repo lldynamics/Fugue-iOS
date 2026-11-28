@@ -9,8 +9,16 @@ struct DraftRevision {
     }
     let changes: [Change]
     init(original: String, revision: String) {
+        guard original.utf8.count <= 120_000, revision.utf8.count <= 120_000 else {
+            changes = [Change(id: 0, before: [original], after: [revision])]
+            return
+        }
         let before = original.components(separatedBy: "\n")
         let after = revision.components(separatedBy: "\n")
+        guard before.count <= 1000, after.count <= 1000 else {
+            changes = [Change(id: 0, before: [original], after: [revision])]
+            return
+        }
         let difference = after.difference(from: before)
         var removed = Set<Int>(), added = Set<Int>()
         for change in difference {

@@ -385,7 +385,7 @@ struct AuditP0SecurityExportAndPrivacyTests {
             preferences: prefs,
             lockController: lockController
         )
-        let answer = try await ShortcutService.answer(for: conv, within: .seconds(2), engine: mockEngine)
+        let answer = try await ShortcutService.answer(for: ShortcutService.Turn(conv, engine: mockEngine), within: .seconds(2), engine: mockEngine)
         #expect(answer == "ok")
     }
 

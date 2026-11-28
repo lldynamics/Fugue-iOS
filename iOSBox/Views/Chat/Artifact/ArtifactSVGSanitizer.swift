@@ -85,6 +85,7 @@ enum SVGSafeAllowlistSanitizer {
         var emittedXMLHeader = false
 
         while idx < n {
+            guard nsStack.count <= 96, skipStack.count <= 96 else { return "" }
             if chars[idx] == "<" {
                 if insideStyleDepth > 0 {
                     if startsWithCaseInsensitive(chars, at: idx, literal: "<![cdata[") {
@@ -193,6 +194,7 @@ enum SVGSafeAllowlistSanitizer {
                         frame.defaultNS = decoded
                     } else if lowerName.hasPrefix("xmlns:") {
                         let pfx = String(lowerName.dropFirst(6))
+                        guard frame.prefixes.count < 64 || frame.prefixes[pfx] != nil else { return "" }
                         if !pfx.isEmpty {
                             frame.prefixes[pfx] = decoded
                         }
@@ -655,10 +657,10 @@ enum SVGSafeAllowlistSanitizer {
     }
 
     private static func rewriteUnsafeCSSURLs(in text: String) -> String {
-        let lowerText = text.lowercased()
-        guard lowerText.contains("url(") || lowerText.contains("image-set(") else { return text }
-        let lowerScalars = Array(lowerText.unicodeScalars)
         let origScalars = Array(text.unicodeScalars)
+        let lowerScalars = origScalars.map { scalar in
+            (65...90).contains(scalar.value) ? UnicodeScalar(scalar.value + 32)! : scalar
+        }
         let n = origScalars.count
         var out = String.UnicodeScalarView()
         out.reserveCapacity(n)

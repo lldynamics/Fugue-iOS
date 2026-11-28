@@ -66,10 +66,6 @@ final class ArtifactWebViewExportHandle {
 
 extension ArtifactPreviewSheet {
     func exportOnDemandPNG() {
-        if let existing = snapshotFileURL, FileManager.default.fileExists(atPath: existing.path) {
-            sharePayload = ArtifactSharePayload(url: existing)
-            return
-        }
         isExporting = true
         Task {
             defer { isExporting = false }
