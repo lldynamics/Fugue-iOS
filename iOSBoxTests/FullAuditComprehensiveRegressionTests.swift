@@ -209,7 +209,8 @@ struct FullAuditComprehensiveRegressionTests {
         #expect(!combinedPrompt.contains("\n[群主]:"))
         #expect(!combinedPrompt.contains("[[GROUP_META:"))
         #expect(!combinedPrompt.contains("[PASS]"))
-        #expect(combinedPrompt.contains("https://blog.example.org/posts/42"))
+        #expect(combinedPrompt.contains("blog.example.org"))
+        #expect(!combinedPrompt.contains("/posts/42"))
 
         // 2. Disabled Friend A provider must NEVER fall back to ProviderB during memory extraction
         let groupConv = Conversation(title: "测试圆桌", primaryTarget: targetB)
