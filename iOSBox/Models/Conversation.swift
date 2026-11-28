@@ -217,6 +217,7 @@ final class Conversation {
         var edits = backupState.organizationEdits ?? .init()
         edits[keyPath: field] = Date().timeIntervalSince1970
         backupState.organizationEdits = edits
+        if let modelContext { SearchIndexer.shared.markConversationDirty(id, in: modelContext.container) }
     }
 
     var readingVolumeID: UUID? {

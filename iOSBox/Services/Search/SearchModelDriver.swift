@@ -130,7 +130,7 @@ actor SearchModelDriver {
         var fetch = FetchDescriptor<Conversation>(predicate: #Predicate { $0.id == id })
         fetch.fetchLimit = 1
         guard let chat = try modelContext.fetch(fetch).first else {
-            await index.removeConversation(id)
+            try await index.removeIndexedConversation(id)
             return
         }
         let docs = extractConversationDocuments(for: chat)
@@ -142,7 +142,7 @@ actor SearchModelDriver {
         var fetch = FetchDescriptor<BookVolume>(predicate: #Predicate { $0.id == id })
         fetch.fetchLimit = 1
         guard let book = try modelContext.fetch(fetch).first else {
-            await index.removeBookVolume(volumeID: id)
+            try await index.removeIndexedBook(id)
             return
         }
         let chapters = (try? book.loadChapters()) ?? []
@@ -161,7 +161,7 @@ actor SearchModelDriver {
     ) async throws {
         try Task.checkCancellation()
         if includeConversations && modelContainer.schema.entities.contains(where: { $0.name == "Conversation" }) {
-            let syncState = try? await index.indexedConversationSyncState()
+            let syncState = try await index.indexedConversationSyncState()
             let chats = try modelContext.fetch(
                 FetchDescriptor<Conversation>(sortBy: [SortDescriptor(\.updatedAt, order: .reverse)])
             )
@@ -171,7 +171,7 @@ actor SearchModelDriver {
                 try Task.checkCancellation()
                 let docs = extractConversationDocuments(
                     for: chat,
-                    indexedMessageAttachmentNames: syncState?.messageAttachmentNames ?? [:]
+                    indexedMessageAttachmentNames: syncState.messageAttachmentNames
                 )
                 for doc in docs {
                     if doc.entityType == .conversation {
@@ -186,7 +186,7 @@ actor SearchModelDriver {
         }
 
         if includeBooks && modelContainer.schema.entities.contains(where: { $0.name == "BookVolume" }) {
-            let indexedBooks = (try? await index.indexedBookVolumeSummaries()) ?? [:]
+            let indexedBooks = try await index.indexedBookVolumeSummaries()
             let volumes = try modelContext.fetch(
                 FetchDescriptor<BookVolume>(sortBy: [SortDescriptor(\.importedAt, order: .reverse)])
             )
@@ -202,7 +202,7 @@ actor SearchModelDriver {
                     retainedBookIDs.insert(volKey)
                     continue
                 }
-                let chapters = (try? vol.loadChapters()) ?? []
+                let chapters = try vol.loadChapters()
                 for (chapIdx, chapter) in chapters.enumerated() {
                     let cleanText = chapter.text.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !cleanText.isEmpty else { continue }
@@ -304,6 +304,7 @@ actor SearchIndexer {
     private let coalescer = SearchIndexerCoalescer(debounceDuration: .milliseconds(200))
     private let index: FullTextSearchIndex
     private var container: ModelContainer?
+    private var needsRepair = false
     private var handlerConfigured = false
 
     init(index: FullTextSearchIndex = .shared) {
@@ -376,33 +377,35 @@ actor SearchIndexer {
             try await driver.fullSync(into: overrideIndex, includeConversations: true, includeBooks: true)
             return
         }
-        if await overrideIndex.stateValue(forKey: "bootstrapped_v3") != "1" {
+        let state = await overrideIndex.stateValue(forKey: "bootstrapped_v3")
+        if needsRepair || state != "1" {
             let driver = SearchModelDriver(modelContainer: container)
+            if needsRepair { try await overrideIndex.resetGlobalSearchTables() }
             try await driver.fullSync(into: overrideIndex, includeConversations: true, includeBooks: true)
             try await overrideIndex.setStateValue("1", forKey: "bootstrapped_v3")
+            needsRepair = false
         }
     }
 
     func process(batch: SearchIndexerBatch, index: FullTextSearchIndex) async {
         guard let container else { return }
         let driver = SearchModelDriver(modelContainer: container)
-        if batch.fullRebuild {
-            try? await index.resetGlobalSearchTables()
-            try? await driver.fullSync(into: index, includeConversations: true, includeBooks: true)
-            try? await index.setStateValue("1", forKey: "bootstrapped_v3")
-            return
-        }
-        for id in batch.removedConversations {
-            await index.removeConversation(id)
-        }
-        for id in batch.removedBooks {
-            await index.removeBookVolume(volumeID: id)
-        }
-        for id in batch.dirtyConversations {
-            try? await driver.extractAndIndexConversation(id: id, into: index)
-        }
-        for id in batch.dirtyBooks {
-            try? await driver.extractAndIndexBook(id: id, into: index)
+        do {
+            if batch.fullRebuild || needsRepair {
+                try await index.setStateValue("0", forKey: "bootstrapped_v3")
+                try await index.resetGlobalSearchTables()
+                try await driver.fullSync(into: index, includeConversations: true, includeBooks: true)
+                try await index.setStateValue("1", forKey: "bootstrapped_v3")
+                needsRepair = false
+                return
+            }
+            for id in batch.removedConversations { try await index.removeIndexedConversation(id) }
+            for id in batch.removedBooks { try await index.removeIndexedBook(id) }
+            for id in batch.dirtyConversations { try await driver.extractAndIndexConversation(id: id, into: index) }
+            for id in batch.dirtyBooks { try await driver.extractAndIndexBook(id: id, into: index) }
+        } catch {
+            needsRepair = true
+            try? await index.setStateValue("0", forKey: "bootstrapped_v3")
         }
     }
 }

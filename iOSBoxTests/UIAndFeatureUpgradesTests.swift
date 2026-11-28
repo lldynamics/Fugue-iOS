@@ -467,7 +467,7 @@ final class UIAndFeatureUpgradesTests: XCTestCase {
             engine: mockEngine,
             consentDefaults: consentDefaults
         )
-        let answer = try await ShortcutService.answer(for: conv, within: .seconds(3), engine: mockEngine)
+        let answer = try await ShortcutService.answer(for: ShortcutService.Turn(conv, engine: mockEngine), within: .seconds(3), engine: mockEngine)
         XCTAssertEqual(answer, #"{"merchant":"Coffee Lab","amount":38.0,"currency":"CNY"}"#)
         XCTAssertTrue(promptCapture.get().contains("Coffee Lab"))
 

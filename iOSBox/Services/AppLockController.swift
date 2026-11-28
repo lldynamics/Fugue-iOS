@@ -35,10 +35,21 @@ final class AppLockController {
     nonisolated static let sharedAppLockFlagKey = WidgetSnapshotStore.sharedLockKey
 
     nonisolated static func syncSharedAppLockState(_ enabled: Bool) {
-        UserDefaults(suiteName: SystemEntryLocation.groupID)?.set(enabled, forKey: sharedAppLockFlagKey)
+        let defaults = UserDefaults(suiteName: SystemEntryLocation.groupID)
+        if defaults?.bool(forKey: sharedAppLockFlagKey) != enabled {
+            defaults?.set(enabled, forKey: sharedAppLockFlagKey)
+            SystemEntryLocation.invalidateAuthorization()
+        }
     }
 
-    private(set) var isLocked = false
+    private(set) var isLocked = false {
+        didSet {
+            if isLocked && !oldValue {
+                SystemEntryLocation.invalidateAuthorization()
+                LiveVoiceSession.stopForPrivacyLock()
+            }
+        }
+    }
     private(set) var isAuthenticating = false
     private(set) var isPrivacyShieldVisible = false
     var lastError: String?
@@ -75,7 +86,8 @@ final class AppLockController {
     ) -> Bool {
         guard lockEnabled else { return false }
         guard let backgroundedAt else { return true }
-        return now.timeIntervalSince(backgroundedAt) >= max(0, graceSeconds)
+        let elapsed = now.timeIntervalSince(backgroundedAt)
+        return elapsed < 0 || elapsed >= max(0, graceSeconds)
     }
 
     func effectiveIsLocked(
@@ -247,14 +259,11 @@ final class AppLockController {
             }
         } catch let laError as LAError {
             if laError.code == .passcodeNotSet && !usesCustomAuthenticator {
-                AppPreferences.shared.appLockEnabled = false
-                Self.syncSharedAppLockState(false)
-                isLocked = false
-                isPrivacyShieldVisible = false
-                backgroundedAt = nil
-                didCancelCurrentLock = false
+                isLocked = true
+                isPrivacyShieldVisible = true
+                didCancelCurrentLock = true
                 lastError = String(localized: "当前设备未设置密码或生物识别，请先在系统「设置」中配置锁屏密码。")
-                return true
+                return false
             }
             didCancelCurrentLock = true
             switch laError.code {
@@ -293,16 +302,6 @@ final class AppLockController {
             }
             return false
         } else {
-            if authenticator == nil && !Self.canAuthenticateDeviceOwner() {
-                preferences.appLockEnabled = false
-                Self.syncSharedAppLockState(false)
-                isLocked = false
-                isPrivacyShieldVisible = false
-                backgroundedAt = nil
-                didCancelCurrentLock = false
-                lastError = nil
-                return true
-            }
             let ok = await authenticate(
                 reason: String(localized: "验证身份以关闭「夜奔」隐私锁"),
                 authenticator: authenticator

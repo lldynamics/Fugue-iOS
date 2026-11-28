@@ -48,11 +48,16 @@ enum ShortcutService {
     }
 
     static func recipient(for modelID: String, context suppliedContext: ModelContext? = nil) throws -> String {
+        try recipientSnapshot(for: modelID, context: suppliedContext).label
+    }
+
+    static func recipientSnapshot(for modelID: String, context suppliedContext: ModelContext? = nil) throws -> (label: String, identity: [String]) {
         let context = suppliedContext ?? AppRuntime.persistence.container.mainContext
         let providers = try context.fetch(FetchDescriptor<ProviderConfig>(sortBy: [SortDescriptor(\.sortOrder)]))
         guard let target = ProviderConfig.readyTargets(in: providers).first(where: { $0.id == modelID }),
               let provider = providers.first(where: { $0.id == target.providerID }) else { throw SystemEntryError.noModel }
-        return AppCompliance.recipient(provider: provider.name, model: target.modelDisplayName, baseURL: provider.baseURL)
+        return (AppCompliance.recipient(provider: provider.name, model: target.modelDisplayName, baseURL: provider.baseURL),
+                [target.id, provider.credentialID.uuidString, provider.protocolRaw, provider.baseURL])
     }
 
     static func start(text: String, modelID: String, image: MessageAttachment? = nil,
@@ -198,17 +203,42 @@ enum ShortcutService {
         return conversation
     }
 
-    static func answer(for conversation: Conversation, within timeout: Duration,
+    @MainActor struct Turn {
+        let conversation: Conversation
+        let messageID: UUID
+        let generation: UUID
+
+        init(_ conversation: Conversation, engine: ChatEngine? = nil) throws {
+            guard let generation = (engine ?? .shared).activeGenerations[conversation.id]?.token,
+                  let reply = conversation.sortedMessages.last, reply.role == .assistant else { throw LLMError.emptyResponse }
+            self.conversation = conversation
+            self.messageID = reply.id
+            self.generation = generation
+        }
+
+        func stopIfCurrent() async {
+            guard ChatEngine.shared.activeGenerations[conversation.id]?.token == generation else { return }
+            await ChatEngine.shared.stopGenerationAndWait(for: conversation.id)
+        }
+    }
+
+    static func answer(for turn: Turn, within timeout: Duration,
                        engine suppliedEngine: ChatEngine? = nil) async throws -> String? {
         let engine = suppliedEngine ?? .shared
         let deadline = ContinuousClock.now.advanced(by: timeout)
-        while engine.isGenerating(in: conversation.id) {
+        let conversation = turn.conversation
+        while engine.activeGenerations[conversation.id]?.token == turn.generation {
+            try requireUnlocked()
             try Task.checkCancellation()
             if ContinuousClock.now >= deadline { return nil }
             try await Task.sleep(for: .milliseconds(100))
         }
         try Task.checkCancellation()
-        guard let message = conversation.sortedMessages.last, message.role == .assistant else { throw LLMError.emptyResponse }
+        try requireUnlocked()
+        guard !conversation.isDeleted, conversation.modelContext != nil,
+              let message = conversation.messages.first(where: { $0.id == turn.messageID }),
+              !message.isDeleted, !message.isStreaming, message.role == .assistant,
+              message.latestRequest?.kind == .shortcut else { throw LLMError.emptyResponse }
         if let error = message.errorMessage { throw LLMError.apiError(error) }
         if let status = message.latestRequest?.status, status != .succeeded && status != .incomplete {
             throw LLMError.apiError(String(localized: "请求已中止，已收到的内容保存在「夜奔」对话中。"))

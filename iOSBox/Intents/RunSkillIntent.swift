@@ -147,13 +147,13 @@ struct RunSkillIntent: AppIntent {
         let chosenModelID = try ShortcutService.resolveSkillModelID(preferredModelID: model?.id, requiresVision: processedImage != nil, context: context)
 
         if !AppCompliance.hasAcceptedAIDisclosure() {
-            let recipient = try ShortcutService.recipient(for: chosenModelID, context: context)
+            let recipient = try ShortcutService.recipientSnapshot(for: chosenModelID, context: context)
             let dialog: IntentDialog = processedImage != nil
-                ? "将所选图片和问题发给 \(recipient)。同意此次及后续主动发起的 AI 请求？可在「夜奔」中撤回。"
-                : "将问题发给 \(recipient)。同意此次及后续主动发起的 AI 请求？可在「夜奔」中撤回。"
+                ? "将所选图片和问题发给 \(recipient.label)。同意此次及后续主动发起的 AI 请求？可在「夜奔」中撤回。"
+                : "将问题发给 \(recipient.label)。同意此次及后续主动发起的 AI 请求？可在「夜奔」中撤回。"
             try await requestConfirmation(dialog: dialog)
             try Task.checkCancellation()
-            guard try ShortcutService.recipient(for: chosenModelID, context: context) == recipient else {
+            guard try ShortcutService.recipientSnapshot(for: chosenModelID, context: context) == recipient else {
                 throw AppCompliance.RequestChanged()
             }
             AppCompliance.setAcceptedAIDisclosure(true)
@@ -166,8 +166,10 @@ struct RunSkillIntent: AppIntent {
             image: processedImage,
             context: context
         )
+        let turn = try ShortcutService.Turn(conversation)
         do {
-            if let answer = try await ShortcutService.answer(for: conversation, within: .seconds(20)) {
+            if let answer = try await ShortcutService.answer(for: turn, within: .seconds(20)) {
+                try ShortcutService.requireUnlocked()
                 return .result(value: answer, dialog: "\(answer)")
             }
             #if compiler(>=6.2)
@@ -180,12 +182,14 @@ struct RunSkillIntent: AppIntent {
             try await requestToContinueInForeground("模型仍在生成，请在「夜奔」中继续。")
             #endif
             try await ShortcutService.completeForegroundHandoff(to: conversation.id)
-            guard let answer = try await ShortcutService.answer(for: conversation, within: .seconds(300)) else {
+            guard let answer = try await ShortcutService.answer(for: turn, within: .seconds(300)) else {
                 throw LLMError.apiError(String(localized: "请求耗时过长，已保留部分结果，请在对话中重答。"))
             }
+            try ShortcutService.requireUnlocked()
             return .result(value: answer, dialog: "\(answer)")
         } catch {
-            await ChatEngine.shared.stopGenerationAndWait(for: conversation.id)
+            await turn.stopIfCurrent()
+            try ShortcutService.requireUnlocked()
             throw error
         }
     }

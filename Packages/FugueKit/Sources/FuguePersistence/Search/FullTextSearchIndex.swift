@@ -313,16 +313,25 @@ public actor FullTextSearchIndex {
     }
 
     public func removeBookVolume(volumeID: UUID) {
-        try? invalidateBookVolume(volumeID)
-        try? removeRAGVolume(volumeID)
+        try? removeIndexedBook(volumeID)
+    }
+
+    public func removeIndexedBook(_ volumeID: UUID) throws {
+        try invalidateBookVolume(volumeID)
+        try removeRAGVolume(volumeID)
     }
 
     public func removeConversation(_ conversationID: UUID) {
-        guard let handle = try? ensureOpen() else { return }
+        try? removeIndexedConversation(conversationID)
+    }
+
+    public func removeIndexedConversation(_ conversationID: UUID) throws {
+        let handle = try ensureOpen()
         let parentKey = conversationID.uuidString
-        try? withTransaction(handle) {
-            try deleteGlobalDocs(handle: handle, whereClause: "parent_id = ?", bindParams: { stmt in
+        try withTransaction(handle) {
+            try deleteGlobalDocs(handle: handle, whereClause: "parent_id = ? AND entity_type != ?", bindParams: { stmt in
                 self.bindText(stmt, 1, parentKey)
+                self.bindText(stmt, 2, FTSIndexEntityType.bookChunk.rawValue)
             })
         }
     }
@@ -402,9 +411,10 @@ public actor FullTextSearchIndex {
         let parentKey = conversationID.uuidString
         var existingFingerprints: [String: String] = [:]
 
-        let selectStmt = try prepare(handle, "SELECT doc_key, fingerprint FROM search_meta WHERE parent_id = ?;")
+        let selectStmt = try prepare(handle, "SELECT doc_key, fingerprint FROM search_meta WHERE parent_id = ? AND entity_type != ?;")
         defer { sqlite3_finalize(selectStmt) }
         bindText(selectStmt, 1, parentKey)
+        bindText(selectStmt, 2, FTSIndexEntityType.bookChunk.rawValue)
         while sqlite3_step(selectStmt) == SQLITE_ROW {
             existingFingerprints[columnString(selectStmt, 0)] = columnString(selectStmt, 1)
         }

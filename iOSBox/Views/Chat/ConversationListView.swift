@@ -464,10 +464,13 @@ struct ConversationListView: View {
                     SyncTombstoneStore.shared.recordDeletions(kind: .conversation, ids: removed)
                 }
                 WebDAVAutoSyncCoordinator.shared.markWorkspaceChanged(in: modelContext)
+                WidgetSnapshotService.shared.sync(context: modelContext, forceReload: true)
                 for id in removed {
+                    SearchIndexer.shared.markConversationRemoved(id)
+                    LiveActivityCoordinator.shared.dismissForDeletion(id)
                     RollingContextSummaryStore.shared.remove(for: id)
                     SpotlightIndexService.shared.removeConversation(id: id)
-                    do { try ChatDraftStore.shared.remove(id) } catch { deletionError = error.localizedDescription }
+                    do { try ChatDraftStore.shared.remove(id, includingQuarantined: !allowUndo) } catch { deletionError = error.localizedDescription }
                 }
             } catch {
                 modelContext.rollback()

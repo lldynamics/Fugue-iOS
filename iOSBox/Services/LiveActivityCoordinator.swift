@@ -74,6 +74,16 @@ final class LiveActivityCoordinator {
         }
     }
 
+    func dismissForDeletion(_ conversationID: UUID) {
+        activeStates.removeValue(forKey: conversationID)
+        lastUpdateTime.removeValue(forKey: conversationID)
+        if let activity = activities.removeValue(forKey: conversationID) {
+            endActivity(activity, state: activity.content.state, policy: .immediate)
+        } else {
+            dismissUntrackedActivities(in: conversationID)
+        }
+    }
+
     func start(
         conversationID: UUID,
         chatTitle: String,

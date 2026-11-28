@@ -21,7 +21,7 @@ enum ShareInputLoader {
             try Task.checkCancellation()
             if provider.hasItemConformingToTypeIdentifier(UTType.propertyList.identifier),
                let value = try? await loadPropertyList(provider, type: UTType.propertyList.identifier) {
-                let text = value.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let text = String(value.text.prefix(URLReader.maximumCharacters + 1)).trimmingCharacters(in: .whitespacesAndNewlines)
                 let pageURL = value.urlString.flatMap(URL.init(string:))
                 let title = String(value.title.prefix(300))
                 if !text.isEmpty, safariInput == nil {
@@ -222,7 +222,7 @@ enum ShareInputLoader {
                 if let error {
                     continuation.resume(throwing: error)
                 } else if let text = item as? String {
-                    continuation.resume(returning: text)
+                    continuation.resume(returning: String(text.prefix(URLReader.maximumCharacters + 1)))
                 } else if let data = item as? Data, data.count <= URLReader.maximumBytes {
                     continuation.resume(returning: String(data: data, encoding: .utf8))
                 } else {

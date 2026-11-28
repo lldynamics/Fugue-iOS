@@ -290,7 +290,7 @@ struct MainTabView: View {
         do {
             if let store = try? SystemEntryStore() { try ExternalReceiptImporter.drain(store, context: modelContext) }
         } catch { integration.error = error.localizedDescription }
-        if !hasSyncedSpotlightOnLaunch || SpotlightIndexService.shared.needsLegacyPreviewPurge {
+        if !hasSyncedSpotlightOnLaunch || SpotlightIndexService.shared.needsLegacyPreviewPurge || SpotlightIndexService.shared.hasPendingCleanup {
             hasSyncedSpotlightOnLaunch = true
             SpotlightIndexService.shared.syncRecentConversations(in: modelContext)
         }

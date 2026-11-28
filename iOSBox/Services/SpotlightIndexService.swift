@@ -12,6 +12,14 @@ final class SpotlightIndexService {
     static let enabledKey = "com.iosbox.spotlightIndexingEnabled.v1"
     static let persistedIdentifiersKey = "com.iosbox.spotlightPersistedIdentifiers.v1"
     private static let conversationIndexVersionKey = "com.iosbox.spotlightConversationIndexVersion"
+    private static let pendingPurgeKey = "com.iosbox.spotlightPendingPurge"
+    private static let pendingDeletesKey = "com.iosbox.spotlightPendingDeletes"
+    private let conversationsAwaitingPurge = NSHashTable<Conversation>.weakObjects()
+    private var purging = false
+    private var deleting = false
+    var hasPendingCleanup: Bool {
+        defaults.bool(forKey: Self.pendingPurgeKey) || !(defaults.stringArray(forKey: Self.pendingDeletesKey) ?? []).isEmpty
+    }
     private var removingPreviewRecords = false
 
     struct IndexedEntry: Equatable, Sendable {
@@ -73,12 +81,50 @@ final class SpotlightIndexService {
     }
 
     func clearAllIndexedItems() {
+        conversationsAwaitingPurge.removeAllObjects()
         recentIndexedEntries.removeAll()
         entryOrder.removeAll()
         persistedIdentifiers.removeAll()
         defaults.removeObject(forKey: Self.persistedIdentifiersKey)
-        guard CSSearchableIndex.isIndexingAvailable() else { return }
-        CSSearchableIndex.default().deleteAllSearchableItems(completionHandler: nil)
+        defaults.set(true, forKey: Self.pendingPurgeKey)
+        retryPurge()
+    }
+
+    private func retryPurge() {
+        guard !purging, CSSearchableIndex.isIndexingAvailable() else { return }
+        purging = true
+        Task { @MainActor in
+            defer { purging = false }
+            do {
+                try await CSSearchableIndex.default().deleteAllSearchableItems()
+                defaults.removeObject(forKey: Self.pendingPurgeKey)
+                if isEnabled {
+                    let waiting = conversationsAwaitingPurge.allObjects
+                    conversationsAwaitingPurge.removeAllObjects()
+                    syncRecentConversations(in: AppRuntime.persistence.container.mainContext)
+                    for conversation in waiting where !conversation.isDeleted && conversation.modelContext != nil {
+                        indexConversation(conversation)
+                    }
+                }
+            } catch { return }
+        }
+    }
+
+    private func deleteIdentifiers(_ ids: [String]) {
+        let pending = Set(defaults.stringArray(forKey: Self.pendingDeletesKey) ?? []).union(ids)
+        guard !pending.isEmpty else { return }
+        defaults.set(Array(pending), forKey: Self.pendingDeletesKey)
+        guard !deleting, CSSearchableIndex.isIndexingAvailable() else { return }
+        deleting = true
+        Task { @MainActor in
+            do {
+                try await CSSearchableIndex.default().deleteSearchableItems(withIdentifiers: Array(pending))
+                let remaining = Set(defaults.stringArray(forKey: Self.pendingDeletesKey) ?? []).subtracting(pending)
+                defaults.set(Array(remaining), forKey: Self.pendingDeletesKey)
+                deleting = false
+                if !remaining.isEmpty { deleteIdentifiers([]) }
+            } catch { deleting = false }
+        }
     }
 
     func indexConversation(_ conversation: Conversation) {
@@ -94,10 +140,13 @@ final class SpotlightIndexService {
             lastDeletedIdentifiers = staleMessageKeys
         }
         guard !items.isEmpty || !staleMessageKeys.isEmpty else { return }
-        guard CSSearchableIndex.isIndexingAvailable() else { return }
-        if !staleMessageKeys.isEmpty {
-            CSSearchableIndex.default().deleteSearchableItems(withIdentifiers: staleMessageKeys, completionHandler: nil)
+        if defaults.bool(forKey: Self.pendingPurgeKey) {
+            conversationsAwaitingPurge.add(conversation)
+            retryPurge()
+            return
         }
+        deleteIdentifiers(staleMessageKeys)
+        guard CSSearchableIndex.isIndexingAvailable() else { return }
         if !items.isEmpty {
             CSSearchableIndex.default().indexSearchableItems(items, completionHandler: nil)
         }
@@ -111,8 +160,7 @@ final class SpotlightIndexService {
             savePersistedIdentifiers()
         }
         lastDeletedIdentifiers = [key]
-        guard CSSearchableIndex.isIndexingAvailable() else { return }
-        CSSearchableIndex.default().deleteSearchableItems(withIdentifiers: [key], completionHandler: nil)
+        deleteIdentifiers([key])
     }
 
     func removeConversation(id: UUID) {
@@ -129,13 +177,23 @@ final class SpotlightIndexService {
             lastDeletedIdentifiers = matchingKeys
         }
         entryOrder.removeAll { $0 == convKey || $0.hasPrefix(prefix) }
-        guard CSSearchableIndex.isIndexingAvailable() else { return }
-        let identifiersToDelete = matchingKeys.isEmpty ? [convKey] : matchingKeys
-        CSSearchableIndex.default().deleteSearchableItems(withIdentifiers: identifiersToDelete, completionHandler: nil)
-        CSSearchableIndex.default().deleteSearchableItems(withDomainIdentifiers: ["\(Self.domainIdentifier).\(id.uuidString)"], completionHandler: nil)
+        deleteIdentifiers(Array(Set(matchingKeys).union([convKey])))
+        guard CSSearchableIndex.isIndexingAvailable() else {
+            defaults.set(true, forKey: Self.pendingPurgeKey)
+            return
+        }
+        CSSearchableIndex.default().deleteSearchableItems(withDomainIdentifiers: ["\(Self.domainIdentifier).\(id.uuidString)"]) { error in
+            guard error != nil else { return }
+            Task { @MainActor in self.defaults.set(true, forKey: Self.pendingPurgeKey) }
+        }
     }
 
     func syncRecentConversations(in context: ModelContext, limit: Int = 80) {
+        deleteIdentifiers([])
+        if defaults.bool(forKey: Self.pendingPurgeKey) {
+            retryPurge()
+            return
+        }
         if isAppLockActive {
             clearAllIndexedItems()
             return
@@ -168,10 +226,8 @@ final class SpotlightIndexService {
         if !staleKeys.isEmpty {
             lastDeletedIdentifiers = staleKeys
         }
+        deleteIdentifiers(staleKeys)
         guard CSSearchableIndex.isIndexingAvailable() else { return }
-        if !staleKeys.isEmpty {
-            CSSearchableIndex.default().deleteSearchableItems(withIdentifiers: staleKeys, completionHandler: nil)
-        }
         if !batchItems.isEmpty {
             CSSearchableIndex.default().indexSearchableItems(batchItems, completionHandler: nil)
         }
@@ -198,9 +254,6 @@ final class SpotlightIndexService {
         guard !conversation.isDeleted else { return ([], []) }
         let convID = conversation.id.uuidString
         var keywords: [String] = ["AI", "夜奔", "Fugue"]
-        if let tag = conversation.folderTag?.trimmingCharacters(in: .whitespacesAndNewlines), !tag.isEmpty {
-            keywords.append(tag)
-        }
         if let model = conversation.primaryTarget?.modelDisplayName, !model.isEmpty {
             keywords.append(model)
         }

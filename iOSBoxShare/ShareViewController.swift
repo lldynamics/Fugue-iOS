@@ -5,12 +5,31 @@ import UIKit
 import SwiftUI
 
 final class ShareViewController: UIViewController {
+    private var activeEpoch: String?
+    private var observingContent = false
     private var loadTask: Task<Void, Never>?
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque(), { _, raw, _, _, _ in
+            guard let raw else { return }
+            let controller = Unmanaged<ShareViewController>.fromOpaque(raw).takeUnretainedValue()
+            DispatchQueue.main.async { [weak controller] in controller?.recheckAuthorization() }
+        }, SystemEntryLocation.sharedAuthorizationNotification.rawValue, nil, .deliverImmediately)
         startShareFlow()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        recheckAuthorization()
+    }
+
+    private func recheckAuthorization() {
+        guard observingContent, activeEpoch != SystemEntryLocation.authorizationEpoch else { return }
+        observingContent = false
+        loadTask?.cancel()
+        presentLockedView()
     }
 
     private func startShareFlow() {
@@ -28,6 +47,7 @@ final class ShareViewController: UIViewController {
         loadTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
+                let epoch = SystemEntryLocation.authorizationEpoch
                 if SystemEntryLocation.isSharedAppLockEnabled {
                     let context = LAContext()
                     context.localizedFallbackTitle = String(localized: "使用设备密码")
@@ -41,7 +61,7 @@ final class ShareViewController: UIViewController {
                             self.presentLockedView()
                             return
                         }
-                    } else if (policyError as? LAError)?.code != .passcodeNotSet {
+                    } else {
                         self.presentLockedView(message: policyError?.localizedDescription)
                         return
                     }
@@ -51,9 +71,12 @@ final class ShareViewController: UIViewController {
                 try Task.checkCancellation()
                 let store = try SystemEntryStore()
                 let models = (try? store.models()) ?? []
+                guard epoch == SystemEntryLocation.authorizationEpoch else { presentLockedView(); return }
+                activeEpoch = epoch
+                observingContent = true
                 presentContent(AnyView(ReadingComposerView(input: input, models: models, connection: { entry in
                     // Recheck the manifest immediately before sending; revoked entries fail closed.
-                    guard try store.models().contains(entry) else { throw SystemEntryError.noModel }
+                    guard epoch == SystemEntryLocation.authorizationEpoch, try store.models().contains(entry) else { throw SystemEntryError.noModel }
                     return try SharedConnectionKeychain().load(id: entry.connectionID)
                 }, persist: { try store.save($0) }, saveDraft: { try store.saveDraft($0) }, close: { [weak self] _ in
                     self?.extensionContext?.completeRequest(returningItems: nil)
@@ -122,5 +145,8 @@ final class ShareViewController: UIViewController {
         host.didMove(toParent: self)
     }
 
-    deinit { loadTask?.cancel() }
+    deinit {
+        loadTask?.cancel()
+        CFNotificationCenterRemoveEveryObserver(CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque())
+    }
 }

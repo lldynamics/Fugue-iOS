@@ -7,7 +7,7 @@ var ExtensionPreprocessingJS = {
 
             var excludedTags = {
                 SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, NAV: 1, HEADER: 1,
-                FOOTER: 1, FORM: 1, SVG: 1, TEMPLATE: 1, ASIDE: 1
+                FOOTER: 1, FORM: 1, INPUT: 1, TEXTAREA: 1, SELECT: 1, SVG: 1, TEMPLATE: 1, ASIDE: 1
             };
             var blockTags = {
                 P: 1, DIV: 1, H1: 1, H2: 1, H3: 1, H4: 1, H5: 1, H6: 1,
@@ -136,7 +136,7 @@ var ExtensionPreprocessingJS = {
                 }
                 var children = rootNode.childNodes;
                 if (!children || typeof children.length !== "number") {
-                    var fallbackRaw = String(rootNode.textContent || "").replace(/\r\n?/g, "\n");
+                    var fallbackRaw = String(rootNode.textContent || "").slice(0, maxChars + 1).replace(/\r\n?/g, "\n");
                     var rootTag = tagNameOf(rootNode);
                     if (rootTag === "PRE" || rootTag === "CODE") {
                         return { text: fallbackRaw.replace(/^\n+|\s+$/g, ""), truncated: false };
@@ -177,7 +177,10 @@ var ExtensionPreprocessingJS = {
                     }
 
                     if (node.nodeType === 3) {
-                        var val = node.nodeValue || "";
+                        var raw = node.nodeValue || "";
+                        var available = Math.max(0, maxChars + 8193 - totalLen);
+                        var val = raw.slice(0, available);
+                        if (val.length < raw.length) hitLimit = true;
                         if (val) {
                             if (val.trim() && isZeroFontForText(node.parentElement || node.parentNode)) {
                                 continue;
@@ -217,7 +220,9 @@ var ExtensionPreprocessingJS = {
 
                         var kids = node.childNodes;
                         if (kids && kids.length) {
-                            for (var k = kids.length - 1; k >= 0; k--) {
+                            var remainingNodes = Math.max(0, maxVisitedNodes - visitedNodes - stack.length);
+                            if (kids.length > remainingNodes) hitLimit = true;
+                            for (var k = Math.min(kids.length, remainingNodes) - 1; k >= 0; k--) {
                                 stack.push({
                                     type: "node",
                                     node: kids[k],

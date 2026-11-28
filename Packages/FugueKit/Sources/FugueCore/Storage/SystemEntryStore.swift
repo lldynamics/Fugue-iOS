@@ -23,6 +23,17 @@ public enum SystemEntryLocation {
         WidgetSnapshotStore.groupID
     }
 
+    public static var sharedAuthorizationNotification: CFNotificationName { CFNotificationName("com.iosbox.share.authorizationChanged" as CFString) }
+    public static let authorizationEpochKey = "com.iosbox.share.authorizationEpoch"
+    public static var authorizationEpoch: String? {
+        UserDefaults(suiteName: groupID)?.string(forKey: authorizationEpochKey)
+    }
+
+    public static func invalidateAuthorization() {
+        UserDefaults(suiteName: groupID)?.set(UUID().uuidString, forKey: authorizationEpochKey)
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), sharedAuthorizationNotification, nil, nil, true)
+    }
+
     public static var isSharedAppLockEnabled: Bool {
         UserDefaults(suiteName: groupID)?.bool(forKey: WidgetSnapshotStore.sharedLockKey) == true
     }
@@ -204,17 +215,7 @@ public struct SharedDraftEntry: Codable, Sendable {
     }
 
     public static func sanitizeSharedLink(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              var components = URLComponents(string: trimmed),
-              let scheme = components.scheme?.lowercased(),
-              scheme == "http" || scheme == "https" else {
-            return trimmed
-        }
-        components.user = nil
-        components.password = nil
-        components.fragment = nil
-        return components.string ?? trimmed
+        ReadingInput.sharedSourceURL(raw)?.absoluteString ?? ""
     }
 }
 
@@ -230,7 +231,16 @@ public struct SystemEntryStore: Sendable {
     }
 
     public func saveModels(_ models: [SharedModelEntry]) throws {
-        try write(JSONEncoder().encode(models), to: directory.appendingPathComponent("models.json"))
+        let encoder = JSONEncoder()
+        var budget = 2_000_000 - 2
+        var fitting: [SharedModelEntry] = []
+        for model in models {
+            let size = try encoder.encode(model).count + (fitting.isEmpty ? 0 : 1)
+            guard size <= budget else { continue }
+            budget -= size
+            fitting.append(model)
+        }
+        try write(encoder.encode(fitting), to: directory.appendingPathComponent("models.json"))
     }
 
     private var draftInbox: URL { directory.appendingPathComponent("PendingDrafts", isDirectory: true) }
@@ -327,32 +337,42 @@ public struct SystemEntryStore: Sendable {
         )
     }
 
+    public static let maximumReceiptBytes = 12_000_000
+
     public func save(_ receipt: ExternalRunReceipt) throws {
         let url = directory.appendingPathComponent("Results", isDirectory: true)
             .appendingPathComponent(receipt.id.uuidString + ".json")
-        try write(JSONEncoder().encode(receipt), to: url)
+        let data = try JSONEncoder().encode(receipt)
+        guard data.count <= Self.maximumReceiptBytes else { throw SystemEntryError.storage }
+        try write(data, to: url)
+    }
+
+    public func receiptFiles() throws -> [URL] {
+        let folder = directory.appendingPathComponent("Results", isDirectory: true)
+        guard FileManager.default.fileExists(atPath: folder.path) else { return [] }
+        return try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    public func readReceipt(_ url: URL, now: Date = Date()) throws -> ExternalRunReceipt? {
+        // Earlier writers did not cap the serialized envelope. Recover one such receipt at a time.
+        let data = try boundedData(url, limit: 2 * Self.maximumReceiptBytes)
+        var receipt = try JSONDecoder().decode(ExternalRunReceipt.self, from: data)
+        if receipt.isRunning {
+            guard now.timeIntervalSince(receipt.updatedAt) > 180 else { return nil }
+            receipt.isRunning = false
+            receipt.error = String(localized: "分享处理被系统中断，已保留收到的内容。")
+            if let last = receipt.records.indices.last { receipt.records[last].statusRaw = RequestStatus.interrupted.rawValue }
+        }
+        return receipt
     }
 
     public func receiptBatch(now: Date = Date()) throws -> (entries: [(URL, ExternalRunReceipt)], failed: [URL]) {
-        let folder = directory.appendingPathComponent("Results", isDirectory: true)
-        guard FileManager.default.fileExists(atPath: folder.path) else { return ([], []) }
-        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
-            .filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
         var entries: [(URL, ExternalRunReceipt)] = []
         var failed: [URL] = []
-        for url in files {
+        for url in try receiptFiles() {
             do {
-                var receipt = try JSONDecoder().decode(ExternalRunReceipt.self, from: boundedData(url, limit: 12_000_000))
-                if receipt.isRunning {
-                    // Never import a file that a live extension may still be updating.
-                    guard now.timeIntervalSince(receipt.updatedAt) > 180 else { continue }
-                    receipt.isRunning = false
-                    receipt.error = String(localized: "分享处理被系统中断，已保留收到的内容。")
-                    if let last = receipt.records.indices.last {
-                        receipt.records[last].statusRaw = RequestStatus.interrupted.rawValue
-                    }
-                }
-                entries.append((url, receipt))
+                if let receipt = try readReceipt(url, now: now) { entries.append((url, receipt)) }
             } catch { failed.append(url) }
         }
         return (entries, failed)

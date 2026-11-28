@@ -241,8 +241,11 @@ final class SystemIntegration {
 
         // If any previously authorized provider was disabled or revoked, revoke its credentials first
         // so a failed subsequent write can never leave a revoked provider accessible.
-        let removedEntries = previous.filter { !allowedProviderIDs.contains($0.target.providerID) }
-        let retainedPrevious = previous.filter { allowedProviderIDs.contains($0.target.providerID) }
+        let allowedTargets = Set(allowed.flatMap { provider in provider.enabledModels.map { provider.makeTarget(for: $0).id } })
+        let revokedConnections = Set(previous.filter { !allowedTargets.contains($0.target.id) }.map(\.connectionID))
+        // Sibling models share one keychain record. Rotate the whole connection when a model is revoked.
+        let removedEntries = previous.filter { revokedConnections.contains($0.connectionID) }
+        let retainedPrevious = previous.filter { !revokedConnections.contains($0.connectionID) }
         if !removedEntries.isEmpty {
             try Self.revoke(removedEntries, keeping: retainedPrevious, save: store.saveModels, delete: keychain.delete)
         }
@@ -384,7 +387,7 @@ enum ExternalReceiptImporter {
         lookup.fetchLimit = 1
         guard try context.fetch(lookup).isEmpty else { return }
         try AttachmentProcessor.validate(entry.attachments)
-        let chat = Conversation(id: id, title: entry.title.isEmpty ? String(localized: "分享草稿") : entry.title)
+        let chat = Conversation(id: id, title: String(localized: "分享草稿"))
         chat.createdAt = entry.createdAt
         chat.updatedAt = entry.createdAt
         try drafts.save(ChatDraft(text: entry.text, attachments: entry.attachments), for: id)
@@ -401,12 +404,14 @@ enum ExternalReceiptImporter {
         let configurations = context.container.configurations
         guard PersistenceController.canCommitUserData(in: context) else { return }
         let durable = configurations.allSatisfy { !$0.isStoredInMemoryOnly }
-        let batch = try store.receiptBatch()
-        var failed = !batch.failed.isEmpty
-        for (url, receipt) in batch.entries {
+        var failed = false
+        for url in try store.receiptFiles() {
             do {
-                _ = try importReceipt(receipt, context: context)
-                if durable { try FileManager.default.removeItem(at: url) }
+                try autoreleasepool {
+                    guard let receipt = try store.readReceipt(url) else { return }
+                    _ = try importReceipt(receipt, context: context)
+                    if durable { try FileManager.default.removeItem(at: url) }
+                }
             } catch { failed = true }
         }
         for url in try store.draftFiles() {

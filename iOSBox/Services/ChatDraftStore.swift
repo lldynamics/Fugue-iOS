@@ -195,6 +195,10 @@ final class ChatDraftStore {
         return try JSONDecoder().decode(ChatDraft.self, from: Data(contentsOf: url))
     }
 
+    func hasDraftFile(for id: UUID) -> Bool {
+        hasPendingWrite(for: id) || FileManager.default.fileExists(atPath: fileURL(id).path)
+    }
+
     func snapshots(for conversationIDs: [UUID]) throws -> [UUID: ChatDraft] {
         var result: [UUID: ChatDraft] = [:]
         var remaining = BackupService.maximumFileBytes / 4 * 3
@@ -301,7 +305,7 @@ final class ChatDraftStore {
         draftDates[id] = nil
     }
 
-    func remove(_ id: UUID) throws {
+    func remove(_ id: UUID, includingQuarantined: Bool = false) throws {
         // Late attachment completions must never recreate a deleted conversation's draft.
         states[id]?.value?.invalidate()
         states[id] = nil
@@ -309,6 +313,13 @@ final class ChatDraftStore {
         _ = nextGeneration(for: id)
         let url = fileURL(id)
         try ioQueue.sync {
+            let directory = url.deletingLastPathComponent()
+            if includingQuarantined, FileManager.default.fileExists(atPath: directory.path) {
+                for archived in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                where archived.lastPathComponent.hasPrefix(id.uuidString + ".corrupt-") && archived.pathExtension == "json" {
+                    try FileManager.default.removeItem(at: archived)
+                }
+            }
             if FileManager.default.fileExists(atPath: url.path) {
                 try FileManager.default.removeItem(at: url)
             }

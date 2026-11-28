@@ -185,7 +185,7 @@ final class AttachmentSearchMetadataCache: @unchecked Sendable {
 
     private struct Entry {
         let byteCount: Int
-        let edgeDigest: UInt64
+        let digest: SHA256.Digest
         let fileNames: [String]
         let joinedNames: String
     }
@@ -201,10 +201,10 @@ final class AttachmentSearchMetadataCache: @unchecked Sendable {
     func fileNames(for messageID: UUID, data: Data) -> [String] {
         guard !data.isEmpty else { return [] }
         let count = data.count
-        let digest = Self.computeEdgeDigest(data)
+        let digest = SHA256.hash(data: data)
         if let hit = lock.withLock({ entries[messageID] }),
            hit.byteCount == count,
-           hit.edgeDigest == digest {
+           hit.digest == digest {
             return hit.fileNames
         }
 
@@ -222,7 +222,7 @@ final class AttachmentSearchMetadataCache: @unchecked Sendable {
             }
             entries[messageID] = Entry(
                 byteCount: count,
-                edgeDigest: digest,
+                digest: digest,
                 fileNames: names,
                 joinedNames: joined
             )
@@ -233,30 +233,14 @@ final class AttachmentSearchMetadataCache: @unchecked Sendable {
     func joinedFileNames(for messageID: UUID, data: Data) -> String {
         guard !data.isEmpty else { return "" }
         let count = data.count
-        let digest = Self.computeEdgeDigest(data)
+        let digest = SHA256.hash(data: data)
         if let hit = lock.withLock({ entries[messageID] }),
            hit.byteCount == count,
-           hit.edgeDigest == digest {
+           hit.digest == digest {
             return hit.joinedNames
         }
         return fileNames(for: messageID, data: data).joined(separator: " ")
     }
 
-    private static func computeEdgeDigest(_ data: Data) -> UInt64 {
-        var hash: UInt64 = 14_695_981_039_346_656_037
-        let prime: UInt64 = 1_099_511_628_211
-        let headCount = min(data.count, 256)
-        for byte in data.prefix(headCount) {
-            hash ^= UInt64(byte)
-            hash = hash &* prime
-        }
-        if data.count > 256 {
-            let tailCount = min(data.count - 256, 256)
-            for byte in data.suffix(tailCount) {
-                hash ^= UInt64(byte)
-                hash = hash &* prime
-            }
-        }
-        return hash
-    }
+
 }
