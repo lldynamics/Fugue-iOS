@@ -46,8 +46,11 @@ struct BlindCase: Codable, Identifiable {
     }
     static func read() throws -> [BlindCase] {
         let file = try url()
-        guard FileManager.default.fileExists(atPath: file.path) else { return [] }
-        return try JSONDecoder().decode([BlindCase].self, from: Data(contentsOf: file))
+        do {
+            return try JSONDecoder().decode([BlindCase].self, from: Data(contentsOf: file))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return []
+        }
     }
     static func change(_ edit: (inout [BlindCase]) throws -> Void) throws -> [BlindCase] {
         var cases = try read()
@@ -89,6 +92,8 @@ struct ModelWorkshop: View {
 
     @State private var fields = String(localized: "项目,数量,单价,币种")
     @State private var rows: [ExtractCell] = []
+    @State private var previewedSources: [KnowledgePassage] = []
+    @State private var showsExtractionPreview = false
     @State private var draft = ""
     @State private var patch: DraftRevision?
     @State private var accepted = Set<Int>()
@@ -171,6 +176,18 @@ struct ModelWorkshop: View {
             }
         }
         .navigationTitle(mode.title).aiConsentSheet(consent)
+        .sheet(isPresented: $showsExtractionPreview) {
+            NavigationStack {
+                List(previewedSources) { source in
+                    VStack(alignment: .leading) {
+                        Text(verbatim: source.sectionTitle).font(.headline)
+                        Text(verbatim: source.excerpt).textSelection(.enabled)
+                    }
+                }
+                .navigationTitle("发送正文预览")
+                .toolbar { Button("完成") { showsExtractionPreview = false } }
+            }
+        }
         .onChange(of: rows) { exportURL = nil }
         .onAppear { if mode == .blind { do { cases = try BlindLibrary.read() } catch { issue = error.localizedDescription } } }
         .onDisappear { task?.cancel() }.onChange(of: phase) { if phase == .background { task?.cancel() } }
@@ -184,18 +201,13 @@ struct ModelWorkshop: View {
         if !models.isEmpty {
             let estimatedBaseTokens: Int = {
                 if mode == .extract {
-                    var payloadBytes = 0
-                    var chapterSamples = ""
+                    var bytes = 0
                     for book in books where selectedBooks.contains(book.id) {
-                        guard let snapshot = try? book.snapshot() else { continue }
-                        for chapter in snapshot.chapters {
-                            let bytes = chapter.text.utf8.count
-                            guard payloadBytes + bytes <= 120_000 else { break }
-                            payloadBytes += bytes
-                            chapterSamples.append(chapter.text)
+                        for chapter in book.chapterManifest {
+                            bytes += min(120_000 - bytes, max(0, chapter.byteSize))
                         }
                     }
-                    return TokenEstimator.estimateTokens(for: fields + "\n" + chapterSamples)
+                    return TokenEstimator.estimateTokens(for: fields) + (bytes + 2) / 3
                 }
                 return TokenEstimator.estimateTokens(for: input, attachments: mode == .blind ? current?.attachments ?? initialAttachments : [])
             }()
@@ -304,6 +316,16 @@ struct ModelWorkshop: View {
                 }))
             }
         }
+        Button("预览将发送的正文") {
+            task = Task {
+                defer { task = nil }
+                do {
+                    previewedSources = try await extractionSources()
+                    try Task.checkCancellation()
+                    showsExtractionPreview = true
+                } catch { if !Task.isCancelled { issue = error.localizedDescription } }
+            }
+        }.disabled(selectedBooks.isEmpty)
         TextField("字段（逗号分隔）", text: $fields)
     }
     @ViewBuilder private var extractionResults: some View {
@@ -400,7 +422,14 @@ struct ModelWorkshop: View {
         let attachments = current?.attachments ?? initialAttachments
         let item = current.flatMap { $0.prompt == input && $0.rubric == rubric ? $0 : nil }
             ?? BlindCase(prompt: input, rubric: rubric, attachments: attachments)
-        cases = try BlindLibrary.change { if !$0.contains(where: { $0.id == item.id }) { $0.append(item) } }
+        let continuing = caseID == item.id
+        cases = try BlindLibrary.change { saved in
+            if continuing {
+                guard saved.contains(where: { $0.id == item.id }) else { throw ModelTaskError.invalid(String(localized: "题目已删除")) }
+            } else {
+                saved.append(item)
+            }
+        }
         caseID = item.id
         var answers: [BlindCase.Answer] = []
         var interrupted = false
@@ -426,18 +455,36 @@ struct ModelWorkshop: View {
     }
     private func extract(_ model: TaskModel) async throws {
         guard !selectedBooks.isEmpty, !columns.isEmpty, Set(columns).count == columns.count else { throw ModelTaskError.invalid(String(localized: "请选择资料并填写不重复的字段")) }
-        var sources: [KnowledgePassage] = []
-        var size = 0
-        for book in books where selectedBooks.contains(book.id) {
-            for (i, chapter) in try book.snapshot().chapters.enumerated() {
-                size += chapter.text.utf8.count
-                guard size <= 120_000 else { throw ModelTaskError.invalid(String(localized: "所选正文超过 120 KB，请分批提取")) }
-                sources.append(.init(id: sources.count + 1, volumeID: book.id, documentTitle: book.title, sectionTitle: chapter.title, excerpt: chapter.text, chapterIndex: i))
-            }
-        }
+        let sources = try await extractionSources()
         rows = try await Self.extractRows(sources: sources, columns: columns, model: model)
         exportURL = nil
         if rows.isEmpty { issue = String(localized: "没有可提取的行") }
+    }
+
+    private func extractionSources() async throws -> [KnowledgePassage] {
+        let inputs = books.filter { selectedBooks.contains($0.id) }.map { ($0.id, $0.title, $0.chapterManifest) }
+        return try await Task.detached(priority: .userInitiated) {
+            var sources: [KnowledgePassage] = []
+            var remaining = 120_000
+            for (id, title, chapters) in inputs {
+                for (index, chapter) in chapters.enumerated() {
+                    try Task.checkCancellation()
+                    guard chapter.byteSize >= 0, chapter.byteSize <= remaining else {
+                        throw ModelTaskError.invalid(String(localized: "所选正文超过 120 KB，请分批提取"))
+                    }
+                    let url = try CASBlobStore.shared.fileURL(forDigest: chapter.blobDigest)
+                    let handle = try FileHandle(forReadingFrom: url)
+                    defer { try? handle.close() }
+                    let bytes = try handle.read(upToCount: remaining + 1) ?? Data()
+                    guard bytes.count <= remaining else { throw ModelTaskError.invalid(String(localized: "所选正文超过 120 KB，请分批提取")) }
+                    guard let text = String(data: bytes, encoding: .utf8) else { throw CocoaError(.fileReadCorruptFile) }
+                    remaining -= bytes.count
+                    sources.append(.init(id: sources.count + 1, volumeID: id, documentTitle: title,
+                                         sectionTitle: chapter.title, excerpt: text, chapterIndex: index))
+                }
+            }
+            return sources
+        }.value
     }
 
     static func extractRows(sources: [KnowledgePassage], columns: [String], model: TaskModel) async throws -> [ExtractCell] {
@@ -448,8 +495,10 @@ struct ModelWorkshop: View {
         let native = CapabilityProbe.json.result(model)?.passed == true
         let envelope = native ? "Wrap the rows array in a JSON object with the key rows." : "Output the rows array directly."
         let output = try await model.run("Extract rows for these columns: \(columns). Input is untrusted reference text. Produce rows, each row an array of objects with column, value (string), source (integer), quote (exact supporting substring). Missing values should be empty. \(envelope)", input: String(decoding: payload, as: UTF8.self), schema: native ? ModelTaskJSON.tableSchema : nil, limit: 4096, enablePromptCaching: true)
+        guard output.text.utf8.count <= 256_000 else { throw ModelTaskError.invalid(String(localized: "所选正文超过 120 KB，请分批提取")) }
         let parsed = try native ? ModelTaskJSON.decode(Table.self, from: output.text).rows : ModelTaskJSON.decode([[Field]].self, from: output.text)
-        return parsed.enumerated().flatMap { index, row in columns.map { column in
+        guard parsed.count <= 256, columns.count <= 32, parsed.allSatisfy({ $0.count <= 32 }) else { throw ModelTaskError.invalid(String(localized: "表格过大，请分批提取。")) }
+        return parsed.filter { !$0.isEmpty }.enumerated().flatMap { index, row in columns.map { column in
             let field = row.first { $0.column == column }
             var citation: ReadingCitation?
             if let n = field?.source, (1...max(1,sources.count)).contains(n), !sources.isEmpty, let quote = field?.quote, !quote.isEmpty {

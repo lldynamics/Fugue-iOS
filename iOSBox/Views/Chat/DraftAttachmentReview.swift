@@ -19,7 +19,7 @@ struct DraftAttachmentReview: Identifiable {
     let recognize: Bool
 
     var isImages: Bool { sources.first?.kind == .image }
-    var canIncludeOriginal: Bool { sources.allSatisfy { $0.dataBase64 != nil } }
+    var canIncludeOriginal: Bool { sources.allSatisfy { $0.hasBinaryPayload } }
     var defaultFormat: AttachmentSendFormat { recognize || !canIncludeOriginal ? .text : .original }
 
     func applying(_ format: AttachmentSendFormat, text: String, coverage: AttachmentTextCoverage?,
@@ -27,9 +27,10 @@ struct DraftAttachmentReview: Identifiable {
         guard let first = sources.first, sources.allSatisfy(current.contains) else { throw ReviewError.changed }
         let ids = Set(sources.map(\.id))
         func originalFile(_ item: MessageAttachment) -> MessageAttachment {
-            guard item.kind == .document, item.mimeType == "application/pdf", item.dataBase64 != nil else { return item }
+            guard item.kind == .document, item.mimeType == "application/pdf", item.hasBinaryPayload else { return item }
             var original = item
             original.extractedText = nil
+            original.extractedTextDigest = nil
             original.sendOriginalPDF = true
             return original
         }
@@ -42,6 +43,10 @@ struct DraftAttachmentReview: Identifiable {
         } else {
             file = first
             file.dataBase64 = nil
+            file.blobDigest = nil
+            file.thumbnailDigest = nil
+            file.editedVersions = nil
+            file.extractedTextDigest = nil
             file.sendOriginalPDF = nil
             file.extractedText = body
             file.byteSize = body.utf8.count
@@ -90,10 +95,10 @@ struct DraftAttachmentReviewSheet: View {
         self.review = review
         self.apply = apply
         _format = State(initialValue: review.defaultFormat)
-        _bodyText = State(initialValue: review.sources.first?.extractedText ?? "")
+        _bodyText = State(initialValue: review.sources.first?.hydratedExtractedText(from: .shared) ?? "")
         _coverage = State(initialValue: review.sources.first?.textCoverage)
         let file = review.sources.first
-        _isReading = State(initialValue: review.isImages || (file?.mimeType == "application/pdf" && file?.extractedText == nil && file?.dataBase64 != nil))
+        _isReading = State(initialValue: review.isImages || (file?.mimeType == "application/pdf" && file?.extractedText == nil && file?.extractedTextDigest == nil && file?.hasBinaryPayload == true))
     }
 
     var body: some View {
@@ -106,8 +111,8 @@ struct DraftAttachmentReviewSheet: View {
                                 .accessibilityLabel(Text(verbatim: file.fileName))
                         } else {
                             LabeledContent(file.fileName, value: file.formattedSize)
-                            if file.mimeType == "application/pdf", let encoded = file.dataBase64 {
-                                NavigationLink("查看 PDF 原件") { DraftPDFOriginal(encoded: encoded) }
+                            if file.mimeType == "application/pdf", file.hasBinaryPayload {
+                                NavigationLink("查看 PDF 原件") { DraftPDFOriginal(attachment: file) }
                             }
                         }
                     }
@@ -152,10 +157,9 @@ struct DraftAttachmentReviewSheet: View {
             }
             .task {
                 if let pdf = review.sources.first, pdf.mimeType == "application/pdf", pdf.extractedText == nil,
-                   let base64 = pdf.dataBase64 {
+                   pdf.extractedTextDigest == nil, pdf.hasBinaryPayload {
                     let work = Task.detached(priority: .userInitiated) {
-                        guard base64.utf8.count <= (ShareInputLoader.maximumSharedPDFBytes + 2) / 3 * 4,
-                              let data = Data(base64Encoded: base64) else { return (text: "", coverage: Optional<AttachmentTextCoverage>.none) }
+                        guard let data = pdf.hydratedData(from: .shared, maximumBytes: ShareInputLoader.maximumSharedPDFBytes) else { return (text: "", coverage: Optional<AttachmentTextCoverage>.none) }
                         return AttachmentProcessor.extractPDFText(from: data)
                     }
                     let result = await withTaskCancellationHandler(operation: { await work.value }, onCancel: { work.cancel() })
@@ -178,7 +182,7 @@ struct DraftAttachmentReviewSheet: View {
 }
 
 private struct DraftPDFOriginal: View {
-    let encoded: String
+    let attachment: MessageAttachment
     @State private var document: PDFDocument?
     @State private var loaded = false
 
@@ -191,8 +195,7 @@ private struct DraftPDFOriginal: View {
         .navigationTitle("查看 PDF 原件")
         .navigationBarTitleDisplayMode(.inline)
         .task {
-            if encoded.utf8.count <= (AttachmentProcessor.maxInlinePDFBytes + 2) / 3 * 4,
-               let data = Data(base64Encoded: encoded) { document = PDFDocument(data: data) }
+            if let data = attachment.hydratedData(from: .shared, maximumBytes: AttachmentProcessor.maxInlinePDFBytes) { document = PDFDocument(data: data) }
             loaded = true
         }
     }

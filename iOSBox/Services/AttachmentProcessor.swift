@@ -78,7 +78,18 @@ enum AttachmentProcessor {
         guard attachments.count <= maximumAttachmentCount else { throw AttachmentError.limit }
         var remaining = maximumPayloadBytes
         for item in attachments {
-            let size = (item.dataBase64?.utf8.count ?? 0) + (item.extractedText?.utf8.count ?? 0)
+            func storedBytes(_ digest: String) throws -> Int {
+                let url = try CASBlobStore.shared.fileURL(forDigest: digest)
+                guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                      (0...maximumPayloadBytes).contains(size) else { throw AttachmentError.limit }
+                return size
+            }
+            let binarySize: Int
+            if let digest = item.blobDigest {
+                binarySize = (try storedBytes(digest) + 2) / 3 * 4
+            } else { binarySize = item.dataBase64?.utf8.count ?? 0 }
+            let textSize = try item.extractedText?.utf8.count ?? item.extractedTextDigest.map(storedBytes) ?? 0
+            let size = binarySize + textSize
             guard size <= remaining else { throw AttachmentError.limit }
             remaining -= size
         }
@@ -123,7 +134,7 @@ enum AttachmentProcessor {
             let w = (props?[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue ?? 0
             let h = (props?[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue ?? 0
             let orientation = (props?[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
-            let hasSensitiveLocationMetadata = props?[kCGImagePropertyGPSDictionary] != nil
+            let hasSensitiveLocationMetadata = props?[kCGImagePropertyGPSDictionary] != nil || props?[kCGImagePropertyIPTCDictionary] != nil || CGImageSourceCopyMetadataAtIndex(source, 0, nil) != nil
             if w > 0, h > 0, max(w, h) <= Double(quality.maxDimension), orientation == 1, !hasSensitiveLocationMetadata {
                 let mime: String?
                 if data.starts(with: [0x89, 0x50, 0x4E, 0x47]) {
@@ -252,7 +263,7 @@ enum AttachmentProcessor {
 
     static func extractPDFText(from data: Data) -> (text: String, coverage: AttachmentTextCoverage?) {
         guard let document = PDFDocument(data: data) else { return ("", nil) }
-        if document.isLocked {
+        if document.isLocked || !document.allowsCopying {
             return (
                 String(localized: "[此 PDF 文档已受密码保护，无法直接提取文字内容]"),
                 AttachmentTextCoverage(totalPages: document.pageCount, pagesWithText: 0, ocrPages: 0, isTruncated: false)

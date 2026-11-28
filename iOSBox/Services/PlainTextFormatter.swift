@@ -3,7 +3,7 @@ import Foundation
 /// Converts Markdown responses into clean plain text suited for WeChat, Feishu, emails, and notes.
 enum PlainTextFormatter {
     private static let headingRegex = try! NSRegularExpression(pattern: #"^\s{0,3}#{1,6}\s+(.*)$"#)
-    private static let blockquotePrefixRegex = try! NSRegularExpression(pattern: #"^\s{0,3}>\s?"#)
+    private static let blockquotePrefixRegex = try! NSRegularExpression(pattern: #"^(?:\s{0,3}>\s?)+"#)
     private static let dividerLineRegex = try! NSRegularExpression(pattern: #"^\s{0,3}(?:[-*_]\s*){3,}$"#)
     private static let tableDividerRegex = try! NSRegularExpression(pattern: #"^\|?\s*:?-{2,}:?(?:\s*\|\s*:?-{2,}:?)*\s*\|?$"#)
     private static let unorderedListRegex = try! NSRegularExpression(pattern: #"^(\s*)[-*+]\s+(.*)$"#)
@@ -70,7 +70,7 @@ enum PlainTextFormatter {
 
     private static func formatMarkdownLine(_ rawLine: String) -> String? {
         var line = rawLine
-        while firstMatch(blockquotePrefixRegex, in: line) != nil {
+        if firstMatch(blockquotePrefixRegex, in: line) != nil {
             line = replaceFirst(blockquotePrefixRegex, in: line, with: "")
         }
 

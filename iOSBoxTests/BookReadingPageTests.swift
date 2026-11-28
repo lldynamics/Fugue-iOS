@@ -4,6 +4,16 @@ import XCTest
 final class BookReadingPageTests: XCTestCase {
     private let volume = UUID()
 
+    func testDenselyLinedChapterIsPagedWithoutLosingLastParagraph() throws {
+        let chapter = BookChapter(title: "A", text: (0...600).map(String.init).joined(separator: "\n"))
+        let first = try BookReadingPage.make(chapters: [chapter], preferred: 0, citation: nil)
+        XCTAssertEqual(first.paragraphs.count, BookReadingPage.pageSize)
+        XCTAssertTrue(first.hasMoreParagraphs)
+        let last = try BookReadingPage.make(chapters: [chapter], preferred: 0, citation: nil, paragraph: 600)
+        XCTAssertEqual(last.paragraphs.last?.text, "600")
+        XCTAssertFalse(last.hasMoreParagraphs)
+    }
+
     func testLegacyCitationFindsOnlyMatchingChapterAndHighlightsAcrossLines() throws {
         let old = Data(#"{"id":7,"chapter":"山路","text":"溪水回落。\n老人晒茶。"}"#.utf8)
         let excerpt = try JSONDecoder().decode(BookExcerpt.self, from: old)

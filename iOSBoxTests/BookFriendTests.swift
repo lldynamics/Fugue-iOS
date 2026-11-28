@@ -87,7 +87,7 @@ final class BookFriendTests: XCTestCase {
             <spine><itemref idref="a"/><itemref idref="b"/></spine></package>
             """)
         try add("OPS/text/last.xhtml", "<html><head><title>重逢</title></head><body><h1>末章</h1><p>阿禾在码头。</p></body></html>")
-        try add("OPS/text/first chapter.xhtml", "<html><body><script>unused text</script><h1>首章</h1><p>阿禾<span>说</span>你好。&nbsp;鸣钟。</p></body></html>")
+        try add("OPS/text/first chapter.xhtml", "<html><body><script>unused text</script><div hidden='hidden'><p>private hidden note</p></div><p style='display: none'>private style note</p><h1>首章</h1><p>阿禾<span>说</span>你好。&nbsp;鸣钟。</p></body></html>")
         let protectedPath = encryptText ? "OPS/text/last.xhtml" : "OPS/fonts/book.otf"
         try add("META-INF/encryption.xml", "<encryption><CipherReference URI=\"\(protectedPath)\"/></encryption>")
         return try XCTUnwrap(archive.data)
@@ -100,6 +100,7 @@ final class BookFriendTests: XCTestCase {
         XCTAssertTrue(book.chapters[0].text.contains("阿禾说你好"))
         XCTAssertTrue(book.chapters[0].text.contains("鸣钟"))
         XCTAssertFalse(book.chapters[0].text.contains("unused text"))
+        XCTAssertFalse(book.chapters[0].text.contains("private"))
         XCTAssertThrowsError(try BookImporter.parse(epub(encryptText: true), filename: "protected.epub")) {
             guard case BookImportError.locked = $0 else { return XCTFail("Expected protected content") }
         }
@@ -168,7 +169,8 @@ final class BookFriendTests: XCTestCase {
         let requests = captured.withLock { $0 }
         XCTAssertEqual(requests.count, 3)
         for req in requests {
-            XCTAssertTrue(req.systemPrompt.contains("渡河记"))
+            XCTAssertFalse(req.systemPrompt.contains("渡河记"))
+            XCTAssertTrue(req.messages.filter { $0.role == .user }.contains { $0.content.contains("渡河记") })
             XCTAssertFalse(req.systemPrompt.contains("鹭洲"))
             let texts = req.messages.map(\.content).joined()
             XCTAssertTrue(texts.contains("鹭洲"))
@@ -317,7 +319,8 @@ final class BookFriendTests: XCTestCase {
         let sent = requests.withLock { $0 }
         XCTAssertEqual(sent.count, 3)
         for req in sent {
-            XCTAssertTrue(req.systemPrompt.contains("渡河记"))
+            XCTAssertFalse(req.systemPrompt.contains("渡河记"))
+            XCTAssertTrue(req.messages.filter { $0.role == .user }.contains { $0.content.contains("渡河记") })
             let body = req.messages.map(\.content).joined()
             XCTAssertTrue(body.contains("雨停后再出门"))
             XCTAssertFalse(body.contains("晚霞染红的灯塔"))

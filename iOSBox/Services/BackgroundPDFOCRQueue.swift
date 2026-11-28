@@ -95,9 +95,18 @@ final class BackgroundPDFOCRQueue {
             }
 
             let pdfBox = await Task.detached(priority: .utility) {
-                SendablePDFBox(data: pdfData)
+                UUID(contentOf: pdfData) == bookID ? SendablePDFBox(data: pdfData) : nil
             }.value
 
+            guard let pdfBox, pdfBox.document?.pageCount == totalPDFPages else {
+                if self?.jobTokens[bookID] == jobToken {
+                    self?.activeJobs[bookID]?.errorMessage = BookImportError.invalidBook.localizedDescription
+                    self?.activeJobs[bookID]?.isFinished = true
+                    self?.runningTasks.removeValue(forKey: bookID)
+                    self?.cancellationTokens.removeValue(forKey: bookID)
+                }
+                return
+            }
             var pendingIndex = 0
             while pendingIndex < remainingPageIndices.count {
                 if Task.isCancelled || cancelToken.isCancelled { break }
@@ -126,16 +135,19 @@ final class BackgroundPDFOCRQueue {
 
                 if Task.isCancelled || cancelToken.isCancelled { break }
 
-                await MainActor.run { [weak self] in
-                    guard let self, self.jobTokens[bookID] == jobToken else { return }
+                guard let self, self.jobTokens[bookID] == jobToken else { return }
+                do {
                     if !recognized.isEmpty {
-                        self.mergeIntoStoredBook(bookID: bookID, additions: recognized, container: container)
+                        try self.mergeIntoStoredBook(bookID: bookID, additions: recognized, container: container)
                     }
                     if var progress = self.activeJobs[bookID] {
                         progress.completedPages = min(progress.totalPages, progress.completedPages + slice.count)
                         progress.recognizedNewPages += recognized.count
                         self.activeJobs[bookID] = progress
                     }
+                } catch {
+                    self.activeJobs[bookID]?.errorMessage = error.localizedDescription
+                    break
                 }
             }
 
@@ -149,14 +161,14 @@ final class BackgroundPDFOCRQueue {
                     return
                 }
                 if var progress = self.activeJobs[bookID] {
-                    progress.completedPages = progress.totalPages
+                    if progress.errorMessage == nil { progress.completedPages = progress.totalPages }
                     progress.isFinished = true
                     self.activeJobs[bookID] = progress
                 }
                 Task { @MainActor [weak self] in
                     try? await Task.sleep(for: .seconds(5))
                     guard let self, self.jobTokens[bookID] == jobToken else { return }
-                    if self.activeJobs[bookID]?.isFinished == true {
+                    if self.activeJobs[bookID]?.isFinished == true && self.activeJobs[bookID]?.errorMessage == nil {
                         self.activeJobs.removeValue(forKey: bookID)
                         self.jobTokens.removeValue(forKey: bookID)
                     }
@@ -181,18 +193,19 @@ final class BackgroundPDFOCRQueue {
         }
     }
 
-    private func mergeIntoStoredBook(bookID: UUID, additions: [BookChapter], container: ModelContainer) {
+    private func mergeIntoStoredBook(bookID: UUID, additions: [BookChapter], container: ModelContainer) throws {
         let ctx = ModelContext(container)
-        guard let book = try? BookLibrary.find(bookID, in: ctx) else { return }
-        guard let existing = try? book.loadChapters(), !existing.isEmpty else { return }
+        guard let book = try BookLibrary.find(bookID, in: ctx) else { throw BookImportError.unavailable }
+        let existing = try book.loadChapters()
+        guard !existing.isEmpty else { throw BookImportError.invalidBook }
         let merged = Self.mergeChaptersInPageOrder(existing: existing, additions: additions)
         let manuscript = BookManuscript(title: book.title, chapters: merged)
-        guard let encoded = try? manuscript.encoded() else { return }
+        let encoded = try manuscript.encoded()
         let bookTitle = book.title
         let importedAt = book.importedAt
         let isPersistent = !container.configurations.allSatisfy(\.isStoredInMemoryOnly)
-        try? book.setChapters(merged, canonicalByteCount: encoded.count)
-        try? ctx.save()
+        try book.setChapters(merged, canonicalByteCount: encoded.count)
+        try ctx.save()
         if isPersistent {
             WebDAVAutoSyncCoordinator.shared.markLocalDataChanged()
         }
@@ -235,6 +248,9 @@ final class BackgroundPDFOCRQueue {
         }
     }
 
+    // A form feed represents a blank PDF page until background recognition supplies its text.
+    nonisolated static let pendingPageText = "\u{000C}"
+
     /// Merges newly recognized PDF page chapters into existing chapters while maintaining ascending page order
     /// and deduplicating by 1-based page index across UI locales (`"第 5 页"`, `"第 5 頁"`, `"5 ページ"`, `"Page 5"`).
     nonisolated static func mergeChaptersInPageOrder(
@@ -244,11 +260,13 @@ final class BackgroundPDFOCRQueue {
         let preferredStyle = existing.first.flatMap { PageTitleStyle.detect(from: $0.title) }
         var seenPages = Set<Int>()
         var seenTitles = Set<String>()
+        var pendingSlots: [Int: Int] = [:]
         var ordered: [BookChapter] = []
 
         for ch in existing {
             if let page = extractPageNumber(from: ch.title) {
                 guard seenPages.insert(page).inserted else { continue }
+                if ch.text == pendingPageText { pendingSlots[page] = ordered.count }
             } else {
                 guard seenTitles.insert(ch.title).inserted else { continue }
             }
@@ -256,6 +274,10 @@ final class BackgroundPDFOCRQueue {
         }
         for var add in additions {
             if let page = extractPageNumber(from: add.title) {
+                if let index = pendingSlots.removeValue(forKey: page) {
+                    ordered[index] = BookChapter(title: ordered[index].title, text: add.text)
+                    continue
+                }
                 guard seenPages.insert(page).inserted else { continue }
                 if let preferredStyle, PageTitleStyle.detect(from: add.title) != nil {
                     add.title = preferredStyle.format(page: page)

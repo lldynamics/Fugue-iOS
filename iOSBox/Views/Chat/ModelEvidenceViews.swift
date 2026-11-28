@@ -110,6 +110,9 @@ struct SemanticShelfView: View {
 }
 
 struct SourceReader: View {
+    @Environment(\.modelContext) private var context
+    @Environment(\.dismiss) private var dismiss
+    @State private var draftError: String?
     let source: ReadingCitation
     let limit: Int?
     @State private var request: ReadingRequest?
@@ -121,8 +124,18 @@ struct SourceReader: View {
     }
     var body: some View {
         BookOriginalView(volumeID: source.volumeID, throughChapter: limit, request: $request, place: $place, openShelf: nil) { citation in
-            UIPasteboard.general.string = citation.quotedText
+            do {
+                guard PersistenceController.canCommitUserData(in: context) else { throw BackupError.storageUnavailable }
+                let entry = try SharedDraftEntry(input: ReadingInput(text: citation.quotedText, title: "", attachments: []),
+                                                 link: "", question: "")
+                try ExternalReceiptImporter.importDraft(entry, context: context, drafts: .shared)
+                dismiss()
+                SystemEntryRouter.shared.routeSpotlight(conversationID: entry.id, messageID: nil)
+            } catch { draftError = error.localizedDescription }
         }
+        .alert("无法保存草稿", isPresented: Binding(get: { draftError != nil }, set: { if !$0 { draftError = nil } })) {
+            Button("好") { draftError = nil }
+        } message: { Text(draftError ?? "") }
     }
 }
 

@@ -110,6 +110,9 @@ struct BookOriginalView: View {
                                 Text("无法在当前阅读范围内定位这段引文。").font(.footnote).foregroundStyle(.secondary)
                                 if let savedExcerpt { Text(verbatim: savedExcerpt).font(.callout).textSelection(.enabled) }
                             }
+                            if let first = page.paragraphs.first, first.id > 0 {
+                                Button("上一页") { request = ReadingRequest(chapter: page.chapterIndex, paragraph: first.id - BookReadingPage.pageSize) }
+                            }
                             ForEach(page.paragraphs) { paragraph in
                                 Text(formatted(paragraph))
                                     .font(widthClass == .regular ? .system(size: readingSize, design: .serif) : .system(.title3, design: .serif))
@@ -126,7 +129,9 @@ struct BookOriginalView: View {
                                     .id(paragraph.id)
                                     .accessibilityIdentifier(paragraph.highlight == nil ? "reading.paragraph.\(paragraph.id)" : "reading.highlight")
                             }
-                            chapterFooter(at: page.chapterIndex)
+                            if page.hasMoreParagraphs, let last = page.paragraphs.last {
+                                Button("下一页") { request = ReadingRequest(chapter: page.chapterIndex, paragraph: last.id + 1) }
+                            } else { chapterFooter(at: page.chapterIndex) }
                         }
                         .scrollTargetLayout()
                         .padding(widthClass == .regular ? 36 : 20)
@@ -252,14 +257,15 @@ struct BookOriginalView: View {
             let preferred = request?.chapter ?? (sameBook ? place.chapter : 0)
             let savedParagraph = sameBook ? place.paragraph : 0
             let allowed = chapters, citation = request?.citation
+            let requestedParagraph = newRequest ? (request?.paragraph ?? 0) : (savedParagraph ?? 0)
             let result = try await Task.detached(priority: .userInitiated) {
-                try BookReadingPage.make(chapters: allowed, preferred: preferred, citation: citation)
+                try BookReadingPage.make(chapters: allowed, preferred: preferred, citation: citation, paragraph: requestedParagraph)
             }.value
             try Task.checkCancellation()
             restoring = true
             let matched = result.paragraphs.first { $0.highlight != nil }?.id
             place = BookReadingPlace(volumeID: volumeID, chapter: result.chapterIndex,
-                                     paragraph: result.clampedParagraph(newRequest ? matched : savedParagraph), lastRequest: request?.id)
+                                     paragraph: result.clampedParagraph(newRequest ? (matched ?? requestedParagraph) : savedParagraph), lastRequest: request?.id)
             error = nil
             page = result
             scrollRevision += 1

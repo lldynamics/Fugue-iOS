@@ -66,6 +66,22 @@ struct ReadingRequest {
     let id = UUID()
     var chapter: Int?
     var citation: ReadingCitation?
+    var paragraph: Int? = nil
+}
+
+/// Iterates original string slices without allocating an array for every newline in the book.
+struct BookTextLines: Sequence, IteratorProtocol {
+    private var remaining: Substring
+
+    init(_ text: String) { remaining = text[...] }
+
+    mutating func next() -> Substring? {
+        remaining = remaining.drop(while: \.isNewline)
+        guard !remaining.isEmpty else { return nil }
+        let line = remaining.prefix(while: { !$0.isNewline })
+        remaining = remaining[line.endIndex...]
+        return line
+    }
 }
 
 struct BookReadingPlace {
@@ -86,9 +102,11 @@ struct BookReadingPage: Sendable {
     let chapterIndex: Int
     let paragraphs: [Paragraph]
     let located: Bool
+    var hasMoreParagraphs = false
+    static let pageSize = 256
 
     func clampedParagraph(_ preferred: Int?) -> Int {
-        min(max(0, preferred ?? 0), paragraphs.last?.id ?? 0)
+        min(max(paragraphs.first?.id ?? 0, preferred ?? 0), paragraphs.last?.id ?? 0)
     }
 
     static func chapters(from data: Data, through limit: Int?) throws -> [BookChapter] {
@@ -111,13 +129,13 @@ struct BookReadingPage: Sendable {
             slice = manifest
         }
         let loaded = BookChapterCASHelper.loadChapters(manifest: slice, from: store)
-        guard !loaded.isEmpty else { throw BookImportError.invalidBook }
+        guard loaded.count == slice.count else { throw BookImportError.invalidBook }
         return loaded
     }
 
     /// Old backups contain titles and quotes only. An ambiguous match must never jump to
     /// an arbitrary occurrence, and the caller supplies only chapters within the reading scope.
-    static func make(chapters: [BookChapter], preferred: Int, citation: ReadingCitation?) throws -> Self {
+    static func make(chapters: [BookChapter], preferred: Int, citation: ReadingCitation?, paragraph requested: Int = 0) throws -> Self {
         guard !chapters.isEmpty else { throw BookImportError.invalidBook }
         var index = min(max(0, preferred), chapters.count - 1)
         let match = try citation.flatMap { try locate($0, in: chapters) }
@@ -126,17 +144,25 @@ struct BookReadingPage: Sendable {
         var paragraphs: [Paragraph] = []
         var previousEnd = source.startIndex
         var utf16End = 0
-        for line in source.split(whereSeparator: \.isNewline) {
+        var paragraphID = 0
+        var targetFound = false
+        for line in BookTextLines(source) {
             var remaining = line[...]
             utf16End += source[previousEnd..<line.startIndex].utf16.count
             while !remaining.isEmpty {
                 try Task.checkCancellation()
+                if paragraphs.count == pageSize {
+                    if targetFound { return Self(chapterIndex: index, paragraphs: paragraphs, located: match != nil, hasMoreParagraphs: true) }
+                    paragraphs.removeAll(keepingCapacity: true)
+                }
                 let chunk = remaining.prefix(720)
                 let length = chunk.utf16.count
                 let overlap = match.map { NSIntersectionRange($0.range, NSRange(location: utf16End, length: length)) }
                 let local = overlap.flatMap { $0.length > 0 ? NSRange(location: $0.location - utf16End, length: $0.length) : nil }
                 let endsCitation = match.map { local != nil && NSMaxRange($0.range) <= utf16End + length } ?? false
-                paragraphs.append(.init(id: paragraphs.count, text: String(chunk), utf16Offset: utf16End, highlight: local, endsCitation: endsCitation))
+                if match == nil ? paragraphID == max(0, requested) : local != nil { targetFound = true }
+                paragraphs.append(.init(id: paragraphID, text: String(chunk), utf16Offset: utf16End, highlight: local, endsCitation: endsCitation))
+                paragraphID += 1
                 utf16End += length
                 remaining = remaining[chunk.endIndex...]
             }

@@ -124,6 +124,10 @@ final class PhaseBFeatureUpgradesTests: XCTestCase {
             lastCoveredMessageID: lastID,
             updatedAt: Date()
         )
+        let covered = ChatMessage(role: .user, content: "revised", sortIndex: 0)
+        let legacy = RollingContextSummary(conversationID: convID, summaryText: "obsolete text", coveredMessageCount: 1,
+                                           lastCoveredMessageID: covered.id, updatedAt: Date())
+        XCTAssertFalse(RollingContextSummaryStore.isSummaryValid(legacy, dropped: [covered], latestContextDividerID: nil))
         store.save(summary)
         XCTAssertEqual(store.summary(for: convID)?.coveredMessageCount, 12)
         XCTAssertTrue(RollingContextSummaryStore.promptBlock(for: summary).contains("12 earlier messages"))
@@ -147,6 +151,20 @@ final class PhaseBFeatureUpgradesTests: XCTestCase {
         let merged = BackgroundPDFOCRQueue.mergeChaptersInPageOrder(existing: existing, additions: additions)
         XCTAssertEqual(merged.map(\.title), ["第 1 页", "第 2 页", "第 10 页", "第 25 页"])
         XCTAssertEqual(merged[2].text, "Page ten")
+    }
+
+    func testDeferredOCRPagePreservesIndicesOfLaterCitationsAndMemoryScopes() {
+        let chapters = [
+            BookChapter(title: "Page 1", text: "First page"),
+            BookChapter(title: "Page 2", text: BackgroundPDFOCRQueue.pendingPageText),
+            BookChapter(title: "Page 3", text: "Later passage")
+        ]
+        let result = BackgroundPDFOCRQueue.mergeChaptersInPageOrder(
+            existing: chapters, additions: [BookChapter(title: "第 2 页", text: "Recognized passage")]
+        )
+        XCTAssertEqual(result.map(\.title), chapters.map(\.title))
+        XCTAssertEqual(result[1].text, "Recognized passage")
+        XCTAssertEqual(result[2], chapters[2])
     }
 
     // MARK: - 6. Extended Offline Mermaid Charts & CSP Preservation

@@ -59,6 +59,7 @@ public final class ReadingSession {
             kind: .sharedReading
         )
         var start = ContinuousClock.now
+        var remainingOutputBytes = 1_000_000
         var lastSave = start
         let deadlineTask = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: timeout) } catch { return }
@@ -91,17 +92,25 @@ public final class ReadingSession {
                     receipt?.records.append(record)
                     start = .now
                 case .nonStreamingResponse: record.isStreamed = false
-                case .contentDelta(let delta):
-                    if !delta.isEmpty { record.observeOutput(reasoning: false, elapsedMs: ms); receipt?.answer += delta }
-                case .reasoningDelta(let delta):
-                    if !delta.isEmpty { record.observeOutput(reasoning: true, elapsedMs: ms); receipt?.reasoning += delta }
+                case .contentDelta(let delta), .reasoningDelta(let delta):
+                    let reasoning: Bool
+                    if case .reasoningDelta = event { reasoning = true } else { reasoning = false }
+                    var prefix = delta.utf8.prefix(remainingOutputBytes)
+                    // A partial UTF-8 scalar must never enter the saved reply.
+                    while !prefix.isEmpty, String(bytes: prefix, encoding: .utf8) == nil { prefix = prefix.dropLast() }
+                    if !prefix.isEmpty {
+                        record.observeOutput(reasoning: reasoning, elapsedMs: ms)
+                        let text = String(decoding: prefix, as: UTF8.self)
+                        if reasoning { receipt?.reasoning += text } else { receipt?.answer += text }
+                        remainingOutputBytes -= prefix.count
+                    }
+                    guard prefix.endIndex == delta.utf8.endIndex else {
+                        throw LLMError.apiError(String(localized: "回复过长，已停止并保留收到的内容。"))
+                    }
                 case .usage, .cacheUsage, .providerCost: record.observe(event, elapsedMs: ms)
                 case .attachmentDelta, .toolCall, .thinkingBlock, .responsesToolOutput, .groundingSource: break
                 case .finished(let reason): receipt?.finishReason = reason.rawValue
                 case .done: break
-                }
-                guard (receipt?.answer.utf8.count ?? 0) + (receipt?.reasoning.utf8.count ?? 0) <= 1_000_000 else {
-                    throw LLMError.apiError(String(localized: "回复过长，已停止并保留收到的内容。"))
                 }
                 if lastSave.duration(to: .now) >= .milliseconds(500) {
                     try saveCurrent(record)

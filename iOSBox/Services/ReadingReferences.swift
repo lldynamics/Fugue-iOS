@@ -9,9 +9,9 @@ struct ReadingReferences: Equatable, Sendable {
 
     init(knowledge: KnowledgeEvidence? = nil, book: BookReplyEvidence? = nil, friend: BookFriend? = nil,
          limits: [UUID: Int] = [:]) {
-        var candidates = (knowledge?.passages ?? []).map(ReadingCitation.init)
+        var candidates = (knowledge?.passages ?? []).prefix(128).map(ReadingCitation.init)
         if let book, let friend {
-            for part in book.excerpts {
+            for part in book.excerpts.prefix(128) {
                 candidates.append(ReadingCitation(part, in: friend.bookID, number: 0, documentTitle: book.title))
             }
         }

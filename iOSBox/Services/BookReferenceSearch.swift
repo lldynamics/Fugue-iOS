@@ -54,7 +54,7 @@ actor BookReferenceSearch {
         return try await reference(
             for: friend,
             chaptersProvider: {
-                BookChapterCASHelper.loadChapters(manifest: Array(manifest.prefix(last + 1)), from: casStore)
+                try BookReadingPage.chapters(from: manifest, through: last, in: casStore)
             },
             contentDigest: digest,
             question: question
@@ -153,19 +153,22 @@ actor BookReferenceSearch {
         let mentioned = try NSRegularExpression(pattern: person, options: .caseInsensitive)
         let speech = try NSRegularExpression(pattern: person + #"(?:[：:]|[，,\s]*(?:(?:低声|轻声|笑着|轻轻|又)?[说问答道喊]|said\b|asked\b|replied\b))"#, options: .caseInsensitive)
         var scenes: [Scene] = []
+        var cacheBytes = 0
         let last = friend.throughChapter ?? chapters.count - 1
         guard chapters.indices.contains(last) else { throw BookImportError.invalidBook }
         for chapterIndex in 0...last {
             try Task.checkCancellation()
             let chapter = chapters[chapterIndex]
-            let lines = chapter.text.split(whereSeparator: \.isNewline)
+            var lines = BookTextLines(chapter.text)
+            var upcoming = lines.next()
             var previousStart = chapter.text.startIndex
             var lineOffset = 0
-            for i in lines.indices {
-                lineOffset += chapter.text[previousStart..<lines[i].startIndex].utf16.count
-                previousStart = lines[i].startIndex
+            while let line = upcoming {
+                upcoming = lines.next()
+                lineOffset += chapter.text[previousStart..<line.startIndex].utf16.count
+                previousStart = line.startIndex
                 var offset = lineOffset
-                var rest = lines[i][...]
+                var rest = line[...]
                 while !rest.isEmpty {
                     try Task.checkCancellation()
                     let chunk = rest.prefix(420)
@@ -176,10 +179,13 @@ actor BookReferenceSearch {
                         let leadingUTF16 = chunk.range(of: body).map { chunk[..<$0.lowerBound].utf16.count }
                             ?? chunk.prefix(while: \.isWhitespace).utf16.count
                         var excerpt = body
-                        if complete, body.count < 230, i + 1 < lines.count {
-                            let next = lines[i + 1].trimmingCharacters(in: .whitespaces)
+                        if complete, body.count < 230, let upcoming {
+                            let next = upcoming.prefix(420).trimmingCharacters(in: .whitespaces)
                             if let first = next.first, "“「『\"—".contains(first) { excerpt += "\n" + next.prefix(420 - body.count - 1) }
                         }
+                        let tokens = Self.sceneTokens(in: excerpt)
+                        cacheBytes += excerpt.utf8.count + tokens.reduce(0) { $0 + 64 + $1.utf8.count }
+                        guard scenes.count < 8_192, cacheBytes <= 16 * 1024 * 1024 else { throw BookImportError.textLimit }
                         scenes.append(Scene(
                             excerpt: BookExcerpt(
                                 id: scenes.count,
@@ -190,7 +196,7 @@ actor BookReferenceSearch {
                             ),
                             voiced: speech.firstMatch(in: body, range: range) != nil,
                             chapterIndex: chapterIndex,
-                            tokens: Self.sceneTokens(in: excerpt)
+                            tokens: tokens
                         ))
                     }
                     if complete { break }

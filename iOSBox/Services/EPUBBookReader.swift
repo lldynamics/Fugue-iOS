@@ -79,7 +79,8 @@ private final class EPUBXML: NSObject, XMLParserDelegate {
     let mode: Mode
     private(set) var manifest: [String: Item] = [:], spine: [String] = [], encryptedPaths: [String] = []
     private(set) var rootFile: String?, title = "", heading = "", body = ""
-    private var stack: [String] = [], suppressed = 0, bodyDepth: Int?, captureDepth: Int?, capture = "", captureHeading = false
+    private var stack: [String] = [], bodyDepth: Int?, captureDepth: Int?, capture = "", captureHeading = false
+    private var suppressionDepth: Int?
     private var aborted = false
     private init(_ mode: Mode) { self.mode = mode }
 
@@ -130,8 +131,13 @@ private final class EPUBXML: NSObject, XMLParserDelegate {
             } else if name == "itemref", attrs["linear"]?.lowercased() != "no", let id = attrs["idref"] { spine.append(id) }
             if name == "title", stack.contains("metadata"), title.isEmpty { beginCapture(heading: false) }
         case .chapter:
-            if ["script", "style", "nav", "svg", "noscript"].contains(name) { suppressed += 1 }
-            guard suppressed == 0 else { return }
+            guard suppressionDepth == nil else { return }
+            let style = (attrs["style"] ?? "").lowercased().filter { !$0.isWhitespace }
+            if ["script", "style", "nav", "svg", "noscript"].contains(name) || attrs["hidden"] != nil ||
+                attrs["aria-hidden"]?.lowercased() == "true" || style.contains("display:none") || style.contains("visibility:hidden") {
+                suppressionDepth = stack.count
+                return
+            }
             if name == "body" { bodyDepth = stack.count }
             if name == "title", stack.contains("head"), title.isEmpty { beginCapture(heading: false) }
             if ["h1", "h2"].contains(name), bodyDepth != nil, heading.isEmpty, captureDepth == nil { beginCapture(heading: true) }
@@ -140,7 +146,7 @@ private final class EPUBXML: NSObject, XMLParserDelegate {
     }
     private func beginCapture(heading: Bool) { captureDepth = stack.count; captureHeading = heading; capture = "" }
     func parser(_ parser: XMLParser, foundCharacters string: String) {
-        guard suppressed == 0 else { return }
+        guard suppressionDepth == nil else { return }
         if captureDepth != nil, capture.utf8.count < 1_200 { capture += string.prefix(300) }
         if bodyDepth != nil {
             guard body.utf8.count + string.utf8.count <= BookManuscript.maximumTextBytes else {
@@ -159,7 +165,7 @@ private final class EPUBXML: NSObject, XMLParserDelegate {
             captureDepth = nil
         }
         if stack.count == bodyDepth { bodyDepth = nil }
-        if mode == .chapter, let name = stack.last, ["script", "style", "nav", "svg", "noscript"].contains(name) { suppressed -= 1 }
+        if stack.count == suppressionDepth { suppressionDepth = nil }
         _ = stack.popLast()
     }
     func parser(_ parser: XMLParser, foundInternalEntityDeclarationWithName name: String, value: String?) { aborted = true; parser.abortParsing() }

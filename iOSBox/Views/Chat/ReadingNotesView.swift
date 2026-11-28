@@ -124,8 +124,14 @@ struct ReadingNotesView: View {
     @State private var exportDocument: ReadingNotesDocument?
 
     private var visible: [ReadingAnnotation] {
-        notes.filter { item in
-            (volumeID == nil || item.volumeID == volumeID) && (throughChapter.map { item.chapterIndex <= $0 } ?? true)
+        let volumes = Dictionary(books.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return notes.filter { item in
+            guard volumeID == nil || item.volumeID == volumeID else { return false }
+            guard let throughChapter else { return true }
+            guard let titles = volumes[item.volumeID]?.chapterTitles,
+                  titles.indices.contains(item.chapterIndex), item.chapterIndex <= throughChapter else { return false }
+            // A legacy progressive PDF can have a different page at the stored ordinal.
+            return titles[item.chapterIndex] == item.chapterTitle
         }
     }
 

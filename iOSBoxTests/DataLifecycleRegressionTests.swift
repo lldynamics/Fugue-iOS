@@ -59,7 +59,10 @@ final class DataLifecycleRegressionTests: XCTestCase {
         legacy.books?[0].manuscriptID = nil
         _ = try BackupService.apply(.full(legacy), to: control.mainContext, knowledgeStore: bindings)
         let enriched = try XCTUnwrap(BookLibrary.find(book.id, in: control.mainContext))
-        XCTAssertEqual(try enriched.snapshot().chapters, afterOCR)
+        XCTAssertEqual(try enriched.snapshot().chapters, initial)
+        let separateID = try PreparedBook(BookManuscript(title: snapshot.title, chapters: afterOCR)).id
+        let separate = try XCTUnwrap(BookLibrary.find(separateID, in: control.mainContext))
+        XCTAssertEqual(try separate.snapshot().chapters, afterOCR)
         var corrupted = archive
         corrupted.books?[0].manuscriptID = UUID()
         XCTAssertThrowsError(try BackupService.apply(.full(corrupted), to: target.mainContext, knowledgeStore: bindings))

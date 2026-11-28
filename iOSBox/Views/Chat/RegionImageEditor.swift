@@ -21,8 +21,10 @@ struct RegionImageEditor: View {
     private var versions: [EditedImage] { item?.editedVersions ?? [] }
     private var version: EditedImage? { versions.first { $0.id == selected } }
     private func picture(_ id: UUID?) -> UIImage? {
-        if let id, let data = versions.first(where: { $0.id == id })?.png { return UIImage(data: data) }
-        guard let raw = item?.dataBase64, let data = Data(base64Encoded: raw) else { return nil }
+        let bytes: Data?
+        if let id { bytes = versions.first(where: { $0.id == id })?.hydratedPNG(from: .shared) }
+        else { bytes = item?.hydratedData(from: .shared, maximumBytes: MessageAttachment.maximumEncodedImageBytes) }
+        guard let data = bytes, MessageAttachment.boundedImageSource(data: data) != nil else { return nil }
         return UIImage(data: data)
     }
 
@@ -133,7 +135,7 @@ struct RegionImageEditor: View {
         let input = MessageAttachment(kind: .image, fileName: "region.png", mimeType: "image/png", dataBase64: region.base64EncodedString(), extractedText: nil, byteSize: region.count)
         let out = try await model.run("", input: prompt, attachments: [input], image: true, limit: 8192)
         guard let encoded = out.images.first?.dataBase64, let bytes = Data(base64Encoded: encoded),
-              let edit = UIImage(data: bytes) else { throw ModelTaskError.invalid(String(localized: "模型未返回编辑后的图片")) }
+              MessageAttachment.boundedImageSource(data: bytes) != nil, let edit = UIImage(data: bytes) else { throw ModelTaskError.invalid(String(localized: "模型未返回编辑后的图片")) }
         let png = Self.replacingRegion(in: base, size: size, rect: rect, with: edit)
         try Task.checkCancellation()
         guard !message.isDeleted, let i = message.attachments.firstIndex(where: { $0.id == attachmentID }) else { throw LLMError.unavailableModel }

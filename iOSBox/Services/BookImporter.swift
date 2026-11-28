@@ -66,6 +66,8 @@ enum BookImporter {
             }
             if deferred {
                 remainingOCR.append(index)
+                // Reserve the ordinal so recognition can fill this page without shifting saved reading scopes.
+                pages.append(BookChapter(title: String(localized: "第 \(index + 1) 页"), text: BackgroundPDFOCRQueue.pendingPageText))
                 continue
             }
             guard !pageText.isEmpty else { continue }
@@ -74,8 +76,8 @@ enum BookImporter {
             pages.append(BookChapter(title: String(localized: "第 \(index + 1) 页"), text: pageText))
         }
 
-        guard !pages.isEmpty else { throw BookImportError.noText }
-        let prepared = try PreparedBook(BookManuscript(title: title, chapters: pages))
+        guard pages.contains(where: { $0.text != BackgroundPDFOCRQueue.pendingPageText }) else { throw BookImportError.noText }
+        let prepared = try PreparedBook(BookManuscript(title: title, chapters: pages), sourcePDFID: UUID(contentOf: data))
         return ProgressiveImportResult(
             prepared: prepared,
             pdfDataForContinuation: remainingOCR.isEmpty ? nil : data,

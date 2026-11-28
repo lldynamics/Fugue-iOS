@@ -462,7 +462,8 @@ actor ProjectKnowledgeSearch {
     private func loadChapters(for doc: KnowledgeDocumentSnapshot) -> [BookChapter] {
         if let manifest = doc.manifest, !manifest.isEmpty {
             volumeManifests[doc.id] = manifest
-            return BookChapterCASHelper.loadChapters(manifest: manifest, from: .shared)
+            let chapters = BookChapterCASHelper.loadChapters(manifest: manifest, from: .shared)
+            return chapters.count == manifest.count ? chapters : []
         }
         if let manuscript = doc.manuscript, !manuscript.isEmpty {
             let decoded = (try? JSONDecoder().decode([BookChapter].self, from: manuscript)) ?? []

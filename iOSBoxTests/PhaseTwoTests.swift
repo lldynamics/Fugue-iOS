@@ -195,6 +195,25 @@ final class PhaseTwoTests: XCTestCase {
         XCTAssertTrue(try store.models().isEmpty)
     }
 
+    func testReadingReceiptKeepsBoundedUTF8WhenLastChunkExceedsRemainingBudget() async throws {
+        let model = entry(provider())
+        let request = try SharedConnection(baseURL: "http://localhost", apiKey: "", headers: []).request(for: model, text: "Q", systemPrompt: "")
+        let session = ReadingSession { _ in
+            AsyncThrowingStream { continuation in
+                continuation.yield(.contentDelta(String(repeating: "a", count: 999_998)))
+                continuation.yield(.reasoningDelta("日本語"))
+                continuation.finish()
+            }
+        }
+        let store = SystemEntryStore(directory: directory)
+        session.start(entry: model, request: request, title: "Partial", persist: { try store.save($0) })
+        await session.wait()
+        let receipt = try XCTUnwrap(try store.receipts().first?.1)
+        XCTAssertEqual(receipt.answer.utf8.count, 999_998)
+        XCTAssertEqual(receipt.reasoning, "")
+        XCTAssertNotNil(receipt.error)
+    }
+
     func testReadingRetryLedgerAndIdempotentImport() async throws {
         let model = entry(provider())
         let request = try SharedConnection(baseURL: "http://localhost", apiKey: "secret", headers: []).request(
@@ -283,7 +302,7 @@ final class PhaseTwoTests: XCTestCase {
         let provider = provider()
         let engine = ChatEngine { _ in AsyncThrowingStream { c in c.yield(.contentDelta("Shortcut answer")); c.yield(.done); c.finish() } }
         let conversation = try ShortcutService.start(text: "My question", modelID: entry(provider).id, context: context, engine: engine, consentDefaults: consentDefaults)
-        let answer = try await ShortcutService.answer(for: conversation, within: .seconds(10), engine: engine)
+        let answer = try await ShortcutService.answer(for: ShortcutService.Turn(conversation, engine: engine), within: .seconds(10), engine: engine)
         XCTAssertEqual(answer, "Shortcut answer")
         XCTAssertEqual(conversation.primaryTarget?.providerID, provider.id)
         XCTAssertEqual(try context.fetch(FetchDescriptor<RequestRecord>()).first?.kind, .shortcut)
@@ -364,7 +383,7 @@ final class PhaseTwoTests: XCTestCase {
         }
         let conversation = try ShortcutService.start(text: "Inspect", modelID: entry(provider).id, image: image,
                                                        context: context, engine: engine, consentDefaults: consentDefaults)
-        let inlineResult = try await ShortcutService.answer(for: conversation, within: .milliseconds(20), engine: engine)
+        let inlineResult = try await ShortcutService.answer(for: ShortcutService.Turn(conversation, engine: engine), within: .milliseconds(20), engine: engine)
         XCTAssertNil(inlineResult)
         XCTAssertTrue(engine.isGenerating(in: conversation.id))
         await engine.stopGenerationAndWait(for: conversation.id)

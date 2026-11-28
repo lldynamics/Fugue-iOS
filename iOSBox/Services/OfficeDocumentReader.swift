@@ -21,7 +21,7 @@ enum OfficeDocumentReader {
         fallbackTitle: String,
         maxCharacters: Int = 80_000
     ) throws -> String {
-        let manuscript = try extractChapters(from: data, ext: ext, fallbackTitle: fallbackTitle)
+        let manuscript = try extractChapters(from: data, ext: ext, fallbackTitle: fallbackTitle, requiresManifest: true)
         let body: String
         if manuscript.chapters.count == 1,
            manuscript.chapters[0].title == "正文" || manuscript.chapters[0].title == "Content" {
@@ -39,7 +39,8 @@ enum OfficeDocumentReader {
     static func extractChapters(
         from data: Data,
         ext: String,
-        fallbackTitle: String
+        fallbackTitle: String,
+        requiresManifest: Bool = false
     ) throws -> BookManuscript {
         try Task.checkCancellation()
         guard !data.isEmpty else { throw BookImportError.invalidBook }
@@ -111,8 +112,10 @@ enum OfficeDocumentReader {
         case "docx":
             return try readDocx(readRequired: readRequired, readOptional: readOptional, title: resolvedTitle)
         case "xlsx":
+            if requiresManifest && entries["xl/workbook.xml"] == nil { throw BookImportError.invalidBook }
             return try readXlsx(entries: Array(entries.keys), readOptional: readOptional, title: resolvedTitle)
         case "pptx":
+            if requiresManifest && entries["ppt/presentation.xml"] == nil { throw BookImportError.invalidBook }
             return try readPptx(entries: Array(entries.keys), readOptional: readOptional, title: resolvedTitle)
         default:
             throw BookImportError.fileType
@@ -170,7 +173,8 @@ enum OfficeDocumentReader {
             return map
         } ?? [:]
 
-        let declaredSheets = try readOptional("xl/workbook.xml", xmlEntryLimit).map {
+        let workbook = try readOptional("xl/workbook.xml", xmlEntryLimit)
+        let declaredSheets = try workbook.map {
             try parseWorkbookSheets($0)
         } ?? []
 
@@ -178,7 +182,7 @@ enum OfficeDocumentReader {
             guard let rel = workbookRels[sheet.relId] else { return nil }
             return (sheet.name, rel.target)
         }
-        if sheetTargets.isEmpty {
+        if workbook == nil {
             sheetTargets = entries.compactMap { path -> (Int, String, String)? in
                 guard let num = trailingNumber(matching: "^xl/worksheets/sheet(\\d+)\\.xml$", in: path) else { return nil }
                 return (num, String(localized: "工作表 \(num)"), path)
@@ -227,12 +231,13 @@ enum OfficeDocumentReader {
             return map
         } ?? [:]
 
-        let orderedRelIds = try readOptional("ppt/presentation.xml", xmlEntryLimit).map {
+        let presentation = try readOptional("ppt/presentation.xml", xmlEntryLimit)
+        let orderedRelIds = try presentation.map {
             try parsePresentationSlideRelIds($0)
         } ?? []
 
         var slidePaths = orderedRelIds.compactMap { presentationRels[$0]?.target }
-        if slidePaths.isEmpty {
+        if presentation == nil {
             slidePaths = entries.compactMap { path -> (Int, String)? in
                 guard let num = trailingNumber(matching: "^ppt/slides/slide(\\d+)\\.xml$", in: path) else { return nil }
                 return (num, path)
@@ -347,6 +352,7 @@ enum OfficeDocumentReader {
     private static func parseWordXML(_ data: Data) throws -> String {
         var lines: [String] = []
         var tableDepth = 0
+        var deletedDepth = 0
         var inParagraph = false
         var inTextRun = false
         var headingLevel = 0
@@ -357,6 +363,8 @@ enum OfficeDocumentReader {
         try parseXML(
             data,
             onStart: { name, attrs in
+                if name == "del" || name == "movefrom" { deletedDepth += 1 }
+                guard deletedDepth == 0 else { return }
                 switch name {
                 case "tbl": tableDepth += 1
                 case "tr":
@@ -371,7 +379,7 @@ enum OfficeDocumentReader {
                     if inParagraph, let rawStyle = attr(attrs, "val")?.trimmingCharacters(in: .whitespacesAndNewlines) {
                         if let level = parseWordHeadingLevel(rawStyle) { headingLevel = level }
                     }
-                case "t", "deltext":
+                case "t":
                     if inParagraph { inTextRun = true }
                 case "br":
                     if inParagraph { paragraphBuf.append("\n") }
@@ -381,11 +389,13 @@ enum OfficeDocumentReader {
                 }
             },
             onChars: { str in
-                if inParagraph && inTextRun { paragraphBuf += str }
+                if deletedDepth == 0 && inParagraph && inTextRun { paragraphBuf += str }
             },
             onEnd: { name in
+                if name == "del" || name == "movefrom" { deletedDepth -= 1; return }
+                guard deletedDepth == 0 else { return }
                 switch name {
-                case "t", "deltext": inTextRun = false
+                case "t": inTextRun = false
                 case "p":
                     let rawPara = paragraphBuf.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !rawPara.isEmpty {
@@ -483,7 +493,7 @@ enum OfficeDocumentReader {
     private static func parseWorkbookSheets(_ data: Data) throws -> [WorkbookSheetSpec] {
         var sheets: [WorkbookSheetSpec] = []
         try parseXML(data) { name, attrs in
-            guard name == "sheet" else { return }
+            guard name == "sheet", (attr(attrs, "state") ?? "visible").lowercased() == "visible" else { return }
             let sheetName = attr(attrs, "name") ?? ""
             guard let relId = attr(attrs, "id") else { return }
             sheets.append(WorkbookSheetSpec(name: sheetName, relId: relId))
@@ -635,7 +645,7 @@ enum OfficeDocumentReader {
     private static func parsePresentationSlideRelIds(_ data: Data) throws -> [String] {
         var ids: [String] = []
         try parseXML(data) { name, attrs in
-            if name == "sldid", let id = attr(attrs, "id") {
+            if name == "sldid", let id = attrs["r:id"] ?? attrs.first(where: { $0.key.hasSuffix(":id") })?.value {
                 ids.append(id)
             }
         }

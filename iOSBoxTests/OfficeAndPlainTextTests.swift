@@ -16,6 +16,19 @@ final class OfficeAndPlainTextTests: XCTestCase {
         return try XCTUnwrap(archive.data)
     }
 
+    func testOfficeExtractionUsesOnlyVisibleContent() throws {
+        let word = try makeZip([("word/document.xml", """
+            <document><p><t>Visible</t><del><t>Removed</t><delText>Deleted</delText></del>
+            <moveFrom><t>Moved away</t></moveFrom></p></document>
+            """)])
+        XCTAssertEqual(try OfficeDocumentReader.extractChapters(from: word, ext: "docx", fallbackTitle: "Notes").chapters.first?.text, "Visible")
+        let sheet = try makeZip([
+            ("xl/workbook.xml", "<workbook><sheets><sheet name='Private' state='veryHidden' id='s1'/></sheets></workbook>"),
+            ("xl/worksheets/sheet1.xml", "<worksheet><sheetData><row><c t='inlineStr'><is><t>Private</t></is></c></row></sheetData></worksheet>")
+        ])
+        XCTAssertThrowsError(try OfficeDocumentReader.extractChapters(from: sheet, ext: "xlsx", fallbackTitle: "Workbook"))
+    }
+
     func testDOCXExtractionAndBookImport() throws {
         let docxData = try makeZip([
             ("_rels/.rels", """
