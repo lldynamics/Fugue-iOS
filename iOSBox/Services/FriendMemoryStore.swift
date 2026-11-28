@@ -489,6 +489,7 @@ final class FriendMemoryStore {
         for candidate in candidates {
             if let data = candidate.data(using: .utf8),
                let payload = try? decoder.decode(ExtractionPayload.self, from: data) {
+                guard (payload.upsertMemories?.count ?? 0) <= 5, (payload.obsoleteMemories?.count ?? 0) <= 5 else { return nil }
                 return payload
             }
         }
@@ -503,6 +504,8 @@ final class FriendMemoryStore {
         checkpoint: FriendConversationCheckpoint? = nil,
         now: Date = Date()
     ) -> Bool {
+        guard (payload.upsertMemories?.count ?? 0) <= 5, (payload.obsoleteMemories?.count ?? 0) <= 5 else { return false }
+        guard (payload.upsertMemories?.count ?? 0) <= 5, (payload.obsoleteMemories?.count ?? 0) <= 5 else { return false }
         var didChangeContent = false
         mutate(for: subject, now: now) { rec in
             if let rawSummary = payload.relationshipSummary?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -537,7 +540,7 @@ final class FriendMemoryStore {
                     guard !obs.isEmpty else { continue }
                     let matchingIndices = rec.entries.indices.filter { idx in
                         let entry = rec.entries[idx]
-                        guard Self.isVisible(kind: subject.kind, itemChapter: entry.throughChapter, scopeChapter: subject.currentThroughChapter) else {
+                        guard entry.isEnabled, Self.isVisible(kind: subject.kind, itemChapter: entry.throughChapter, scopeChapter: subject.currentThroughChapter) else {
                             return false
                         }
                         return entry.content.caseInsensitiveCompare(obs) == .orderedSame
@@ -555,6 +558,7 @@ final class FriendMemoryStore {
                     let cleaned = String(rawFact.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.maximumEntryCharacters))
                     guard !cleaned.isEmpty else { continue }
                     if let existingIdx = rec.entries.firstIndex(where: { $0.content.caseInsensitiveCompare(cleaned) == .orderedSame }) {
+                        guard rec.entries[existingIdx].isEnabled else { continue }
                         rec.entries[existingIdx].updatedAt = now
                         if subject.kind == .bookFriend {
                             rec.entries[existingIdx].throughChapter = Self.minSpoilerChapter(
@@ -648,8 +652,10 @@ final class FriendMemoryStore {
 
             // Settings & metadata follow newer `updatedAt`
             if remote.updatedAt > local.updatedAt {
-                local.isEnabled = remote.isEnabled
-                local.autoExtractEnabled = remote.autoExtractEnabled
+                if enforcingTombstones {
+                    local.isEnabled = remote.isEnabled
+                    local.autoExtractEnabled = remote.autoExtractEnabled
+                }
                 if !remote.displayName.isEmpty { local.displayName = remote.displayName }
                 if let bt = remote.bookTitle, !bt.isEmpty { local.bookTitle = bt }
             }

@@ -64,7 +64,8 @@ enum PromptTemplateEngine {
         var cursor = template.startIndex
         while let openRange = template.range(of: "{{", range: cursor..<template.endIndex) {
             out.append(contentsOf: template[cursor..<openRange.lowerBound])
-            if let closeRange = template.range(of: "}}", range: openRange.upperBound..<template.endIndex) {
+            let tokenEnd = template.index(openRange.upperBound, offsetBy: 16, limitedBy: template.endIndex) ?? template.endIndex
+            if let closeRange = template.range(of: "}}", range: openRange.upperBound..<tokenEnd) {
                 let candidate = String(template[openRange.lowerBound..<closeRange.upperBound])
                 if let value = replacements[candidate] {
                     out.append(value)

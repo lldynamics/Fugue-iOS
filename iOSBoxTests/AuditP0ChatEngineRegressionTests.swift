@@ -150,9 +150,11 @@ struct AuditP0ChatEngineRegressionTests {
         try context.save()
 
         let engine = ChatEngine(stream: { _ in AsyncThrowingStream { _ in } })
-        engine.scheduleAutoTitleGeneration(for: chat, providers: [provider], context: context, expectedUnchangedTitle: chat.title)
+        chat.assistanceSettings.autoGenerateTitle = true
+        let approval = try #require(engine.autoTitleApproval(for: chat, providers: [provider]))
+        engine.scheduleAutoTitleGeneration(for: chat, providers: [provider], context: context, expectedUnchangedTitle: approval)
         let first = try #require(engine.activeTitleTasks[chat.id])
-        engine.scheduleAutoTitleGeneration(for: chat, providers: [provider], context: context, expectedUnchangedTitle: chat.title)
+        engine.scheduleAutoTitleGeneration(for: chat, providers: [provider], context: context, expectedUnchangedTitle: approval)
         let replacement = try #require(engine.activeTitleTasks[chat.id])
         await first.value
         #expect(engine.activeTitleTasks[chat.id] == replacement)

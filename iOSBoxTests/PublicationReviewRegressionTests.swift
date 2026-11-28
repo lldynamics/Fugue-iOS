@@ -108,6 +108,12 @@ final class PublicationReviewRegressionTests: XCTestCase {
         let remembered = await engine.requestWebpageApproval(for: firstURL, conversationID: a)
         XCTAssertEqual(remembered, .allow)
         XCTAssertNil(engine.approvedWebpageHostsByConversation[b])
+        let sameHostPath = try XCTUnwrap(URL(string: "https://one.example/another"))
+        let newPath = Task { await engine.requestWebpageApproval(for: sameHostPath, conversationID: a) }
+        _ = try await waitForRequest(sameHostPath)
+        engine.cancelWebpageApprovals(in: a)
+        let pathDecision = await newPath.value
+        XCTAssertEqual(pathDecision, .deny)
         let withQuery = Task { await engine.requestWebpageApproval(for: nextURL, conversationID: a) }
         defer { withQuery.cancel() }
         _ = try await waitForRequest(nextURL)

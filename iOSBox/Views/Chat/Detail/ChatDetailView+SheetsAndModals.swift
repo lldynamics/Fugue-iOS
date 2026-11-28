@@ -332,6 +332,9 @@ enum ChatCloudTTSCoordinator {
             completion(nil)
             return
         }
+        let expectedAddress = provider.baseURL
+        let expectedAccount = provider.credentialID
+        let expectedProtocol = provider.protocolRaw
         let expectedProviderID = provider.id
         let expectedModel = effectiveModel(initial.model)
         let expectedRecipient = recipient(for: provider, model: expectedModel)
@@ -345,7 +348,8 @@ enum ChatCloudTTSCoordinator {
                       let latest = resolveCompatibleProvider(in: current.providers, preferredID: current.preferredProviderID) else {
                     return false
                 }
-                return latest.id == expectedProviderID && recipient(for: latest, model: expectedModel) == expectedRecipient
+                return latest.id == expectedProviderID && latest.baseURL == expectedAddress && latest.credentialID == expectedAccount
+                    && latest.protocolRaw == expectedProtocol && recipient(for: latest, model: expectedModel) == expectedRecipient
             },
             send: {
                 let current = state()
@@ -356,6 +360,7 @@ enum ChatCloudTTSCoordinator {
                 }
                 completion(
                     CloudTTSRequest(
+                        providerID: latest.id, validateBeforeSending: latest.transmissionCheck(),
                         baseURL: latest.baseURL,
                         apiKey: latest.apiKey,
                         apiKeys: latest.extraAPIKeys,

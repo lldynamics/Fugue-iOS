@@ -23,6 +23,7 @@ final class ChatEngine {
         let id: UUID
         let conversationID: UUID
         let url: URL
+        var searchQuery: String? = nil
         let continuation: CheckedContinuation<WebpageApprovalDecision, Never>
         var host: String { url.host ?? url.absoluteString }
     }
@@ -33,6 +34,28 @@ final class ChatEngine {
         let context: ModelContext
     }
 
+    static func restrictedFriend(_ friend: BookFriend, in chat: Conversation) -> BookFriend {
+        var restricted = friend
+        if let limit = chat.readingChapterLimits[friend.bookID] {
+            restricted.throughChapter = min(friend.throughChapter ?? limit, limit)
+        }
+        return restricted
+    }
+
+    static func replyMetadata(for assistant: ChatMessage, prior: [ChatMessage]) -> AssistanceMetadata {
+        var meta = assistant.assistanceMetadata
+        if let user = prior.last(where: { $0.role == .user }) {
+            let scope = user.assistanceMetadata
+            meta.omittedMemory = meta.omittedMemory || scope.omittedMemory
+            if let selected = scope.selectedMemoryIDs {
+                meta.selectedMemoryIDs = meta.selectedMemoryIDs?.intersection(selected) ?? selected
+            }
+        } else {
+            meta.omittedMemory = true
+        }
+        return meta
+    }
+
     struct BookTurn {
         let friend: BookFriend
         let question: String
@@ -41,7 +64,7 @@ final class ChatEngine {
         @MainActor func matches(_ chat: Conversation, target: ResolvedModelTarget?) -> Bool {
             guard let memberID else { return chat.activeBookFriend == friend }
             guard chat.isGroupMode, let member = chat.activeGroupMembers.first(where: { $0.id == memberID }) else { return false }
-            return member.bookFriend == friend && member.target.id == target?.id
+            return member.bookFriend.map { ChatEngine.restrictedFriend($0, in: chat) } == friend && member.target.id == target?.id
         }
     }
 
@@ -60,8 +83,11 @@ final class ChatEngine {
         var tools: [LLMToolDefinition] = []
         var groupSanitizer: GroupStreamSanitizer? = nil
         var bookTurn: BookTurn? = nil
+        var approvedKnowledgeIDs: Set<UUID>?
         var knowledgeChapterLimits: [UUID: Int]?
         var userProvidedURLs: Set<String> = []
+        var approvedRecipientChecks: [String: @MainActor @Sendable () throws -> Void]?
+        var validateReviewedHistory: (@MainActor @Sendable () throws -> Void)?
     }
 
     @ObservationIgnored var activeGenerations: [UUID: ActiveGeneration] = [:]
@@ -201,11 +227,13 @@ final class ChatEngine {
             }
             slotsTargets = unique.map { [$0] }
         } else if conversation.isArenaMode {
-            let arenaResolved = conversation.arenaTargets.compactMap { target in
-                AssistancePolicy.resolve(target, providers: providers)
+            var seen = Set<String>()
+            let arenaResolved = conversation.arenaTargets.compactMap { target -> ResolvedModelTarget? in
+                guard seen.insert(target.id).inserted else { return nil }
+                return AssistancePolicy.resolve(target, providers: providers)
             }
             guard arenaResolved.count >= 2 else { return nil }
-            slotsTargets = arenaResolved.map { [$0] }
+            slotsTargets = arenaResolved.prefix(4).map { [$0] }
         } else {
             let chosenPrimary: ResolvedModelTarget
             if let override {
@@ -416,7 +444,7 @@ final class ChatEngine {
         if isFirstUserTurnOnBranch && Conversation.isDefaultTitle(conversation.title) {
             conversation.title = Self.makeConversationTitle(from: trimmed, attachments: attachments)
         }
-        let titleSnapshotForAutoGen = conversation.title
+        let titleSnapshotForAutoGen = autoTitleApproval(for: conversation, providers: providers)
         conversation.updatedAt = Date()
         conversation.recomputeSummary()
 

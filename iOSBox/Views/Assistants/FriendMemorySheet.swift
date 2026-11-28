@@ -420,6 +420,7 @@ struct FriendMemorySheet: View {
     }
 
     private func chapterBadgeText(_ chapterIndex: Int, bookID: UUID?) -> String {
+        guard (0..<BookManuscript.maximumChapters).contains(chapterIndex) else { return String(localized: "阅读进度不可用") }
         if let bookID,
            let book = books.first(where: { $0.id == bookID }),
            book.chapterTitles.indices.contains(chapterIndex) {

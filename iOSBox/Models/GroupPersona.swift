@@ -51,6 +51,11 @@ struct GroupSourceNotice: Codable, Equatable, Sendable {
     var url: URL
     var published: Date?
     var excerpt: String? = nil
+    var publicTitle: String {
+        // Older feed entries used the first 350 characters of the private URL as their title.
+        title == String(url.absoluteString.prefix(350)) ? (url.host ?? "") : title
+    }
+    var excerptBody: String { [publicTitle, excerpt].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n") }
     var byline: String { String(localized: "\(memberName) · 订阅动态") }
     var body: String { [title, excerpt, url.absoluteString].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n") }
 }
@@ -75,8 +80,12 @@ extension GroupMember {
         for index in persona.feeds.indices {
             let feed = persona.feeds[index]
             guard let local = existing?.persona?.feeds.first(where: {
-                $0.id == feed.id && $0.kind == feed.kind && $0.address == feed.address
+                $0.id == feed.id && $0.kind == feed.kind && ($0.address == feed.address || (keepEnabled && feed.address.isEmpty))
             }) else { continue }
+            if keepEnabled, feed.address.isEmpty {
+                persona.feeds[index] = local
+                continue
+            }
             persona.feeds[index].checkpoint = local.checkpoint
             persona.feeds[index].lastChecked = local.lastChecked
             persona.feeds[index].lastError = local.lastError

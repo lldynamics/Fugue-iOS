@@ -56,9 +56,10 @@ extension ChatDetailView {
         let requestOptionsSnapshot = options
         options.authorizedGroupMentions = plan.mentionOnly ? plan.groupMentions : nil
         let usesTools = !conversation.isArenaMode && !conversation.isGroupMode && conversation.assistanceSettings.enableAgentTools
-        let usesSearch = options.searchQuery != nil
+        let usesSearch = options.searchQuery != nil || (usesTools && TavilySearchClient.isConfigured)
         let searchConfigured = TavilySearchClient.isConfigured
-        let recipientSnapshot = recipients(for: targets)
+        let reviewedTurns = ConversationTree.reviewSnapshot(in: conversation)
+        let recipientSnapshot = recipientIdentities(for: targets)
         let settingsSnapshot = conversation.assistanceSettingsData
         func reviewMemories() -> [ChatSendReview.MemoryItem] {
             guard !options.omitMemory, conversation.assistanceSettings.usePersonalMemory else { return [] }
@@ -75,7 +76,8 @@ extension ChatDetailView {
                   text == draft.text, attachments == draft.attachments,
                   settingsSnapshot == conversation.assistanceSettingsData,
                   memorySnapshot == reviewMemories(),
-                  recipientSnapshot == recipients(for: targets),
+                  recipientSnapshot == recipientIdentities(for: targets),
+                  reviewedTurns == ConversationTree.reviewSnapshot(in: conversation),
                   !usesSearch || TavilySearchClient.isConfigured == searchConfigured,
                   usesTools == (!conversation.isArenaMode && !conversation.isGroupMode && conversation.assistanceSettings.enableAgentTools),
                   let latest = engine.sendTargets(text: text, attachments: attachments, in: conversation,
@@ -111,11 +113,13 @@ extension ChatDetailView {
         let knowledgeCount = knowledgeIDs.count
         let estimateRequests = conversation.isArenaMode || conversation.isGroupMode
         let nativeSearch = !conversation.isGroupMode && conversation.assistanceSettings.enableNativeGrounding
-        guard estimateRequests || memories.contains(where: \.included) || knowledgeCount > 0 ||
+        let canSearchWithTools = searchConfigured && !conversation.isGroupMode && !conversation.isArenaMode &&
+            conversation.assistanceSettings.enableAgentTools
+        guard canSearchWithTools || estimateRequests || memories.contains(where: \.included) || knowledgeCount > 0 ||
                 !draft.attachments.isEmpty || options.searchQuery != nil || nativeSearch else { return nil }
 
         let title = titleDisclosureTarget(for: plan).map { recipients(for: [$0])[0] }
-        let externalSearch = searchConfigured && options.searchQuery != nil
+        let externalSearch = canSearchWithTools || (searchConfigured && options.searchQuery != nil)
         var searchRecipients: [String] = []
         if externalSearch {
             searchRecipients.append("Tavily")
@@ -226,9 +230,18 @@ extension ChatDetailView {
     func authorize(_ targets: [ResolvedModelTarget], search: Bool = false, tools: Bool = false,
                            isCurrent: @escaping () -> Bool = { true },
                            send: @escaping () -> Void) {
+        let reviewedTurns = ConversationTree.reviewSnapshot(in: conversation)
         let shown = recipients(for: targets)
+        let identities = recipientIdentities(for: targets)
         consent.perform(recipients: shown, search: search, tools: tools,
-                        isCurrent: { recipients(for: targets) == shown && isCurrent() }, send: send)
+                        isCurrent: { reviewedTurns == ConversationTree.reviewSnapshot(in: conversation) && recipientIdentities(for: targets) == identities && recipients(for: targets) == shown && isCurrent() }, send: send)
+    }
+
+    private func recipientIdentities(for targets: [ResolvedModelTarget]) -> [[String]] {
+        targets.map { target in
+            guard let provider = providers.first(where: { $0.id == target.providerID && $0.isEnabled && !$0.isDeleted }) else { return [] }
+            return [target.id, provider.credentialID.uuidString, provider.protocolRaw, provider.baseURL]
+        }
     }
 
     func recipients(for targets: [ResolvedModelTarget]) -> [String] {
@@ -252,7 +265,7 @@ extension ChatDetailView {
         authorize([target] + backups, search: usesSearchOnRetry, tools: usesTools, isCurrent: {
             engine.replyFallbacks(for: message, after: target, in: conversation, providers: providers) == backups
         }) {
-            engine.regenerate(assistantMessage: message, overrideTarget: override, in: conversation, providers: providers, context: modelContext)
+            engine.regenerate(assistantMessage: message, overrideTarget: target, in: conversation, providers: providers, context: modelContext)
         }
     }
 
@@ -300,6 +313,7 @@ extension ChatDetailView {
                     cloudSynthesizer: { [tpl] cleanedText in
                         try await CloudSpeechSynthesizer.synthesize(
                             CloudTTSRequest(
+                                providerID: tpl.providerID, validateBeforeSending: tpl.validateBeforeSending,
                                 baseURL: tpl.baseURL,
                                 apiKey: tpl.apiKey,
                                 apiKeys: tpl.apiKeys,
@@ -328,13 +342,26 @@ extension ChatDetailView {
             return
         }
         let previousAnswer = activeMessages.dropFirst(index + 1).first { $0.role == .assistant }
-        authorize(plan.candidates.flatMap { $0 }, search: previousAnswer?.assistanceMetadata.requestedSearchQuery != nil,
-                  tools: !conversation.isArenaMode && !conversation.isGroupMode && conversation.assistanceSettings.enableAgentTools) {
+        var targets = plan.candidates.flatMap { $0 }
+        let shouldRetitle = !plan.mentionOnly && conversation.assistanceSettings.autoGenerateTitle
+            && message.id == activeMessages.first(where: { $0.role == .user })?.id
+        if shouldRetitle, let title = engine.titleTarget(in: conversation, providers: providers) { targets.append(title) }
+        let reviewedTurns = ConversationTree.reviewSnapshot(in: conversation)
+        let identities = recipientIdentities(for: targets)
+        let stillCurrent = {
+            reviewedTurns == ConversationTree.reviewSnapshot(in: conversation)
+                && identities == recipientIdentities(for: targets)
+                && (!shouldRetitle || targets.last == engine.titleTarget(in: conversation, providers: providers))
+                && plan.candidates == engine.sendTargets(text: text, attachments: message.attachments, in: conversation, providers: providers)?.candidates
+        }
+        authorize(targets, search: previousAnswer?.assistanceMetadata.requestedSearchQuery != nil,
+                  tools: !conversation.isArenaMode && !conversation.isGroupMode && conversation.assistanceSettings.enableAgentTools,
+                  isCurrent: stillCurrent) {
             isPinnedToBottom = true
             Task {
                 let outcome = await engine.editUserMessageAndResend(userMessage: message, newText: text, in: conversation,
                                                                     providers: providers, context: modelContext, keepBranch: true,
-                                                                    authorizedGroupMentions: plan.mentionOnly ? plan.groupMentions : nil)
+                                                                    authorizedGroupMentions: plan.mentionOnly ? plan.groupMentions : nil, authorizationIsCurrent: stillCurrent)
                 if outcome != .sent { sendBlockedReason = outcome }
             }
         }

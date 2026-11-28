@@ -88,7 +88,8 @@ extension ChatEngine {
         providers: [ProviderConfig],
         context: ModelContext,
         keepBranch: Bool = false,
-        authorizedGroupMentions: GroupDiscussionCoordinator.MentionParseResult? = nil
+        authorizedGroupMentions: GroupDiscussionCoordinator.MentionParseResult? = nil,
+        authorizationIsCurrent: () -> Bool = { true }
     ) async -> SendOutcome {
         let trimmed = newText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !userMessage.attachments.isEmpty else { return .emptyInput }
@@ -97,6 +98,7 @@ extension ChatEngine {
         let active = ConversationTree.activeMessages(in: conversation)
         guard let idx = active.firstIndex(where: { $0.id == userMessage.id }) else { return .emptyInput }
 
+        guard authorizationIsCurrent() else { return .noAvailableModel }
         let attachmentsSnapshot = userMessage.attachments
         let nextAssistantMeta = active[(idx + 1)...].first(where: { $0.role == .assistant })?.assistanceMetadata
         let preservedOptions = GenerationOptions(

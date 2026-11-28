@@ -4,11 +4,24 @@ import SwiftData
 extension ChatEngine {
     // MARK: - Smart Title Generation
 
+    struct AutoTitleApproval {
+        let previousTitle: String
+        let target: ResolvedModelTarget
+        let validate: @MainActor @Sendable () throws -> Void
+    }
+
+    func autoTitleApproval(for conversation: Conversation, providers: [ProviderConfig]) -> AutoTitleApproval? {
+        guard conversation.assistanceSettings.autoGenerateTitle,
+              let target = titleTarget(in: conversation, providers: providers),
+              let provider = providers.first(where: { $0.id == target.providerID }) else { return nil }
+        return AutoTitleApproval(previousTitle: conversation.title, target: target, validate: provider.transmissionCheck(for: target.modelID))
+    }
+
     func scheduleAutoTitleGeneration(
         for conversation: Conversation,
         providers: [ProviderConfig],
         context: ModelContext,
-        expectedUnchangedTitle: String
+        expectedUnchangedTitle approval: AutoTitleApproval
     ) {
         let convID = conversation.id
         activeTitleTasks[convID]?.cancel()
@@ -27,7 +40,7 @@ extension ChatEngine {
                 for: conversation,
                 providers: providers,
                 context: context,
-                expectedUnchangedTitle: expectedUnchangedTitle
+                expectedUnchangedTitle: approval.previousTitle, automaticApproval: approval
             )
         }
         activeTitleTasks[convID] = task
@@ -40,7 +53,7 @@ extension ChatEngine {
         for conversation: Conversation,
         providers: [ProviderConfig],
         context: ModelContext,
-        expectedUnchangedTitle: String? = nil
+        expectedUnchangedTitle: String? = nil, automaticApproval: AutoTitleApproval? = nil
     ) async -> String? {
         guard Self.isAlive(conversation), !Task.isCancelled,
               expectedUnchangedTitle == nil || expectedUnchangedTitle == conversation.title else { return nil }
@@ -54,6 +67,10 @@ extension ChatEngine {
         guard let target,
               let provider = providers.first(where: { $0.id == target.providerID && $0.isEnabled }) else {
             return nil
+        }
+        if let automaticApproval {
+            guard conversation.assistanceSettings.autoGenerateTitle, automaticApproval.target == target,
+                  (try? automaticApproval.validate()) != nil else { return nil }
         }
         let apiKey = provider.apiKey
         let extraKeys = provider.extraAPIKeys
@@ -90,6 +107,11 @@ extension ChatEngine {
         request.validateBeforeSending = { [weak self, weak conversation] in
             try validateRecipient()
             guard let self, let conversation, Self.isAlive(conversation) else { throw AppCompliance.RequestChanged() }
+            if let automaticApproval {
+                try automaticApproval.validate()
+                guard conversation.assistanceSettings.autoGenerateTitle,
+                      self.titleTarget(in: conversation, providers: providers) == automaticApproval.target else { throw AppCompliance.RequestChanged() }
+            }
             let current = self.eligiblePromptContext(ConversationTree.activeMessages(in: conversation)).filter { !$0.content.isEmpty }
             guard current.first(where: { $0.role == .user })?.id == firstUser.id,
                   current.first(where: { $0.role == .assistant })?.id == firstAssistant.id,

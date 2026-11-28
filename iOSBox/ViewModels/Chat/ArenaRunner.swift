@@ -51,7 +51,7 @@ enum ArenaRunner {
         conversation.messages.append(secondReply)
         context.insert(secondReply)
 
-        let meta = assistantMessage.assistanceMetadata
+        let meta = ChatEngine.replyMetadata(for: assistantMessage, prior: priorMessages)
         secondReply.assistanceMetadata.selectedMemoryIDs = meta.selectedMemoryIDs
         secondReply.assistanceMetadata.omittedMemory = meta.omittedMemory
         if meta.omittedKnowledge { secondReply.assistanceMetadata.omittedKnowledge = true }
@@ -190,7 +190,7 @@ enum ArenaRunner {
         context: ModelContext
     ) throws {
         guard let groupID = reply.comparisonGroupID, !engine.isGenerating(in: conversation.id) else { return }
-        let group = conversation.messages.filter { $0.comparisonGroupID == groupID }
+        let group = conversation.messages.filter { $0.comparisonGroupID == groupID && $0.parentMessageID == reply.parentMessageID }
         guard group.contains(where: { $0.id == reply.id }),
               !reply.isSynthesis || (ArenaSynthesis.isComplete(reply) && ArenaSynthesis.isCurrent(reply, in: group)) else { return }
         let previousSelection = group.map { ($0, $0.isSelectedInGroup) }

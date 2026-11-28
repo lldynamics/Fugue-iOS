@@ -207,9 +207,12 @@ extension ChatDetailView {
 
     func webpageApprovalBar(_ request: ChatEngine.PendingWebpageApproval) -> some View {
         VStack(alignment: .leading, spacing: DS.Spacing.xs) {
-            Text("确认读取外部网页？").font(.headline)
+            Text(request.searchQuery == nil ? "确认读取外部网页？" : "确认发送搜索词？").font(.headline)
             ScrollView {
-                Text("AI 请求访问你未直接输入的外部链接：\n\(request.url.absoluteString)")
+                Group {
+                    if let query = request.searchQuery { Text(verbatim: "Tavily\n" + query) }
+                    else { Text("AI 请求访问你未直接输入的外部链接：\n\(request.url.absoluteString)") }
+                }
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -223,8 +226,8 @@ extension ChatDetailView {
                 }
             }
             .buttonStyle(.bordered)
-            if request.url.query == nil {
-                Button("本对话始终允许 \(request.host)") {
+            if request.searchQuery == nil && request.url.query == nil {
+                Button("本对话记住此链接") {
                     engine.resolvePendingWebpageApproval(id: request.id, decision: .allow, rememberHost: true)
                 }
             }
@@ -387,13 +390,20 @@ extension ChatDetailView {
         let targets = candidates.map(\.target)
         guard targets.contains(where: isReady) else { beginModelSetup(); return }
         let options = engine.groupTurnOptions(in: history)
+        func reviewMemories() -> [ChatSendReview.MemoryItem] {
+            guard settings.usePersonalMemory, !options.omittedMemory,
+                  let eligible = try? PersonalMemory.entries(in: modelContext, allowedIDs: settings.scopedMemoryIDs) else { return [] }
+            let previouslyAllowed = options.selectedMemoryIDs ?? Set(eligible.map(\.id))
+            return eligible.filter { previouslyAllowed.contains($0.id) }.map { .init(id: $0.id, content: $0.content) }
+        }
+        let memoryItems = reviewMemories()
         let estimateHistory = history + (action.hostMessage.map { [ChatMessage(role: .user, content: $0)] } ?? [])
         let budgetNotice = reviewBudgetNotice()
         let shown = recipients(for: targets)
         let originalSettings = conversation.assistanceSettingsData
         let timestamp = conversation.updatedAt
         let isCurrent = {
-            guard conversation.updatedAt == timestamp, originalSettings == conversation.assistanceSettingsData,
+            guard conversation.updatedAt == timestamp, memoryItems == reviewMemories(), originalSettings == conversation.assistanceSettingsData,
                   !engine.isGenerating(in: conversation.id), shown == recipients(for: targets),
                   let latest = engine.groupOpening(.followUp(action), in: conversation, providers: providers,
                                                    prior: activeMessages, speakingMode: settings.groupSpeakingMode) else { return false }
@@ -404,13 +414,13 @@ extension ChatDetailView {
         sendReview = ChatSendReview(answerRecipients: shown.filter { seen.insert($0).inserted }, titleRecipient: nil,
             attachmentCount: 0, knowledgeCount: options.omittedKnowledge ? 0 : settings.knowledgeVolumeIDs.count,
             searchRecipient: nil, searchQuery: nil, requestCount: String(localized: "本次最多 \(opening.maxTurns) 轮发言"),
-            estimateSelection: { _ in
+            estimateSelection: { selected in
                 groupCosts(opening, history: estimateHistory, omittedMemory: options.omittedMemory,
-                           selected: options.selectedMemoryIDs, budgetNotice: budgetNotice)
+                           selected: selected, budgetNotice: budgetNotice)
             }, adjustModels: {
                 reviewedSend = { presentSheet(.groupSetup) }
                 sendReview = nil
-            }, send: { _ in
+            }, memories: memoryItems, send: { selected in
                 guard isCurrent() else {
                     infoAlert = ChatAlertItem(title: String(localized: "暂时无法发送"), message: AppCompliance.RequestChanged().localizedDescription)
                     return
@@ -419,11 +429,11 @@ extension ChatDetailView {
                     let outcome: SendOutcome
                     switch action {
                     case .continueDiscussion:
-                        outcome = engine.continueGroupDiscussion(in: conversation, providers: providers, context: modelContext)
+                        outcome = engine.continueGroupDiscussion(in: conversation, providers: providers, context: modelContext, selectedMemoryIDs: selected ?? [])
                     case .vote:
-                        outcome = engine.startGroupVote(in: conversation, providers: providers, context: modelContext)
+                        outcome = engine.startGroupVote(in: conversation, providers: providers, context: modelContext, selectedMemoryIDs: selected ?? [])
                     case .summary(let member):
-                        outcome = engine.summarizeGroupDiscussion(by: member, in: conversation, providers: providers, context: modelContext)
+                        outcome = engine.summarizeGroupDiscussion(by: member, in: conversation, providers: providers, context: modelContext, selectedMemoryIDs: selected ?? [])
                     }
                     if outcome == .sent { isPinnedToBottom = true } else { sendBlockedReason = outcome }
                 }

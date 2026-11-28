@@ -28,6 +28,7 @@ final class ToolExecutionCoordinator {
         message: ChatMessage,
         context: ModelContext,
         userProvidedURLs: Set<String>,
+        approvedKnowledgeIDs: Set<UUID>,
         searchHandler: @escaping @Sendable (String) async throws -> SearchEvidence,
         webpageReader: (@Sendable (URL) async throws -> ReadablePage)?,
         reloadSnapshots: @escaping @MainActor ([UUID], UUID) -> [KnowledgeDocumentSnapshot],
@@ -51,7 +52,7 @@ final class ToolExecutionCoordinator {
         let knowledgeHandler: (@Sendable (String) async throws -> KnowledgeEvidence)?
         if call.name == "search_documents" && !message.assistanceMetadata.omittedKnowledge {
             let passageLimit = AppPreferences.shared.toolPassageLimit
-            let kbVolumeIDs = conversation.assistanceSettings.knowledgeVolumeIDs
+            let kbVolumeIDs = conversation.assistanceSettings.knowledgeVolumeIDs.filter(approvedKnowledgeIDs.contains)
             let limits = conversation.readingChapterLimits
             if kbVolumeIDs.isEmpty {
                 knowledgeHandler = nil

@@ -11,7 +11,7 @@ extension ChatEngine {
             searchQuery: String?,
             omitMemory: Bool,
             memoryInfo: (systemPrompt: String, count: Int),
-            expectedTitleForAutoGenerate: String?,
+            expectedTitleForAutoGenerate: AutoTitleApproval?,
             mentions: GroupDiscussionCoordinator.MentionParseResult?,
             mentionOnly: Bool
         )
@@ -149,7 +149,7 @@ extension ChatEngine {
     func continueGroupDiscussion(
         in conversation: Conversation,
         providers: [ProviderConfig],
-        context: ModelContext
+        context: ModelContext, selectedMemoryIDs: Set<UUID>? = nil
     ) -> SendOutcome {
         guard conversation.isGroupMode else { return .noAvailableModel }
         guard !isGenerating(in: conversation.id) else { return .busy }
@@ -157,7 +157,7 @@ extension ChatEngine {
         guard sendTargets(text: "", attachments: [], in: conversation, providers: providers, forGroupAction: true) != nil else {
             return .noAvailableModel
         }
-        launchGroupRelaySession(mode: .followUp(.continueDiscussion), in: conversation, providers: providers, context: context)
+        launchGroupRelaySession(mode: .followUp(.continueDiscussion), in: conversation, providers: providers, context: context, selectedMemoryIDs: selectedMemoryIDs)
         return .sent
     }
 
@@ -165,7 +165,7 @@ extension ChatEngine {
     func startGroupVote(
         in conversation: Conversation,
         providers: [ProviderConfig],
-        context: ModelContext
+        context: ModelContext, selectedMemoryIDs: Set<UUID>? = nil
     ) -> SendOutcome {
         guard conversation.isGroupMode else { return .noAvailableModel }
         guard !isGenerating(in: conversation.id) else { return .busy }
@@ -175,7 +175,7 @@ extension ChatEngine {
         }
         let action = GroupFollowUp.vote
         if let text = action.hostMessage { appendHostGroupActionMessage(text, in: conversation, context: context) }
-        launchGroupRelaySession(mode: .followUp(action), in: conversation, providers: providers, context: context)
+        launchGroupRelaySession(mode: .followUp(action), in: conversation, providers: providers, context: context, selectedMemoryIDs: selectedMemoryIDs)
         return .sent
     }
 
@@ -184,7 +184,7 @@ extension ChatEngine {
         by member: GroupMember? = nil,
         in conversation: Conversation,
         providers: [ProviderConfig],
-        context: ModelContext
+        context: ModelContext, selectedMemoryIDs: Set<UUID>? = nil
     ) -> SendOutcome {
         guard conversation.isGroupMode else { return .noAvailableModel }
         guard !isGenerating(in: conversation.id) else { return .busy }
@@ -194,7 +194,7 @@ extension ChatEngine {
         }
         let action = GroupFollowUp.summary(chosen)
         if let text = action.hostMessage { appendHostGroupActionMessage(text, in: conversation, context: context) }
-        launchGroupRelaySession(mode: .followUp(action), in: conversation, providers: providers, context: context)
+        launchGroupRelaySession(mode: .followUp(action), in: conversation, providers: providers, context: context, selectedMemoryIDs: selectedMemoryIDs)
         return .sent
     }
 
@@ -340,15 +340,16 @@ extension ChatEngine {
         mode: GroupSessionRunMode,
         in conversation: Conversation,
         providers: [ProviderConfig],
-        context: ModelContext
+        context: ModelContext, selectedMemoryIDs: Set<UUID>? = nil
     ) {
         let convID = conversation.id
         let token = UUID()
         activeConversationIDs.insert(convID)
         sessionStore.session(for: convID).isGenerating = true
 
+        let settings = conversation.assistanceSettings
+        let limits = conversation.readingChapterLimits
         let masterTask = Task { @MainActor in
-            let settings = conversation.assistanceSettings
             var speakingMode = settings.groupSpeakingMode
             let openingAction: GroupOpeningAction
             let prior: [ChatMessage]
@@ -373,18 +374,22 @@ extension ChatEngine {
             var searchEvidence: SearchEvidence?
             var knowledgeEvidence: KnowledgeEvidence?
             var requestedSearchQuery: String?
-            var expectedTitleForAutoGenerate: String?
+            var expectedTitleForAutoGenerate: AutoTitleApproval?
 
-            let limits = conversation.readingChapterLimits
             let sourceOptions: AssistanceMetadata?
             switch mode {
             case .afterUserMessage(let question, _, _, _, _, _, _, _):
                 sourceOptions = question.assistanceMetadata
             default:
-                sourceOptions = self.groupTurnOptions(in: ConversationTree.activeMessages(in: conversation))
+                var options = self.groupTurnOptions(in: ConversationTree.activeMessages(in: conversation))
+                if let selectedMemoryIDs {
+                    options.selectedMemoryIDs = selectedMemoryIDs
+                    options.omittedMemory = options.omittedMemory || selectedMemoryIDs.isEmpty
+                }
+                sourceOptions = options
             }
             let omitKnowledge = sourceOptions?.omittedKnowledge ?? false
-            let kbVolumeIDs = omitKnowledge ? [] : conversation.assistanceSettings.knowledgeVolumeIDs
+            let kbVolumeIDs = omitKnowledge ? [] : settings.knowledgeVolumeIDs
             if !kbVolumeIDs.isEmpty {
                 let q = self.bookQuestion(in: ConversationTree.activeMessages(in: conversation))
                 knowledgeEvidence = try? await ProjectKnowledgeSearch.retrieve(volumeIDs: kbVolumeIDs, in: context, query: q, maxPassages: AppPreferences.shared.automaticPassageLimit, chapterLimits: limits)
@@ -580,7 +585,8 @@ extension ChatEngine {
                         speakerName: step.member.name,
                         speakerDisplayLabel: step.member.displayLabel
                     ),
-                    bookTurn: step.member.bookFriend.map { BookTurn(friend: $0, question: self.bookQuestion(in: priorActive), memberID: step.member.id) },
+                    bookTurn: step.member.bookFriend.map { BookTurn(friend: Self.restrictedFriend($0, in: conversation), question: self.bookQuestion(in: priorActive), memberID: step.member.id) },
+                    approvedKnowledgeIDs: omitKnowledge ? nil : Set(kbVolumeIDs),
                     knowledgeChapterLimits: kbVolumeIDs.isEmpty ? nil : limits
                 )
 
@@ -710,6 +716,8 @@ extension ChatEngine {
                         extraMeta.groupMemberTitle = step.member.title
                         extraMeta.groupMemberEmoji = step.member.avatarEmoji
                         extraMeta.omittedKnowledge = replyMsg.assistanceMetadata.omittedKnowledge
+                        extraMeta.omittedMemory = replyMsg.assistanceMetadata.omittedMemory
+                        extraMeta.selectedMemoryIDs = replyMsg.assistanceMetadata.selectedMemoryIDs
                         extraMeta.bookReply = replyMsg.assistanceMetadata.bookReply
                         extraMeta.personaExcerpts = replyMsg.assistanceMetadata.personaExcerpts
                         let isLastSegment = segIdx == burstParts.count - 1

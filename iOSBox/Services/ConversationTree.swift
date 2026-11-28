@@ -1,6 +1,33 @@
 import Foundation
 
 enum ConversationTree {
+    struct ReviewedTurn: Equatable {
+        let id: UUID
+        let parent: UUID?
+        let provider: UUID?
+        let model: String
+        let content: String
+        let attachments: Data
+        let metadata: Data?
+        let selected: Bool
+        let role: String
+        let group: UUID?
+        let isStreaming: Bool
+        let request: UUID?
+        let status: String?
+        let finished: String?
+        let error: String?
+    }
+
+    static func reviewSnapshot(in conversation: Conversation) -> [ReviewedTurn] {
+        activeMessages(in: conversation).map {
+            ReviewedTurn(id: $0.id, parent: $0.parentMessageID, provider: $0.providerID, model: $0.modelID,
+                         content: $0.content, attachments: $0.attachmentsData, metadata: $0.assistanceMetadataData,
+                         selected: $0.isSelectedInGroup, role: $0.roleRaw, group: $0.comparisonGroupID, isStreaming: $0.isStreaming,
+                         request: $0.latestRequest?.id, status: $0.latestRequest?.statusRaw, finished: $0.finishReason, error: $0.errorMessage)
+        }
+    }
+
     /// Sentinel parent ID representing the root of a branched conversation.
     static let virtualRootID = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
 

@@ -256,7 +256,7 @@ enum SingleTurnRunner {
             }
             applyMetricsSnapshot(metrics, to: message, elapsedMs: totalElapsed)
 
-            if !collectedToolCalls.isEmpty {
+            if !collectedToolCalls.isEmpty, metrics.finishReason == nil {
                 record.finish(.succeeded, elapsedMs: totalElapsed)
                 let turn = LLMPromptMessage(
                     role: .assistant,

@@ -17,22 +17,17 @@ extension ChatEngine {
     func resolvePendingWebpageApproval(id: UUID, decision: WebpageApprovalDecision, rememberHost: Bool) {
         guard let index = pendingWebpageApprovals.firstIndex(where: { $0.id == id }) else { return }
         let pending = pendingWebpageApprovals.remove(at: index)
-        if rememberHost, decision == .allow, pending.url.query == nil,
-           let host = pending.url.host?.lowercased(), !host.isEmpty {
-            approvedWebpageHostsByConversation[pending.conversationID, default: []].insert(host)
+        if rememberHost, decision == .allow, pending.searchQuery == nil {
+            approvedWebpageHostsByConversation[pending.conversationID, default: []].insert(URLReader.requestIdentity(pending.url))
         }
         pending.continuation.resume(returning: decision)
     }
 
-    func requestWebpageApproval(for url: URL, conversationID: UUID) async -> WebpageApprovalDecision {
-        if let custom = customWebpageApprovalHandler {
+    func requestWebpageApproval(for url: URL, conversationID: UUID, searchQuery: String? = nil) async -> WebpageApprovalDecision {
+        if searchQuery == nil, let custom = customWebpageApprovalHandler {
             return await custom(url, conversationID)
         }
-        // Only trust conversation-level host approval when the URL carries no query string,
-        // preventing query-parameter exfiltration (`https://trusted.tld/?secret=...`).
-        if url.query == nil,
-           let host = url.host?.lowercased(),
-           approvedWebpageHostsByConversation[conversationID]?.contains(host) == true {
+        if searchQuery == nil, approvedWebpageHostsByConversation[conversationID]?.contains(URLReader.requestIdentity(url)) == true {
             return .allow
         }
 
@@ -44,7 +39,7 @@ extension ChatEngine {
                     return
                 }
                 pendingWebpageApprovals.append(PendingWebpageApproval(
-                    id: promptID, conversationID: conversationID, url: url, continuation: continuation
+                    id: promptID, conversationID: conversationID, url: url, searchQuery: searchQuery, continuation: continuation
                 ))
             }
         } onCancel: {
@@ -71,13 +66,30 @@ extension ChatEngine {
         conversation: Conversation,
         providers: [ProviderConfig],
         context: ModelContext,
-        expectedTitleForAutoGenerate: String? = nil
+        expectedTitleForAutoGenerate: AutoTitleApproval? = nil
     ) {
         let convID = conversation.id
         let token = UUID()
         activeConversationIDs.insert(convID)
         sessionStore.session(for: convID).isGenerating = true
 
+        let limits = conversation.readingChapterLimits
+        let approvedIDs = Set(conversation.assistanceSettings.knowledgeVolumeIDs)
+        let outputIDs = Set(slots.map { $0.message.id })
+        let reviewed = ConversationTree.reviewSnapshot(in: conversation).filter { !outputIDs.contains($0.id) }
+        let validateHistory: @MainActor @Sendable () throws -> Void = { [weak conversation] in
+            guard let conversation, Self.isAlive(conversation),
+                  ConversationTree.reviewSnapshot(in: conversation).filter({ !outputIDs.contains($0.id) }) == reviewed else {
+                throw AppCompliance.RequestChanged()
+            }
+        }
+        var checks: [String: @MainActor @Sendable () throws -> Void] = [:]
+        for target in slots.flatMap(\.candidates) where checks[target.id] == nil {
+            if let provider = providers.first(where: { $0.id == target.providerID }) {
+                checks[target.id] = provider.transmissionCheck(for: target.modelID)
+            }
+        }
+        let approvedRecipients = checks
         let masterTask = Task { @MainActor in
             var workingHistory = historySnapshot
 
@@ -91,14 +103,20 @@ extension ChatEngine {
                 totalTurns: slots.count
             )
 
-            let limits = conversation.readingChapterLimits
-            let usesKnowledge = !slots.contains { $0.message.assistanceMetadata.omittedKnowledge } && !conversation.assistanceSettings.knowledgeVolumeIDs.isEmpty
-            let isSynthesisTurn = slots.allSatisfy { $0.kind == .synthesis }
+            let usesKnowledge = !slots.contains { $0.message.assistanceMetadata.omittedKnowledge } && !approvedIDs.isEmpty
+            let isSynthesisTurn = slots.allSatisfy { $0.kind == .synthesis || $0.message.isSynthesis }
             let isContinuationTurn = slots.allSatisfy { $0.kind == .continuation || $0.appendToExisting }
             if !isSynthesisTurn && usesKnowledge {
                 if isContinuationTurn {
                     if let saved = slots.compactMap({ $0.message.assistanceMetadata.knowledgeEvidence }).first {
-                        let existingKB = saved.forAutomaticPrompt
+                        var existingKB = saved.forAutomaticPrompt
+                        existingKB.passages = existingKB.passages.filter { passage in
+                            guard approvedIDs.contains(passage.volumeID), let index = passage.chapterIndex, index >= 0,
+                                  index <= (limits[passage.volumeID] ?? Int.max),
+                                  let book = try? BookLibrary.find(passage.volumeID, in: context),
+                                  let original = book.chapterText(at: index) else { return false }
+                            return original.contains(passage.excerpt)
+                        }
                         if !existingKB.passages.isEmpty {
                             let targetIdx = workingHistory.dropLast().lastIndex(where: { $0.role == .user })
                                 ?? workingHistory.indices.last
@@ -117,7 +135,7 @@ extension ChatEngine {
                         let originalQuestion = self.bookQuestion(in: cutoff)
                         if !originalQuestion.isEmpty,
                            let kbEv = try? await ProjectKnowledgeSearch.retrieve(
-                               volumeIDs: conversation.assistanceSettings.knowledgeVolumeIDs,
+                               volumeIDs: Array(approvedIDs),
                                in: context,
                                query: originalQuestion,
                                maxPassages: AppPreferences.shared.automaticPassageLimit,
@@ -144,7 +162,7 @@ extension ChatEngine {
                 } else {
                     let question = workingHistory.last(where: { $0.role == .user })?.content ?? ""
                     if let kbEv = try? await ProjectKnowledgeSearch.retrieve(
-                        volumeIDs: conversation.assistanceSettings.knowledgeVolumeIDs,
+                        volumeIDs: Array(approvedIDs),
                         in: context,
                         query: question,
                         maxPassages: AppPreferences.shared.automaticPassageLimit,
@@ -233,7 +251,12 @@ extension ChatEngine {
             var slotTasks: [Task<Void, Never>] = []
             slotTasks.reserveCapacity(workingSlots.count)
             for var slot in workingSlots {
-                if usesKnowledge { slot.knowledgeChapterLimits = limits }
+                slot.approvedRecipientChecks = approvedRecipients
+                slot.validateReviewedHistory = validateHistory
+                if usesKnowledge || !slot.tools.isEmpty {
+                    slot.knowledgeChapterLimits = limits
+                    slot.approvedKnowledgeIDs = approvedIDs
+                }
                 let slotCopy = slot
                 slotTasks.append(Task { @MainActor in
                     _ = await self.runSlotWithFallback(
@@ -491,6 +514,15 @@ extension ChatEngine {
                 let requiresTools = !request.tools.isEmpty || toolRound > 0
                 request.validateBeforeSending = { [weak conversation] in
                     try validateTarget()
+                    try slot.validateReviewedHistory?()
+                    if let checks = slot.approvedRecipientChecks {
+                        guard let check = checks[target.id] else { throw AppCompliance.RequestChanged() }
+                        try check()
+                    }
+                    if let allowed = slot.approvedKnowledgeIDs {
+                        guard let conversation, Set(conversation.assistanceSettings.knowledgeVolumeIDs) == allowed,
+                              try allowed.allSatisfy({ try BookLibrary.find($0, in: context) != nil }) else { throw BookImportError.unavailable }
+                    }
                     if let limits = slot.knowledgeChapterLimits {
                         guard let conversation, Self.isAlive(conversation), conversation.readingChapterLimits == limits else {
                             throw BookImportError.unavailable
@@ -564,6 +596,7 @@ extension ChatEngine {
                                 message: message,
                                 providers: providers,
                                 context: context,
+                                approvedKnowledgeIDs: slot.approvedKnowledgeIDs ?? [],
                                 userProvidedURLs: slot.userProvidedURLs
                             )
                             if Task.isCancelled {
@@ -632,6 +665,7 @@ extension ChatEngine {
         message: ChatMessage,
         providers: [ProviderConfig],
         context: ModelContext,
+        approvedKnowledgeIDs: Set<UUID>,
         userProvidedURLs: Set<String>
     ) async -> AgentToolRunner.ExecutionOutput {
         let conversationID = conversation.id
@@ -648,7 +682,22 @@ extension ChatEngine {
             message: message,
             context: context,
             userProvidedURLs: userProvidedURLs,
-            searchHandler: self.search,
+            approvedKnowledgeIDs: approvedKnowledgeIDs,
+            searchHandler: { @MainActor [weak self, weak message, weak conversation] query in
+                guard let self, let message, let conversation, Self.isAlive(message), Self.isAlive(conversation),
+                      conversation.assistanceSettings.enableAgentTools else { throw LLMError.unavailableTool }
+                if query != message.assistanceMetadata.requestedSearchQuery {
+                    guard let recipient = URL(string: "https://api.tavily.com/search"),
+                          await self.requestWebpageApproval(for: recipient, conversationID: conversationID, searchQuery: query) == .allow else {
+                        throw LLMError.unavailableTool
+                    }
+                }
+                try Task.checkCancellation()
+                guard Self.isAlive(conversation), Self.isAlive(message), conversation.assistanceSettings.enableAgentTools else {
+                    throw LLMError.unavailableTool
+                }
+                return try await self.search(query)
+            },
             webpageReader: self.webpageReader,
             reloadSnapshots: { [weak self] ids, convID in
                 self?.reloadKnowledgeSnapshots(volumeIDs: ids, conversationID: convID) ?? []

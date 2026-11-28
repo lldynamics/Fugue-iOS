@@ -38,7 +38,7 @@ extension ChatEngine {
             return true
         }
 
-        let prevMeta = assistantMessage.assistanceMetadata
+        let prevMeta = Self.replyMetadata(for: assistantMessage, prior: cutoffMessages)
         let groupPersona = replyPersona(for: assistantMessage, in: conversation, target: resolvedTarget)
         let preferEnglishGroup = groupPersona != nil
             ? GroupDiscussionCoordinator.prefersEnglishPrompts(in: cutoffMessages)
@@ -174,7 +174,7 @@ extension ChatEngine {
             tools: toolsToAttach,
             groupSanitizer: sanitizer,
             bookTurn: (groupPersona?.bookFriend ?? conversation.activeBookFriend).map {
-                BookTurn(friend: $0, question: bookQuestion(in: cutoffMessages), memberID: groupPersona?.id)
+                BookTurn(friend: Self.restrictedFriend($0, in: conversation), question: bookQuestion(in: cutoffMessages), memberID: groupPersona?.id)
             }
         )
 
@@ -214,8 +214,10 @@ extension ChatEngine {
 
         guard let resolvedTarget = replyTarget(assistantMessage, in: conversation, providers: providers) else { return }
 
-        let prevMeta = assistantMessage.assistanceMetadata
-        let groupPersona = replyPersona(for: assistantMessage, in: conversation, target: resolvedTarget)
+        let isJudge = assistantMessage.isSynthesis
+        if isJudge && !ArenaSynthesis.isCurrent(assistantMessage, in: active) { return }
+        let prevMeta = Self.replyMetadata(for: assistantMessage, prior: upToMessage)
+        let groupPersona = isJudge ? nil : replyPersona(for: assistantMessage, in: conversation, target: resolvedTarget)
         let preferEnglishGroup = groupPersona != nil
             ? GroupDiscussionCoordinator.prefersEnglishPrompts(in: upToMessage)
             : false
@@ -223,7 +225,16 @@ extension ChatEngine {
 
         let continuationCue = "Continue writing directly from the exact point where your previous message stopped. Do not repeat any text already written or add introductory remarks."
         let historySnapshot: [LLMPromptMessage]
-        if let groupPersona {
+        if isJudge, let group = assistantMessage.comparisonGroupID,
+           let start = active.firstIndex(where: { $0.comparisonGroupID == group }) {
+            let candidates = ArenaSynthesis.eligibleSources(in: active, groupID: group)
+            let all = ArenaSynthesis.sources(in: active, groupID: group)
+            var history = buildPromptHistory(messages: Array(active[..<start]), limit: conversation.contextMessageLimit, conversation: conversation)
+            history.append(.init(role: .user, content: ArenaSynthesis.candidatePrompt(candidates, totalCount: all.count)))
+            history.append(.init(role: .assistant, content: assistantMessage.content))
+            history.append(.init(role: .user, content: continuationCue))
+            historySnapshot = history
+        } else if let groupPersona {
             historySnapshot = GroupDiscussionCoordinator.buildPromptHistory(
                 messages: upToMessage,
                 for: groupPersona,
@@ -249,7 +260,7 @@ extension ChatEngine {
 
         let memoryInfo = prepareMemory(
             conversation: conversation,
-            omitMemory: prevMeta.omittedMemory,
+            omitMemory: isJudge || prevMeta.omittedMemory,
             selectedIDs: prevMeta.selectedMemoryIDs,
             topic: bookQuestion(in: upToMessage),
             context: context
@@ -289,7 +300,7 @@ extension ChatEngine {
                 isContinuation: true
             )
         } else {
-            effectiveSystemPrompt = memoryInfo.systemPrompt
+            effectiveSystemPrompt = isJudge ? ArenaSynthesis.systemPrompt : memoryInfo.systemPrompt
             tempOverride = nil
             sanitizer = nil
         }
@@ -304,8 +315,8 @@ extension ChatEngine {
             temperatureOverride: tempOverride,
             appendToExisting: true,
             groupSanitizer: sanitizer,
-            bookTurn: (groupPersona?.bookFriend ?? conversation.activeBookFriend).map {
-                BookTurn(friend: $0, question: bookQuestion(in: upToMessage), memberID: groupPersona?.id)
+            bookTurn: isJudge ? nil : (groupPersona?.bookFriend ?? conversation.activeBookFriend).map {
+                BookTurn(friend: Self.restrictedFriend($0, in: conversation), question: bookQuestion(in: upToMessage), memberID: groupPersona?.id)
             }
         )
 
@@ -329,6 +340,7 @@ extension ChatEngine {
         let prefixSlice: [ChatMessage]
         if let idx = active.firstIndex(where: { $0.id == message.id }) {
             prefixSlice = Array(active[...idx]).filter { candidate in
+                if candidate.isSynthesis && !ArenaSynthesis.isCurrent(candidate, in: active) { return false }
                 if let gid = candidate.comparisonGroupID {
                     if candidate.id == message.id { return true }
                     if message.comparisonGroupID == gid { return false }

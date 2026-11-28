@@ -39,38 +39,35 @@ extension ChatEngine {
         in conversation: Conversation
     ) -> [ChatMessage] {
         let active = ConversationTree.activeMessages(in: conversation)
-        let eligible = eligiblePromptContext(active).filter {
-            !$0.isStreaming
-                && ($0.errorMessage?.isEmpty ?? true)
-                && !$0.assistanceMetadata.omittedMemory
-                && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
-        guard conversation.isGroupMode else {
-            let requiresPersonaFlag = conversation.activeBookFriend == nil
-                && conversation.assistanceSettings.privatePersona != nil
-            return eligible.filter { msg in
-                if msg.role == .user { return true }
-                guard msg.role == .assistant else { return false }
-                return !requiresPersonaFlag || msg.assistanceMetadata.isPersonaSimulation
+        let memberIDs = Set(conversation.groupMembers.filter {
+            FriendMemoryStore.SubjectMatch.matches(member: $0, subject: subject)
+        }.map(\.id))
+        let needsPersona = conversation.activeBookFriend == nil && conversation.assistanceSettings.privatePersona != nil
+        var question: ChatMessage?
+        var result: [ChatMessage] = []
+        var includedQuestion = false
+        for message in eligiblePromptContext(active) {
+            let meta = message.assistanceMetadata
+            if message.role == .user {
+                question = message
+                includedQuestion = false
+                continue
             }
+            guard let question, !question.assistanceMetadata.omittedMemory, message.role == .assistant,
+                  !meta.omittedMemory, !message.isStreaming, message.errorMessage?.isEmpty != false,
+                  !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            if conversation.isGroupMode {
+                if let id = meta.groupMemberID {
+                    guard memberIDs.contains(id) else { continue }
+                } else {
+                    guard let name = meta.groupMemberName,
+                          FriendMemorySubject.normalizeCharacterName(name) == FriendMemorySubject.normalizeCharacterName(subject.characterName) else { continue }
+                }
+            } else if needsPersona && !meta.isPersonaSimulation { continue }
+            if !includedQuestion { result.append(question); includedQuestion = true }
+            result.append(message)
         }
-        let targetMemberIDs = Set(
-            conversation.groupMembers
-                .filter { FriendMemoryStore.SubjectMatch.matches(member: $0, subject: subject) }
-                .map(\.id)
-        )
-        return eligible.filter { msg in
-            if msg.role == .user { return true }
-            guard msg.role == .assistant else { return false }
-            if let mid = msg.assistanceMetadata.groupMemberID {
-                return targetMemberIDs.contains(mid)
-            }
-            if let mName = msg.assistanceMetadata.groupMemberName,
-               FriendMemorySubject.normalizeCharacterName(mName) == FriendMemorySubject.normalizeCharacterName(subject.characterName) {
-                return true
-            }
-            return false
-        }
+        return result
     }
 
     func scheduleFriendMemoryExtractionIfNeeded(
@@ -214,8 +211,9 @@ extension ChatEngine {
             return false
         }
 
+        let originalRecord = store.records[subject.friendKey]
         let rec = store.record(for: subject)
-        if !force && (!rec.isEnabled || !rec.autoExtractEnabled || AppPreferences.shared.friendMemoryInterval == 0) {
+        if !rec.isEnabled || (!force && (!rec.autoExtractEnabled || AppPreferences.shared.friendMemoryInterval == 0)) {
             return false
         }
 
@@ -233,7 +231,7 @@ extension ChatEngine {
 
         let preferEnglish = GroupDiscussionCoordinator.prefersEnglishPrompts(in: windowMessages)
         let currentSummary = store.visibleSummary(for: subject) ?? ""
-        let existingItems = store.visibleEntries(for: subject, includeDisabled: true).map(\.content)
+        let existingItems = store.visibleEntries(for: subject, includeDisabled: false).map(\.content)
 
         let transcript = windowMessages.map { msg -> String in
             let speaker = msg.role == .user ? "User" : subject.characterName
@@ -243,7 +241,7 @@ extension ChatEngine {
 
         let spoilerRule: String = {
             guard subject.kind == .bookFriend else { return "" }
-            if let ch = subject.currentThroughChapter {
+            if let ch = subject.currentThroughChapter, (0..<BookManuscript.maximumChapters).contains(ch) {
                 return preferEnglish
                     ? "\n- Spoiler boundary: the user has read up to chapter index \(ch + 1). Never infer or mention plot events beyond what appears in the dialogue above."
                     : "\n- 防剧透边界：用户当前仅读到第 \(ch + 1) 节，切勿推测或写入对话中未出现的后续情节。"
@@ -308,7 +306,8 @@ extension ChatEngine {
         )
 
         let validateRecipient = provider.transmissionCheck(for: resolvedTarget.modelID)
-        request.validateBeforeSending = { [weak conversation] in
+        let relevantSnapshot = RollingContextSummaryStore.prefixDigest(for: relevantMessages)
+        request.validateBeforeSending = { [weak self, weak conversation] in
             try validateRecipient()
             if !force {
                 let current = store.record(for: subject)
@@ -316,7 +315,9 @@ extension ChatEngine {
                     throw AppCompliance.RequestChanged()
                 }
             }
-            guard let conversation, Self.isAlive(conversation) else {
+            guard let self, let conversation, Self.isAlive(conversation),
+                  store.records[subject.friendKey] == originalRecord,
+                  RollingContextSummaryStore.prefixDigest(for: self.relevantMessagesForFriendMemory(subject: subject, in: conversation)) == relevantSnapshot else {
                 throw AppCompliance.RequestChanged()
             }
         }
@@ -406,6 +407,7 @@ extension ChatEngine {
         }
         record?.finish(.succeeded, elapsedMs: Self.milliseconds(started.duration(to: .now)))
 
+        guard (try? request.validateBeforeSending?()) != nil else { return false }
         let checkpoint = FriendConversationCheckpoint(
             lastProcessedMessageID: lastMessageID,
             processedRelevantCount: relevantMessages.count,

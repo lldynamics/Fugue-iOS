@@ -231,7 +231,7 @@ enum AgentToolRunner {
                     })
                 }
                 let payload: [String: Any] = [
-                    "url": page.url.absoluteString,
+                    "url": page.url.host ?? "",
                     "title": page.title,
                     "text": String(page.text.prefix(12_000)),
                     "truncated": page.isTruncated || page.text.count > 12_000

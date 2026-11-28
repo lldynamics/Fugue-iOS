@@ -202,13 +202,8 @@ final class RollingContextSummaryStore {
             return false
         }
         let coveredSlice = Array(dropped[...anchorIdx])
-        if let coveredIDs = summary.coveredMessageIDs, coveredSlice.map(\.id) != coveredIDs {
-            return false
-        }
-        if let expectedDigest = summary.coveredPrefixDigest, prefixDigest(for: coveredSlice) != expectedDigest {
-            return false
-        }
-        return true
+        return summary.coveredMessageIDs == coveredSlice.map(\.id)
+            && summary.coveredPrefixDigest == prefixDigest(for: coveredSlice)
     }
 
     static func promptBlock(for summary: RollingContextSummary) -> String {

@@ -77,7 +77,14 @@ struct SynthesisPickerSheet: View {
         let provider = providers.first { $0.id == target.providerID }
         let recipient = AppCompliance.recipient(provider: provider?.name ?? target.providerName,
                                                 model: target.modelDisplayName, baseURL: provider?.baseURL ?? "")
-        consent.perform(recipients: [recipient]) { synthesize(target) }
+        guard let provider else { return }
+        let validate = provider.transmissionCheck(for: target.modelID)
+        let turns = ConversationTree.reviewSnapshot(in: conversation)
+        let settings = conversation.assistanceSettingsData
+        consent.perform(recipients: [recipient], isCurrent: {
+            (try? validate()) != nil && settings == conversation.assistanceSettingsData
+                && turns == ConversationTree.reviewSnapshot(in: conversation)
+        }) { synthesize(target) }
     }
 
     private func synthesize(_ target: ResolvedModelTarget) {

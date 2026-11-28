@@ -83,6 +83,11 @@ struct FriendPersistentMemoryTests {
             for: ch2Scope
         )
 
+        let beforeRejectedBatch = store.record(for: ch2Scope)
+        let rejected = store.applyExtraction(.init(relationshipSummary: "Unexpected update", upsertMemories: (0...5).map { "item-\($0)" }, obsoleteMemories: []), for: ch2Scope)
+        #expect(!rejected)
+        #expect(store.record(for: ch2Scope) == beforeRejectedBatch)
+
         // 2. Advance to chapter 8 (throughChapter = 7): supersede old item and add late-chapter spoiler item
         _ = store.applyExtraction(
             .init(
