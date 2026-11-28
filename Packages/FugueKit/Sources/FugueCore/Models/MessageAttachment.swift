@@ -36,9 +36,9 @@ public struct EditedImage: Codable, Hashable, Identifiable, Sendable {
     }
 
     public func hydratedPNG(from store: CASBlobStore) -> Data? {
-        if !png.isEmpty { return png }
-        guard let blobDigest else { return nil }
-        return store.loadData(forDigest: blobDigest)
+        let bytes = blobDigest.map { store.loadData(forDigest: $0, maximumBytes: MessageAttachment.maximumEncodedImageBytes) ?? Data() } ?? png
+        guard MessageAttachment.boundedImageSource(data: bytes) != nil else { return nil }
+        return bytes
     }
 }
 
@@ -200,6 +200,14 @@ public struct MessageAttachment: Codable, Hashable, Identifiable, Sendable {
         return nil
     }
 
+    public func hydratedData(from store: CASBlobStore, maximumBytes: Int) -> Data? {
+        if let blobDigest { return store.loadData(forDigest: blobDigest, maximumBytes: maximumBytes) }
+        guard maximumBytes >= 0, maximumBytes <= Int.max / 4,
+              let dataBase64, dataBase64.utf8.count <= ((maximumBytes + 2) / 3) * 4,
+              let bytes = Data(base64Encoded: dataBase64), bytes.count <= maximumBytes else { return nil }
+        return bytes
+    }
+
     public func hydratedThumbnailData(from store: CASBlobStore) -> Data? {
         if let thumbnailDigest, let data = store.loadData(forDigest: thumbnailDigest) {
             return data
@@ -220,8 +228,8 @@ public struct MessageAttachment: Codable, Hashable, Identifiable, Sendable {
     /// Hydrates in-memory `dataBase64` / `extractedText` from CAS for outbound API serialization.
     public func hydratedForRequest(from store: CASBlobStore) -> Self {
         var copy = self
-        if copy.dataBase64 == nil, let digest = copy.blobDigest, let data = store.loadData(forDigest: digest) {
-            copy.dataBase64 = data.base64EncodedString()
+        if let digest = copy.blobDigest {
+            copy.dataBase64 = store.loadData(forDigest: digest)?.base64EncodedString()
         }
         if copy.extractedText == nil, let digest = copy.extractedTextDigest, let text = store.loadText(forDigest: digest) {
             copy.extractedText = text

@@ -97,6 +97,30 @@ struct ArchitecturePerformanceAcceptanceTests {
         #expect(!cas.contains(digest: expiredOrphan))
     }
 
+    @Test("Reusing or restoring an old blob protects it from a concurrent reference scan")
+    func reusedCASBlobSurvivesStaleSnapshot() throws {
+        let directory = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cas = CASBlobStore(rootDirectory: directory)
+        let bytes = Data("renewed attachment".utf8)
+        let digest = try cas.storeData(bytes)
+        let url = try cas.fileURL(forDigest: digest)
+        let scanStarted = Date().addingTimeInterval(-10)
+        for operation in 0..<3 {
+            try FileManager.default.setAttributes([.modificationDate: scanStarted.addingTimeInterval(-100)], ofItemAtPath: url.path)
+            switch operation {
+            case 0: _ = try cas.storeData(bytes)
+            case 1: try cas.restoreData(bytes, digest: digest)
+            default: #expect(try cas.retainVerifiedBlob(digest: digest))
+            }
+            #expect(cas.sweepOrphans(referencedDigests: [], gracePeriod: 0, now: scanStarted).deletedCount == 0)
+        }
+        try Data("broken".utf8).write(to: url)
+        #expect(try !cas.retainVerifiedBlob(digest: digest))
+        try cas.restoreData(bytes, digest: digest)
+        #expect(cas.loadData(forDigest: digest) == bytes)
+    }
+
     @Test("Contentless-delete FTS5 handles 5,000 messages under 200ms with zero raw_text columns")
     func contentlessDeleteFTS5At5000Messages() async throws {
         let tempDir = try makeTempDirectory()
@@ -188,6 +212,31 @@ struct ArchitecturePerformanceAcceptanceTests {
         #expect(afterDelete.isEmpty)
     }
 
+    @Test("Legacy default sync directory stays accessible and named backup collections are distinct")
+    func backupCollectionPaths() {
+        #expect(FugueV2WebDAVSyncEngine.v2DirectoryPath(from: "Fugue/fugue-sync.enc.json") == "Fugue/v2")
+        #expect(FugueV2WebDAVSyncEngine.v2DirectoryPath(from: "Fugue/v2") == "Fugue/v2")
+        #expect(FugueV2WebDAVSyncEngine.v2DirectoryPath(from: "Fugue/work.json") !=
+                FugueV2WebDAVSyncEngine.v2DirectoryPath(from: "Fugue/personal.json"))
+    }
+
+    @MainActor
+    @Test("CAS maintenance preserves originals when recovery or an unreadable draft prevents a complete scan")
+    func incompleteCASScanSkipsDeletion() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = CASBlobStore(rootDirectory: dir.appendingPathComponent("cas"))
+        let digest = try store.storeData(Data("original".utf8))
+        let recovery = try PersistenceController.makeRecoveryContainer(schema: Schema(CurrentSchema.models))
+        let first = await CASMaintenanceCoordinator.sweepOrphans(in: recovery, draftDirectory: dir, casStore: store, gracePeriod: 0)
+        #expect(first.deletedCount == 0)
+        #expect(store.contains(digest: digest))
+        try Data("unreadable draft".utf8).write(to: dir.appendingPathComponent("recovery.json"))
+        let second = await CASMaintenanceCoordinator.sweepOrphans(in: try makeInMemoryContainer(), draftDirectory: dir, casStore: store, gracePeriod: 0)
+        #expect(second.deletedCount == 0)
+        #expect(store.contains(digest: digest))
+    }
+
     @Test("Fugue v2 incremental sync skips unchanged CAS blobs and .fuguebackup round-trip restores blobs")
     @MainActor
     func fugueV2IncrementalSyncAndStreamingArchive() async throws {
@@ -241,6 +290,15 @@ struct ArchitecturePerformanceAcceptanceTests {
         )
         #expect(restored.archive.conversations.count == 1)
         #expect(restoreCAS.loadData(forDigest: storedDigest) == imageData)
+
+        let entries = try ZIPFoundationContainerReader(openingAt: archiveURL).entryPaths()
+        #expect(!entries.contains(where: { $0.contains(storedDigest) }))
+        let staging = BackupBlobStaging()
+        let preview = try EncryptedBackupService.decryptFile(at: archiveURL, password: "AcceptancePass-2026!", staging: staging)
+        let selected = CASBlobStore(rootDirectory: tempDir.appendingPathComponent("selected"))
+        #expect(!selected.contains(digest: storedDigest))
+        try staging.commit(archive: preview.archive, drafts: nil, to: selected)
+        #expect(selected.loadData(forDigest: storedDigest) == imageData)
 
         // 2. Incremental WebDAV push skips previously uploaded immutable CAS blobs
         final class RemoteState {
@@ -335,6 +393,18 @@ struct ArchitecturePerformanceAcceptanceTests {
         )
         #expect(secondPush.stats.uploadedBlobCount == 0)
         #expect(secondPush.stats.skippedBlobCount >= 1)
+        let oldRevision = "hot-\(firstPush.manifest.hotRevisionDigest).enc"
+        let newRevision = "hot-\(secondPush.manifest.hotRevisionDigest).enc"
+        #expect(oldRevision != newRevision)
+        #expect(remote.files[oldRevision] != nil && remote.files[newRevision] != nil)
+        // A stale but correctly encrypted state must be rejected before it reaches the database.
+        remote.files[newRevision] = remote.files[oldRevision]
+        await #expect(throws: FugueV2CryptoError.self) {
+            _ = try await FugueV2WebDAVSyncEngine.pull(
+                serverURL: "https://dav.example.test", remotePath: "/Fugue/v2/sync",
+                username: "u", password: "p", passphrase: "sync-passphrase", casStore: selected, session: session
+            )
+        }
     }
 
     @Test("StreamingSlotState coalesces 200 tokens with zero mid-stream checkpoints and accurate final summary")

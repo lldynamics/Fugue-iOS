@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -28,7 +29,6 @@ public final class CASBlobStore: Sendable {
 
     public let rootDirectory: URL
     public let blobsDirectory: URL
-    private let tempDirectory: URL
 
     public init(rootDirectory: URL? = nil) {
         let resolvedRoot: URL
@@ -46,7 +46,6 @@ public final class CASBlobStore: Sendable {
         }
         self.rootDirectory = resolvedRoot
         self.blobsDirectory = resolvedRoot.appendingPathComponent("blobs", isDirectory: true)
-        self.tempDirectory = resolvedRoot.appendingPathComponent("tmp", isDirectory: true)
     }
 
     public static func sha256Hex(of data: Data) -> String {
@@ -74,30 +73,53 @@ public final class CASBlobStore: Sendable {
         return FileManager.default.fileExists(atPath: url.path)
     }
 
+    // The app and its extensions share this directory. Coordinate the last age check and
+    // unlink with all writes, including reuse of a pre-existing file.
+    private func withFileLock<T>(_ body: () throws -> T) throws -> T {
+        try FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
+        let lockURL = rootDirectory.appendingPathComponent(".cas.lock")
+        let fd = open(lockURL.path, O_CREAT | O_RDWR | O_CLOEXEC, S_IRUSR | S_IWUSR)
+        guard fd >= 0 else { throw CASBlobStoreError.writeFailed }
+        defer { close(fd) }
+        while flock(fd, LOCK_EX) != 0 {
+            guard errno == EINTR else { throw CASBlobStoreError.writeFailed }
+        }
+        return try body()
+    }
+
+    private func writeVerified(_ data: Data, to url: URL) throws {
+        try withFileLock {
+            let fm = FileManager.default
+            if let current = try? Data(contentsOf: url, options: [.mappedIfSafe]), current == data {
+                try fm.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+            } else {
+                try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            }
+        }
+    }
+
     @discardableResult
     public func storeData(_ data: Data) throws -> String {
         let digest = Self.sha256Hex(of: data)
-        let targetURL = try fileURL(forDigest: digest)
-        let fm = FileManager.default
-        if fm.fileExists(atPath: targetURL.path) {
-            return digest
-        }
-        try fm.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try fm.createDirectory(at: tempDirectory, withIntermediateDirectories: true)
-
-        let stagedURL = tempDirectory.appendingPathComponent("\(digest)-\(UUID().uuidString).tmp")
-        try data.write(to: stagedURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        do {
-            try fm.moveItem(at: stagedURL, to: targetURL)
-        } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileWriteFileExistsError {
-            try? fm.removeItem(at: stagedURL)
-        } catch {
-            try? fm.removeItem(at: stagedURL)
-            if !fm.fileExists(atPath: targetURL.path) {
-                throw error
-            }
-        }
+        try writeVerified(data, to: fileURL(forDigest: digest))
         return digest
+    }
+
+    /// A verified backup may repair a truncated or corrupted pre-existing content file.
+    public func restoreData(_ data: Data, digest: String) throws {
+        guard Self.sha256Hex(of: data) == digest else { throw CASBlobStoreError.invalidDigest }
+        try writeVerified(data, to: fileURL(forDigest: digest))
+    }
+
+    public func retainVerifiedBlob(digest: String) throws -> Bool {
+        let url = try fileURL(forDigest: digest)
+        return try withFileLock {
+            guard let current = try? Data(contentsOf: url, options: [.mappedIfSafe]),
+                  Self.sha256Hex(of: current) == digest else { return false }
+            try FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+            return true
+        }
     }
 
     @discardableResult
@@ -111,6 +133,16 @@ public final class CASBlobStore: Sendable {
             return nil
         }
         return try? Data(contentsOf: url, options: [.mappedIfSafe])
+    }
+
+    public func loadData(forDigest digest: String, maximumBytes: Int) -> Data? {
+        guard maximumBytes >= 0, maximumBytes < Int.max,
+              let url = try? fileURL(forDigest: digest),
+              let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= maximumBytes,
+              let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        guard let bytes = try? handle.read(upToCount: maximumBytes + 1), bytes.count <= maximumBytes else { return nil }
+        return bytes
     }
 
     public func loadText(forDigest digest: String) -> String? {
@@ -208,12 +240,19 @@ public final class CASBlobStore: Sendable {
             scanned += 1
             let digest = fileURL.lastPathComponent.lowercased()
             guard Self.isValidDigest(digest), !normalizedRefs.contains(digest) else { continue }
-            let timestamp = values.contentModificationDate ?? values.creationDate ?? .distantPast
-            guard now.timeIntervalSince(timestamp) >= gracePeriod else { continue }
-            let size = Int64(values.fileSize ?? 0)
-            if (try? fm.removeItem(at: fileURL)) != nil {
+            guard let firstTimestamp = values.contentModificationDate ?? values.creationDate,
+                  now.timeIntervalSince(firstTimestamp) >= gracePeriod else { continue }
+            let removedBytes: Int64? = try? withFileLock {
+                let attributes = try fm.attributesOfItem(atPath: fileURL.path)
+                guard attributes[.type] as? FileAttributeType == .typeRegular,
+                      let timestamp = attributes[.modificationDate] as? Date ?? attributes[.creationDate] as? Date,
+                      now.timeIntervalSince(timestamp) >= gracePeriod else { return nil }
+                try fm.removeItem(at: fileURL)
+                return (attributes[.size] as? NSNumber)?.int64Value ?? 0
+            }
+            if let removedBytes {
                 deleted += 1
-                reclaimed += size
+                reclaimed += removedBytes
             }
         }
         return CASGarbageCollectionReport(scannedCount: scanned, deletedCount: deleted, reclaimedBytes: reclaimed)

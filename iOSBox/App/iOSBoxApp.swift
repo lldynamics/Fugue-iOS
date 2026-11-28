@@ -332,6 +332,7 @@ struct iOSBoxApp: App {
                 SystemEntryRouter.shared.drainPendingInbox()
                 if !lockController.isLocked {
                     let context = runtime.store.container.mainContext
+                    guard PersistenceController.canCommitUserData(in: context) else { return }
                     let container = runtime.store.container
                     Task {
                         await WebDAVAutoSyncCoordinator.shared.syncIfNeeded(trigger: .foreground, context: context)
