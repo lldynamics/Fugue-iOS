@@ -289,6 +289,14 @@ final class ReadingAndBallotFlowTests: XCTestCase {
             XCTAssertEqual(sources.frame.midY, app.buttons["reading.open"].frame.midY, accuracy: 5)
         }
         let input = app.descendants(matching: .any).matching(identifier: "chatComposer.input").firstMatch
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            let question = app.staticTexts["作者怎样写出雨后的变化？"]
+            XCTAssertTrue(question.isHittable)
+            let gap = question.frame.minY - sources.frame.maxY
+            XCTAssertGreaterThanOrEqual(gap, 0, "资料栏不应遮住首条消息")
+            XCTAssertLessThan(gap, 80, "短对话应紧接资料栏")
+            capture("Short conversation below source toolbar")
+        }
         input.tap()
         input.typeText("draft")
         tapAfterKeyboardLayout(model, beside: input, in: app)
@@ -310,6 +318,85 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         library.buttons["完成"].tap()
         XCTAssertTrue(sources.label.contains("已关闭"))
         XCTAssertEqual(input.value as? String, "draft")
+    }
+
+    func testLongChatOpensAtLastReplyAndReturnsToItAfterScrolling() {
+        let app = openLongTimeline()
+        let timeline = app.scrollViews["chat.timeline"]
+        let last = output("第16轮回复：已记录溪水与石阶的变化。", in: timeline)
+        expectVisible(last)
+        let latest = app.buttons["chat.latest"]
+        XCTAssertFalse(latest.exists)
+        scrollToHistory(in: timeline, awayFrom: last)
+        XCTAssertTrue(latest.waitForExistence(timeout: 5))
+        latest.tap()
+        expectVisible(last)
+        XCTAssertFalse(latest.exists)
+    }
+
+    func testStreamingReplyFollowsUntilReadingHistoryAndResumesAtLatest() throws {
+        try verifyChangingTimeline(transcript: false)
+    }
+
+    func testLiveTranscriptFollowsUntilReadingHistoryAndResumesAtLatest() throws {
+        try verifyChangingTimeline(transcript: true)
+    }
+
+    private func openLongTimeline(extra: [String] = []) -> XCUIApplication {
+        continueAfterFailure = false
+        let app = launch(personas: true, extraArguments: ["-ui-test-long-timeline"] + extra)
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "山路手记")).firstMatch.tap()
+        return app
+    }
+
+    private func output(_ text: String, in timeline: XCUIElement) -> XCUIElement {
+        timeline.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)
+        ).firstMatch
+    }
+
+    private func expectVisible(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(element.wait(for: \.isHittable, toEqual: true, timeout: 6), element.description, file: file, line: line)
+    }
+
+    private func scrollToHistory(in timeline: XCUIElement, awayFrom last: XCUIElement) {
+        for _ in 0..<4 where last.isHittable { timeline.swipeDown(velocity: .slow) }
+        XCTAssertFalse(last.isHittable, "The last output must actually leave the viewport")
+    }
+
+    private func verifyChangingTimeline(transcript: Bool) throws {
+        let app = openLongTimeline(extra: [transcript ? "-ui-test-transcript-output" : "-ui-test-stream-output"])
+        let timeline = app.scrollViews["chat.timeline"]
+        let advance = app.buttons["fixture.advanceOutput"]
+        let latest = app.buttons["chat.latest"]
+        func tail(_ batch: Int) -> XCUIElement { output("Batch \(batch), observation 8.", in: timeline) }
+        func expectTail(_ batch: Int) {
+            let element = tail(batch)
+            expectVisible(element)
+            // A multiline transcript can remain hittable with its newest line below the viewport.
+            XCTAssertLessThanOrEqual(element.frame.maxY, timeline.frame.maxY + 1)
+        }
+
+        advance.tap()
+        expectTail(1)
+        scrollToHistory(in: timeline, awayFrom: tail(1))
+        let prompts = timeline.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@ AND label ENDSWITH %@", "第", "次现场记录"))
+        let anchor = try XCTUnwrap(prompts.allElementsBoundByIndex.first(where: { $0.isHittable }))
+        let label = anchor.label
+        let y = anchor.frame.midY
+        advance.tap()
+        XCTAssertTrue(advance.label.contains("2"))
+        XCTAssertTrue(latest.isHittable)
+        XCTAssertFalse(tail(2).isHittable)
+        let samePrompt = timeline.staticTexts[label]
+        XCTAssertTrue(samePrompt.isHittable)
+        XCTAssertEqual(samePrompt.frame.midY, y, accuracy: 4, "New output should leave the historical message in place")
+
+        latest.tap()
+        expectTail(2)
+        advance.tap()
+        expectTail(3)
+        XCTAssertFalse(latest.exists)
     }
 
     private func verifyModelPosition(_ model: XCUIElement, in app: XCUIApplication, tabletTopFraction: CGFloat) {

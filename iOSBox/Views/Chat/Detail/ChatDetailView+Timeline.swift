@@ -3,7 +3,19 @@ import SwiftUI
 import UIKit
 
 extension ChatDetailView {
-    var timelineAndComposer: some View { conversationTimeline() }
+    @ViewBuilder var timelineAndComposer: some View {
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-ui-test-workspaces"),
+           ProcessInfo.processInfo.arguments.contains("-ui-test-long-timeline"),
+           let kind = TimelineOutputKind(arguments: ProcessInfo.processInfo.arguments) {
+            TimelineOutputFixture(kind: kind, chat: conversation) { voice in
+                conversationTimeline(voice: voice)
+            }
+        } else { conversationTimeline() }
+        #else
+        conversationTimeline()
+        #endif
+    }
 
     func conversationTimeline(voice: LiveVoiceSession? = nil) -> some View {
         // Completed turns are already in SwiftData while their live captions are still visible.
@@ -114,10 +126,13 @@ extension ChatDetailView {
                     .padding(.top, DS.Spacing.md)
                     .padding(.bottom, 10)
                 }
-                .defaultScrollAnchor(.bottom)
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
+                .defaultScrollAnchor(isPinnedToBottom ? .bottom : nil, for: .sizeChanges)
+                .defaultScrollAnchor(voice == nil && usesPhoneWorkspace ? .top : .bottom, for: .alignment)
+                .accessibilityIdentifier("chat.timeline")
                 .scrollDismissesKeyboard(.interactively)
                 .onChange(of: voice?.lines.last?.text, initial: true) {
-                    if voice != nil && isPinnedToBottom { proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom) }
+                    if voice != nil && isPinnedToBottom && !isUserScrolling { proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom) }
                 }
                 .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.1) { ids in
                     guard isUserScrolling else { return }
@@ -130,19 +145,25 @@ extension ChatDetailView {
                     }
                 }
                 .onScrollGeometryChange(for: Bool.self) { geometry in
-                    geometry.visibleRect.maxY >= geometry.contentSize.height - 120
+                    geometry.visibleRect.maxY >= geometry.contentSize.height - 4
                 } action: { _, nearBottom in
                     if isUserScrolling { isPinnedToBottom = nearBottom }
                 }
-                .onScrollPhaseChange { _, newPhase in
+                .onScrollPhaseChange { _, newPhase, context in
+                    if newPhase == .interacting {
+                        isPinnedToBottom = false
+                    } else if newPhase == .idle && isUserScrolling {
+                        let geometry = context.geometry
+                        isPinnedToBottom = geometry.visibleRect.maxY >= geometry.contentSize.height - 4
+                    }
                     isUserScrolling = newPhase == .tracking || newPhase == .interacting || newPhase == .decelerating
                 }
                 .background {
-                    StreamingAutoScroller(session: session, proxy: proxy, isEnabled: isPinnedToBottom)
+                    StreamingAutoScroller(session: session, proxy: proxy, isEnabled: isPinnedToBottom && !isUserScrolling)
                 }
                 .onChange(of: conversation.messages.count) { _, _ in
                     dismissUndoIfRestored()
-                    guard isPinnedToBottom, pendingScrollMessageID == nil else { return }
+                    guard isPinnedToBottom, !isUserScrolling, pendingScrollMessageID == nil else { return }
                     withAnimation(.easeOut(duration: 0.2)) {
                         proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom)
                     }
@@ -195,6 +216,8 @@ extension ChatDetailView {
                         .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("最新输出")
+                    .accessibilityIdentifier("chat.latest")
                     .padding(.trailing, DS.Spacing.lg)
                     .padding(.bottom, 14)
                 }
@@ -463,6 +486,9 @@ struct StreamingAutoScroller: View {
                         proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom)
                     }
                 }
+            }
+            .onChange(of: isEnabled) { _, enabled in
+                if !enabled { trailingTask?.cancel() }
             }
             .onDisappear { trailingTask?.cancel() }
     }

@@ -106,6 +106,14 @@ enum WorkspaceTestContent {
         ])
         for msg in [question, answer] { context.insert(msg); msg.conversation = reading }
 
+        if ProcessInfo.processInfo.arguments.contains("-ui-test-long-timeline") {
+            for index in 1...16 {
+                let prompt = ChatMessage(role: .user, content: "第\(index)次现场记录", sortIndex: 2 * index)
+                let reply = ChatMessage(role: .assistant, content: "第\(index)轮回复：已记录溪水与石阶的变化。", sortIndex: 2 * index + 1)
+                for message in [prompt, reply] { context.insert(message); message.conversation = reading }
+            }
+        }
+
         if ProcessInfo.processInfo.arguments.contains("-ui-test-source-layout") {
             let friend = Conversation(title: "旅人私聊")
             friend.assistanceSettings.bookFriend = BookFriend(bookID: book.id, bookTitle: book.title, name: "旅人",
