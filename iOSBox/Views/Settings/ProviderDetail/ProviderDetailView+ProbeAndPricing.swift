@@ -4,15 +4,15 @@ import UIKit
 
 extension ProviderDetailView {
     func promoteExtraKeyToPrimary(at index: Int) {
-        guard extraAPIKeys.indices.contains(index) else { return }
-        _ = flushPendingAPIKey()
+        guard editsCurrentAccount, extraAPIKeys.indices.contains(index) else { return }
+        guard flushPendingAPIKey() else { return }
         let promoted = extraAPIKeys[index]
         guard ProviderTemplate.mismatchedIssuer(apiKey: promoted, baseURL: provider.baseURL) == nil else {
             saveError = String(localized: "保存失败，请保留输入并重试。")
             return
         }
         let previousExtras = extraAPIKeys
-        let oldPrimary = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let oldPrimary = provider.apiKey
         var updatedExtras = extraAPIKeys
         updatedExtras.remove(at: index)
         if !oldPrimary.isEmpty && !updatedExtras.contains(oldPrimary) {
@@ -35,7 +35,7 @@ extension ProviderDetailView {
     }
 
     func removeExtraAPIKey(at index: Int) {
-        guard extraAPIKeys.indices.contains(index) else { return }
+        guard editsCurrentAccount, extraAPIKeys.indices.contains(index) else { return }
         var updated = extraAPIKeys
         updated.remove(at: index)
         guard KeychainService.shared.saveExtraAPIKeys(updated, for: provider.credentialID) else {
@@ -65,7 +65,7 @@ extension ProviderDetailView {
                         .foregroundStyle(DS.StatusText.success)
                 }
                 Button {
-                    flushPendingAPIKey()
+                    guard flushPendingAPIKey() else { return }
                     Task {
                         await balanceStore.refresh(provider: provider, overrideKey: apiKeyInput)
                     }
@@ -94,7 +94,7 @@ extension ProviderDetailView {
 
     @MainActor
     func pingSpecificKey(_ rawKey: String) async {
-        guard let spec = activeProbeSpec else { return }
+        guard editsCurrentAccount, let spec = activeProbeSpec else { return }
         let clean = LLMClient.sanitizedAPIKey(rawKey)
         guard ProviderTemplate.mismatchedIssuer(apiKey: clean, baseURL: provider.baseURL) == nil else { return }
         let digest = ProviderConnectionSettingsStore.keyDigest(for: clean)
@@ -122,8 +122,7 @@ extension ProviderDetailView {
     }
 
     func pingProviderModel(_ spec: ModelSpec) async {
-        guard mismatchedIssuer == nil else { return }
-        _ = flushPendingAPIKey()
+        guard editsCurrentAccount, mismatchedIssuer == nil, flushPendingAPIKey() else { return }
         isPinging = true
         fetchBannerMessage = nil
         defer { isPinging = false }
@@ -182,7 +181,8 @@ extension ProviderDetailView {
         let coordinator = APIKeySaveCoordinator(
             initialValue: provider.apiKey,
             saveHandler: { trimmed in
-                KeychainService.shared.saveAPIKey(trimmed, for: credentialID)
+                guard provider.credentialID == credentialID else { return false }
+                return KeychainService.shared.saveAPIKey(trimmed, for: credentialID)
             }
         )
         coordinator.onResult = { ok, trimmed in
@@ -196,6 +196,7 @@ extension ProviderDetailView {
 
     @discardableResult
     func flushPendingAPIKey(overrideValue: String? = nil) -> Bool {
+        guard editsCurrentAccount else { return false }
         let coordinator = ensureKeyCoordinator()
         if ProviderTemplate.mismatchedIssuer(apiKey: overrideValue ?? apiKeyInput, baseURL: provider.baseURL) != nil {
             coordinator.resetInitial(coordinator.lastSavedValue)

@@ -37,6 +37,7 @@ struct ManualConnectionProvidersView: View {
 
     private func details(_ provider: ProviderConfig) -> some View {
         ProviderDetailView(provider: provider, onVerifiedModel: { onConnected(provider, $0) }, correctKey: correctKey)
+            .id(provider.credentialID)
     }
 }
 

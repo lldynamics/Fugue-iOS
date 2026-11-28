@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import SwiftData
 
@@ -17,7 +18,7 @@ struct ModelCatalogRequest: Equatable {
     var canFetch: Bool {
         guard let url = try? EndpointResolver.modelsEndpoint(baseURL: baseURL, protocolType: protocolType),
               ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != "api.example.com" else { return false }
-        return !NetworkLocation.isPlainHTTPToPublicHost(baseURL: baseURL)
+        return !NetworkLocation.isInsecureServiceURL(baseURL)
             && ProviderTemplate.mismatchedIssuer(apiKey: apiKey, baseURL: baseURL) == nil
     }
 
@@ -82,12 +83,35 @@ final class ProviderModelCatalog {
         return task
     }
 
+    private static func discoveryDigest(_ item: ModelSpec) -> String? {
+        var copy = item
+        copy.discoveryDigest = nil
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        guard let data = try? encoder.encode(copy) else { return nil }
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
     /// Saved order is the account's preference order. Discovery refreshes availability and provider-managed rates.
     static func merging(_ fetched: [ModelSpec], with saved: [ModelSpec], choosing selected: String? = nil,
                         fromAPI: Bool = true) -> [ModelSpec] {
-        let catalog = ProviderConfig.deduplicated(fetched)
+        // Bound service-controlled discovery while preserving the user's saved selections.
+        var discoveryBytes = 0
+        let catalog = ProviderConfig.deduplicated(fetched.prefix(4_096).compactMap { spec -> ModelSpec? in
+            guard !spec.id.isEmpty, spec.id.utf8.count <= 512, spec.displayName.utf8.count <= 1_024,
+                  let size = try? JSONEncoder().encode(spec).count, size <= 16_384,
+                  discoveryBytes <= 2_000_000 - size else { return nil }
+            discoveryBytes += size
+            return spec
+        })
         let live = Dictionary(uniqueKeysWithValues: catalog.map { ($0.id, $0) })
-        var result = ProviderConfig.deduplicated(saved).map { saved -> ModelSpec in
+        let retained = saved.filter { spec in
+            guard fromAPI, live[spec.id] == nil, !spec.isEnabled,
+                  let baseline = spec.discoveryDigest else { return true }
+            return discoveryDigest(spec) != baseline
+        }
+        var result = ProviderConfig.deduplicated(retained).map { saved -> ModelSpec in
+            let untouched = saved.discoveryDigest != nil && discoveryDigest(saved) == saved.discoveryDigest
             var item = saved
             if fromAPI && item.catalogStatus != .manual {
                 item.catalogStatus = live[item.id] == nil ? .unlisted : .listed
@@ -114,12 +138,16 @@ final class ProviderModelCatalog {
                 item.longContextOutputPricePerMillion = discovered.longContextOutputPricePerMillion
                 item.longContextCachedInputPricePerMillion = discovered.longContextCachedInputPricePerMillion
             }
+            if untouched { item.discoveryDigest = discoveryDigest(item) }
             return item
         }
         let savedIDs = Set(result.map(\.id))
         for var item in catalog where !savedIDs.contains(item.id) {
             item.isEnabled = false
-            if fromAPI { item.catalogStatus = .listed }
+            if fromAPI {
+                item.catalogStatus = .listed
+                item.discoveryDigest = discoveryDigest(item)
+            }
             result.append(item)
         }
         if let selected, !selected.isEmpty {

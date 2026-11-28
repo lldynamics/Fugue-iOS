@@ -521,7 +521,14 @@ public enum LLMClient {
     public static func streamChat(_ request: LLMChatRequest, consentDefaults: UserDefaults = AppCompliance.consentDefaults) -> AsyncThrowingStream<LLMStreamEvent, Error> {
         do { try AppCompliance.requireConsent(defaults: consentDefaults) }
         catch { return AsyncThrowingStream { $0.finish(throwing: error) } }
-        return startStream(request, session: session)
+        var checked = request
+        nonisolated(unsafe) let defaults = consentDefaults
+        let validate = request.validateBeforeSending
+        checked.validateBeforeSending = {
+            try AppCompliance.requireConsent(defaults: defaults)
+            try validate?()
+        }
+        return startStream(checked, session: session)
     }
 
     private static func hydrateCASAttachmentsIfNeeded(_ request: LLMChatRequest) -> LLMChatRequest {
@@ -710,7 +717,7 @@ public enum LLMClient {
     ) async throws -> [ModelSpec] {
         let endpoint = try EndpointResolver.modelsEndpoint(baseURL: baseURL, protocolType: protocolType)
         guard ["http", "https"].contains(endpoint.scheme?.lowercased() ?? ""),
-              !NetworkLocation.isPlainHTTPToPublicHost(baseURL: baseURL) else {
+              !NetworkLocation.isInsecureServiceURL(baseURL) else {
             throw LLMError.invalidURL(baseURL)
         }
         let orderedKeys = try keyRouter.orderedKeys(
@@ -786,7 +793,7 @@ public enum LLMClient {
         AsyncThrowingStream { continuation in
             let outerTask = Task {
                 do {
-                    guard !NetworkLocation.isPlainHTTPToPublicHost(baseURL: request.baseURL) else {
+                    guard !NetworkLocation.isInsecureServiceURL(request.baseURL) else {
                         throw LLMError.invalidURL(request.baseURL)
                     }
                     var state = initialState

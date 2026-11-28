@@ -346,11 +346,11 @@ public enum AnthropicAdapter {
 
         let requestedMax = request.maxOutputTokens ?? 0
         let unclampedMaxTokens: Int
-        var budget = max(1024, request.thinkingBudgetTokens)
+        var budget = min(thinkingOutputCap, max(1024, request.thinkingBudgetTokens))
         if usesAdaptiveThinking {
             unclampedMaxTokens = requestedMax > 0 ? requestedMax : defaultMaxTokens(for: request.modelID)
         } else if wantsThinking {
-            if requestedMax > budget + 1024 {
+            if requestedMax > 0 {
                 unclampedMaxTokens = requestedMax
             } else {
                 unclampedMaxTokens = min(budget + 8192, thinkingOutputCap)

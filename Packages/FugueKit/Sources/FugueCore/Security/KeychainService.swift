@@ -48,7 +48,7 @@ public final class KeychainService: CredentialsStore, Sendable {
 
     @discardableResult
     public func saveAPIKey(_ rawKey: String, for providerID: UUID) -> Bool {
-        saveSecret(rawKey, account: providerID.uuidString)
+        saveRevocableSecret(rawKey, account: providerID.uuidString)
     }
 
     public func loadAPIKey(for providerID: UUID) -> String {
@@ -73,7 +73,7 @@ public final class KeychainService: CredentialsStore, Sendable {
     @discardableResult
     public func saveExtraAPIKeys(_ keys: [String], for providerID: UUID) -> Bool {
         guard let value = Self.encodedExtraAPIKeys(keys) else { return false }
-        return saveSecret(value, account: Self.extraKeysAccount(providerID: providerID))
+        return saveSecret(value.isEmpty ? "[]" : value, account: Self.extraKeysAccount(providerID: providerID))
     }
 
     public static func encodedExtraAPIKeys(_ keys: [String]) -> String? {
@@ -138,9 +138,20 @@ public final class KeychainService: CredentialsStore, Sendable {
     /// Saves (or, for an empty value, deletes) a secret. Returns false if the Keychain rejected it.
     @discardableResult
     public func saveSecret(_ rawValue: String, account: String) -> Bool {
+        saveSecret(rawValue, account: account, retainEmpty: false)
+    }
+
+    /// An explicitly cleared key remains an empty Keychain item. Insert-only backup
+    /// restoration therefore preserves revocation while a newly configured key can replace it.
+    @discardableResult
+    public func saveRevocableSecret(_ rawValue: String, account: String) -> Bool {
+        saveSecret(rawValue, account: account, retainEmpty: true)
+    }
+
+    private func saveSecret(_ rawValue: String, account: String, retainEmpty: Bool) -> Bool {
         let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let result: (alreadyEqual: Bool, ok: Bool, status: OSStatus) = cache.withLock { store in
-            if store[account] == trimmed {
+            if !trimmed.isEmpty, store[account] == trimmed {
                 return (true, true, errSecSuccess)
             }
             let baseQuery: [String: Any] = [
@@ -150,7 +161,7 @@ public final class KeychainService: CredentialsStore, Sendable {
             ]
             let ok: Bool
             let status: OSStatus
-            if trimmed.isEmpty || trimmed.data(using: .utf8) == nil {
+            if trimmed.isEmpty && !retainEmpty {
                 status = SecItemDelete(baseQuery as CFDictionary)
                 ok = status == errSecSuccess || status == errSecItemNotFound
                 store[account] = ok ? "" : nil

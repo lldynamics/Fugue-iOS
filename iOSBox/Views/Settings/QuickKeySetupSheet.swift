@@ -68,7 +68,7 @@ struct QuickKeySetupSheet: View {
                             Label("扫码或从相册识别二维码配置", systemImage: "qrcode.viewfinder")
                         }
                         HStack {
-                            TextField("或粘贴含 URL / Key 的整段文本…", text: $pasteInput, axis: .vertical)
+                            SecureField("或粘贴含 URL / Key 的整段文本…", text: $pasteInput)
                                 .focused($pasteInputFocused)
                                 .accessibilityIdentifier("quickSetup.configInput")
                                 .lineLimit(1...3)
@@ -168,7 +168,7 @@ struct QuickKeySetupSheet: View {
         let cleanURL = draft.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanName.isEmpty, !cleanURL.isEmpty,
               !cleanURL.localizedCaseInsensitiveContains("api.example.com"),
-              !NetworkLocation.isPlainHTTPToPublicHost(baseURL: cleanURL),
+              !NetworkLocation.isInsecureServiceURL(cleanURL),
               ProviderTemplate.mismatchedIssuer(apiKey: draft.apiKey, baseURL: draft.baseURL) == nil else {
             return false
         }
@@ -422,9 +422,9 @@ struct QuickKeySetupSheet: View {
 
         guard !cleanURL.isEmpty,
               !cleanURL.localizedCaseInsensitiveContains("api.example.com"),
-              !NetworkLocation.isPlainHTTPToPublicHost(baseURL: cleanURL) else {
+              !NetworkLocation.isInsecureServiceURL(cleanURL) else {
             showAdvancedSettings = true
-            statusBanner = (false, String(localized: "请填写有效的 HTTPS 接口地址或局域网地址。"))
+            statusBanner = (false, String(localized: "请填写有效的 HTTPS 接口地址或本机回环地址。"))
             return
         }
 

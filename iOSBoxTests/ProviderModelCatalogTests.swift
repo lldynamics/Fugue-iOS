@@ -5,6 +5,16 @@ import XCTest
 final class ProviderModelCatalogTests: XCTestCase {
     private let request = ModelCatalogRequest(protocolType: .openAICompatible, baseURL: "https://catalog.example/v1", apiKey: "fixture")
 
+    func testSubsequentCatalogReplacesUntouchedDiscoveriesAndRetainsUserChanges() throws {
+        var first = ProviderModelCatalog.merging([ModelSpec(id: "obsolete"), ModelSpec(id: "customized")], with: [])
+        let index = try XCTUnwrap(first.firstIndex(where: { $0.id == "customized" }))
+        first[index].displayName = "My endpoint"
+        let refreshed = ProviderModelCatalog.merging([ModelSpec(id: "new")], with: first)
+        XCTAssertEqual(refreshed.map(\.id), ["customized", "new"])
+        XCTAssertEqual(refreshed.first?.displayName, "My endpoint")
+        XCTAssertTrue(ProviderModelCatalog.merging([ModelSpec(id: String(repeating: "x", count: 513))], with: []).isEmpty)
+    }
+
     func testNewProviderCanChooseAnyDiscoveredOrManualID() {
         let live = (1...30).map { ModelSpec(id: "model-\($0)") }
         let chosen = ProviderModelCatalog.merging(live, with: [], choosing: "model-29")

@@ -36,6 +36,11 @@ final class iOSBoxCoreTests: XCTestCase {
         )
         XCTAssertEqual(claudeChat.absoluteString, "https://api.anthropic.com/v1/messages")
 
+        let full = try EndpointResolver.chatEndpoint(
+            baseURL: "https://generativelanguage.googleapis.com/v1beta/models/previous:streamGenerateContent",
+            protocolType: .gemini, modelID: "selected"
+        )
+        XCTAssertEqual(full.path, "/v1beta/models/selected:streamGenerateContent")
         let geminiChat = try EndpointResolver.chatEndpoint(
             baseURL: "https://generativelanguage.googleapis.com/v1beta",
             protocolType: .gemini,

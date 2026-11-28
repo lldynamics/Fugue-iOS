@@ -49,6 +49,9 @@ public enum EndpointResolver {
             }
             let encodedModel = normalizeGeminiModelPath(trimmedModel)
             if path.contains(":streamGenerateContent") {
+                guard let segment = path.range(of: "/models/", options: .backwards),
+                      path.hasSuffix(":streamGenerateContent") else { throw LLMError.invalidURL(baseURL) }
+                path = String(path[..<segment.lowerBound]) + "/" + encodedModel + ":streamGenerateContent"
                 ensureQueryItem(name: "alt", value: "sse", in: &components)
             } else {
                 let root = forceRaw ? path : ensureGeminiVersionPrefix(path: path)

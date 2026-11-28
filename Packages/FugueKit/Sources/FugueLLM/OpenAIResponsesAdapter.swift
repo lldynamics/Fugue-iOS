@@ -97,12 +97,7 @@ public enum OpenAIResponsesAdapter {
                 baseURL: request.baseURL,
                 modelID: request.modelID
             ),
-            useStoreFalse: statelessToolReasoning || !capabilityCache.isUnsupported(
-                .storeFlag,
-                protocolType: .openAIResponses,
-                baseURL: request.baseURL,
-                modelID: request.modelID
-            ),
+            useStoreFalse: true,
             useSamplingParams: !capabilityCache.isUnsupported(
                 .samplingParams,
                 protocolType: .openAIResponses,
@@ -168,11 +163,6 @@ public enum OpenAIResponsesAdapter {
                     newlyDisabled.insert(.reasoningParams)
                     return true
                 }
-                if state.useStoreFalse && !statelessToolReasoning && lower.contains("store") {
-                    state.useStoreFalse = false
-                    newlyDisabled.insert(.storeFlag)
-                    return true
-                }
                 if hasSamplingParams && state.useSamplingParams && (lower.contains("temperature") || lower.contains("top_p")) {
                     state.useSamplingParams = false
                     newlyDisabled.insert(.samplingParams)
@@ -201,11 +191,6 @@ public enum OpenAIResponsesAdapter {
                     if state.useReasoningOption {
                         state.useReasoningOption = false
                         newlyDisabled.insert(.reasoningParams)
-                        return true
-                    }
-                    if state.useStoreFalse && !statelessToolReasoning {
-                        state.useStoreFalse = false
-                        newlyDisabled.insert(.storeFlag)
                         return true
                     }
                 }

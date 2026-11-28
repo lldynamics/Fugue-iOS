@@ -13,12 +13,7 @@ struct SearchSettingsKeyManager {
 
     @discardableResult
     func saveKey(_ rawDraftKey: String) -> Bool {
-        let trimmed = rawDraftKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            KeychainService.shared.deleteSecret(account: account)
-            return true
-        }
-        return KeychainService.shared.saveSecret(trimmed, account: account)
+        KeychainService.shared.saveRevocableSecret(rawDraftKey, account: account)
     }
 
     func hasUnsavedChanges(draftKey: String, savedKey: String) -> Bool {

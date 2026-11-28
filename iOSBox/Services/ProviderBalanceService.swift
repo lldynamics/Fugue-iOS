@@ -99,7 +99,7 @@ enum ProviderBalanceService {
         guard !trimmed.isEmpty,
               !trimmed.localizedCaseInsensitiveContains("api.example.com"),
               !NetworkLocation.isLocalOrPrivate(baseURL: trimmed),
-              !NetworkLocation.isPlainHTTPToPublicHost(baseURL: trimmed) else {
+              !NetworkLocation.isInsecureServiceURL(trimmed) else {
             return false
         }
         let clean = trimmed.hasSuffix("#") ? String(trimmed.dropLast()) : trimmed
@@ -143,15 +143,15 @@ enum ProviderBalanceService {
         let trimmedURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let withoutHash = trimmedURL.hasSuffix("#") ? String(trimmedURL.dropLast()) : trimmedURL
         guard let components = URLComponents(string: withoutHash),
-              let scheme = components.scheme?.lowercased(),
+              components.scheme?.lowercased() == "https",
               let host = components.host?.lowercased() else {
             throw ProviderBalanceError.unsupportedEndpoint
         }
 
-        if OpenAICompatibleAdapter.isOpenRouter(withoutHash) || host == "openrouter.ai" {
+        if host == "openrouter.ai", components.port == nil || components.port == 443 {
             return try await fetchOpenRouterBalance(apiKey: cleanKey, headers: customHeaders, session: session, now: now)
         }
-        if host == "api.deepseek.com" {
+        if host == "api.deepseek.com", components.port == nil || components.port == 443 {
             let data = try await getJSONData(
                 url: URL(string: "https://api.deepseek.com/user/balance")!,
                 apiKey: cleanKey,
@@ -161,12 +161,20 @@ enum ProviderBalanceService {
             return try parseDeepSeekBalance(data, now: now)
         }
         if host == "api.siliconflow.cn" || host == "api.siliconflow.com" {
-            let endpoint = URL(string: "\(scheme)://\(host)/v1/user/info")!
+            var target = components
+            target.path = "/v1/user/info"
+            target.query = nil
+            target.fragment = nil
+            guard let endpoint = target.url else { throw ProviderBalanceError.unsupportedEndpoint }
             let data = try await getJSONData(url: endpoint, apiKey: cleanKey, headers: customHeaders, session: session)
             return try parseSiliconFlowBalance(data, currency: host.hasSuffix(".cn") ? "CNY" : "USD", now: now)
         }
         if host == "api.moonshot.cn" || host == "api.moonshot.ai" {
-            let endpoint = URL(string: "\(scheme)://\(host)/v1/users/me/balance")!
+            var target = components
+            target.path = "/v1/users/me/balance"
+            target.query = nil
+            target.fragment = nil
+            guard let endpoint = target.url else { throw ProviderBalanceError.unsupportedEndpoint }
             let data = try await getJSONData(url: endpoint, apiKey: cleanKey, headers: customHeaders, session: session)
             return try parseMoonshotBalance(data, currency: host.hasSuffix(".cn") ? "CNY" : "USD", now: now)
         }
@@ -505,7 +513,9 @@ final class ProviderBalanceStore {
 
     private static func credentialDigest(provider: ProviderConfig, overrideKey: String? = nil) -> String {
         let key = LLMClient.sanitizedAPIKey(overrideKey ?? provider.apiKey)
-        let raw = "\(provider.protocolRaw)|\(provider.baseURL)|\(key)"
+        let headers = provider.resolvedCustomHeaders.filter(\.isEnabled)
+        let headerDigest = (try? JSONEncoder().encode(headers))?.base64EncodedString() ?? ""
+        let raw = "\(provider.protocolRaw)|\(provider.baseURL)|\(key)|\(headerDigest)"
         let hash = SHA256.hash(data: Data(raw.utf8))
         return hash.prefix(12).map { String(format: "%02x", $0) }.joined()
     }

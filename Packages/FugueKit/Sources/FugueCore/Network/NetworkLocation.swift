@@ -22,6 +22,24 @@ public enum NetworkLocation {
         return !isLocalOrPrivate(host: normalized(host))
     }
 
+    /// Private LANs can still observe traffic. Only a connection confined to this device
+    /// may carry model data or account credentials without TLS.
+    public static func isInsecureServiceURL(_ raw: String) -> Bool {
+        guard let url = components(of: raw), url.scheme?.lowercased() == "http" else { return false }
+        guard var host = url.host?.lowercased() else { return true }
+        if host == "localhost" || host == "localhost." { return false }
+        if host.hasPrefix("["), host.hasSuffix("]") {
+            host.removeFirst()
+            host.removeLast()
+        }
+        if let bytes = ipv6Bytes(host), bytes == Array(repeating: 0, count: 15) + [1] { return false }
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        return !(parts.count == 4 && parts.first == "127" && parts.allSatisfy { part in
+            guard let value = UInt8(part) else { return false }
+            return String(value) == part
+        })
+    }
+
     public static func isLocalOrPrivate(host rawHost: String) -> Bool {
         let host = normalized(rawHost)
         guard !host.isEmpty else { return false }

@@ -214,6 +214,8 @@ public struct ModelSpec: Codable, Hashable, Identifiable, Sendable {
     public var isFavorite: Bool?
     // Older configurations have no provenance until their next catalog refresh.
     public var catalogStatus: CatalogStatus?
+    /// Set on untouched discoveries so refresh can retire them without losing user edits.
+    public var discoveryDigest: String?
     public var retiredStarterDefault: Bool?
 
     public var isSelectable: Bool { isEnabled && catalogStatus != .unlisted }

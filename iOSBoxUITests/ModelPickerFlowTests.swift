@@ -94,14 +94,16 @@ final class ModelPickerFlowTests: XCTestCase {
         if UIDevice.current.userInterfaceIdiom == .phone { app.buttons["inbox.newQuestion"].tap() }
         app.buttons["chatComposer.model"].tap()
         app.buttons["导入连接信息"].tap()
-        let config = app.descendants(matching: .any).matching(identifier: "quickSetup.configInput").firstMatch
+        let config = app.secureTextFields["quickSetup.configInput"]
         let form = app.collectionViews["quickSetup.form"]
         for _ in 0..<4 where !config.isHittable { form.swipeUp() }
         XCTAssertTrue(config.isHittable, app.debugDescription)
         config.tap()
         let localURL = "http://127.0.0.1:\(try XCTUnwrap(listener.port).rawValue)/v1"
         config.typeText(localURL)
-        XCTAssertEqual(config.value as? String, localURL)
+        let maskedInput = try XCTUnwrap(config.value as? String)
+        XCTAssertFalse(maskedInput.isEmpty)
+        XCTAssertFalse(maskedInput.contains(localURL))
         let recognize = app.buttons["quickSetup.recognizeImport"]
         if UIDevice.current.userInterfaceIdiom == .phone {
             XCTAssertTrue(app.navigationBars["连接模型"].buttons["quickSetup.recognizeImport"].exists, app.debugDescription)

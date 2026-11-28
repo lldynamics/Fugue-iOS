@@ -18,6 +18,7 @@ final class ProviderConfig {
     var createdAt: Date
     var updatedAt: Date
     private var restoredCredentialID: UUID?
+    private var connectionCredentialID: UUID?
 
     @Transient private var cachedModelsSource: Data?
     @Transient private var cachedModelsDecoded: [ModelSpec]?
@@ -63,14 +64,45 @@ final class ProviderConfig {
 
     // Backup IDs preserve conversation references. Only a locally generated ID can
     // select a new Keychain namespace when that backup recreates a missing provider.
-    var credentialID: UUID { restoredCredentialID ?? id }
+    var credentialID: UUID { connectionCredentialID ?? restoredCredentialID ?? id }
+
+    /// Call only for an explicitly committed address. Retire the old namespace after the
+    /// database has committed the new destination so a failed save preserves the account.
+    func updateConnectionAddress(_ address: String, store: any CredentialsStore = KeychainService.shared) throws {
+        guard baseURL != address else { return }
+        let previousAddress = baseURL
+        let previousID = credentialID
+        let previousOverride = connectionCredentialID
+        let previousHeaders = customHeaders
+        let changingOrigin = !ProviderSetupDraft.sameOrigin(previousAddress, address)
+        if changingOrigin {
+            connectionCredentialID = UUID()
+            customHeaders = []
+        }
+        baseURL = address
+        do {
+            try modelContext?.save()
+        } catch {
+            baseURL = previousAddress
+            connectionCredentialID = previousOverride
+            customHeaders = previousHeaders
+            throw error
+        }
+        if changingOrigin {
+            store.deleteAPIKey(for: previousID)
+            for header in previousHeaders where header.isSecret {
+                store.deleteSecret(account: KeychainService.headerAccount(providerID: previousID, headerID: header.id))
+            }
+        }
+    }
 
     var isRestoredFromBackup: Bool { restoredCredentialID != nil }
 
     var apiKey: String { apiKey(in: KeychainService.shared) }
 
     func apiKey(in store: any CredentialsStore) -> String {
-        store.loadAPIKey(for: credentialID)
+        let key = store.loadAPIKey(for: credentialID)
+        return ProviderTemplate.mismatchedIssuer(apiKey: key, baseURL: baseURL) == nil ? key : ""
     }
 
     var protocolType: APIProtocolType {
@@ -125,7 +157,7 @@ final class ProviderConfig {
               let url = try? EndpointResolver.chatEndpoint(baseURL: baseURL, protocolType: protocolType),
               let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
               url.host?.lowercased() != "api.example.com",
-              !NetworkLocation.isPlainHTTPToPublicHost(baseURL: baseURL) else { return false }
+              !NetworkLocation.isInsecureServiceURL(baseURL) else { return false }
         return NetworkLocation.isLocalOrPrivate(baseURL: baseURL) || hasAuthentication
     }
 
@@ -140,13 +172,17 @@ final class ProviderConfig {
     }
 
     @MainActor
-    func transmissionCheck(for modelID: String) -> @MainActor @Sendable () throws -> Void {
+    func transmissionCheck(for modelID: String? = nil) -> @MainActor @Sendable () throws -> Void {
         let address = baseURL
         let protocolName = protocolRaw
+        let account = credentialID
+        let keys = allAPIKeys
+        let headers = resolvedCustomHeaders
         return { [weak self] in
             guard let self, self.modelContext != nil, !self.isDeleted, self.isEnabled,
                   self.baseURL == address, self.protocolRaw == protocolName,
-                  self.enabledModels.contains(where: { $0.id == modelID }) else {
+                  self.credentialID == account, self.allAPIKeys == keys, self.resolvedCustomHeaders == headers,
+                  (modelID == nil || self.enabledModels.contains(where: { $0.id == modelID })) else {
                 throw LLMError.unavailableModel
             }
         }
@@ -225,11 +261,11 @@ final class ProviderConfig {
     }
 
     var extraAPIKeys: [String] {
-        KeychainService.shared.loadExtraAPIKeys(for: credentialID)
+        KeychainService.shared.loadExtraAPIKeys(for: credentialID).filter { ProviderTemplate.mismatchedIssuer(apiKey: $0, baseURL: baseURL) == nil }
     }
 
     var allAPIKeys: [String] {
-        KeychainService.shared.loadAllAPIKeys(for: credentialID)
+        KeychainService.shared.loadAllAPIKeys(for: credentialID).filter { ProviderTemplate.mismatchedIssuer(apiKey: $0, baseURL: baseURL) == nil }
     }
 
     /// 0 means automatic (45s standard / 120s reasoning & LAN); > 0 overrides stream idle timeout in seconds.

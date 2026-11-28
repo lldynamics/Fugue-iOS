@@ -96,7 +96,7 @@ struct ProviderSetupDraft: Equatable, Identifiable {
         return URLComponents(string: withoutHash)
     }
 
-    private static func sameOrigin(_ lhs: String, _ rhs: String) -> Bool {
+    static func sameOrigin(_ lhs: String, _ rhs: String) -> Bool {
         guard let left = cleanedComponents(for: lhs), let right = cleanedComponents(for: rhs),
               let host = left.host?.lowercased(), let scheme = left.scheme?.lowercased() else { return false }
         let defaultPort = scheme == "https" ? 443 : 80

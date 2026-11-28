@@ -181,6 +181,7 @@ extension ProviderDetailView {
     }
 
     func saveEditedOrNewHeader() {
+        guard editsCurrentAccount else { return }
         let k = newHeaderKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !k.isEmpty else { return }
 
@@ -252,7 +253,7 @@ extension ProviderDetailView {
                 if let saveError { Text(saveError).foregroundStyle(DS.StatusText.error) }
                 Section {
                     HStack(alignment: .top, spacing: 8) {
-                        TextField("输入或粘贴备用 API Key（支持换行或逗号批量粘贴多个）", text: $newExtraKeyInput, axis: .vertical)
+                        SecureField("输入或粘贴备用 API Key（支持换行或逗号批量粘贴多个）", text: $newExtraKeyInput)
                             .lineLimit(1...5)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
@@ -287,6 +288,7 @@ extension ProviderDetailView {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
+                        guard editsCurrentAccount else { return }
                         let candidates = newExtraKeyInput
                             .components(separatedBy: CharacterSet.newlines.union(CharacterSet(charactersIn: ",;，；")))
                             .map { LLMClient.sanitizedAPIKey($0) }

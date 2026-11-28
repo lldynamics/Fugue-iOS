@@ -7,9 +7,9 @@ struct InsecureHTTPWarningView: View {
     let baseURL: String
 
     var body: some View {
-        if NetworkLocation.isPlainHTTPToPublicHost(baseURL: baseURL) {
+        if NetworkLocation.isInsecureServiceURL(baseURL) {
             Label {
-                Text("该地址使用 http:// 且指向公网：iOS 会阻止此类明文连接，API Key 与对话内容也会以明文传输。请改用 https:// 地址；局域网内的 http 服务（如 Ollama）不受影响。")
+                Text("请使用 HTTPS 保护密钥和对话内容。仅本机回环地址可使用 HTTP。")
             } icon: {
                 Image(systemName: "exclamationmark.shield.fill")
             }

@@ -3,6 +3,34 @@ import SwiftUI
 import UIKit
 
 extension ProviderDetailView {
+    @discardableResult
+    func commitConnectionAddress(_ raw: String) -> Bool {
+        let address = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URLComponents(string: address), ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
+              url.host?.isEmpty == false else {
+            saveError = String(localized: "保存失败，请保留输入并重试。")
+            return false
+        }
+        let changingOrigin = !ProviderSetupDraft.sameOrigin(provider.baseURL, address)
+        do { try provider.updateConnectionAddress(address) } catch {
+            saveError = error.localizedDescription
+            return false
+        }
+        if changingOrigin {
+            keyCoordinator?.resetInitial("")
+            keyCoordinator = nil
+            apiKeyInput = ""
+            extraAPIKeys = []
+            newHeaderValue = ""
+            newExtraKeyInput = ""
+            keySaved = false
+            shareAccessEnabled = false
+        }
+        editedAddress = nil
+        saveError = nil
+        return true
+    }
+
     @ViewBuilder
     var fullSettingsSections: some View {
         if let saveError { Text(saveError).foregroundStyle(DS.StatusText.error) }
@@ -45,12 +73,12 @@ extension ProviderDetailView {
                 get: { provider.protocolType },
                 set: { newProtocol in
                     let oldProtocol = provider.protocolType
-                    provider.protocolType = newProtocol
-                    provider.baseURL = ProviderTemplate.baseURLAfterProtocolChange(
+                    let address = ProviderTemplate.baseURLAfterProtocolChange(
                         currentBaseURL: provider.baseURL,
                         from: oldProtocol,
                         to: newProtocol
                     )
+                    if commitConnectionAddress(address) { provider.protocolType = newProtocol }
                 }
             )) {
                 ForEach(APIProtocolType.allCases) { proto in
@@ -63,11 +91,15 @@ extension ProviderDetailView {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
-                TextField("https://api.example.com/v1", text: $provider.baseURL)
+                TextField("https://api.example.com/v1", text: Binding(get: { editedAddress ?? provider.baseURL }, set: { editedAddress = $0 }))
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
                     .font(.subheadline.monospaced())
+                    .onSubmit { _ = commitConnectionAddress(editedAddress ?? provider.baseURL) }
+                if let editedAddress, editedAddress != provider.baseURL {
+                    Button("保存") { _ = commitConnectionAddress(editedAddress) }
+                }
 
                 Text("请求预览：\(EndpointResolver.previewChatEndpoint(baseURL: provider.baseURL, protocolType: provider.protocolType, sampleModel: provider.models.first?.id ?? "model-id"))")
                     .font(.caption2.monospaced())
@@ -325,6 +357,7 @@ extension ProviderDetailView {
         Section {
             NavigationLink {
                 ProviderDetailView(provider: provider, correctKey: correctKey)
+                    .id(provider.credentialID)
             } label: {
                 Label("高级设置", systemImage: "slider.horizontal.3")
             }
@@ -355,6 +388,7 @@ extension ProviderDetailView {
                     if !focused { flushPendingAPIKey() }
                 }
                 .onChange(of: apiKeyInput) { _, newValue in
+                    guard editsCurrentAccount else { return }
                     let coordinator = ensureKeyCoordinator()
                     if mismatchedIssuer != nil {
                         coordinator.resetInitial(coordinator.lastSavedValue)

@@ -269,7 +269,10 @@ struct ProviderSetupKeySection: View {
         isAuthorizingOpenRouter = true
         defer { isAuthorizingOpenRouter = false }
         do {
+            let authorizedDraft = draft
+            guard ProviderSetupDraft.sameOrigin(draft.baseURL, ProviderTemplate.openRouter.baseURL) else { return }
             let provisionedKey = try await OpenRouterOAuthCoordinator.shared.authorize()
+            guard draft == authorizedDraft, !Task.isCancelled else { return }
             draft.apiKey = provisionedKey
             smartPasteNote = String(localized: "已完成 OpenRouter 授权并自动填入专属 API Key。")
         } catch OpenRouterOAuthError.cancelled {

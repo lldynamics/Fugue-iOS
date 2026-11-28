@@ -4,6 +4,42 @@ import XCTest
 
 @MainActor
 final class ProviderAccountAndBudgetTests: XCTestCase {
+    func testChangingOriginRetiresCredentialsAndInvalidatesInFlightChecks() throws {
+        let container = try ModelContainer(for: ProviderConfig.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        defer { withExtendedLifetime(container) {} }
+        let context = container.mainContext
+        let provider = ProviderConfig(name: "Fixture", protocolType: .openAICompatible, baseURL: "https://one.example/v1", models: [.init(id: "model")])
+        context.insert(provider)
+        try context.save()
+        let old = provider.credentialID
+        defer { KeychainService.shared.deleteAPIKey(for: old); provider.deleteAllSecrets() }
+        XCTAssertTrue(KeychainService.shared.saveAPIKey("test-old-primary", for: old))
+        XCTAssertTrue(KeychainService.shared.saveExtraAPIKeys(["test-old-backup"], for: old))
+        XCTAssertTrue(provider.addCustomHeader(key: "Authorization", value: "test-old-header", isSecret: true))
+        try provider.updateConnectionAddress("https://one.example:443/models")
+        XCTAssertEqual(provider.credentialID, old)
+        XCTAssertEqual(provider.allAPIKeys.count, 2)
+        let validate = provider.transmissionCheck(for: "model")
+        XCTAssertNoThrow(try validate())
+        XCTAssertTrue(KeychainService.shared.saveExtraAPIKeys([], for: old))
+        XCTAssertThrowsError(try validate())
+        XCTAssertTrue(KeychainService.shared.restoreSecretIfMissing("[\"test-removed\"]", account: KeychainService.extraKeysAccount(providerID: old)))
+        XCTAssertTrue(provider.extraAPIKeys.isEmpty)
+        try provider.updateConnectionAddress("https://one.example:444/models")
+        XCTAssertNotEqual(provider.credentialID, old)
+        XCTAssertTrue(provider.allAPIKeys.isEmpty)
+        XCTAssertTrue(provider.resolvedCustomHeaders.isEmpty)
+    }
+
+    func testTransportAllowsOnlyLocalLoopbackHTTP() {
+        for url in ["http://127.0.0.1:3000", "http://[::1]", "http://localhost:9090", "https://192.168.1.1"] {
+            XCTAssertFalse(NetworkLocation.isInsecureServiceURL(url))
+        }
+        for url in ["http://192.168.1.1", "http://nas.local", "http://[fd00::1]", "http://127.0.0.1.example"] {
+            XCTAssertTrue(NetworkLocation.isInsecureServiceURL(url))
+        }
+    }
+
     func testBudgetAndLedgerUseModelRatesInBaseCurrency() throws {
         var spec = ModelSpec(id: "review-text")
         spec.inputPricePerMillion = 1

@@ -41,6 +41,9 @@ struct ProviderDetailView: View {
     @State var saveError: String?
     @State var keySaved = false
     @State var keyWriteFailed = false
+    @State var editingCredentialID: UUID?
+    var editsCurrentAccount: Bool { editingCredentialID == provider.credentialID }
+    @State var editedAddress: String?
     @State var apiKeyInput: String = ""
     @State var revealAPIKey: Bool = false
     @State var keyCoordinator: APIKeySaveCoordinator?
@@ -99,7 +102,8 @@ struct ProviderDetailView: View {
     }
 
     var catalogRequest: ModelCatalogRequest {
-        ModelCatalogRequest(protocolType: provider.protocolType, baseURL: provider.baseURL,
+        guard editsCurrentAccount else { return ModelCatalogRequest(protocolType: provider.protocolType, baseURL: "", apiKey: "") }
+        return ModelCatalogRequest(protocolType: provider.protocolType, baseURL: provider.baseURL,
                             apiKey: LLMClient.sanitizedAPIKey(apiKeyInput),
                             extraKeys: extraAPIKeys, headers: provider.resolvedCustomHeaders)
     }
@@ -123,7 +127,7 @@ struct ProviderDetailView: View {
         guard provider.isEnabled, !provider.enabledModels.isEmpty,
               let url = try? EndpointResolver.chatEndpoint(baseURL: provider.baseURL, protocolType: provider.protocolType),
               let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
-              !NetworkLocation.isPlainHTTPToPublicHost(baseURL: provider.baseURL) else { return false }
+              !NetworkLocation.isInsecureServiceURL(provider.baseURL) else { return false }
         return activePoolKeyCount > 0
     }
 
@@ -194,6 +198,7 @@ struct ProviderDetailView: View {
         .navigationTitle(provider.name)
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
+            editingCredentialID = provider.credentialID
             let loaded = provider.apiKey
             let loadedExtras = provider.extraAPIKeys
             ensureKeyCoordinator().resetInitial(loaded)

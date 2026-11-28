@@ -1,3 +1,4 @@
+import ImageIO
 import PhotosUI
 import SwiftUI
 import UIKit
@@ -104,12 +105,20 @@ struct QRCodeImportSheet: View {
     private func decodePhotoItem(_ item: PhotosPickerItem) async {
         defer { selectedPhotoItem = nil }
         guard let data = try? await item.loadTransferable(type: Data.self),
-              let image = UIImage(data: data),
-              let cgImage = image.cgImage else {
+              data.count <= MessageAttachment.maximumEncodedImageBytes else {
             errorMessage = String(localized: "无法读取所选图片，请重试。")
             return
         }
-        let payloads = Self.extractQRPayloads(from: cgImage)
+        let payloads = await Task.detached(priority: .userInitiated) { () -> [String] in
+            guard let source = MessageAttachment.boundedImageSource(data: data),
+                  let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 2048
+                  ] as CFDictionary) else { return [] }
+            return Self.extractQRPayloads(from: image)
+        }.value
+        guard !Task.isCancelled, selectedPhotoItem == item else { return }
         guard !payloads.isEmpty else {
             errorMessage = String(localized: "未在图片中检测到二维码。")
             return
