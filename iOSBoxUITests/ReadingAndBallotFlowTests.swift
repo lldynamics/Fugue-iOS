@@ -41,11 +41,47 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         if UIDevice.current.userInterfaceIdiom == .phone {
             let model = app.buttons["chatComposer.model"]
             XCTAssertTrue(model.label.contains("连接模型"), model.label)
+            XCTAssertTrue(app.staticTexts["chatComposer.connectionHint"].exists)
+            XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "思考 ·")).firstMatch.exists)
+            app.buttons["添加附件与能力"].tap()
+            XCTAssertTrue(app.buttons["chatComposer.webMode"].waitForExistence(timeout: 5))
+            XCTAssertFalse(app.buttons["chatComposer.thinkingMenu"].exists)
+            app.buttons["收起工具面板"].tap()
             verifyModelPosition(model, in: app, tabletTopFraction: 0.25)
         }
         capture("Writing-workspace")
         app.buttons["chatComposer.model"].tap()
         app.navigationBars["连接模型"].buttons["取消"].tap()
+        XCTAssertEqual(input.value as? String, "帮我把这份走访笔记整理成三个要点。")
+    }
+
+    func testChoosingAvailableModelUpdatesDraftAndThinkingMenu() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        let app = launch(personas: true, extraArguments: ["-iosbox.pref.simpleDailyMode", "NO"])
+        let draft = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "走访笔记整理成三个要点")).firstMatch
+        draft.tap()
+        let model = app.buttons["chatComposer.model"]
+        XCTAssertTrue(model.waitForExistence(timeout: 5))
+        XCTAssertTrue(model.label.contains("选择模型"), model.label)
+        XCTAssertFalse(app.staticTexts["chatComposer.connectionHint"].exists)
+        let drawer = app.buttons["添加附件与能力"]
+        let thinking = app.buttons["chatComposer.thinkingMenu"]
+        drawer.tap()
+        XCTAssertTrue(app.buttons["chatComposer.webMode"].exists)
+        XCTAssertFalse(thinking.exists)
+        app.buttons["收起工具面板"].tap()
+        model.tap()
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "sample-b")).firstMatch.tap()
+        XCTAssertTrue(model.label.contains("sample-b"), model.label)
+        let input = app.descendants(matching: .any).matching(identifier: "chatComposer.input").firstMatch
+        XCTAssertEqual(input.value as? String, "帮我把这份走访笔记整理成三个要点。")
+        drawer.tap()
+        XCTAssertTrue(thinking.waitForExistence(timeout: 5))
+        app.buttons["收起工具面板"].tap()
+        model.tap()
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "sample-a")).firstMatch.tap()
+        XCTAssertTrue(model.label.contains("sample-a"), model.label)
+        XCTAssertFalse(app.staticTexts["chatComposer.connectionHint"].exists)
         XCTAssertEqual(input.value as? String, "帮我把这份走访笔记整理成三个要点。")
     }
 

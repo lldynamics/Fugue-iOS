@@ -23621,6 +23621,40 @@
         }
       }
     },
+    "可以先写问题，连接模型后发送。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Write your question now. Connect a model to send it."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Write your question now. Connect a model to send it."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先に質問を書いておき、モデルを接続してから送信できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可以先写问题，连接模型后发送。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可以先寫問題，連接模型後再傳送。"
+          }
+        }
+      }
+    },
     "可以先存为本机草稿。要在这里直接发送，请在「夜奔」的服务商设置中启用系统分享。": {
       "localizations": {
         "en": {

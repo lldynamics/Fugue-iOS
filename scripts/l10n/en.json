@@ -705,6 +705,7 @@
     "只应用发言规则": "Apply speaking rules only",
     "只提取这位发言人的消息。支持「姓名：内容」或带发言人和正文的 JSON 记录。": "Only this speaker’s messages are extracted. Use “Name: message” lines or a JSON export with author and text fields.",
     "可从接口获取模型，或返回手动输入模型 ID。": "Fetch models from the API, or go back to enter a model ID.",
+    "可以先写问题，连接模型后发送。": "Write your question now. Connect a model to send it.",
     "可以先存为本机草稿。要在这里直接发送，请在「夜奔」的服务商设置中启用系统分享。": "You can save this as a local draft. To send directly from here, enable system sharing in Fugue’s provider settings.",
     "可以就原文提问，也可以长按段落引用。": "Ask about the text, or touch and hold a paragraph to quote it.",
     "可使用的个人记忆": "Available personal memories",

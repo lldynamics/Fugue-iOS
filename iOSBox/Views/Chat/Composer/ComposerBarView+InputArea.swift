@@ -12,7 +12,17 @@ extension ComposerBarView {
     var phoneSingleComposer: some View {
         VStack(alignment: .leading, spacing: 0) {
             let target = needsModel ? nil : effectiveTarget
+            let firstConnection = writingFirst && needsModel && !canChooseModel
             let modelTitle = target?.modelDisplayName ?? modelActionTitle
+            if firstConnection {
+                Text("可以先写问题，连接模型后发送。")
+                    .font(.subheadline)
+                    .foregroundStyle(DS.Surface.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, DS.Spacing.md)
+                    .padding(.top, DS.Spacing.sm)
+                    .accessibilityIdentifier("chatComposer.connectionHint")
+            }
             HStack(spacing: DS.Spacing.sm) {
                 Button {
                     isCapabilityDrawerOpen = false
@@ -21,13 +31,16 @@ extension ComposerBarView {
                     HStack(spacing: DS.Spacing.xxs) {
                         Text(verbatim: modelTitle)
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(target == nil ? theme.readableText : Color.primary)
+                            .foregroundStyle(firstConnection ? theme.solidForeground : (target == nil ? theme.readableText : Color.primary))
                             .lineLimit(1)
-                        Image(systemName: "chevron.down")
+                        Image(systemName: firstConnection ? "chevron.right" : "chevron.down")
                             .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(firstConnection ? theme.solidForeground : Color.secondary)
                             .accessibilityHidden(true)
                     }
+                    .padding(.horizontal, firstConnection ? DS.Spacing.sm : 0)
+                    .padding(.vertical, firstConnection ? DS.Spacing.xs : 0)
+                    .background(firstConnection ? theme.solidFill : Color.clear, in: Capsule())
                     .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum, alignment: .leading)
                     .contentShape(Rectangle())
                 }

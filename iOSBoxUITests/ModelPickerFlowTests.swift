@@ -211,6 +211,7 @@ final class ModelPickerFlowTests: XCTestCase {
         wait(for: [probe], timeout: 10)
         let selected = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "chatComposer.model", "fixture-chat")).firstMatch
         XCTAssertTrue(selected.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["chatComposer.connectionHint"].exists)
         XCTAssertEqual(field.value as? String, "keep this draft")
     }
 

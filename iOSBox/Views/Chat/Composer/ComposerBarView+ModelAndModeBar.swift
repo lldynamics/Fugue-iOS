@@ -197,10 +197,14 @@ extension ComposerBarView {
         !isCapabilityDrawerOpen || preferences.simpleDailyMode
     }
 
+    var canShowThinkingControl: Bool {
+        !conversation.isGroupMode && (!usesPhoneSingleComposer || (!needsModel && effectiveTarget != nil))
+    }
+
     var hasActiveStatusChips: Bool {
         (!conversation.isGroupMode && requestOptions.temporaryTarget != nil)
             || (!isCapabilityDrawerOpen && webMode != .off)
-            || (showSessionStatusChips && !conversation.isGroupMode && conversation.enableThinking)
+            || (showSessionStatusChips && canShowThinkingControl && conversation.enableThinking)
             || (showSessionStatusChips && !conversation.isArenaMode && !conversation.isGroupMode && conversation.assistanceSettings.enableAgentTools)
             || (requestOptions.omitMemory && conversation.assistanceSettings.usePersonalMemory)
             || routingUnavailable
@@ -262,7 +266,7 @@ extension ComposerBarView {
                         .disabled(isGenerating)
                     }
 
-                    if showSessionStatusChips && !conversation.isGroupMode && conversation.enableThinking {
+                    if showSessionStatusChips && canShowThinkingControl && conversation.enableThinking {
                         Menu {
                             thinkingMenuItems
                         } label: {

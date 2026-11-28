@@ -64,7 +64,7 @@ extension ComposerBarView {
                     .accessibilityIdentifier("chatComposer.webMode")
                     .disabled(isGenerating)
 
-                    if !preferences.simpleDailyMode && !conversation.isGroupMode {
+                    if !preferences.simpleDailyMode && canShowThinkingControl {
                         Menu {
                             thinkingMenuItems
                         } label: {
@@ -74,6 +74,7 @@ extension ComposerBarView {
                                 isActive: conversation.enableThinking
                             )
                         }
+                        .accessibilityIdentifier("chatComposer.thinkingMenu")
                         .disabled(isGenerating)
                     }
 
