@@ -379,8 +379,26 @@ struct AudioTranscriptionSheet: View {
             model: preferences.audioTranscriptionModel,
             baseURL: provider.baseURL
         )
-        consent.perform(recipients: [recipient]) {
-            performTranscription(using: provider)
+        guard let data = stagedAudioData, let fileName = stagedFileName else { return }
+        let validate = provider.transmissionCheck()
+        let request = AudioTranscriptionRequest(
+            providerID: provider.id, validateBeforeSending: validate,
+            baseURL: provider.baseURL,
+            apiKey: provider.apiKey,
+            apiKeys: provider.extraAPIKeys,
+            customHeaders: provider.resolvedCustomHeaders,
+            model: preferences.audioTranscriptionModel,
+            language: preferences.audioTranscriptionLanguage,
+            fileName: fileName,
+            mimeType: AudioTranscriptionService.mimeType(forFileName: fileName),
+            audioData: data
+        )
+        consent.perform(recipients: [recipient], isCurrent: {
+            (try? validate()) != nil && activeProvider?.id == provider.id
+                && preferences.audioTranscriptionModel == request.model && selectedEngine == .whisper
+                && stagedAudioData == data && stagedFileName == fileName
+        }) {
+            runTranscriptionTask { try await AudioTranscriptionService.transcribe(request) }
         }
     }
 
@@ -394,24 +412,6 @@ struct AudioTranscriptionSheet: View {
                 fileExtension: ext,
                 languageCode: language
             )
-        }
-    }
-
-    private func performTranscription(using provider: ProviderConfig) {
-        guard let data = stagedAudioData, let fileName = stagedFileName else { return }
-        let request = AudioTranscriptionRequest(
-            baseURL: provider.baseURL,
-            apiKey: provider.apiKey,
-            apiKeys: provider.extraAPIKeys,
-            customHeaders: provider.resolvedCustomHeaders,
-            model: preferences.audioTranscriptionModel,
-            language: preferences.audioTranscriptionLanguage,
-            fileName: fileName,
-            mimeType: AudioTranscriptionService.mimeType(forFileName: fileName),
-            audioData: data
-        )
-        runTranscriptionTask {
-            try await AudioTranscriptionService.transcribe(request)
         }
     }
 

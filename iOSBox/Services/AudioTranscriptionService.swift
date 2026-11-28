@@ -76,6 +76,8 @@ enum MeetingMinutesPromptBuilder {
 }
 
 struct AudioTranscriptionRequest: Sendable {
+    let providerID: UUID?
+    let validateBeforeSending: (@MainActor @Sendable () throws -> Void)?
     let baseURL: String
     let apiKey: String
     let apiKeys: [String]
@@ -87,6 +89,8 @@ struct AudioTranscriptionRequest: Sendable {
     let audioData: Data
 
     init(
+        providerID: UUID? = nil,
+        validateBeforeSending: (@MainActor @Sendable () throws -> Void)? = nil,
         baseURL: String,
         apiKey: String,
         apiKeys: [String] = [],
@@ -97,6 +101,8 @@ struct AudioTranscriptionRequest: Sendable {
         mimeType: String,
         audioData: Data
     ) {
+        self.providerID = providerID
+        self.validateBeforeSending = validateBeforeSending
         self.baseURL = baseURL
         self.apiKey = apiKey
         self.apiKeys = apiKeys
@@ -110,6 +116,8 @@ struct AudioTranscriptionRequest: Sendable {
 }
 
 struct CloudTTSRequest: Sendable {
+    let providerID: UUID?
+    let validateBeforeSending: (@MainActor @Sendable () throws -> Void)?
     let baseURL: String
     let apiKey: String
     let apiKeys: [String]
@@ -119,6 +127,8 @@ struct CloudTTSRequest: Sendable {
     let input: String
 
     init(
+        providerID: UUID? = nil,
+        validateBeforeSending: (@MainActor @Sendable () throws -> Void)? = nil,
         baseURL: String,
         apiKey: String,
         apiKeys: [String] = [],
@@ -127,6 +137,8 @@ struct CloudTTSRequest: Sendable {
         voice: String = "alloy",
         input: String
     ) {
+        self.providerID = providerID
+        self.validateBeforeSending = validateBeforeSending
         self.baseURL = baseURL
         self.apiKey = apiKey
         self.apiKeys = apiKeys
@@ -157,10 +169,11 @@ private enum AudioHTTPExecutor {
         session: URLSession,
         maxResponseBytes: Int,
         consentDefaults: UserDefaults,
+        validateBeforeSending: (@MainActor @Sendable () throws -> Void)? = nil,
         buildURLRequest: (String) throws -> URLRequest
     ) async throws -> (Data, String?) {
         try AppCompliance.requireConsent(defaults: consentDefaults)
-        guard !NetworkLocation.isPlainHTTPToPublicHost(baseURL: baseURL) else {
+        guard !NetworkLocation.isInsecureServiceURL(baseURL) else {
             throw LLMError.invalidURL(baseURL)
         }
 
@@ -173,6 +186,9 @@ private enum AudioHTTPExecutor {
         var lastError: Error?
 
         for (index, candidateKey) in orderedKeys.prefix(4).enumerated() {
+            try Task.checkCancellation()
+            try AppCompliance.requireConsent(defaults: consentDefaults)
+            try await validateBeforeSending?()
             var req = try buildURLRequest(candidateKey)
             req.cachePolicy = .reloadIgnoringLocalCacheData
             do {
@@ -314,8 +330,8 @@ enum AudioTranscriptionService {
         let eligible = providers.filter {
             !$0.isDeleted && $0.isEnabled && ($0.protocolType == .openAICompatible || $0.protocolType == .openAIResponses) && $0.hasConfiguredChatAPI
         }
-        if let preferredID, let exact = eligible.first(where: { $0.id == preferredID }) {
-            return exact
+        if let preferredID {
+            return eligible.first(where: { $0.id == preferredID })
         }
         let compatible = eligible.filter { provider in
             switch capability {
@@ -334,6 +350,7 @@ enum AudioTranscriptionService {
     @MainActor
     @discardableResult
     static func recordAudioLedgerEntry(
+        providerID: UUID? = nil,
         baseURL: String,
         modelID: String,
         isSpeechSynthesis: Bool,
@@ -361,13 +378,11 @@ enum AudioTranscriptionService {
         }
 
         let providers = (try? context.fetch(FetchDescriptor<ProviderConfig>(sortBy: [SortDescriptor(\.sortOrder)]))) ?? []
-        let targetHost = normalizedHostAndPath(from: baseURL)?.host ?? ""
-        let matchedProvider = providers.first { p in
-            guard !p.isDeleted else { return false }
-            if p.baseURL.caseInsensitiveCompare(baseURL) == .orderedSame { return true }
-            guard !targetHost.isEmpty else { return false }
-            return normalizedHostAndPath(from: p.baseURL)?.host == targetHost
+        let matches = providers.filter { provider in
+            !provider.isDeleted && provider.isEnabled && provider.baseURL == baseURL
+                && (providerID == nil || provider.id == providerID)
         }
+        let matchedProvider = matches.count == 1 ? matches.first : nil
 
         guard matchedProvider != nil || allowFallbackTarget else {
             return nil
@@ -376,14 +391,14 @@ enum AudioTranscriptionService {
         let cleanModel = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveModel = cleanModel.isEmpty ? (isSpeechSynthesis ? "tts-1" : "whisper-1") : cleanModel
         let badge = isSpeechSynthesis ? "TTS" : "ASR"
-        let providerID = matchedProvider?.id ?? UUID()
-        let providerName = matchedProvider?.name ?? (targetHost.isEmpty ? "OpenAI Audio" : targetHost)
+        let recordProviderID = matchedProvider?.id ?? providerID ?? UUID()
+        let providerName = matchedProvider?.name ?? normalizedHostAndPath(from: baseURL)?.host ?? "OpenAI Audio"
         let protocolType = matchedProvider?.protocolType ?? .openAICompatible
         let spec = matchedProvider?.models.first(where: { $0.id == effectiveModel })
         let kind: RequestKind = isSpeechSynthesis ? .speechSynthesis : .audioTranscription
 
         let target = ResolvedModelTarget(
-            providerID: providerID,
+            providerID: recordProviderID,
             providerName: providerName,
             protocolType: protocolType,
             modelID: effectiveModel,
@@ -688,7 +703,8 @@ enum AudioTranscriptionService {
                 keyRouter: keyRouter,
                 session: session ?? AudioHTTPExecutor.defaultSession,
                 maxResponseBytes: maxResponseBytes,
-                consentDefaults: consentDefaults
+                consentDefaults: consentDefaults,
+                validateBeforeSending: request.validateBeforeSending
             ) { activeKey in
                 var req = URLRequest(url: endpoint)
                 req.httpMethod = "POST"
@@ -709,7 +725,7 @@ enum AudioTranscriptionService {
                 let usageSnapshot = payload.usage
                 await MainActor.run {
                     _ = recordAudioLedgerEntry(
-                        baseURL: request.baseURL,
+                        providerID: request.providerID, baseURL: request.baseURL,
                         modelID: request.model,
                         isSpeechSynthesis: false,
                         status: .succeeded,
@@ -733,7 +749,7 @@ enum AudioTranscriptionService {
                 }()
                 await MainActor.run {
                     _ = recordAudioLedgerEntry(
-                        baseURL: request.baseURL,
+                        providerID: request.providerID, baseURL: request.baseURL,
                         modelID: request.model,
                         isSpeechSynthesis: false,
                         status: status,
@@ -805,7 +821,8 @@ enum CloudSpeechSynthesizer {
                 keyRouter: keyRouter,
                 session: session ?? AudioHTTPExecutor.defaultSession,
                 maxResponseBytes: maxAudioResponseBytes,
-                consentDefaults: consentDefaults
+                consentDefaults: consentDefaults,
+                validateBeforeSending: request.validateBeforeSending
             ) { activeKey in
                 var req = URLRequest(url: endpoint)
                 req.httpMethod = "POST"
@@ -826,7 +843,7 @@ enum CloudSpeechSynthesizer {
                 let elapsedMs = Int(d.components.seconds * 1000) + Int(d.components.attoseconds / 1_000_000_000_000_000)
                 await MainActor.run {
                     _ = AudioTranscriptionService.recordAudioLedgerEntry(
-                        baseURL: request.baseURL,
+                        providerID: request.providerID, baseURL: request.baseURL,
                         modelID: request.model,
                         isSpeechSynthesis: true,
                         status: .succeeded,
@@ -849,7 +866,7 @@ enum CloudSpeechSynthesizer {
                 }()
                 await MainActor.run {
                     _ = AudioTranscriptionService.recordAudioLedgerEntry(
-                        baseURL: request.baseURL,
+                        providerID: request.providerID, baseURL: request.baseURL,
                         modelID: request.model,
                         isSpeechSynthesis: true,
                         status: status,

@@ -63,8 +63,8 @@ enum LocalSpeechTranscriber {
         guard recognizer.isAvailable else {
             throw LLMError.apiError(String(localized: "系统语音识别服务当前不可用，请稍后重试或改用 Whisper 接口。"))
         }
-        if !recognizer.supportsOnDeviceRecognition {
-            try AppCompliance.requireConsent()
+        guard recognizer.supportsOnDeviceRecognition else {
+            throw LLMError.apiError(String(localized: "系统语音识别服务当前不可用，请稍后重试或改用 Whisper 接口。"))
         }
 
         let request = SFSpeechURLRecognitionRequest(url: tempURL)

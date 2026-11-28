@@ -14,6 +14,7 @@ struct EnglishRoleplaySheetView: View {
     @State private var consent = AIConsentGate()
 
     @State private var draftInput: String = ""
+    @State private var replyTask: Task<Void, Never>?
     @State private var isSending = false
     @State private var isWrappingUp = false
     @State private var slowPlayback = false
@@ -77,6 +78,7 @@ struct EnglishRoleplaySheetView: View {
                 }
             }
             .onDisappear {
+                replyTask?.cancel()
                 speechCoach.stopSpeaking()
                 speechCoach.stopRecording()
             }
@@ -357,12 +359,15 @@ struct EnglishRoleplaySheetView: View {
             model: resolved.target.modelDisplayName,
             baseURL: resolved.provider.baseURL
         )
-        consent.perform(recipients: [recipient], search: false, tools: false) {
+        let validate = resolved.provider.transmissionCheck(for: resolved.target.modelID)
+        consent.perform(recipients: [recipient], search: false, tools: false, isCurrent: { (try? validate()) != nil }) {
             draftInput = ""
             isSending = true
-            Task { @MainActor in
+            replyTask?.cancel()
+            replyTask = Task { @MainActor in
                 defer { isSending = false }
                 do {
+                    try validate()
                     let reply = try await EnglishTutorLLMService.replyInRoleplay(
                         lesson: lesson,
                         profile: store.profile,
@@ -373,6 +378,7 @@ struct EnglishRoleplaySheetView: View {
                         spec: resolved.spec,
                         context: modelContext
                     )
+                    guard !Task.isCancelled, store.activeLesson?.id == lesson.id else { return }
                     store.appendRoleplayExchange(
                         learnerText: utterance,
                         grammarCorrection: reply.grammarCorrection,
@@ -392,6 +398,7 @@ struct EnglishRoleplaySheetView: View {
     }
 
     private func finishAndArchiveSession() {
+        replyTask?.cancel()
         guard let lesson = store.activeLesson else {
             dismiss()
             return
@@ -415,6 +422,8 @@ struct EnglishRoleplaySheetView: View {
         isWrappingUp = true
         Task { @MainActor in
             defer { isWrappingUp = false }
+            guard store.activeLesson?.id == lesson.id else { return }
+            let noteVersion = store.memory.tutorNotesUpdatedAt
             let result = try? await EnglishTutorLLMService.summarizeLessonForJournal(
                 lesson: lesson,
                 profile: store.profile,
@@ -427,7 +436,9 @@ struct EnglishRoleplaySheetView: View {
             let summary = result?.tutorSummary ?? String(
                 localized: "已完成《\(lesson.title)》练习：跟读 \(lesson.completedDrillCount) 句，实战开口 \(lesson.learnerTurnCount) 轮。"
             )
-            store.finalizeLessonToJournal(tutorSummary: summary, updatedTutorNotes: result?.updatedTutorNotes)
+            guard !Task.isCancelled, store.activeLesson?.id == lesson.id else { return }
+            let updatedNotes = noteVersion == store.memory.tutorNotesUpdatedAt ? result?.updatedTutorNotes : nil
+            store.finalizeLessonToJournal(tutorSummary: summary, updatedTutorNotes: updatedNotes)
             onCompleteSession()
             dismiss()
         }

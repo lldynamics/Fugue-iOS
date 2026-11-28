@@ -41,7 +41,9 @@ struct LiveVoiceView: View {
                 Button("开始向 \(provider.name) 传送麦克风声音") {
                     let id = model.trimmingCharacters(in: .whitespacesAndNewlines)
                     consent.perform(
-                        recipients: [AppCompliance.recipient(provider: provider.name, model: id, baseURL: provider.baseURL)],
+                        recipients: (openAI ? [id, LiveVoiceSession.chatTranscriptionModel] : [id]).map {
+                            AppCompliance.recipient(provider: provider.name, model: $0, baseURL: provider.baseURL)
+                        },
                         isCurrent: { visible && phase == .active }
                     ) {
                         guard visible, phase == .active else { return }

@@ -16,7 +16,7 @@ struct PracticeUsageSection: View {
             let stages: [RequestKind] = [.practiceVoice, .practiceTranscription, .practiceReview]
             let billed = records.filter { stages.contains($0.kind) }
             Section("本课用量") {
-                LabeledContent("实际通话时长", value: lesson.callSeconds.map { Duration.seconds($0).formatted(.time(pattern: .minuteSecond)) } ?? String(localized: "未知"))
+                LabeledContent("实际通话时长", value: PracticeMeter.validSeconds(lesson.callSeconds).map { Duration.seconds($0).formatted(.time(pattern: .minuteSecond)) } ?? String(localized: "未知"))
                 if let name = billed.first?.providerName { LabeledContent("陪练账号", value: name) }
                 let costs = RequestLedger.costs(billed)
                 let unknown = billed.contains { $0.estimatedCost == nil } || lesson.realtimeModelID == nil
@@ -39,7 +39,7 @@ struct PracticeUsageSection: View {
                                 let input = meters.compactMap(\.audioInput), output = meters.compactMap(\.audioOutput)
                                 if !input.isEmpty { LabeledContent("其中音频输入 Token", value: total(input)) }
                                 if kind == .practiceVoice, !output.isEmpty { LabeledContent("其中音频输出 Token", value: total(output)) }
-                                let seconds = meters.compactMap(\.seconds)
+                                let seconds = meters.compactMap { PracticeMeter.validSeconds($0.seconds) }
                                 if !seconds.isEmpty { LabeledContent("转写时长", value: Duration.seconds(seconds.reduce(0, +)).formatted()) }
                             }
                             let costs = RequestLedger.costs(rows)

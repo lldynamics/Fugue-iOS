@@ -82,9 +82,27 @@ public struct PracticeMeter: Codable, Equatable, Sendable {
         self.audioOutput = audioOutput.flatMap(LLMUsage.valid)
         self.cached = cached.flatMap(LLMUsage.valid)
         self.cachedAudio = cachedAudio.flatMap(LLMUsage.valid)
-        self.seconds = (seconds.map { $0.isFinite && (0...86_400).contains($0) } == true) ? seconds : nil
+        self.seconds = Self.validSeconds(seconds)
         self.characters = characters.flatMap(LLMUsage.valid)
         self.rates = rates
+    }
+
+    public static func validSeconds(_ seconds: Double?) -> Double? {
+        guard let seconds, seconds.isFinite, (0...86_400).contains(seconds) else { return nil }
+        return seconds
+    }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(input: fields.decodeIfPresent(Int.self, forKey: .input),
+                      output: fields.decodeIfPresent(Int.self, forKey: .output),
+                      audioInput: fields.decodeIfPresent(Int.self, forKey: .audioInput),
+                      audioOutput: fields.decodeIfPresent(Int.self, forKey: .audioOutput),
+                      cached: fields.decodeIfPresent(Int.self, forKey: .cached),
+                      cachedAudio: fields.decodeIfPresent(Int.self, forKey: .cachedAudio),
+                      seconds: fields.decodeIfPresent(Double.self, forKey: .seconds),
+                      characters: fields.decodeIfPresent(Int.self, forKey: .characters),
+                      rates: fields.decodeIfPresent(PracticeAudioRates.self, forKey: .rates))
     }
 
     public init(usage: [String: Any]?, kind: RequestKind, rates: PracticeAudioRates?) {

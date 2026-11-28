@@ -1287,11 +1287,13 @@ struct EnglishCoachHubView: View {
             model: resolved.target.modelDisplayName,
             baseURL: resolved.provider.baseURL
         )
-        consent.perform(recipients: [recipient], search: false, tools: false) {
+        let validate = resolved.provider.transmissionCheck(for: resolved.target.modelID)
+        consent.perform(recipients: [recipient], search: false, tools: false, isCurrent: { (try? validate()) != nil }) {
             isGeneratingLesson = true
             Task { @MainActor in
                 defer { isGeneratingLesson = false }
                 do {
+                    try validate()
                     let lesson = try await EnglishTutorLLMService.generateDailyLesson(
                         profile: store.profile,
                         memory: store.memory,
@@ -1326,11 +1328,13 @@ struct EnglishCoachHubView: View {
         let missed = (drill.lastEvaluationTokens ?? []).filter { $0.state == .missed }.map(\.expectedWord)
         let fuzzy = (drill.lastEvaluationTokens ?? []).filter { $0.state == .fuzzy }.map(\.expectedWord)
 
-        consent.perform(recipients: [recipient], search: false, tools: false) {
+        let validate = resolved.provider.transmissionCheck(for: resolved.target.modelID)
+        consent.perform(recipients: [recipient], search: false, tools: false, isCurrent: { (try? validate()) != nil }) {
             coachingDrillID = drill.id
             Task { @MainActor in
                 defer { coachingDrillID = nil }
                 do {
+                    try validate()
                     let coaching = try await EnglishTutorLLMService.coachShadowingAttempt(
                         drill: drill,
                         spokenTranscript: spoken,
@@ -1364,6 +1368,8 @@ struct EnglishCoachHubView: View {
         isArchivingLesson = true
         Task { @MainActor in
             defer { isArchivingLesson = false }
+            guard store.activeLesson?.id == lesson.id else { return }
+            let noteVersion = store.memory.tutorNotesUpdatedAt
             let result = try? await EnglishTutorLLMService.summarizeLessonForJournal(
                 lesson: lesson,
                 profile: store.profile,
@@ -1376,7 +1382,9 @@ struct EnglishCoachHubView: View {
             let summary = result?.tutorSummary ?? String(
                 localized: "已完成《\(lesson.title)》微课训练：跟读 \(lesson.completedDrillCount)/\(lesson.drills.count) 句，实战开口 \(lesson.learnerTurnCount) 轮。"
             )
-            store.finalizeLessonToJournal(tutorSummary: summary, updatedTutorNotes: result?.updatedTutorNotes)
+            guard !Task.isCancelled, store.activeLesson?.id == lesson.id else { return }
+            let updatedNotes = noteVersion == store.memory.tutorNotesUpdatedAt ? result?.updatedTutorNotes : nil
+            store.finalizeLessonToJournal(tutorSummary: summary, updatedTutorNotes: updatedNotes)
             withAnimation(.snappy) { selectedTab = .journal }
             showToast(String(localized: "今日训练已归档至学习日志"))
         }

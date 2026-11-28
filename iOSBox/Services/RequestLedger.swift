@@ -293,7 +293,7 @@ enum RequestLedger {
         guard !store.currentSnapshot().isBootstrapped else { return }
         let context = ModelContext(container)
         context.autosaveEnabled = false
-        let records = (try? context.fetch(FetchDescriptor<RequestRecord>(sortBy: [SortDescriptor(\.startedAt)]))) ?? []
+        guard let records = try? context.fetch(FetchDescriptor<RequestRecord>(sortBy: [SortDescriptor(\.startedAt)])) else { return }
         let nowMonth = UsageSummaryStore.currentMonthIdentifier()
         var snapshot = UsageSummarySnapshot(monthIdentifier: nowMonth, isBootstrapped: true)
         for record in records where record.kind != .webSearch {

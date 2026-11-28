@@ -40,7 +40,9 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
         return last != 0 && DispatchTime.now().uptimeNanoseconds - last < 280_000_000
     }
 
-    init(bufferMilliseconds: Int = 240) {
+    private let captureMuted: OSAllocatedUnfairLock<Bool>
+    init(bufferMilliseconds: Int = 240, captureMuted: OSAllocatedUnfairLock<Bool> = .init(initialState: false)) {
+        self.captureMuted = captureMuted
         startupBytes = max(1, bufferMilliseconds) * 48
         input = .allocate(capacity: sampleCapacity)
     }
@@ -108,7 +110,7 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
         if status == noErr, list.mBuffers.mDataByteSize > 0, let bytes = list.mBuffers.mData {
             let count = Int(list.mBuffers.mDataByteSize)
             captured.withLock { $0 += count / 2 }
-            stream.continuation.yield(Data(bytes: bytes, count: count))
+            stream.continuation.yield(captureMuted.withLock { $0 } ? Data(repeating: 0, count: count) : Data(bytes: bytes, count: count))
         }
         return status
     }

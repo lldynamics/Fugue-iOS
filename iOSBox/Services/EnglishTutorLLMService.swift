@@ -37,8 +37,8 @@ enum EnglishTutorLLMService {
             }
         }
         guard !candidates.isEmpty else { return nil }
-        if let preferredID, let hit = candidates.first(where: { $0.0.id == preferredID }) {
-            return hit
+        if let preferredID, !preferredID.isEmpty {
+            return candidates.first(where: { $0.0.id == preferredID })
         }
         if let defaultID = AppPreferences.shared.defaultTargetID,
            let hit = candidates.first(where: { $0.0.id == defaultID }) {
@@ -433,7 +433,7 @@ enum EnglishTutorLLMService {
         let rawDrills = (dict["drills"] as? [[String: Any]]) ?? []
         let drills: [EnglishShadowingDrill] = rawDrills.prefix(6).compactMap { item in
             let sentence = ((item["sentence"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !sentence.isEmpty else { return nil }
+            guard !sentence.isEmpty, sentence.utf8.count <= 2048, sentence.split(whereSeparator: \.isWhitespace).count <= 120 else { return nil }
             return EnglishShadowingDrill(
                 sentence: sentence,
                 translationZh: ((item["translationZh"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),

@@ -131,7 +131,7 @@ enum LanguagePractice {
         let ids = Set(lesson.learnerTurnIDs)
         var turns: [Turn] = []
         var remaining = 12_000
-        for message in chat.sortedMessages.reversed() where ids.contains(message.id) && message.role == .user {
+        for message in chat.sortedMessages.reversed() where ids.contains(message.id) && message.role == .user && !message.assistanceMetadata.isExcludedFromContext {
             let text = String(message.content.prefix(min(1_000, remaining))).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { continue }
             turns.append(Turn(id: message.id, text: text))
@@ -252,8 +252,11 @@ enum LanguagePractice {
         let request = FetchDescriptor<Conversation>(predicate: #Predicate { $0.id == sourceID })
         guard let original = try context.fetch(request).first, original.id != chat.id,
               original.assistanceSettings.voicePractice?.profile.language == lesson.profile.language,
+              original.assistanceSettings.voicePractice?.providerID == lesson.providerID,
               let message = original.messages.first(where: { $0.id == target.id && $0.role == .user }),
               let previous = message.assistanceMetadata.practiceCard, previous.due != nil,
+              previous.messageID == message.id, previous.expression == target.expression,
+              lesson.targets[index].expression == previous.expression,
               message.content.contains(previous.quote) else {
             throw ModelTaskError.invalid(String(localized: "这条表达已移出复习或原对话已删除。"))
         }

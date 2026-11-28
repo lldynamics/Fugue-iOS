@@ -61,6 +61,10 @@ struct ConversationVoiceContext: Equatable {
             turns.append(Turn(role: msg.role, text: text))
             remaining -= text.count
         }
+        if let friend = chat.activeBookFriend {
+            let metadata = BookReplyEvidence.roleMetadata(name: friend.name, title: friend.bookTitle)
+            turns.append(Turn(role: .user, text: metadata))
+        }
         history = turns.reversed()
     }
 }
@@ -103,10 +107,8 @@ final class ConversationVoiceWriter {
             } else {
                 message = ChatMessage(id: line.id, role: line.role, target: line.role == .assistant ? target : nil,
                                       createdAt: line.startedAt)
-                if line.role == .user {
-                    message.assistanceMetadata.selectedMemoryIDs = selectedMemoryIDs
-                    message.assistanceMetadata.omittedMemory = omitMemory
-                }
+                message.assistanceMetadata.selectedMemoryIDs = selectedMemoryIDs
+                message.assistanceMetadata.omittedMemory = omitMemory
                 message.conversation = chat
                 context.insert(message)
                 owned[line.id] = message

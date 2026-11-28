@@ -132,6 +132,19 @@ private final class PracticeSocketFixture: LiveVoiceSocket, @unchecked Sendable 
         try await body(voice, socket, input.continuation)
     }
 
+    func testEndingManualPracticeDiscardsUnsubmittedAudio() async throws {
+        try await withVoice(tapToTalk: true) { voice, socket, mic in
+            await voice.beginManualTurn()
+            var captured = false
+            voice.observeMicrophone = { _ in captured = true }
+            mic.yield(Data(repeating: 1, count: 12000))
+            try await eventually { captured }
+            await voice.finishPractice()
+            XCTAssertFalse(socket.types.contains("input_audio_buffer.append"))
+            XCTAssertFalse(socket.types.contains("input_audio_buffer.commit"))
+        }
+    }
+
     func testManualInterruptionGatesMicrophoneAndWaitsForLastTranscript() async throws {
         try await withVoice(tapToTalk: true) { voice, socket, mic in
             let setup = try XCTUnwrap(socket.events.first?["session"] as? [String: Any])
@@ -161,12 +174,15 @@ private final class PracticeSocketFixture: LiveVoiceSocket, @unchecked Sendable 
             let spoken = Data(repeating: 2, count: 12_000)
             mic.yield(spoken)
             try await eventually { captured == 2 }
+            await voice.submitManualTurn()
+            let createdBeforeFinishing = socket.types.filter { $0 == "response.create" }.count
+            XCTAssertEqual(createdBeforeFinishing, 2)
             let end = Task { await voice.finishPractice() }
             try await eventually { socket.types.contains("input_audio_buffer.commit") }
             let appends = socket.events.filter { $0["type"] as? String == "input_audio_buffer.append" }
             XCTAssertEqual(appends.count, 1)
             XCTAssertEqual(appends.first?["audio"] as? String, spoken.base64EncodedString())
-            XCTAssertEqual(socket.types.filter { $0 == "response.create" }.count, 1)
+            XCTAssertEqual(socket.types.filter { $0 == "response.create" }.count, createdBeforeFinishing)
             try socket.deliver(["type": "input_audio_buffer.committed", "item_id": "learner"])
             try socket.deliver(["type": "conversation.item.input_audio_transcription.completed", "item_id": "learner", "transcript": "Yesterday I go."])
             await end.value

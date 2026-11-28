@@ -88,6 +88,12 @@ final class EnglishCoachStore {
         max(1, journalEntries.count + 1)
     }
 
+    private static func normalized(_ profile: EnglishLearnerProfile) -> EnglishLearnerProfile {
+        var result = profile
+        result.difficultyAdjustment = min(2, max(-2, profile.difficultyAdjustment))
+        return result
+    }
+
     func reload() {
         guard let fileURL else { return }
         suppressAutosave = true
@@ -98,7 +104,7 @@ final class EnglishCoachStore {
             decoder.dateDecodingStrategy = .iso8601
             let state = try decoder.decode(PersistedState.self, from: data)
             self.hasCompletedOnboarding = state.hasCompletedOnboarding
-            self.profile = state.profile
+            self.profile = Self.normalized(state.profile)
             self.memory = state.memory
             self.activeLesson = state.activeLesson
             self.recentTopicTitles = state.recentTopicTitles
@@ -262,7 +268,7 @@ final class EnglishCoachStore {
         guard !lower.isEmpty else { return }
         let cleanHeard = heardAs?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let idx = memory.weakWords.firstIndex(where: { $0.word.lowercased() == lower }) {
-            memory.weakWords[idx].missCount += 1
+            memory.weakWords[idx].missCount = min(Int.max - 1, max(0, memory.weakWords[idx].missCount)) + 1
             memory.weakWords[idx].lastMissedAt = Date()
             if let cleanHeard, !cleanHeard.isEmpty, !memory.weakWords[idx].heardAs.contains(cleanHeard) {
                 memory.weakWords[idx].heardAs.insert(cleanHeard, at: 0)
@@ -285,11 +291,17 @@ final class EnglishCoachStore {
     }
 
     func removeWeakWord(id: UUID) {
+        guard let word = memory.weakWords.first(where: { $0.id == id })?.word.lowercased() else { return }
+        if memory.removedWeakWords == nil { memory.removedWeakWords = [:] }
+        memory.removedWeakWords?[word] = Date()
         memory.weakWords.removeAll { $0.id == id }
         save()
     }
 
     func removeGrammarBlindspot(id: UUID) {
+        guard let pattern = memory.grammarBlindspots.first(where: { $0.id == id })?.pattern.lowercased() else { return }
+        if memory.removedPatterns == nil { memory.removedPatterns = [:] }
+        memory.removedPatterns?[pattern] = Date()
         memory.grammarBlindspots.removeAll { $0.id == id }
         save()
     }
@@ -359,7 +371,7 @@ final class EnglishCoachStore {
     func recordGrammarBlindspot(pattern: String, userExample: String, nativeFix: String) {
         let normalized = pattern.lowercased()
         if let idx = memory.grammarBlindspots.firstIndex(where: { $0.pattern.lowercased() == normalized }) {
-            memory.grammarBlindspots[idx].occurrences += 1
+            memory.grammarBlindspots[idx].occurrences = min(Int.max - 1, max(0, memory.grammarBlindspots[idx].occurrences)) + 1
             memory.grammarBlindspots[idx].userExample = String(userExample.prefix(200))
             memory.grammarBlindspots[idx].nativeFix = String(nativeFix.prefix(200))
             memory.grammarBlindspots[idx].updatedAt = Date()
@@ -403,6 +415,7 @@ final class EnglishCoachStore {
         }
         if let notes = updatedTutorNotes?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty {
             memory.tutorNotes = String(notes.prefix(600))
+            memory.tutorNotesUpdatedAt = Date()
         }
 
         let recasts: [EnglishRecastPair] = lesson.roleplayTurns.compactMap { turn in
@@ -437,12 +450,13 @@ final class EnglishCoachStore {
     }
 
     func updateTutorNotes(_ notes: String) {
+        memory.tutorNotesUpdatedAt = Date()
         memory.tutorNotes = String(notes.prefix(600))
         save()
     }
 
     func snapshotForBackup() -> PersistedState? {
-        guard hasCompletedOnboarding || activeLesson != nil || !journalEntries.isEmpty || !memory.weakWords.isEmpty else {
+        guard hasCompletedOnboarding || activeLesson != nil || !journalEntries.isEmpty || memory != EnglishLearnerMemory() else {
             return nil
         }
         return PersistedState(
@@ -458,19 +472,28 @@ final class EnglishCoachStore {
     func mergeImported(_ incoming: PersistedState) {
         suppressAutosave = true
         if incoming.hasCompletedOnboarding && !hasCompletedOnboarding {
-            profile = incoming.profile
+            profile = Self.normalized(incoming.profile)
             hasCompletedOnboarding = true
         }
         if activeLesson == nil, let lesson = incoming.activeLesson {
             activeLesson = lesson
         }
-        for w in incoming.memory.weakWords {
-            if let idx = memory.weakWords.firstIndex(where: { $0.word.caseInsensitiveCompare(w.word) == .orderedSame }) {
+        let wordDeletes = (memory.removedWeakWords ?? [:]).merging(incoming.memory.removedWeakWords ?? [:], uniquingKeysWith: max)
+        let patternDeletes = (memory.removedPatterns ?? [:]).merging(incoming.memory.removedPatterns ?? [:], uniquingKeysWith: max)
+        memory.removedWeakWords = wordDeletes.isEmpty ? nil : wordDeletes
+        memory.removedPatterns = patternDeletes.isEmpty ? nil : patternDeletes
+        memory.weakWords.removeAll { (wordDeletes[$0.word.lowercased()] ?? .distantPast) >= $0.lastMissedAt }
+        memory.grammarBlindspots.removeAll { (patternDeletes[$0.pattern.lowercased()] ?? .distantPast) >= $0.updatedAt }
+        var wordIndex = Dictionary(memory.weakWords.indices.map { (memory.weakWords[$0].word.lowercased(), $0) },
+                                   uniquingKeysWith: { first, _ in first })
+        for w in incoming.memory.weakWords where (wordDeletes[w.word.lowercased()] ?? .distantPast) < w.lastMissedAt {
+            if let idx = wordIndex[w.word.lowercased()] {
                 memory.weakWords[idx].missCount = max(memory.weakWords[idx].missCount, w.missCount)
                 if w.lastMissedAt > memory.weakWords[idx].lastMissedAt {
                     memory.weakWords[idx].lastMissedAt = w.lastMissedAt
                 }
             } else {
+                wordIndex[w.word.lowercased()] = memory.weakWords.count
                 memory.weakWords.append(w)
             }
         }
@@ -478,8 +501,10 @@ final class EnglishCoachStore {
         if memory.weakWords.count > 50 {
             memory.weakWords = Array(memory.weakWords.prefix(50))
         }
-        for g in incoming.memory.grammarBlindspots {
-            if let idx = memory.grammarBlindspots.firstIndex(where: { $0.pattern.caseInsensitiveCompare(g.pattern) == .orderedSame }) {
+        var patternIndex = Dictionary(memory.grammarBlindspots.indices.map { (memory.grammarBlindspots[$0].pattern.lowercased(), $0) },
+                                      uniquingKeysWith: { first, _ in first })
+        for g in incoming.memory.grammarBlindspots where (patternDeletes[g.pattern.lowercased()] ?? .distantPast) < g.updatedAt {
+            if let idx = patternIndex[g.pattern.lowercased()] {
                 memory.grammarBlindspots[idx].occurrences = max(memory.grammarBlindspots[idx].occurrences, g.occurrences)
                 if g.updatedAt > memory.grammarBlindspots[idx].updatedAt {
                     memory.grammarBlindspots[idx].updatedAt = g.updatedAt
@@ -487,6 +512,7 @@ final class EnglishCoachStore {
                     memory.grammarBlindspots[idx].nativeFix = g.nativeFix
                 }
             } else {
+                patternIndex[g.pattern.lowercased()] = memory.grammarBlindspots.count
                 memory.grammarBlindspots.append(g)
             }
         }
@@ -494,22 +520,27 @@ final class EnglishCoachStore {
         if memory.grammarBlindspots.count > 40 {
             memory.grammarBlindspots = Array(memory.grammarBlindspots.prefix(40))
         }
-        for c in incoming.memory.masteredChunks where !memory.masteredChunks.contains(where: { $0.phrase.caseInsensitiveCompare(c.phrase) == .orderedSame }) {
+        var phrases = Set(memory.masteredChunks.map { $0.phrase.lowercased() })
+        for c in incoming.memory.masteredChunks where memory.masteredChunks.count < 120 && phrases.insert(c.phrase.lowercased()).inserted {
             memory.masteredChunks.append(c)
         }
         if memory.masteredChunks.count > 120 {
             memory.masteredChunks = Array(memory.masteredChunks.prefix(120))
         }
-        if memory.tutorNotes.isEmpty && !incoming.memory.tutorNotes.isEmpty {
+        if incoming.memory.tutorNotesUpdatedAt.map({ $0 > (memory.tutorNotesUpdatedAt ?? .distantPast) }) ??
+            (memory.tutorNotesUpdatedAt == nil && memory.tutorNotes.isEmpty && !incoming.memory.tutorNotes.isEmpty) {
+            memory.tutorNotesUpdatedAt = incoming.memory.tutorNotesUpdatedAt
             memory.tutorNotes = String(incoming.memory.tutorNotes.prefix(600))
         }
-        let existingIDs = Set(journalEntries.map(\.id))
-        let existingLessons = Set(journalEntries.map(\.lessonID))
+        var existingIDs = Set(journalEntries.map(\.id))
+        var existingLessons = Set(journalEntries.map(\.lessonID))
         for log in incoming.journalEntries where !existingIDs.contains(log.id) && !existingLessons.contains(log.lessonID) {
+            existingIDs.insert(log.id)
+            existingLessons.insert(log.lessonID)
             journalEntries.append(log)
         }
         journalEntries.sort { $0.createdAt > $1.createdAt }
-        for title in incoming.recentTopicTitles where !recentTopicTitles.contains(title) {
+        for title in incoming.recentTopicTitles where recentTopicTitles.count < 20 && !recentTopicTitles.contains(title) {
             recentTopicTitles.append(title)
         }
         if recentTopicTitles.count > 20 {

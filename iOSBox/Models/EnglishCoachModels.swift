@@ -135,6 +135,9 @@ struct EnglishLearnerMemory: Codable, Equatable, Sendable {
     var grammarBlindspots: [EnglishGrammarBlindspot] = []
     var masteredChunks: [EnglishMasteredChunk] = []
     var tutorNotes: String = ""
+    var tutorNotesUpdatedAt: Date?
+    var removedWeakWords: [String: Date]?
+    var removedPatterns: [String: Date]?
 
     func promptContextSummary() -> String {
         var sections: [String] = []
@@ -242,9 +245,9 @@ struct EnglishDailyLesson: Codable, Identifiable, Equatable, Sendable {
     }
 
     var averageDrillScore: Int? {
-        let scores = drills.compactMap(\.bestScore)
+        let scores = drills.compactMap(\.bestScore).filter { (0...100).contains($0) }
         guard !scores.isEmpty else { return nil }
-        return Int((Double(scores.reduce(0, +)) / Double(scores.count)).rounded())
+        return Int((scores.reduce(0.0) { $0 + Double($1) } / Double(scores.count)).rounded())
     }
 
     var learnerTurnCount: Int {

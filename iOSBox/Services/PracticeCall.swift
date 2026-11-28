@@ -43,16 +43,26 @@ import SwiftData
         firstIndex = (chat.sortedMessages.last?.sortIndex ?? -1) + 1
         // Conversation sorts by date, then index. Late ASR results belong to this connection's timeline.
         transcriptDate = max(.now, chat.sortedMessages.last?.createdAt ?? .distantPast)
-        previousDuration = chat.assistanceSettings.voicePractice?.callSeconds ?? 0
+        previousDuration = PracticeMeter.validSeconds(chat.assistanceSettings.voicePractice?.callSeconds) ?? 0
         let dialogue = existing.flatMap(Self.recentDialogue)
-        instructions = lesson.profile.instructions(targets: lesson.targets, helpLanguage: Locale.preferredLanguages.first ?? "zh-Hans", recentDialogue: dialogue)
+        let targets = try lesson.targets.filter { target in
+            let sourceID = target.conversationID
+            let descriptor = FetchDescriptor<Conversation>(predicate: #Predicate { $0.id == sourceID })
+            guard let source = try context.fetch(descriptor).first,
+                  let message = source.messages.first(where: { $0.id == target.messageID }),
+                  !message.assistanceMetadata.isExcludedFromContext,
+                  let card = message.assistanceMetadata.practiceCard,
+                  card.due != nil, card.expression == target.expression else { return false }
+            return true
+        }
+        instructions = lesson.profile.instructions(targets: targets, helpLanguage: Locale.preferredLanguages.first ?? "zh-Hans", recentDialogue: dialogue)
         Self.active.insert(chat.id)
     }
 
     static func recentDialogue(in chat: Conversation) -> String? {
         guard let lesson = chat.assistanceSettings.voicePractice else { return nil }
         let saved = Set(lesson.voiceMessageIDs ?? lesson.learnerTurnIDs)
-        let turns = chat.sortedMessages.filter { saved.contains($0.id) && lesson.interruptedTutorIDs?.contains($0.id) != true }
+        let turns = chat.sortedMessages.filter { saved.contains($0.id) && !$0.assistanceMetadata.isExcludedFromContext && lesson.interruptedTutorIDs?.contains($0.id) != true }
             .suffix(8).map { ["role": $0.roleRaw, "text": String($0.content.prefix(500))] }
         guard !turns.isEmpty, let data = try? JSONEncoder().encode(turns) else { return nil }
         return String(decoding: data, as: UTF8.self)

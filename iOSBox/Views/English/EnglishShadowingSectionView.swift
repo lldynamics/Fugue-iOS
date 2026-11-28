@@ -112,6 +112,8 @@ struct EnglishShadowingSectionView: View {
                 Spacer()
 
                 Button {
+                    speechCoach.stopRecording()
+                    recordingDrillID = nil
                     manualSpokenDraft = drill.lastSpokenTranscript ?? ""
                     manualPracticeDrill = drill
                 } label: {

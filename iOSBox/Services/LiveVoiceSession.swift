@@ -28,11 +28,11 @@ final class VoiceInputConverter: @unchecked Sendable {
         guard status != .error, let samples = output.int16ChannelData?[0], output.frameLength > 0 else { return nil }
         return Data(bytes: samples, count: Int(output.frameLength)*2)
     }
-    func tap(_ continuation: AsyncStream<Data>.Continuation) -> AVAudioNodeTapBlock {
+    func tap(_ continuation: AsyncStream<Data>.Continuation, muted: OSAllocatedUnfairLock<Bool>) -> AVAudioNodeTapBlock {
         { [self] buffer, _ in
             guard let bytes = convert(buffer) else { return }
             framesReceived.withLock { $0 += bytes.count / 2 }
-            continuation.yield(bytes)
+            continuation.yield(muted.withLock { $0 } ? Data(repeating: 0, count: bytes.count) : bytes)
         }
     }
 }
@@ -47,6 +47,12 @@ protocol LiveVoiceSocket: AnyObject, Sendable {
 extension URLSessionWebSocketTask: LiveVoiceSocket {}
 
 @MainActor @Observable final class LiveVoiceSession {
+    private static let instances = NSHashTable<LiveVoiceSession>.weakObjects()
+
+    static func stopForPrivacyLock() {
+        for session in instances.allObjects where session.running { session.stop() }
+    }
+
     struct Line: Identifiable {
         var id = UUID()
         let role: MessageRole
@@ -57,7 +63,13 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
         var isFinal = false
     }
     var lines: [Line] = []
-    var muted = false
+    private let captureMuted = OSAllocatedUnfairLock(initialState: false)
+    var muted = false {
+        didSet {
+            let value = muted
+            captureMuted.withLock { $0 = value }
+        }
+    }
     @ObservationIgnored var checkpoint: (([Line]) throws -> Void)?
     private var inChat = false
     var status = ""
@@ -100,6 +112,7 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
     }) {
         self.pcmInput = pcmInput
         self.makeSocket = makeSocket
+        Self.instances.add(self)
     }
 
     enum ManualTurn { case idle, preparing, recording, waiting }
@@ -131,6 +144,7 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
     private var waitingForCommit = false
     private var pendingTranscripts = Set<String>()
     private static let maxTurnBytes = 24_000 * 2 * 60
+    static let chatTranscriptionModel = "gpt-4o-mini-transcribe"
     static let practiceTranscriptionModel = "gpt-4o-transcribe"
 
 
@@ -165,7 +179,7 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
                chatContext: ConversationVoiceContext? = nil, practiceCall: PracticeCall? = nil,
                ledgerConversationID: UUID? = nil,
                isCurrent: () -> Bool = { true }) async {
-        guard !running, lines.isEmpty else { return }
+        guard !running, lines.isEmpty, !AppLockController.shared.effectiveIsLocked() else { return }
         running = true
         self.practiceCall = practiceCall
         self.activeProviderRef = provider
@@ -243,7 +257,7 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
                 let builtInSpeaker = AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .builtInSpeaker }
                 let speakerPractice = coaching && pcmInput == nil && builtInSpeaker
                 if speakerPractice { vad["threshold"] = 0.625 }
-                var transcription = ["model": coaching ? Self.practiceTranscriptionModel : "gpt-4o-mini-transcribe"]
+                var transcription = ["model": coaching ? Self.practiceTranscriptionModel : Self.chatTranscriptionModel]
                 if coaching, let practiceLanguage, let language = Locale(identifier: "en").localizedString(forIdentifier: practiceLanguage) {
                     transcription["prompt"] = "This is a spoken \(language) lesson. Transcribe the learner verbatim, including short interruptions, repetitions, grammar mistakes and switches to another language. Preserve the words they actually said."
                 }
@@ -382,7 +396,7 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
         let frames: AsyncStream<Data>
         var captureFrames: (() -> Int)?
         if pcmInput == nil && openAI && voiceProcessing {
-            let io = VoiceProcessingAudioIO(bufferMilliseconds: coaching ? 2_400 : 240)
+            let io = VoiceProcessingAudioIO(bufferMilliseconds: coaching ? 2_400 : 240, captureMuted: captureMuted)
             do { try io.start() }
             catch {
                 try await startAudio(socket, id: id, openAI: openAI, voiceProcessing: false)
@@ -408,7 +422,7 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
                 let stream = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(10))
                 frames = stream.stream
                 audioStream = stream.continuation
-                input.installTap(onBus: 0, bufferSize: 1024, format: format, block: convert.tap(stream.continuation))
+                input.installTap(onBus: 0, bufferSize: 1024, format: format, block: convert.tap(stream.continuation, muted: captureMuted))
             }
             engine.attach(player); engine.connect(player, to: engine.mainMixerNode, format: playback)
             self.engine = engine; self.player = player
@@ -628,7 +642,7 @@ extension URLSessionWebSocketTask: LiveVoiceSocket {}
         if inChat || practiceCall != nil { _ = interruptPlayback(resumePlayer: false) }
         player?.stop()
         duplex?.discardPlayback()
-        if manualTurn == .recording { await submitManualTurn() }
+        if manualTurn == .recording { turnAudio.removeAll(); manualTurn = .idle }
         status = String(localized: "正在保存最后一句…")
         if !usesTapTurns, readyForSpeech, let socket {
             try? await flushAutomaticTurn(socket)
