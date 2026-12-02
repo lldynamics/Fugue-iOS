@@ -395,6 +395,18 @@ enum ModelPricingCatalog {
         return false
     }
 
+    /// A partial custom tariff (including a zero price) must never be replaced by a catalog guess.
+    static func pricingForBackfill(_ model: ModelSpec, baseURL: String) -> ModelSpec? {
+        let rates = [model.inputPricePerMillion, model.outputPricePerMillion, model.cacheReadPricePerMillion,
+                     model.cacheWritePricePerMillion, model.longContextInputPricePerMillion,
+                     model.longContextOutputPricePerMillion, model.longContextCachedInputPricePerMillion]
+        if model.audioRates != nil || rates.contains(where: { $0 != nil }) { return model }
+        guard let preset = match(modelID: model.id, baseURL: baseURL) else { return nil }
+        var priced = model
+        apply(preset, to: &priced)
+        return priced
+    }
+
     static func apply(_ preset: Preset, to spec: inout ModelSpec) {
         spec.inputPricePerMillion = preset.inputPerMillion
         spec.outputPricePerMillion = preset.outputPerMillion

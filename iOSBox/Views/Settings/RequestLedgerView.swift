@@ -93,16 +93,16 @@ struct RequestLedgerView: View {
             var models = provider.models
             var matched: [ModelSpec] = []
             for item in group {
-                guard let preset = ModelPricingCatalog.match(modelID: item.modelID, baseURL: provider.baseURL) else { continue }
                 if let index = models.firstIndex(where: { $0.id == item.modelID }) {
-                    ModelPricingCatalog.apply(preset, to: &models[index])
-                    matched.append(models[index])
+                    guard let priced = ModelPricingCatalog.pricingForBackfill(models[index], baseURL: provider.baseURL) else { continue }
+                    models[index] = priced
+                    matched.append(priced)
                 } else {
                     var model = ModelSpec(id: item.modelID, displayName: item.modelDisplayName, isEnabled: false)
                     model.catalogStatus = .manual
-                    ModelPricingCatalog.apply(preset, to: &model)
-                    models.append(model)
-                    matched.append(model)
+                    guard let priced = ModelPricingCatalog.pricingForBackfill(model, baseURL: provider.baseURL) else { continue }
+                    models.append(priced)
+                    matched.append(priced)
                 }
             }
             if !matched.isEmpty { changes.append(.init(provider: provider, models: models, backfill: matched)) }
@@ -114,7 +114,7 @@ struct RequestLedgerView: View {
         do {
             let backfilled = try RequestLedger.savePricing(changes, in: modelContext)
             let matched = changes.reduce(0) { $0 + $1.backfill.count }
-            autoPriceFeedback = String(localized: "已匹配 \(matched) 个模型参考单价，并补算 \(backfilled) 条记录。")
+            autoPriceFeedback = String(localized: "已按 \(matched) 个模型的单价补算 \(backfilled) 条记录。")
         } catch {
             autoPriceFeedback = String(localized: "保存失败，请保留输入并重试。")
         }
@@ -254,7 +254,7 @@ struct RequestLedgerView: View {
                                     Button {
                                         autoMatchAndBackfillUnpriced(targets: unpricedTargets)
                                     } label: {
-                                        Label("一键匹配主流参考价并补算", systemImage: "wand.and.stars")
+                                        Label("按已设单价补算，缺价时使用参考价", systemImage: "wand.and.stars")
                                     }
                                     Divider()
                                     ForEach(unpricedTargets) { target in

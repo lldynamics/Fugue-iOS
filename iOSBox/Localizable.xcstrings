@@ -7515,40 +7515,6 @@
         }
       }
     },
-    "一键匹配主流参考价并补算": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Auto-Match Reference Prices & Recalculate"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Auto-Match Reference Prices & Recalculate"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "参考価格を自動マッチングして再計算"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "一键匹配主流参考价并补算"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "一鍵比對主流參考價並補算"
-          }
-        }
-      }
-    },
     "一键填入主流参考价（%@）": {
       "localizations": {
         "en": {
@@ -38241,40 +38207,6 @@
         }
       }
     },
-    "已匹配 %lld 个模型参考单价，并补算 %lld 条记录。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Matched reference pricing for %lld models and updated %lld records."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Matched reference pricing for %lld models and updated %lld records."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld 個のモデルに参考単価を適用し、%lld 件のレコードを再計算しました。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已匹配 %lld 个模型参考单价，并补算 %lld 条记录。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已配對 %lld 個模型參考單價，並補算 %lld 筆記錄。"
-          }
-        }
-      }
-    },
     "已压缩前 %lld 条历史摘要": {
       "localizations": {
         "en": {
@@ -39359,6 +39291,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "已中斷"
+          }
+        }
+      }
+    },
+    "已按 %lld 个模型的单价补算 %lld 条记录。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Used prices for %lld models to backfill %lld records."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Used prices for %lld models to backfill %lld records."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 個のモデルの単価で %lld 件の記録を再計算しました。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已按 %lld 个模型的单价补算 %lld 条记录。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已按 %lld 個模型的單價補算 %lld 筆記錄。"
           }
         }
       }
@@ -49151,6 +49117,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "依實際路由計費，服務商沒有固定單價。"
+          }
+        }
+      }
+    },
+    "按已设单价补算，缺价时使用参考价": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recalculate using configured prices or, if missing, reference prices"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recalculate using configured prices or, if missing, reference prices"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "設定済みの単価で再計算し、未設定の場合は参考価格を使用"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按已设单价补算，缺价时使用参考价"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按已設單價補算，缺價時使用參考價"
           }
         }
       }

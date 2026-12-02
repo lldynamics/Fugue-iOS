@@ -98,6 +98,21 @@ final class ProviderUXUpgradesTests: XCTestCase {
         XCTAssertTrue(cache.isUnsupported(.streamOptions, protocolType: .openAICompatible, baseURL: "https://b.example/v1", modelID: "m2"))
     }
 
+    func testAutomaticBackfillPrefersExistingCustomAndPartialPricing() throws {
+        let url = "https://example.test"
+        var spec = ModelSpec(id: "gpt-4o-mini")
+        XCTAssertNotNil(ModelPricingCatalog.pricingForBackfill(spec, baseURL: url)?.inputPricePerMillion)
+        spec.inputPricePerMillion = 0
+        spec.priceCurrency = "CNY"
+        XCTAssertEqual(ModelPricingCatalog.pricingForBackfill(spec, baseURL: url), spec)
+        spec.outputPricePerMillion = 17
+        spec.cacheReadPricePerMillion = 2
+        XCTAssertEqual(ModelPricingCatalog.pricingForBackfill(spec, baseURL: url), spec)
+        spec.id = "private-model"
+        XCTAssertEqual(ModelPricingCatalog.pricingForBackfill(spec, baseURL: url), spec)
+        XCTAssertNil(ModelPricingCatalog.pricingForBackfill(ModelSpec(id: "unknown-model"), baseURL: url))
+    }
+
     func testBackfillUnpricedRecordsUpdatesOnlyMissingPrices() throws {
         let providerID = UUID()
         let target = ResolvedModelTarget(
