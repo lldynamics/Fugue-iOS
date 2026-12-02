@@ -1262,18 +1262,18 @@ enum FugueV2WebDAVSyncEngine {
             hotData: hotRaw, coldData: coldRaw, manifest: fetched.manifest, loadChapters: false, casStore: casStore
         )
         let referenced = FugueV2Packager.referencedDigests(in: payload.archive, drafts: payload.drafts)
-        var downloadedBlobs = 0
-        var remainingBlobBytes = FugueV2Constants.maximumArchiveBytes - hotRaw.count - (coldRaw?.count ?? 0)
+        // State is decoded in memory under the archive limit. WebDAV publishes CAS objects
+        // as separate bounded requests, so a library can legitimately span many such requests.
+        var downloadedDigests: [String] = []
+        var largestStagedBlob = 0
         let pending = BackupBlobStaging()
         for digest in referenced {
             try Task.checkCancellation()
             let lower = digest.lowercased()
-            if let file = try? casStore.fileURL(forDigest: lower), let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize {
-                guard size <= remainingBlobBytes else { throw BackupError.fileTooLarge }
-                if try casStore.retainVerifiedBlob(digest: lower) {
-                    remainingBlobBytes -= size
-                    continue
-                }
+            let localFile = try casStore.fileURL(forDigest: lower)
+            if let size = try? localFile.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+               size <= BackupService.maximumFileBytes, try casStore.retainVerifiedBlob(digest: lower) {
+                continue
             }
             let name = FugueV2Crypto.blobFileName(lower, key: fetched.key, keyed: fetched.manifest.usesKeyedBlobNames == true)
             let (encBlob, metadata) = try await WebDAVSyncService.downloadRawData(
@@ -1281,23 +1281,26 @@ enum FugueV2WebDAVSyncEngine {
                 remotePath: "\(root)/\(FugueV2Constants.blobsDirectoryName)/\(name)",
                 username: username,
                 password: password,
-                maxBytes: min(BackupService.maximumFileBytes, remainingBlobBytes + 64), session: session
+                maxBytes: BackupService.maximumFileBytes, session: session
             )
             guard !metadata.wasRedirected else { throw WebDAVSyncError.unverifiedPublication }
             let raw = try FugueV2Crypto.openBlob(encBlob, digest: lower, using: fetched.key)
-            guard raw.count <= remainingBlobBytes else { throw BackupError.fileTooLarge }
             guard FugueV2Crypto.sha256Hex(of: raw) == lower else {
                 throw EncryptedBackupError.wrongPasswordOrCorrupted
             }
-            remainingBlobBytes -= raw.count
+            // Each staged object is released after installation. Leave room for the one
+            // additional copy required by the CAS atomic write during that pass.
+            largestStagedBlob = max(largestStagedBlob, raw.count)
+            if let free = try? FileManager.default.temporaryDirectory.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity,
+               free < raw.count + largestStagedBlob { throw CocoaError(.fileWriteOutOfSpace) }
             try pending.store.restoreData(raw, digest: lower)
-            downloadedBlobs += 1
+            downloadedDigests.append(lower)
         }
-        for digest in referenced {
-            if let bytes = pending.store.loadData(forDigest: digest) {
-                try Task.checkCancellation()
-                try casStore.restoreData(bytes, digest: digest)
-            }
+        for digest in downloadedDigests {
+            try Task.checkCancellation()
+            guard let bytes = pending.store.loadData(forDigest: digest) else { throw BackupError.unrecognizedFormat }
+            try casStore.restoreData(bytes, digest: digest)
+            try FileManager.default.removeItem(at: pending.store.fileURL(forDigest: digest))
         }
 
         try FugueV2Packager.loadBookChapters(in: &payload.archive, from: casStore)
@@ -1305,7 +1308,7 @@ enum FugueV2WebDAVSyncEngine {
             payload: payload,
             manifest: fetched.manifest,
             manifestMetadata: fetched.metadata,
-            downloadedBlobCount: downloadedBlobs,
+            downloadedBlobCount: downloadedDigests.count,
             reusedCachedColdArchive: reusedCold,
             snapshotLineage: fetched.snapshotLineage
         )

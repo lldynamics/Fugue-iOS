@@ -468,6 +468,55 @@ final class WebDAVMergeRegressionTests: XCTestCase {
         XCTAssertEqual(Set(restored.payload.archive.conversations.map(\.title)), ["Hot 3", "Cold 3"])
     }
 
+    func testPublishedAttachmentLibraryLargerThanStateLimitRestoresToAFreshDevice() async throws {
+        let fixture = try syncFixture()
+        defer { fixture.session.invalidateAndCancel() }
+        let source = BackupBlobStaging()
+        let destination = BackupBlobStaging()
+        let origin = try database()
+        let chat = Conversation(title: "Large attachment library")
+        origin.mainContext.insert(chat)
+
+        let bytesPerFile = 8 * 1024 * 1024
+        let fileCount = FugueV2Constants.maximumArchiveBytes / bytesPerFile + 1
+        let marker = Data(UUID().uuidString.utf8)
+        var digests: [String] = []
+        var insertedFiles: [URL] = []
+        defer { for file in insertedFiles { try? FileManager.default.removeItem(at: file) } }
+        for index in 0..<fileCount {
+            var bytes = Data(repeating: UInt8(index), count: bytesPerFile)
+            bytes.replaceSubrange(0..<marker.count, with: marker)
+            let digest = try source.store.storeData(bytes)
+            let file = try CASBlobStore.shared.fileURL(forDigest: digest)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+            if !FileManager.default.fileExists(atPath: file.path) { insertedFiles.append(file) }
+            digests.append(digest)
+            let attachment = MessageAttachment(kind: .document, fileName: "Sample \(index)",
+                                               mimeType: "application/octet-stream", byteSize: bytes.count, blobDigest: digest)
+            let message = ChatMessage(role: .user, content: "Attachment \(index)", attachments: [attachment], sortIndex: index)
+            origin.mainContext.insert(message)
+            message.conversation = chat
+        }
+        try origin.mainContext.save()
+        let payload = try await BackupService.makeV2Payload(context: origin.mainContext,
+            knowledgeStore: PresetKnowledgeStore(fileURL: nil), includeSecrets: false, casStore: source.store)
+        let publication = try await push(payload, to: fixture, casStore: source.store)
+        XCTAssertEqual(publication.stats.uploadedBlobCount, fileCount)
+
+        let fresh = try await pull(from: fixture, casStore: destination.store)
+        XCTAssertEqual(fresh.downloadedBlobCount, fileCount)
+        XCTAssertEqual(fresh.payload.archive.conversations.first?.messages.flatMap(\.attachments).compactMap(\.blobDigest), digests)
+        let restored = try database()
+        let summary = try EncryptedBackupService.applyDecryptedPayload(fresh.payload, to: restored.mainContext,
+            knowledgeStore: PresetKnowledgeStore(fileURL: nil), staging: destination)
+        XCTAssertEqual(summary.conversations, 1)
+        let restoredChat = try XCTUnwrap(restored.mainContext.fetch(FetchDescriptor<Conversation>()).first)
+        XCTAssertEqual(restoredChat.sortedMessages.flatMap(\.attachments).compactMap(\.blobDigest), digests)
+        for digest in digests { XCTAssertTrue(try CASBlobStore.shared.retainVerifiedBlob(digest: digest)) }
+        let repeated = try await pull(from: fixture, casStore: destination.store)
+        XCTAssertEqual(repeated.downloadedBlobCount, 0)
+    }
+
     func testTextEditWith64UnchangedChapterBlobsChecksTheDirectoryOnce() async throws {
         let fixture = try syncFixture()
         defer { fixture.session.invalidateAndCancel() }
