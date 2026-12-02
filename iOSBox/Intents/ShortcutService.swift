@@ -126,11 +126,26 @@ enum ShortcutService {
         return firstReady.id
     }
 
+    struct BoundBook: Equatable {
+        let id: UUID
+        let title: String
+    }
+
+    static func boundBooks(for skill: SkillPresetEntity, context: ModelContext) throws -> [BoundBook] {
+        guard skill.id.hasPrefix("preset:"), let id = UUID(uuidString: String(skill.id.dropFirst(7))),
+              let preset = try context.fetch(FetchDescriptor<AssistantPreset>(predicate: #Predicate { $0.id == id })).first
+        else { return [] }
+        return try preset.knowledgeVolumeIDs.compactMap { id in
+            try BookLibrary.find(id, in: context).map { BoundBook(id: id, title: $0.title) }
+        }
+    }
+
     static func startSkill(
         skill: SkillPresetEntity,
         rawInput: String,
         modelID: String,
         image: MessageAttachment? = nil,
+        approvedBooks: [BoundBook] = [],
         context suppliedContext: ModelContext? = nil,
         engine suppliedEngine: ChatEngine? = nil,
         consentDefaults: UserDefaults = AppCompliance.consentDefaults,
@@ -180,6 +195,11 @@ enum ShortcutService {
             conversation.systemPrompt = skill.systemPrompt
         }
 
+        if !approvedBooks.isEmpty {
+            guard try boundBooks(for: skill, context: context) == approvedBooks else { throw AppCompliance.RequestChanged() }
+            conversation.assistanceSettings.knowledgeVolumeIDs = approvedBooks.map(\.id)
+        }
+
         context.insert(conversation)
         try context.save()
         let outcome = engine.sendUserMessage(
@@ -189,7 +209,7 @@ enum ShortcutService {
             providers: providers,
             context: context,
             kind: .shortcut,
-            options: GenerationOptions(omitKnowledge: true)
+            options: GenerationOptions(omitMemory: true, omitKnowledge: approvedBooks.isEmpty)
         )
         guard outcome == .sent else {
             context.delete(conversation)

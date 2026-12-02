@@ -11799,6 +11799,40 @@
         }
       }
     },
+    "仅发送本次输入": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send Only This Input"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send Only This Input"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今回の入力のみ送信"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅发送本次输入"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "僅傳送本次輸入"
+          }
+        }
+      }
+    },
     "仅发送本次附件": {
       "localizations": {
         "en": {
@@ -25555,6 +25589,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "可合併的現有對話：%lld"
+          }
+        }
+      }
+    },
+    "可将以下书目中匹配的原文随本次输入发给 %@：%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can send matching excerpts from these books to %@ along with your input: %@"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can send matching excerpts from these books to %@ along with your input: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今回の入力と一緒に、次の本の関連箇所を%@に送信できます：%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可将以下书目中匹配的原文随本次输入发给 %@：%@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可將以下書目中相符的原文隨本次輸入傳送給 %@：%@"
           }
         }
       }
@@ -75437,6 +75505,40 @@
         }
       }
     },
+    "绑定书目": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Linked Books"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Linked Books"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "関連付けた本"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "绑定书目"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "綁定書目"
+          }
+        }
+      }
+    },
     "绑定参考资料后，单聊、Arena 并发对比与圆桌群聊会自动检索高相关原文片段并带精确章节/页码作答；开启「工具」时模型也可主动调用 search_documents 深入查阅。": {
       "localizations": {
         "en": {
@@ -95109,6 +95211,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "阿里雲百煉 DashScope"
+          }
+        }
+      }
+    },
+    "附上匹配的书摘": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Include Matching Book Excerpts"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Include Matching Book Excerpts"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "関連する本の抜粋を含める"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "附上匹配的书摘"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "附上相符的書摘"
           }
         }
       }

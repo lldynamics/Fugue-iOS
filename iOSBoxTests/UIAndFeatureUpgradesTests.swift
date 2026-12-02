@@ -446,6 +446,27 @@ final class UIAndFeatureUpgradesTests: XCTestCase {
         XCTAssertEqual(answer, #"{"merchant":"Coffee Lab","amount":38.0,"currency":"CNY"}"#)
         XCTAssertTrue(promptCapture.get().contains("Coffee Lab"))
 
+        let preset = AssistantPreset(name: "Library", systemPrompt: "Answer briefly.")
+        ctx.insert(preset)
+        let book = try BookLibrary.store(PreparedBook(BookManuscript(title: "Orchid notes", chapters: [
+            BookChapter(title: "Orchid", text: "The orchid specimen has a violet petal.")
+        ])), in: ctx)
+        try PresetKnowledgeStore.shared.setVolumeIDs([book.id], for: preset.id)
+        defer { try? PresetKnowledgeStore.shared.setVolumeIDs([], for: preset.id) }
+        let skill = SkillPresetEntity(id: "preset:\(preset.id)", name: preset.name, subtitle: "", systemPrompt: "", userPrefix: "")
+        let books = try ShortcutService.boundBooks(for: skill, context: ctx)
+        XCTAssertEqual(books, [.init(id: book.id, title: book.title)])
+        for approved in [[], books] {
+            let chat = try ShortcutService.startSkill(skill: skill, rawInput: "orchid specimen", modelID: resolvedModelID,
+                approvedBooks: approved, context: ctx, engine: mockEngine, consentDefaults: consentDefaults)
+            _ = try await ShortcutService.answer(for: ShortcutService.Turn(chat, engine: mockEngine),
+                                                  within: .seconds(10), engine: mockEngine)
+            XCTAssertEqual(promptCapture.get().contains("violet petal"), !approved.isEmpty)
+        }
+        book.title = "Renamed"
+        XCTAssertThrowsError(try ShortcutService.startSkill(skill: skill, rawInput: "orchid", modelID: resolvedModelID,
+            approvedBooks: books, context: ctx, engine: mockEngine, consentDefaults: consentDefaults))
+
         // Spotlight indexing & deep-link identifier round-trip (opt-in enabled)
         SpotlightIndexService.shared.setEnabled(true)
         defer { SpotlightIndexService.shared.setEnabled(false) }

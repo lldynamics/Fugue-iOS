@@ -95,6 +95,15 @@ struct SkillPresetEntityQuery: EntityStringQuery {
     }
 }
 
+enum SkillBookContext: String, AppEnum {
+    case questionOnly, includeExcerpts
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "绑定书目"
+    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
+        .questionOnly: "仅发送本次输入",
+        .includeExcerpts: "附上匹配的书摘"
+    ]
+}
+
 struct RunSkillIntent: AppIntent {
     static let title: LocalizedStringResource = "运行 AI 技能"
     static let description = IntentDescription("调用「夜奔」中的自定义助手或结构化技能（如提取账单 JSON、提炼待办、翻译总结），支持绑定操作按钮与快捷指令流水线。")
@@ -115,11 +124,15 @@ struct RunSkillIntent: AppIntent {
     @Parameter(title: "指定模型（留空自动选就绪模型）")
     var model: ModelEntity?
 
+    @Parameter(title: "绑定书目")
+    var bookContext: SkillBookContext?
+
     static var parameterSummary: some ParameterSummary {
         Summary("运行技能 \(\.$skill)") {
             \.$input
             \.$image
             \.$model
+            \.$bookContext
         }
     }
 
@@ -146,8 +159,8 @@ struct RunSkillIntent: AppIntent {
         let context = AppRuntime.persistence.container.mainContext
         let chosenModelID = try ShortcutService.resolveSkillModelID(preferredModelID: model?.id, requiresVision: processedImage != nil, context: context)
 
+        let recipient = try ShortcutService.recipientSnapshot(for: chosenModelID, context: context)
         if !AppCompliance.hasAcceptedAIDisclosure() {
-            let recipient = try ShortcutService.recipientSnapshot(for: chosenModelID, context: context)
             let dialog: IntentDialog = processedImage != nil
                 ? "将所选图片和问题发给 \(recipient.label)。同意此次及后续主动发起的 AI 请求？可在「夜奔」中撤回。"
                 : "将问题发给 \(recipient.label)。同意此次及后续主动发起的 AI 请求？可在「夜奔」中撤回。"
@@ -159,11 +172,31 @@ struct RunSkillIntent: AppIntent {
             AppCompliance.setAcceptedAIDisclosure(true)
         }
 
+        let books = try ShortcutService.boundBooks(for: skill, context: context)
+        var approvedBooks: [ShortcutService.BoundBook] = []
+        if !books.isEmpty && bookContext != .questionOnly {
+            let titles = books.map(\.title).joined(separator: "、")
+            let dialog: IntentDialog = "可将以下书目中匹配的原文随本次输入发给 \(recipient.label)：\(titles)"
+            if let bookContext {
+                if bookContext == .includeExcerpts {
+                    try await requestConfirmation(dialog: dialog)
+                    approvedBooks = books
+                }
+            } else if try await $bookContext.requestDisambiguation(among: [.questionOnly, .includeExcerpts], dialog: dialog) == .includeExcerpts {
+                approvedBooks = books
+            }
+        }
+        try Task.checkCancellation()
+        guard try ShortcutService.recipientSnapshot(for: chosenModelID, context: context) == recipient else {
+            throw AppCompliance.RequestChanged()
+        }
+
         let conversation = try ShortcutService.startSkill(
             skill: skill,
             rawInput: input ?? "",
             modelID: chosenModelID,
             image: processedImage,
+            approvedBooks: approvedBooks,
             context: context
         )
         let turn = try ShortcutService.Turn(conversation)
