@@ -183,6 +183,10 @@ extension EnglishRoleplayTurn {
                     merged.blindspotPattern = b
                 }
                 merged.usedTargetPhrases = EnglishLessonPractice.uniquePhrases(merged.usedTargetPhrases + peer.usedTargetPhrases)
+                // Older archives omit this flag. An explicit completed reply wins over a pending copy.
+                if peer.awaitingTutorReply == false || merged.awaitingTutorReply == nil {
+                    merged.awaitingTutorReply = peer.awaitingTutorReply
+                }
                 if peer.interrupted == true { merged.interrupted = true }
             }
             return merged

@@ -503,6 +503,71 @@ final class EnglishCoachStore {
 
     // MARK: - Roleplay Turn & Dual-Mode Sync (Active English Lesson)
 
+    /// Commit the learner's turn before sending the network request. A retry reuses its ID.
+    func beginTurnBasedReply(sessionID: UUID, text: String, now: Date = Date()) throws -> EnglishRoleplayTurn {
+        let turns = activeLesson?.id == sessionID ? activeLesson?.roleplayTurns : freeSession(id: sessionID)?.turns
+        if let last = turns?.last,
+           last.awaitingTutorReply == true {
+            guard last.text == text else { throw AppCompliance.RequestChanged() }
+            return last
+        }
+        var turn = EnglishRoleplayTurn(speaker: .learner, text: text, awaitingTutorReply: true, createdAt: now)
+        try updateTurnBasedSession(sessionID, now: now) { turns, targets in
+            turn.usedTargetPhrases = Self.matchedTargets(in: text, targets: targets)
+            turns.append(turn)
+        }
+        return turn
+    }
+
+    func finishTurnBasedReply(sessionID: UUID, turnID: UUID, exchange: RoleplayExchangeResponse, now: Date = Date()) throws {
+        try updateTurnBasedSession(sessionID, now: now, exchange: exchange) { turns, _ in
+            guard let i = turns.indices.last, turns[i].id == turnID, turns[i].awaitingTutorReply == true else {
+                throw AppCompliance.RequestChanged()
+            }
+            turns[i].awaitingTutorReply = false
+            turns[i].grammarCorrection = exchange.grammarCorrection.flatMap { $0.isEmpty ? nil : $0 }
+            turns[i].nativeRecast = exchange.nativeRecast.flatMap { $0.isEmpty ? nil : $0 }
+            turns[i].blindspotPattern = exchange.blindspotPattern.flatMap { $0.isEmpty ? nil : $0 }
+            turns.append(EnglishRoleplayTurn(speaker: .tutor, text: exchange.tutorReply,
+                                             hintZh: exchange.tutorHintZh.flatMap { $0.isEmpty ? nil : $0 },
+                                             createdAt: max(now, turns[i].createdAt.addingTimeInterval(0.01))))
+        }
+    }
+
+    private func updateTurnBasedSession(_ id: UUID, now: Date, exchange: RoleplayExchangeResponse? = nil,
+                                        update: (inout [EnglishRoleplayTurn], [String]) throws -> Void) throws {
+        var state = persistedState
+        let learnerText: String?
+        let english: Bool
+        if var lesson = state.activeLesson, lesson.id == id {
+            learnerText = lesson.roleplayTurns.last?.text
+            english = true
+            try update(&lesson.roleplayTurns, lesson.chunks.map(\.phrase))
+            Self.reconcile(&lesson, journal: &state.journalEntries, memory: &state.memory)
+            state.activeLesson = lesson
+        } else if let i = state.freePracticeSessions.firstIndex(where: { $0.id == id && $0.isResumable }) {
+            var session = state.freePracticeSessions[i]
+            learnerText = session.turns.last?.text
+            english = session.profile.language == "en"
+            try update(&session.turns, session.targets.map(\.expression))
+            session.lastMode = .turnBased
+            session.updatedAt = now
+            state.freePracticeSessions[i] = session
+        } else {
+            throw AppCompliance.RequestChanged()
+        }
+        if english, let learnerText,
+           let pattern = exchange?.blindspotPattern?.trimmingCharacters(in: .whitespacesAndNewlines), !pattern.isEmpty,
+           let recast = exchange?.nativeRecast?.trimmingCharacters(in: .whitespacesAndNewlines), !recast.isEmpty {
+            Self.recordGrammarBlindspot(pattern: pattern, userExample: learnerText, nativeFix: recast, in: &state.memory)
+        }
+        try persist(state)
+        activeLesson = state.activeLesson
+        journalEntries = state.journalEntries
+        memory = state.memory
+        freePracticeSessions = state.freePracticeSessions
+    }
+
     func appendRoleplayExchange(
         learnerText: String,
         grammarCorrection: String?,
@@ -511,35 +576,9 @@ final class EnglishCoachStore {
         tutorReply: String,
         tutorHintZh: String?
     ) {
-        guard var lesson = activeLesson else { return }
-
-        let detectedPhrases = EnglishLessonPractice.phrases(in: learnerText, from: lesson.chunks.map(\.phrase))
-
-        let learnerTurn = EnglishRoleplayTurn(
-            speaker: .learner,
-            text: learnerText,
-            grammarCorrection: (grammarCorrection?.isEmpty == false) ? grammarCorrection : nil,
-            nativeRecast: (nativeRecast?.isEmpty == false) ? nativeRecast : nil,
-            blindspotPattern: (blindspotPattern?.isEmpty == false) ? blindspotPattern : nil,
-            usedTargetPhrases: detectedPhrases
-        )
-        let tutorTurn = EnglishRoleplayTurn(
-            speaker: .tutor,
-            text: tutorReply,
-            hintZh: (tutorHintZh?.isEmpty == false) ? tutorHintZh : nil
-        )
-        lesson.roleplayTurns.append(learnerTurn)
-        lesson.roleplayTurns.append(tutorTurn)
-        activeLesson = lesson
-        reconcileActiveLesson()
-
-        if let pattern = blindspotPattern?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !pattern.isEmpty,
-           let recast = nativeRecast?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !recast.isEmpty {
-            recordGrammarBlindspot(pattern: pattern, userExample: learnerText, nativeFix: recast)
-        }
-        save()
+        guard let id = activeLesson?.id else { return }
+        appendTurnBasedExchangeToFreeSession(sessionID: id, learnerText: learnerText, grammarCorrection: grammarCorrection,
+            nativeRecast: nativeRecast, blindspotPattern: blindspotPattern, tutorReply: tutorReply, tutorHintZh: tutorHintZh)
     }
 
     /// Synchronizes finalized or interrupted lines from a Realtime call directly into the active English daily lesson.
@@ -605,6 +644,11 @@ final class EnglishCoachStore {
     }
 
     func recordGrammarBlindspot(pattern: String, userExample: String, nativeFix: String) {
+        Self.recordGrammarBlindspot(pattern: pattern, userExample: userExample, nativeFix: nativeFix, in: &memory)
+    }
+
+    private static func recordGrammarBlindspot(pattern: String, userExample: String, nativeFix: String,
+                                              in memory: inout EnglishLearnerMemory) {
         let normalized = pattern.lowercased()
         if let idx = memory.grammarBlindspots.firstIndex(where: { $0.pattern.lowercased() == normalized }) {
             memory.grammarBlindspots[idx].occurrences = min(Int.max - 1, max(0, memory.grammarBlindspots[idx].occurrences)) + 1
@@ -729,39 +773,11 @@ final class EnglishCoachStore {
         tutorHintZh: String?,
         now: Date = Date()
     ) {
-        guard let sIdx = freePracticeSessions.firstIndex(where: { $0.id == sessionID }) else { return }
-        var session = freePracticeSessions[sIdx]
-        session.lastMode = .turnBased
-        let matched = Self.matchedTargets(in: learnerText, targets: session.targets.map(\.expression))
-
-        let learnerTurn = EnglishRoleplayTurn(
-            speaker: .learner,
-            text: learnerText,
-            grammarCorrection: (grammarCorrection?.isEmpty == false) ? grammarCorrection : nil,
-            nativeRecast: (nativeRecast?.isEmpty == false) ? nativeRecast : nil,
-            blindspotPattern: (blindspotPattern?.isEmpty == false) ? blindspotPattern : nil,
-            usedTargetPhrases: matched,
-            createdAt: now
-        )
-        let tutorTurn = EnglishRoleplayTurn(
-            speaker: .tutor,
-            text: tutorReply,
-            hintZh: (tutorHintZh?.isEmpty == false) ? tutorHintZh : nil,
-            createdAt: now.addingTimeInterval(0.01)
-        )
-        session.turns.append(learnerTurn)
-        session.turns.append(tutorTurn)
-        session.updatedAt = now
-        freePracticeSessions[sIdx] = session
-
-        if session.profile.language == "en",
-           let pattern = blindspotPattern?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !pattern.isEmpty,
-           let recast = nativeRecast?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !recast.isEmpty {
-            recordGrammarBlindspot(pattern: pattern, userExample: learnerText, nativeFix: recast)
-        }
-        save()
+        guard let turn = try? beginTurnBasedReply(sessionID: sessionID, text: learnerText, now: now) else { return }
+        try? finishTurnBasedReply(sessionID: sessionID, turnID: turn.id, exchange: .init(
+            tutorReply: tutorReply, tutorHintZh: tutorHintZh, grammarCorrection: grammarCorrection,
+            nativeRecast: nativeRecast, blindspotPattern: blindspotPattern
+        ), now: now)
     }
 
     func applyReviewAndFinishFreeSession(

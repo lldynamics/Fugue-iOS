@@ -184,7 +184,6 @@ enum EnglishTutorLLMService {
         lesson: EnglishDailyLesson,
         profile: EnglishLearnerProfile,
         memory: EnglishLearnerMemory,
-        learnerUtterance: String,
         target: ResolvedModelTarget,
         provider: ProviderConfig,
         spec: ModelSpec,
@@ -210,13 +209,12 @@ enum EnglishTutorLLMService {
         """
 
         var history: [LLMPromptMessage] = []
-        for turn in lesson.roleplayTurns.suffix(10) {
+        for turn in lesson.roleplayTurns.suffix(11) {
             history.append(LLMPromptMessage(
                 role: turn.speaker == .tutor ? .assistant : .user,
                 content: turn.text
             ))
         }
-        history.append(LLMPromptMessage(role: .user, content: learnerUtterance))
 
         let raw = try await runCompletion(
             systemPrompt: sysPrompt,
@@ -318,7 +316,6 @@ enum EnglishTutorLLMService {
     @MainActor
     static func replyInFreePractice(
         session: CoachPracticeSession,
-        learnerUtterance: String,
         target: ResolvedModelTarget,
         provider: ProviderConfig,
         spec: ModelSpec,
@@ -344,13 +341,12 @@ enum EnglishTutorLLMService {
         """
 
         var history: [LLMPromptMessage] = []
-        for turn in session.turns.suffix(10) where turn.interrupted != true {
+        for turn in session.turns.suffix(11) where turn.interrupted != true {
             history.append(LLMPromptMessage(
                 role: turn.speaker == .tutor ? .assistant : .user,
                 content: turn.text
             ))
         }
-        history.append(LLMPromptMessage(role: .user, content: learnerUtterance))
 
         let raw = try await runCompletion(
             systemPrompt: sysPrompt,

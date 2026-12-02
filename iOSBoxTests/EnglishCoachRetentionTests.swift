@@ -9,6 +9,37 @@ final class EnglishCoachRetentionTests: XCTestCase {
                       providers: [], presets: [], conversations: [], englishCoach: try store.snapshotForBackup())
     }
 
+    func testPendingTutorRepliesSurviveExitAndRetryExactlyOnce() throws {
+        let url = try TestStoreDirectory.make().appendingPathComponent("practice.json")
+        let original = EnglishCoachStore(fileURL: url)
+        XCTAssertTrue(original.loadSampleStarterLesson())
+        let lessonID = try XCTUnwrap(original.activeLesson?.id)
+        let freeID = original.createFreePracticeSession(profile: PracticeProfile(), mode: .turnBased).id
+        let text = "Could we follow up tomorrow?"
+        for id in [lessonID, freeID] {
+            let first = EnglishCoachStore(fileURL: url)
+            let pending = try first.beginTurnBasedReply(sessionID: id, text: text)
+            let resumed = EnglishCoachStore(fileURL: url)
+            XCTAssertEqual(try resumed.beginTurnBasedReply(sessionID: id, text: text).id, pending.id)
+            XCTAssertThrowsError(try resumed.beginTurnBasedReply(sessionID: id, text: "Different"))
+            let exchange = RoleplayExchangeResponse(tutorReply: "Of course.", tutorHintZh: nil,
+                grammarCorrection: nil, nativeRecast: nil, blindspotPattern: nil)
+            XCTAssertThrowsError(try resumed.finishTurnBasedReply(sessionID: id, turnID: UUID(), exchange: exchange))
+            try resumed.finishTurnBasedReply(sessionID: id, turnID: pending.id, exchange: exchange)
+            XCTAssertThrowsError(try resumed.finishTurnBasedReply(sessionID: id, turnID: pending.id, exchange: exchange))
+            let reopened = EnglishCoachStore(fileURL: url)
+            let turns = id == lessonID ? reopened.activeLesson?.roleplayTurns : reopened.freeSession(id: id)?.turns
+            XCTAssertEqual(turns?.filter { $0.text == text }.map(\.id), [pending.id])
+            let completed = try XCTUnwrap(turns?.first { $0.id == pending.id })
+            XCTAssertEqual(completed.awaitingTutorReply, false)
+            var legacy = pending
+            legacy.awaitingTutorReply = nil
+            XCTAssertEqual(EnglishRoleplayTurn.mergedTranscript([legacy], [pending]).first?.awaitingTutorReply, true)
+            XCTAssertEqual(EnglishRoleplayTurn.mergedTranscript([pending], [completed]).first?.awaitingTutorReply, false)
+            XCTAssertEqual(turns?.last?.text, exchange.tutorReply)
+        }
+    }
+
     func testLongPracticeHistoryRoundTripsThroughPlainAndEncryptedArchives() throws {
         let directory = try TestStoreDirectory.make()
         let sourceURL = directory.appendingPathComponent("source.json")

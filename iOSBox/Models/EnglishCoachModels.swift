@@ -234,6 +234,7 @@ struct EnglishRoleplayTurn: Codable, Identifiable, Equatable, Sendable {
     var blindspotPattern: String? = nil
     var usedTargetPhrases: [String] = []
     var interrupted: Bool? = nil
+    var awaitingTutorReply: Bool? = nil
     var createdAt: Date = Date()
 }
 

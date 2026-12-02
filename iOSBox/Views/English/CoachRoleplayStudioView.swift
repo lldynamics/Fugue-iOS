@@ -146,6 +146,7 @@ struct CoachRoleplayStudioView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("暂存退出") {
+                        replyTask?.cancel()
                         tearDownActiveAudio()
                         dismiss()
                     }
@@ -599,6 +600,10 @@ struct CoachRoleplayStudioView: View {
                     .font(.caption2)
                     .foregroundStyle(DS.StatusText.warning)
             }
+            if pendingTurn != nil && !isSending {
+                Button("重试上一轮回复") { sendTurnBasedUtterance() }
+                    .buttonStyle(.bordered)
+            }
             HStack(alignment: .bottom, spacing: DS.Spacing.sm) {
                 Button {
                     toggleTurnRecording()
@@ -609,10 +614,11 @@ struct CoachRoleplayStudioView: View {
                         .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
                 }
                 .buttonStyle(.plain)
-                .disabled(isSending)
+                .disabled(isSending || pendingTurn != nil)
                 .accessibilityLabel(speechCoach.isRecording ? String(localized: "停止录音") : String(localized: "开口回答"))
 
                 TextField("开口说或输入外语回答…", text: $draftInput, axis: .vertical)
+                    .disabled(pendingTurn != nil)
                     .textInputAutocapitalization(.sentences)
                     .lineLimit(1...4)
                     .padding(.horizontal, 12)
@@ -639,8 +645,12 @@ struct CoachRoleplayStudioView: View {
         }
     }
 
+    private var pendingTurn: EnglishRoleplayTurn? {
+        sharedTurns.last.flatMap { $0.awaitingTutorReply == true ? $0 : nil }
+    }
+
     private var canSendTurn: Bool {
-        !isSending && !draftInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !isSending && pendingTurn == nil && !draftInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     // MARK: - Actions & Coordinator Wiring
@@ -794,7 +804,9 @@ struct CoachRoleplayStudioView: View {
         if speechCoach.isRecording {
             speechCoach.stopRecording()
         }
-        let utterance = draftInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sessionID = ledgerSessionID
+        let retry = pendingTurn
+        let utterance = retry?.text ?? draftInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !utterance.isEmpty else { return }
         guard let resolved = EnglishTutorLLMService.resolveTutorTarget(
             preferredID: store.profile.preferredTargetID,
@@ -811,58 +823,51 @@ struct CoachRoleplayStudioView: View {
         let validate = resolved.provider.transmissionCheck(for: resolved.target.modelID)
 
         consent.perform(recipients: [recipient], search: false, tools: false, isCurrent: { (try? validate()) != nil }) {
-            draftInput = ""
+            guard ledgerSessionID == sessionID, !isSending else { return }
+            let turn: EnglishRoleplayTurn
+            do {
+                try validate()
+                turn = try store.beginTurnBasedReply(sessionID: sessionID, text: utterance)
+            } catch {
+                errorMessage = error.localizedDescription
+                return
+            }
+            if retry == nil { draftInput = "" }
             isSending = true
             replyTask = Task { @MainActor in
                 defer { isSending = false }
                 do {
+                    try Task.checkCancellation()
+                    guard pendingTurn?.id == turn.id else { throw AppCompliance.RequestChanged() }
                     try validate()
-                    if isDailyLesson, let lesson = store.activeLesson {
-                        let exchange = try await EnglishTutorLLMService.replyInRoleplay(
+                    let exchange: RoleplayExchangeResponse
+                    if isDailyLesson, let lesson = store.activeLesson, lesson.id == sessionID {
+                        exchange = try await EnglishTutorLLMService.replyInRoleplay(
                             lesson: lesson,
                             profile: store.profile,
                             memory: store.memory,
-                            learnerUtterance: utterance,
                             target: resolved.target,
                             provider: resolved.provider,
                             spec: resolved.spec,
                             context: modelContext
                         )
-                        try Task.checkCancellation()
-                        store.appendRoleplayExchange(
-                            learnerText: utterance,
-                            grammarCorrection: exchange.grammarCorrection,
-                            nativeRecast: exchange.nativeRecast,
-                            blindspotPattern: exchange.blindspotPattern,
-                            tutorReply: exchange.tutorReply,
-                            tutorHintZh: exchange.tutorHintZh
-                        )
-                        speakText(exchange.tutorReply, automatic: true)
-                    } else if let session = freeSession {
-                        let exchange = try await EnglishTutorLLMService.replyInFreePractice(
+                    } else if let session = freeSession, session.id == sessionID {
+                        exchange = try await EnglishTutorLLMService.replyInFreePractice(
                             session: session,
-                            learnerUtterance: utterance,
                             target: resolved.target,
                             provider: resolved.provider,
                             spec: resolved.spec,
                             context: modelContext
                         )
-                        try Task.checkCancellation()
-                        store.appendTurnBasedExchangeToFreeSession(
-                            sessionID: session.id,
-                            learnerText: utterance,
-                            grammarCorrection: exchange.grammarCorrection,
-                            nativeRecast: exchange.nativeRecast,
-                            blindspotPattern: exchange.blindspotPattern,
-                            tutorReply: exchange.tutorReply,
-                            tutorHintZh: exchange.tutorHintZh
-                        )
-                        speakText(exchange.tutorReply, automatic: true)
+                    } else {
+                        throw AppCompliance.RequestChanged()
                     }
+                    try Task.checkCancellation()
+                    try store.finishTurnBasedReply(sessionID: sessionID, turnID: turn.id, exchange: exchange)
+                    speakText(exchange.tutorReply, automatic: true)
                     preferences.triggerLightHaptic()
                 } catch is CancellationError {
                 } catch {
-                    draftInput = utterance
                     errorMessage = error.localizedDescription
                 }
             }
