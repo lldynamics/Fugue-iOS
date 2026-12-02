@@ -5,7 +5,8 @@ import UIKit
 import SwiftUI
 
 final class ShareViewController: UIViewController {
-    private var activeEpoch: String?
+    private var authorization: ShareAuthorizationGrant?
+    private var expiryTask: Task<Void, Never>?
     private var observingContent = false
     private var loadTask: Task<Void, Never>?
 
@@ -26,14 +27,39 @@ final class ShareViewController: UIViewController {
     }
 
     private func recheckAuthorization() {
-        guard observingContent, activeEpoch != SystemEntryLocation.authorizationEpoch else { return }
+        guard observingContent else { return }
+        if authorizationIsCurrent() {
+            scheduleExpiry()
+            return
+        }
         observingContent = false
+        authorization = nil
+        expiryTask?.cancel()
         loadTask?.cancel()
         presentLockedView()
     }
 
+    private func authorizationIsCurrent() -> Bool {
+        observingContent && authorization?.isCurrent(
+            epoch: SystemEntryLocation.authorizationEpoch,
+            deadline: SystemEntryLocation.authorizationDeadline
+        ) == true
+    }
+
+    private func scheduleExpiry() {
+        expiryTask?.cancel()
+        guard let expiresAt = authorization?.expiresAt else { return }
+        expiryTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(max(0, expiresAt.timeIntervalSinceNow))) }
+            catch { return }
+            self?.recheckAuthorization()
+        }
+    }
+
     private func startShareFlow() {
         loadTask?.cancel()
+        expiryTask?.cancel()
+        observingContent = false
         presentContent(AnyView(NavigationStack {
             ProgressView(String(localized: "正在读取分享内容…"))
                 .toolbar {
@@ -48,6 +74,7 @@ final class ShareViewController: UIViewController {
             guard let self else { return }
             do {
                 let epoch = SystemEntryLocation.authorizationEpoch
+                let started = Date()
                 if SystemEntryLocation.isSharedAppLockEnabled {
                     let context = LAContext()
                     context.localizedFallbackTitle = String(localized: "使用设备密码")
@@ -71,14 +98,22 @@ final class ShareViewController: UIViewController {
                 try Task.checkCancellation()
                 let store = try SystemEntryStore()
                 let models = (try? store.models()) ?? []
-                guard epoch == SystemEntryLocation.authorizationEpoch else { presentLockedView(); return }
-                activeEpoch = epoch
+                authorization = ShareAuthorizationGrant(epoch: epoch, startedAt: started)
                 observingContent = true
-                presentContent(AnyView(ReadingComposerView(input: input, models: models, connection: { entry in
-                    // Recheck the manifest immediately before sending; revoked entries fail closed.
-                    guard epoch == SystemEntryLocation.authorizationEpoch, try store.models().contains(entry) else { throw SystemEntryError.noModel }
+                guard authorizationIsCurrent() else { recheckAuthorization(); return }
+                scheduleExpiry()
+                presentContent(AnyView(ReadingComposerView(input: input, models: models, connection: { [weak self] entry in
+                    guard self?.authorizationIsCurrent() == true, try store.models().contains(entry) else {
+                        throw SystemEntryError.noModel
+                    }
                     return try SharedConnectionKeychain().load(id: entry.connectionID)
-                }, persist: { try store.save($0) }, saveDraft: { try store.saveDraft($0) }, close: { [weak self] _ in
+                }, persist: { [weak self] in
+                    guard self?.authorizationIsCurrent() == true else { throw SystemEntryError.unavailable }
+                    try store.save($0)
+                }, saveDraft: { [weak self] in
+                    guard self?.authorizationIsCurrent() == true else { throw SystemEntryError.unavailable }
+                    try store.saveDraft($0)
+                }, close: { [weak self] _ in
                     self?.extensionContext?.completeRequest(returningItems: nil)
                 })))
             } catch is CancellationError {
@@ -146,6 +181,7 @@ final class ShareViewController: UIViewController {
     }
 
     deinit {
+        expiryTask?.cancel()
         loadTask?.cancel()
         CFNotificationCenterRemoveEveryObserver(CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque())
     }

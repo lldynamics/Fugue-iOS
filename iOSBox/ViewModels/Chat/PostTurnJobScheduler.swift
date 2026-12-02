@@ -32,15 +32,32 @@ final class PostTurnJobScheduler {
     func finishTurnLifecycle(
         conversation: Conversation,
         context: ModelContext,
+        appendedReply: ChatMessage? = nil,
         searchIndexer: SearchIndexer = .shared
     ) {
         guard ChatEngine.isAlive(conversation) else { return }
         sessionStore.finishAllSlots(in: conversation.id)
-        conversation.recomputeSummary()
+        try? saveConversationChanges(conversation, context: context, appendedReply: appendedReply, searchIndexer: searchIndexer)
+    }
+
+    func saveConversationChanges(
+        _ conversation: Conversation,
+        context: ModelContext,
+        appendedReply: ChatMessage? = nil,
+        searchIndexer: SearchIndexer = .shared
+    ) throws {
+        let changedReply = appendedReply.flatMap { reply -> ChatMessage? in
+            ChatEngine.isAlive(reply) && conversation.finishLinearAppend(reply: reply) ? reply : nil
+        }
+        if changedReply == nil { conversation.recomputeSummary() }
         conversation.updatedAt = Date()
-        try? context.save()
+        try context.save()
         sessionStore.existingSession(for: conversation.id)?.invalidateTimelineSnapshot()
-        searchIndexer.markConversationDirty(conversation.id, in: context.container)
-        SpotlightIndexService.shared.indexConversation(conversation)
+        if let changedReply {
+            searchIndexer.markMessagesChanged([changedReply.id], conversationID: conversation.id, in: context.container)
+        } else {
+            searchIndexer.markConversationDirty(conversation.id, in: context.container)
+        }
+        SpotlightIndexService.shared.indexConversation(conversation, changedMessages: changedReply.map { [$0] })
     }
 }

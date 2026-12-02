@@ -59,6 +59,35 @@ struct PendingRequestMetrics: Sendable {
     }
 }
 
+/// Keeps the open paragraph so a separator or a formula can span network chunks.
+struct StreamingMathParagraphs {
+    private var openParagraph = Data()
+    private var previousWasLF = false
+
+    init(initialText: String = "") {
+        let start = initialText.range(of: "\n\n", options: .backwards)?.upperBound ?? initialText.startIndex
+        let tail = initialText[start...]
+        openParagraph.append(contentsOf: tail.utf8)
+        previousWasLF = tail.utf8.last == 10
+    }
+
+    mutating func append(_ delta: String, prewarm: (String) -> Void) {
+        for byte in delta.utf8 {
+            openParagraph.append(byte)
+            if byte == 10 && previousWasLF {
+                if openParagraph.contains(36) || openParagraph.contains(92) {
+                    let text = String(decoding: openParagraph, as: UTF8.self)
+                    if text.contains("$") || text.contains("\\(") { prewarm(text) }
+                }
+                openParagraph.removeAll(keepingCapacity: true)
+                previousWasLF = false
+            } else {
+                previousWasLF = byte == 10
+            }
+        }
+    }
+}
+
 /// Per-message `@Observable` streaming buffer isolating 30-60 Hz token updates from SwiftData
 /// `@Model` instances. Incoming deltas mutate plain Swift staging strings and coalesce UI refreshes
 /// to ~28ms (~35Hz) while writing SwiftData checkpoints only every 4 seconds or on backgrounding.
@@ -78,7 +107,7 @@ final class StreamingSlotState {
     @ObservationIgnored private var stagedContent: String
     @ObservationIgnored private var stagedReasoning: String
     @ObservationIgnored private var stagedThinkingDurationMs: Int?
-    @ObservationIgnored private var lastPrewarmedUTF16Offset: Int = 0
+    @ObservationIgnored private var mathParagraphs: StreamingMathParagraphs
     @ObservationIgnored private var lastPublishedAt: ContinuousClock.Instant
     @ObservationIgnored private var lastCheckpointAt: ContinuousClock.Instant
     @ObservationIgnored private var dirtyForCheckpoint: Bool = false
@@ -107,6 +136,7 @@ final class StreamingSlotState {
         self.liveReasoning = initialReasoning
         self.thinkingDurationMs = initialThinkingDurationMs
         self.stagedContent = initialContent
+        self.mathParagraphs = StreamingMathParagraphs(initialText: initialContent)
         self.stagedReasoning = initialReasoning
         self.stagedThinkingDurationMs = initialThinkingDurationMs
         self.frameBudget = frameBudget
@@ -153,7 +183,7 @@ final class StreamingSlotState {
         }
         stagedContent.append(delta)
         dirtyForCheckpoint = true
-        prewarmClosedMathIfNeeded()
+        mathParagraphs.append(delta) { MathRenderer.prewarmAsync(in: $0) }
         scheduleFramePublish(isReasoning: false)
     }
 
@@ -171,7 +201,7 @@ final class StreamingSlotState {
         stagedContent = initialContent
         stagedReasoning = initialReasoning
         stagedThinkingDurationMs = nil
-        lastPrewarmedUTF16Offset = initialContent.utf16.count
+        mathParagraphs = StreamingMathParagraphs(initialText: initialContent)
         liveContent = initialContent
         liveReasoning = initialReasoning
         thinkingDurationMs = nil
@@ -181,6 +211,7 @@ final class StreamingSlotState {
 
     func updateContentDirectly(_ content: String) {
         stagedContent = content
+        mathParagraphs = StreamingMathParagraphs(initialText: content)
         liveContent = content
         dirtyForCheckpoint = true
     }
@@ -269,17 +300,4 @@ final class StreamingSlotState {
         checkpointHandler?(stagedContent, stagedReasoning, stagedThinkingDurationMs)
     }
 
-    private func prewarmClosedMathIfNeeded() {
-        let currentCount = stagedContent.utf16.count
-        guard currentCount - lastPrewarmedUTF16Offset >= 24 else { return }
-        guard let boundary = stagedContent.range(of: "\n\n", options: .backwards) else { return }
-        let prefixEndUTF16 = boundary.upperBound.utf16Offset(in: stagedContent)
-        guard prefixEndUTF16 > lastPrewarmedUTF16Offset else { return }
-        let startIndex = String.Index(utf16Offset: lastPrewarmedUTF16Offset, in: stagedContent)
-        let newlyClosed = String(stagedContent[startIndex..<boundary.upperBound])
-        lastPrewarmedUTF16Offset = prefixEndUTF16
-        if newlyClosed.contains("$") || newlyClosed.contains("\\(") {
-            MathRenderer.prewarmAsync(in: newlyClosed)
-        }
-    }
 }

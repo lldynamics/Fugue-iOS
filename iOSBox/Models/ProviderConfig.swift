@@ -42,13 +42,14 @@ final class ProviderConfig {
         let uniqueModels = Self.deduplicated(models)
         let encodedModels = (try? JSONEncoder().encode(uniqueModels)) ?? Data()
         let encodedHeaders = (try? JSONEncoder().encode(customHeaders)) ?? Data()
+        let safeAddress = EndpointResolver.isSafeProviderAddress(baseURL) ? baseURL : ""
         self.id = id
         self.name = name
         self.protocolRaw = protocolType.rawValue
-        self.baseURL = baseURL
+        self.baseURL = safeAddress
         self.iconSymbol = iconSymbol
         self.accentHex = accentHex
-        self.isEnabled = isEnabled
+        self.isEnabled = isEnabled && (baseURL.isEmpty || !safeAddress.isEmpty)
         self.sortOrder = sortOrder
         self.modelsData = encodedModels
         self.headersData = encodedHeaders
@@ -69,6 +70,7 @@ final class ProviderConfig {
     /// Call only for an explicitly committed address. Retire the old namespace after the
     /// database has committed the new destination so a failed save preserves the account.
     func updateConnectionAddress(_ address: String, store: any CredentialsStore = KeychainService.shared) throws {
+        try EndpointResolver.requireSafeProviderAddress(address)
         guard baseURL != address else { return }
         let previousAddress = baseURL
         let previousID = credentialID
@@ -185,6 +187,7 @@ final class ProviderConfig {
                   (modelID == nil || self.enabledModels.contains(where: { $0.id == modelID })) else {
                 throw LLMError.unavailableModel
             }
+            try EndpointResolver.requireSafeProviderAddress(address)
         }
     }
 
@@ -251,13 +254,21 @@ final class ProviderConfig {
         in store: any CredentialsStore = KeychainService.shared,
         connectionSettings: ProviderConnectionSettingsStore = .shared
     ) {
+        Self.deleteSecrets(providerID: id, credentialID: credentialID,
+                           secretHeaderIDs: customHeaders.filter(\.isSecret).map(\.id),
+                           in: store, connectionSettings: connectionSettings)
+    }
+
+    static func deleteSecrets(
+        providerID: UUID, credentialID: UUID, secretHeaderIDs: [UUID],
+        in store: any CredentialsStore = KeychainService.shared,
+        connectionSettings: ProviderConnectionSettingsStore = .shared
+    ) {
         store.deleteAPIKey(for: credentialID)
-        for header in customHeaders where header.isSecret {
-            store.deleteSecret(
-                account: KeychainService.headerAccount(providerID: credentialID, headerID: header.id)
-            )
+        for headerID in secretHeaderIDs {
+            store.deleteSecret(account: KeychainService.headerAccount(providerID: credentialID, headerID: headerID))
         }
-        connectionSettings.remove(for: id)
+        connectionSettings.remove(for: providerID)
     }
 
     var extraAPIKeys: [String] {

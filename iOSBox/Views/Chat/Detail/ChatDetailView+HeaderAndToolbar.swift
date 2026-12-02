@@ -1,6 +1,7 @@
 import SwiftData
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 extension ChatDetailView {
     @ViewBuilder
@@ -17,7 +18,7 @@ extension ChatDetailView {
                             if readingSplitLayout == .bookOnly {
                                 HStack {
                                     Spacer()
-                                    readingLayoutPicker
+                                    readingLayoutPicker(compact: dynamicTypeSize.isAccessibilitySize)
                                 }
                                 .padding(.horizontal, 16)
                                 .frame(minHeight: DS.TouchTarget.minimum)
@@ -28,7 +29,7 @@ extension ChatDetailView {
                         .frame(
                             width: readingSplitLayout == .bookOnly
                                 ? geometry.size.width
-                                : max(300, min(geometry.size.width - 300, geometry.size.width * readingSplitFraction))
+                                : max(300, min(geometry.size.width - 300, geometry.size.width * CGFloat(readingSplitFraction)))
                         )
                     }
 
@@ -47,7 +48,7 @@ extension ChatDetailView {
                                 }
                                 Spacer(minLength: 0)
                                 if wide {
-                                    readingLayoutPicker
+                                    readingLayoutPicker(compact: dynamicTypeSize.isAccessibilitySize || geometry.size.width < 900)
                                 } else {
                                     Button {
                                         citationVolumeID = nil
@@ -66,29 +67,27 @@ extension ChatDetailView {
                                         .accessibilityIdentifier("reading.open")
                                 }
                             }
-                            .padding(.horizontal, 16).frame(minHeight: DS.TouchTarget.minimum)
+                            .padding(.horizontal, 16).frame(minHeight: 48)
                             Divider()
                             timelineAndComposer
+                                .onAppear {
+                                    if focusOnShowingReadingChat {
+                                        focusOnShowingReadingChat = false
+                                        inputFocused = true
+                                    }
+                                }
                         }
                     }
                 }
                 .onChange(of: SystemEntryRouter.shared.openOriginalForChatID, initial: true) { _, id in
                     guard id == conversation.id else { return }
                     SystemEntryRouter.shared.openOriginalForChatID = nil
-                    citationVolumeID = nil
-                    readingRequest = nil
-                    if wide {
-                        if readingSplitLayout == .chatOnly { readingSplitLayout = .split }
-                        return
-                    }
-                    ModalPresentationGate.performWhenClear(
-                        extraCheck: {
-                            workspaceNavigation?.activeModal != nil || sheetHandoff.isPresentingOrDismissing
-                        }
-                    ) {
-                        guard !hasInlineBook, !conversation.isDeleted, conversation.readingVolumeID != nil else { return }
-                        showsShelfReader = true
-                    }
+                    handleOpenOriginalRequest(wide: wide)
+                }
+                .onChange(of: workspaceNavigation?.openOriginalForChatID, initial: true) { _, id in
+                    guard id == conversation.id else { return }
+                    workspaceNavigation?.openOriginalForChatID = nil
+                    handleOpenOriginalRequest(wide: wide)
                 }
                 .onChange(of: wide, initial: true) { _, value in
                     hasInlineBook = value
@@ -103,15 +102,49 @@ extension ChatDetailView {
         }
     }
 
-    var readingLayoutPicker: some View {
-        Picker("阅读布局", selection: $readingSplitLayout) {
+    private func handleOpenOriginalRequest(wide: Bool) {
+        citationVolumeID = nil
+        readingRequest = nil
+        if wide {
+            if readingSplitLayout == .chatOnly { readingSplitLayout = .split }
+            return
+        }
+        ModalPresentationGate.performWhenClear(
+            extraCheck: {
+                workspaceNavigation?.activeModal != nil || sheetHandoff.isPresentingOrDismissing
+            }
+        ) {
+            guard !hasInlineBook, !conversation.isDeleted, conversation.readingVolumeID != nil else { return }
+            showsShelfReader = true
+        }
+    }
+
+    @ViewBuilder
+    func readingLayoutPicker(compact: Bool) -> some View {
+        let choices = Picker("阅读布局", selection: $readingSplitLayout) {
             ForEach(ReadingSplitLayout.allCases) { mode in
                 Text(mode.label).tag(mode)
             }
         }
-        .pickerStyle(.segmented)
-        .frame(maxWidth: 250)
-        .accessibilityIdentifier("reading.layoutMode")
+        if compact {
+            Menu {
+                choices
+            } label: {
+                HStack(spacing: 4) {
+                    Text(readingSplitLayout.label)
+                    Image(systemName: "chevron.down").font(.caption)
+                }
+                .frame(minHeight: DS.TouchTarget.minimum)
+            }
+            .layoutPriority(1)
+            .accessibilityLabel(Text("阅读布局"))
+            .accessibilityValue(Text(readingSplitLayout.label))
+            .accessibilityIdentifier("reading.layoutMode")
+        } else {
+            choices.pickerStyle(.segmented)
+                .frame(maxWidth: 250)
+                .accessibilityIdentifier("reading.layoutMode")
+        }
     }
 
     func readingSplitDivider(totalWidth: CGFloat) -> some View {
@@ -124,23 +157,164 @@ extension ChatDetailView {
         .frame(width: 14)
         .contentShape(Rectangle())
         .hoverEffect(.highlight)
+        #if os(macOS)
+        .pointerStyle(.columnResize)
+        #endif
+        .onTapGesture(count: 2) {
+            preferences.triggerLightHaptic()
+            withAnimation(.snappy(duration: 0.22)) {
+                readingSplitFraction = 0.56
+            }
+        }
         .gesture(
             DragGesture(minimumDistance: 2)
                 .onChanged { value in
-                    let start = readingDragStartFraction ?? readingSplitFraction
+                    let start = readingDragStartFraction ?? CGFloat(readingSplitFraction)
                     if readingDragStartFraction == nil { readingDragStartFraction = start }
                     let delta = value.translation.width / max(totalWidth, 1)
-                    readingSplitFraction = min(max(start + delta, 0.36), 0.72)
+                    readingSplitFraction = Double(min(max(start + delta, 0.36), 0.72))
                 }
                 .onEnded { _ in
                     readingDragStartFraction = nil
                 }
         )
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel("调节原文与对话分栏宽度")
+        .accessibilityValue(Text("\(Int((readingSplitFraction * 100).rounded()))%"))
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                readingSplitFraction = min(0.72, readingSplitFraction + 0.06)
+            case .decrement:
+                readingSplitFraction = max(0.36, readingSplitFraction - 0.06)
+            @unknown default:
+                break
+            }
+        }
+    }
+
+    func artifactSplitDivider(availableWidth: CGFloat) -> some View {
+        ZStack {
+            Divider()
+            Capsule()
+                .fill(DS.Surface.strongBorder)
+                .frame(width: 4, height: 36)
+        }
+        .frame(width: 14)
+        .contentShape(Rectangle())
+        .hoverEffect(.highlight)
+        #if os(macOS)
+        .pointerStyle(.columnResize)
+        #endif
+        .onTapGesture(count: 2) {
+            preferences.triggerLightHaptic()
+            withAnimation(.snappy(duration: 0.22)) {
+                artifactSplitFraction = 0.46
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 2)
+                .onChanged { value in
+                    let start = artifactDragStartFraction ?? CGFloat(artifactSplitFraction)
+                    if artifactDragStartFraction == nil { artifactDragStartFraction = start }
+                    let delta = -value.translation.width / max(availableWidth, 1)
+                    artifactSplitFraction = Double(min(max(start + delta, 0.30), 0.62))
+                }
+                .onEnded { _ in
+                    artifactDragStartFraction = nil
+                }
+        )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("调节画布预览分栏宽度")
+        .accessibilityValue(Text("\(Int((artifactSplitFraction * 100).rounded()))%"))
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                artifactSplitFraction = min(0.62, artifactSplitFraction + 0.06)
+            case .decrement:
+                artifactSplitFraction = max(0.30, artifactSplitFraction - 0.06)
+            @unknown default:
+                break
+            }
+        }
+    }
+
+    func togglePadInspector(tab: PadInspectorTab? = nil) {
+        guard usesDockedInspector else {
+            presentSheet(.inspector)
+            return
+        }
+        withAnimation(.snappy(duration: 0.22)) {
+            if let tab {
+                if showPadInspector && padInspectorTab == tab {
+                    showPadInspector = false
+                } else {
+                    padInspectorTab = tab
+                    showPadInspector = true
+                }
+            } else {
+                showPadInspector.toggle()
+            }
+            if showPadInspector {
+                if stageWidth < 1200 {
+                    activeDockedArtifact = nil
+                }
+                coordinateReadingSplitForSidePane(sidePaneWidth: dockedInspectorWidth + 1)
+            } else if activeDockedArtifact == nil {
+                restoreReadingSplitAfterSidePane()
+            }
+        }
+    }
+
+    func openDockedArtifactPanel(_ payload: DockedArtifactPayload) {
+        withAnimation(.snappy(duration: 0.22)) {
+            if stageWidth < 1200 {
+                showPadInspector = false
+            }
+            activeDockedArtifact = payload
+            let projectedArtifactWidth = max(340, stageWidth * CGFloat(artifactSplitFraction))
+            coordinateReadingSplitForSidePane(sidePaneWidth: projectedArtifactWidth + 14)
+        }
+    }
+
+    func closeDockedArtifactPanel() {
+        withAnimation(.snappy(duration: 0.22)) {
+            activeDockedArtifact = nil
+            if !showPadInspector {
+                restoreReadingSplitAfterSidePane()
+            }
+        }
+    }
+
+    private func coordinateReadingSplitForSidePane(sidePaneWidth: CGFloat) {
+        guard conversation.readingVolumeID != nil, readingSplitLayout == .split else { return }
+        if stageWidth - sidePaneWidth < 720 {
+            padSpaceNavigationControl?.onCollapseSidebar()
+        }
+        if stageWidth > 0 && stageWidth - sidePaneWidth < 680 {
+            if readingLayoutBeforeSidePane == nil {
+                readingLayoutBeforeSidePane = readingSplitLayout
+            }
+            readingSplitLayout = .chatOnly
+        }
+    }
+
+    private func restoreReadingSplitAfterSidePane() {
+        if let saved = readingLayoutBeforeSidePane {
+            readingLayoutBeforeSidePane = nil
+            readingSplitLayout = saved
+        }
+    }
+
+    var dockedInspectorWidth: CGFloat {
+        stageWidth >= 1120 ? 332 : 312
     }
 
     func openCitation(_ citation: ReadingCitation) {
         if let friend = conversation.activeBookFriend, citation.volumeID != friend.bookID { return }
+        if !usesPhoneWorkspace && SceneWindowCoordinator.shared.routeCitationToDetachedReaderIfOpen(citation) {
+            return
+        }
         citationVolumeID = citation.volumeID
         readingRequest = ReadingRequest(citation: citation)
         if hasInlineBook {
@@ -154,12 +328,49 @@ extension ChatDetailView {
         }
     }
 
+    func popOutBookToDetachedWindow(volumeID: UUID, throughChapter: Int?, initialChapter: Int?) {
+        guard !usesPhoneWorkspace, UIApplication.shared.supportsMultipleScenes else { return }
+        if !SceneWindowCoordinator.shared.activateExistingReaderWindow(forBookVolumeID: volumeID) {
+            openWindow(
+                id: SceneWindowID.reader,
+                value: ReaderWindowPayload(
+                    volumeID: volumeID,
+                    initialChapter: initialChapter,
+                    sourceConversationID: conversation.id,
+                    throughChapter: throughChapter
+                )
+            )
+        }
+        withAnimation(.snappy(duration: 0.22)) {
+            readingSplitLayout = .chatOnly
+        }
+    }
+
+    func popOutArtifactToDetachedWindow(_ artifact: DockedArtifactPayload) {
+        guard !usesPhoneWorkspace, UIApplication.shared.supportsMultipleScenes else { return }
+        openWindow(
+            id: SceneWindowID.artifact,
+            value: ArtifactWindowPayload(
+                language: artifact.language,
+                code: artifact.code,
+                title: conversation.title,
+                sourceConversationID: conversation.id,
+                followLatestByDefault: false
+            )
+        )
+        if activeDockedArtifact != nil {
+            closeDockedArtifactPanel()
+        }
+    }
+
     func originalBook(defaultID: UUID) -> some View {
         let id = citationVolumeID ?? conversation.activeBookFriend?.bookID ?? defaultID
         let limit = conversation.readingChapterLimits[id]
+        let currentPlace = citationVolumeID == nil ? readingPlace : citationPlace
         return BookOriginalView(volumeID: id, throughChapter: limit, request: $readingRequest,
                                 place: citationVolumeID == nil ? $readingPlace : $citationPlace,
                                 companionID: citationVolumeID == nil && conversation.isCompanion(for: id) ? conversation.id : nil,
+                                showsInlineFollowUp: !usesPhoneWorkspace,
                                 openShelf: workspaceNavigation.map { navigation in
                                     {
                                         if showsShelfReader {
@@ -171,14 +382,35 @@ extension ChatDetailView {
                                             navigation.openBookshelf()
                                         }
                                     }
-                                }) { citation in
+                                },
+                                onPopOutToWindow: (!usesPhoneWorkspace && UIApplication.shared.supportsMultipleScenes) ? {
+                                    popOutBookToDetachedWindow(
+                                        volumeID: id,
+                                        throughChapter: limit,
+                                        initialChapter: currentPlace.chapter
+                                    )
+                                } : nil) { citation in
             do { try draft.addReadingCitation(citation) }
             catch { presentHistoryError(error.localizedDescription); return }
-            if sheetHandoff.active == .originalBook { dismissActiveSheet() }
-            showsShelfReader = false
-            inputFocused = true
+            if showsShelfReader {
+                pendingReaderCoverDismissAction = focusReadingComposer
+                showsShelfReader = false
+            } else if sheetHandoff.active == .originalBook {
+                dismissActiveSheet(then: focusReadingComposer)
+            } else {
+                focusReadingComposer()
+            }
         }
         .id("\(id)-\(limit ?? -1)-\(citationVolumeID != nil)")
+    }
+
+    func focusReadingComposer() {
+        if hasInlineBook && readingSplitLayout == .bookOnly {
+            focusOnShowingReadingChat = true
+            readingSplitLayout = .split
+        } else {
+            inputFocused = true
+        }
     }
 
     func readerNavigation(for id: UUID, close: @escaping () -> Void) -> some View {
@@ -190,31 +422,97 @@ extension ChatDetailView {
     }
 
     var chatWithToolbar: some View {
-        HStack(spacing: 0) {
+        let draftTitle = !usesPhoneWorkspace && writingFirst ? draft.savedHeading(for: conversation) : nil
+        let title = draftTitle ?? conversation.title
+        let inspectorWidth: CGFloat = (usesDockedInspector && showPadInspector) ? (dockedInspectorWidth + 1) : 0
+        let availableForChatAndArtifact = max(0, stageWidth - inspectorWidth)
+        let artifactPaneWidth = min(
+            max(340, availableForChatAndArtifact * CGFloat(artifactSplitFraction)),
+            max(340, availableForChatAndArtifact - 380)
+        )
+        return HStack(spacing: 0) {
             workspaceContent
+                .environment(
+                    \.openDockedArtifact,
+                    usesDockedInspector ? { payload in
+                        openDockedArtifactPanel(payload)
+                    } : nil
+                )
+                .environment(
+                    \.openDetachedArtifactWindow,
+                    (!usesPhoneWorkspace && UIApplication.shared.supportsMultipleScenes)
+                        ? DetachedArtifactWindowAction { payload in
+                            popOutArtifactToDetachedWindow(payload)
+                        }
+                        : nil
+                )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if usesDockedInspector, let artifact = activeDockedArtifact {
+                artifactSplitDivider(availableWidth: availableForChatAndArtifact)
+                ArtifactDockedCanvasView(
+                    artifact: artifact,
+                    onPopOutToWindow: (!usesPhoneWorkspace && UIApplication.shared.supportsMultipleScenes) ? {
+                        popOutArtifactToDetachedWindow(artifact)
+                    } : nil
+                ) {
+                    closeDockedArtifactPanel()
+                }
+                .frame(width: stageWidth > 0 ? artifactPaneWidth : 420)
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
 
             if usesDockedInspector && showPadInspector {
                 Divider()
                 dockedInspectorPanel
-                    .frame(width: 312)
+                    .frame(width: dockedInspectorWidth)
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
+        .overlay {
+            if isStageDropTargeted {
+                stageDropOverlay
+            }
+        }
+        .onDrop(
+            of: [.json, .fileURL, .url, .pdf, .image, .utf8PlainText, .plainText],
+            isTargeted: $isStageDropTargeted
+        ) { providers in
+            handleStageDrop(providers)
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            stageWidth = width
+            let fits = width >= 880
+            canFitInspector = fits
+            if !fits {
+                if showPadInspector {
+                    showPadInspector = false
+                    presentSheet(.inspector)
+                }
+                if let docked = activeDockedArtifact {
+                    activeDockedArtifact = nil
+                    if sheetHandoff.active == nil && !sheetHandoff.isPresentingOrDismissing && sendReview == nil && !showsShelfReader {
+                        collapsedArtifactSheet = docked
+                    }
+                }
+            }
+        }
         .animation(.snappy(duration: 0.22), value: showPadInspector)
+        .animation(.snappy(duration: 0.22), value: activeDockedArtifact != nil)
         .background(DS.Surface.canvas.ignoresSafeArea())
-        .navigationTitle(conversation.title)
+        .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
             if let onToggleDrawer {
                 ToolbarItem(placement: .topBarLeading) {
                     Button(action: onToggleDrawer) {
-                        Image(systemName: "line.3.horizontal")
+                        Image(systemName: usesPhoneWorkspace ? "line.3.horizontal" : "sidebar.left")
                             .font(.body.weight(.semibold))
                             .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
                             .contentShape(Rectangle())
                     }
+                    .hoverEffect(.highlight)
                     .accessibilityLabel("对话列表")
                     .accessibilityIdentifier("chat.history")
                 }
@@ -225,7 +523,7 @@ extension ChatDetailView {
                         .disabled(engine.isGenerating(in: conversation.id))
                 } else if !conversation.isArenaMode && !conversation.isGroupMode {
                     if usesPhoneWorkspace || writingFirst {
-                        Text(verbatim: conversation.title).font(.headline).lineLimit(1)
+                        Text(verbatim: title).font(.headline).lineLimit(1)
                     } else {
                         modelPickerButton(title: conversation.title)
                     }
@@ -255,17 +553,12 @@ extension ChatDetailView {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     preferences.triggerSelectionHaptic()
-                    if usesDockedInspector {
-                        withAnimation(.snappy(duration: 0.22)) {
-                            showPadInspector.toggle()
-                        }
-                    } else {
-                        presentSheet(.inspector)
-                    }
+                    togglePadInspector()
                 } label: {
-                    Image(systemName: usesDockedInspector && showPadInspector ? "sidebar.right" : "sidebar.right")
+                    Image(systemName: "sidebar.right")
                         .symbolVariant(usesDockedInspector && showPadInspector ? .fill : .none)
                 }
+                .hoverEffect(.highlight)
                 .accessibilityLabel("会话检视器")
                 .accessibilityIdentifier("chat.inspector")
             }
@@ -287,7 +580,6 @@ extension ChatDetailView {
                     } label: {
                         Label("系统提示词与参数", systemImage: "slider.horizontal.3")
                     }
-                    .keyboardShortcut(",", modifiers: [.command, .shift])
 
                     if !FriendMemorySubject.subjects(in: conversation).isEmpty {
                         Button {
@@ -313,7 +605,6 @@ extension ChatDetailView {
                     } label: {
                         Label("会话内查找与收藏", systemImage: "magnifyingglass")
                     }
-                    .keyboardShortcut("f", modifiers: .command)
                     if activeMessages.contains(where: { $0.role == .user }) {
                         Button { presentSheet(.questionDirectory) } label: { Label("问题目录", systemImage: "list.number") }
                             .accessibilityIdentifier("chat.questionDirectory")
@@ -359,18 +650,6 @@ extension ChatDetailView {
                         }
                     }
 
-                    if PersonaFeedService.hasSubscriptions(conversation) {
-                        Button {
-                            checkingFeeds = true
-                            Task {
-                                let report = await PersonaFeedService.shared.refresh(in: modelContext, chatID: conversation.id, force: true)
-                                infoAlert = ChatAlertItem(title: String(localized: "成员订阅动态"), message: report.message)
-                                checkingFeeds = false
-                            }
-                        } label: { Label("检查成员动态", systemImage: "arrow.clockwise") }
-                        .disabled(checkingFeeds)
-                    }
-
                     Divider()
 
                     Button {
@@ -399,9 +678,14 @@ extension ChatDetailView {
                 AppPreferences.shared.triggerLightHaptic()
             }
         }
+        .onChange(of: workspaceNavigation?.focusComposerForChatID, initial: true) { _, targetID in
+            guard targetID == conversation.id else { return }
+            workspaceNavigation?.focusComposerForChatID = nil
+            focusReadingComposer()
+        }
     }
     var usesDockedInspector: Bool {
-        !usesPhoneWorkspace && horizontalSizeClass == .regular
+        !usesPhoneWorkspace && canFitInspector
     }
 
     var dockedInspectorPanel: some View {
@@ -414,6 +698,9 @@ extension ChatDetailView {
                 Button {
                     withAnimation(.snappy(duration: 0.22)) {
                         showPadInspector = false
+                        if activeDockedArtifact == nil {
+                            restoreReadingSplitAfterSidePane()
+                        }
                     }
                 } label: {
                     Image(systemName: "xmark")
@@ -431,25 +718,58 @@ extension ChatDetailView {
             .frame(minHeight: DS.TouchTarget.minimum)
             .background(DS.Surface.grouped)
 
+            Picker("检视器栏目", selection: $padInspectorTab) {
+                ForEach(PadInspectorTab.allCases) { tab in
+                    Text(tab.title).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, DS.Spacing.md)
+            .padding(.bottom, DS.Spacing.sm)
+            .background(DS.Surface.grouped)
+
             Divider()
 
-            ChatContextInspectorContent(
-                conversation: conversation,
-                providers: providers,
-                omitKnowledgeOnce: $requestOptions.omitKnowledge,
-                onOpenModelPicker: {
-                    beginModelSetup()
-                },
-                onOpenKnowledgePicker: {
-                    presentSheet(.knowledge)
-                },
-                onOpenFullSettings: {
-                    presentSheet(.settings)
-                },
-                onOpenCitation: { citation in
-                    openCitation(citation)
+            Group {
+                switch padInspectorTab {
+                case .overview:
+                    ChatContextInspectorContent(
+                        conversation: conversation,
+                        providers: providers,
+                        omitKnowledgeOnce: $requestOptions.omitKnowledge,
+                        onOpenModelPicker: {
+                            beginModelSetup()
+                        },
+                        onOpenKnowledgePicker: {
+                            presentSheet(.knowledge)
+                        },
+                        onOpenFullSettings: {
+                            padInspectorTab = .settings
+                        },
+                        onOpenCitation: { citation in
+                            openCitation(citation)
+                        }
+                    )
+                case .outline:
+                    ChatInspectorOutlineContent(
+                        conversation: conversation,
+                        messages: activeMessages,
+                        onJumpToMessage: { messageID in
+                            pendingScrollMessageID = messageID
+                        },
+                        onOpenQuestionDirectory: {
+                            presentSheet(.questionDirectory)
+                        }
+                    )
+                case .settings:
+                    ChatInspectorSettingsContent(
+                        conversation: conversation,
+                        onOpenFullSettings: {
+                            presentSheet(.settings)
+                        }
+                    )
                 }
-            )
+            }
         }
         .background(DS.Surface.grouped)
         .accessibilityElement(children: .contain)

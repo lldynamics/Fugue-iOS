@@ -5,6 +5,7 @@ struct AIDataConsentSheet: View {
     let targetSummary: String
     let includesWebSearch: Bool
     let includesTools: Bool
+    let automaticRecipients: [String]
     let onAccept: () -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -47,6 +48,13 @@ struct AIDataConsentSheet: View {
                         title: String(localized: "数据发送到哪里"),
                         detail: targetSummary
                     )
+                    if !automaticRecipients.isEmpty {
+                        disclosureBlock(
+                            icon: "clock.arrow.circlepath",
+                            title: String(localized: "自动后台请求"),
+                            detail: automaticRecipients.joined(separator: "\n\n")
+                        )
+                    }
                     if includesWebSearch {
                         Text(Self.webSearchGroundingSummary)
                     } else {

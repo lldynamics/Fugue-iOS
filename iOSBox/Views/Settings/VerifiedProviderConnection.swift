@@ -22,6 +22,7 @@ struct VerifiedProviderConnection {
     }
 
     func save(in context: ModelContext) throws -> (ProviderConfig, ResolvedModelTarget) {
+        try EndpointResolver.requireSafeProviderAddress(draft.baseURL)
         let accounts = try context.fetch(FetchDescriptor<ProviderConfig>())
         let current: ProviderConfig?
         if let updateAccountID {

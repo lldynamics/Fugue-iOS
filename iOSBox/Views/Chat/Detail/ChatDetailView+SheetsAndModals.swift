@@ -45,6 +45,10 @@ extension ChatDetailView {
         return "\(withoutTrailingWhitespace)\n\n\(cleanIncoming)"
     }
 
+    private var adaptiveSheetDetents: Set<PresentationDetent> {
+        horizontalSizeClass == .regular ? [.large] : [.medium, .large]
+    }
+
     @ViewBuilder
     func sheetContent(for sheet: ChatActiveSheet) -> some View {
         switch sheet {
@@ -75,7 +79,7 @@ extension ChatDetailView {
                     openCitation(citation)
                 }
             )
-            .presentationDetents(horizontalSizeClass == .regular ? [.large] : [.medium, .large])
+            .presentationDetents(adaptiveSheetDetents)
 
         case .model, .arena:
             ModelPickerSheet(
@@ -86,10 +90,12 @@ extension ChatDetailView {
                 try useModel(target, exitGroup: true)
             }
             .presentationDetents([.large])
+            .presentationSizing(.page)
 
         case .settings:
             ChatSettingsSheet(conversation: conversation)
-                .presentationDetents([.medium, .large])
+                .presentationDetents(adaptiveSheetDetents)
+                .presentationSizing(.page)
 
         case .knowledge:
             KnowledgeBindingSheet(selectedVolumeIDs: Binding(
@@ -100,6 +106,7 @@ extension ChatDetailView {
                     try? modelContext.save()
                 }
             ))
+            .presentationSizing(.form)
 
         case .groupSetup:
             GroupSetupSheet(
@@ -107,11 +114,14 @@ extension ChatDetailView {
                 providers: providers,
                 presets: presets
             )
+            .presentationSizing(.page)
 
         case .originalBook:
             if let id = citationVolumeID ?? conversation.readingVolumeID {
                 readerNavigation(for: id) { dismissActiveSheet() }
-                .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
+                    .presentationDetents(adaptiveSheetDetents)
+                    .presentationSizing(.page)
+                    .presentationDragIndicator(.visible)
             }
 
         case .bookProgress:
@@ -134,7 +144,7 @@ extension ChatDetailView {
             ) { messageID in
                 pendingScrollMessageID = messageID
             }
-            .presentationDetents([.medium, .large])
+            .presentationDetents(adaptiveSheetDetents)
 
         case .modelSetup:
             FirstModelSetupSheet { target in
@@ -146,7 +156,10 @@ extension ChatDetailView {
             ConversationVoiceView(chat: conversation, omitMemory: requestOptions.omitMemory) { voice in
                 conversationTimeline(voice: voice)
             }
-                .id(conversation.id)
+            .id(conversation.id)
+            .presentationDetents([.large])
+            .presentationSizing(.page)
+
         case .audioTranscription:
             AudioTranscriptionSheet(providers: providers) { transcript, sourceLabel, mode in
                 let clean = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -169,6 +182,7 @@ extension ChatDetailView {
                     handleSend()
                 }
             }
+            .presentationSizing(.page)
 
         case .synthesis(let groupID):
             SynthesisPickerSheet(
@@ -176,10 +190,12 @@ extension ChatDetailView {
                 groupID: groupID,
                 providers: providers
             )
-            .presentationDetents([.medium, .large])
+            .presentationDetents(adaptiveSheetDetents)
 
         case .conversationExport:
             ConversationExportSheet(conversation: conversation)
+                .presentationDetents([.large])
+                .presentationSizing(.page)
 
         case .friendMemory:
             FriendMemorySheet(
@@ -187,6 +203,7 @@ extension ChatDetailView {
                 conversation: conversation
             )
             .presentationDetents([.large])
+            .presentationSizing(.page)
         }
     }
 }
@@ -338,9 +355,15 @@ enum ChatCloudTTSCoordinator {
         let expectedProviderID = provider.id
         let expectedModel = effectiveModel(initial.model)
         let expectedRecipient = recipient(for: provider, model: expectedModel)
+        let approval = AutomaticAIRecipientPlan.Entry(
+            purpose: .cloudSpeechPlayback, friendKey: nil, targetID: expectedModel, recipient: expectedRecipient,
+            connection: AutomaticAIRecipientPlan.Entry.connectionIdentity(for: provider), requiresConsent: true
+        )
 
         gate.perform(
             recipients: [expectedRecipient],
+            automaticRecipients: [approval.disclosure],
+            automaticScopes: [approval.scope],
             isCurrent: {
                 let current = state()
                 guard current.useCloudTTS,
@@ -350,6 +373,7 @@ enum ChatCloudTTSCoordinator {
                 }
                 return latest.id == expectedProviderID && latest.baseURL == expectedAddress && latest.credentialID == expectedAccount
                     && latest.protocolRaw == expectedProtocol && recipient(for: latest, model: expectedModel) == expectedRecipient
+                    && AutomaticAIRecipientPlan.Entry.connectionIdentity(for: latest) == approval.connection
             },
             send: {
                 let current = state()
@@ -358,9 +382,14 @@ enum ChatCloudTTSCoordinator {
                     completion(nil)
                     return
                 }
+                let validate = latest.transmissionCheck()
                 completion(
                     CloudTTSRequest(
-                        providerID: latest.id, validateBeforeSending: latest.transmissionCheck(),
+                        providerID: latest.id, validateBeforeSending: {
+                            try validate()
+                            try AppCompliance.requireConsent()
+                            guard AppCompliance.hasAcceptedAutomaticRecipients([approval.scope]) else { throw AppCompliance.ConsentRequired() }
+                        },
                         baseURL: latest.baseURL,
                         apiKey: latest.apiKey,
                         apiKeys: latest.extraAPIKeys,

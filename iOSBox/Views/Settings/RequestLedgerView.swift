@@ -23,6 +23,7 @@ struct RequestLedgerView: View {
     @State private var visibleLimit = 50
     @State private var showsFilters = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var preferences = AppPreferences.shared
     @State private var showBudgetSheet = false
     @State private var budgetLimitInput = ""
@@ -86,40 +87,36 @@ struct RequestLedgerView: View {
     }
 
     private func autoMatchAndBackfillUnpriced(targets: [PricingTarget]) {
-        var matchedModels = 0
-        var backfilledRecords = 0
-        for item in targets {
-            guard let preset = ModelPricingCatalog.match(modelID: item.modelID, baseURL: item.provider.baseURL) else { continue }
-            var models = item.provider.models
-            if let idx = models.firstIndex(where: { $0.id == item.modelID }) {
-                ModelPricingCatalog.apply(preset, to: &models[idx])
-                item.provider.models = models
-                backfilledRecords += RequestLedger.backfillUnpricedRecords(
-                    in: records,
-                    providerID: item.provider.id,
-                    modelID: item.modelID,
-                    spec: models[idx]
-                )
-            } else {
-                var created = ModelSpec(id: item.modelID, displayName: item.modelDisplayName, isEnabled: false)
-                created.catalogStatus = .manual
-                ModelPricingCatalog.apply(preset, to: &created)
-                models.append(created)
-                item.provider.models = models
-                backfilledRecords += RequestLedger.backfillUnpricedRecords(
-                    in: records,
-                    providerID: item.provider.id,
-                    modelID: item.modelID,
-                    spec: created
-                )
+        var changes: [RequestLedger.PricingChange] = []
+        for group in Dictionary(grouping: targets, by: { $0.provider.id }).values {
+            guard let provider = group.first?.provider else { continue }
+            var models = provider.models
+            var matched: [ModelSpec] = []
+            for item in group {
+                guard let preset = ModelPricingCatalog.match(modelID: item.modelID, baseURL: provider.baseURL) else { continue }
+                if let index = models.firstIndex(where: { $0.id == item.modelID }) {
+                    ModelPricingCatalog.apply(preset, to: &models[index])
+                    matched.append(models[index])
+                } else {
+                    var model = ModelSpec(id: item.modelID, displayName: item.modelDisplayName, isEnabled: false)
+                    model.catalogStatus = .manual
+                    ModelPricingCatalog.apply(preset, to: &model)
+                    models.append(model)
+                    matched.append(model)
+                }
             }
-            matchedModels += 1
+            if !matched.isEmpty { changes.append(.init(provider: provider, models: models, backfill: matched)) }
         }
-        if matchedModels > 0 {
-            try? modelContext.save()
-            autoPriceFeedback = String(localized: "已匹配 \(matchedModels) 个模型参考单价，并补算 \(backfilledRecords) 条记录。")
-        } else {
+        guard !changes.isEmpty else {
             autoPriceFeedback = String(localized: "暂无内置同名单价，请手动点击模型设置单价。")
+            return
+        }
+        do {
+            let backfilled = try RequestLedger.savePricing(changes, in: modelContext)
+            let matched = changes.reduce(0) { $0 + $1.backfill.count }
+            autoPriceFeedback = String(localized: "已匹配 \(matched) 个模型参考单价，并补算 \(backfilled) 条记录。")
+        } catch {
+            autoPriceFeedback = String(localized: "保存失败，请保留输入并重试。")
         }
     }
 
@@ -150,9 +147,19 @@ struct RequestLedgerView: View {
                     let speedSummary = overallMedianTPS(in: modelRows)
                     let speedText = speedSummary.map { "\($0.tps.formatted(.number.precision(.fractionLength(1)))) tok/s" } ?? "—"
                     let speedDetail = speedSummary.map { String(localized: "\($0.count) 样本") }
+                    let kpiColumnCount: Int = {
+                        if dynamicTypeSize.isAccessibilitySize { return 1 }
+                        if horizontalSizeClass == .regular && !rows.isEmpty { return 4 }
+                        return 2
+                    }()
 
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: DS.Spacing.sm),
-                                             count: dynamicTypeSize.isAccessibilitySize ? 1 : 2), spacing: DS.Spacing.sm) {
+                    LazyVGrid(
+                        columns: Array(
+                            repeating: GridItem(.flexible(), spacing: DS.Spacing.sm, alignment: .top),
+                            count: kpiColumnCount
+                        ),
+                        spacing: DS.Spacing.sm
+                    ) {
                         DSMetricTile(
                             title: String(localized: "预估费用"),
                             value: RequestLedger.costOverviewText(totals: totals, modelRecords: modelRows, requestCount: rows.count),
@@ -207,7 +214,7 @@ struct RequestLedgerView: View {
                                     .foregroundStyle(theme.tintColor.gradient)
                                     .cornerRadius(4)
                                 }
-                                .frame(height: 135)
+                                .frame(height: horizontalSizeClass == .regular ? 165 : 135)
                             }
                             .padding(.vertical, DS.Spacing.xxs)
                         }
@@ -298,41 +305,28 @@ struct RequestLedgerView: View {
                                         }
                                     }
                                 }
-                                .frame(height: CGFloat(max(90, rankedSpeedGroups.count * 34)))
+                                .frame(height: CGFloat(max(horizontalSizeClass == .regular ? 165 : 90, rankedSpeedGroups.count * (horizontalSizeClass == .regular ? 38 : 34))))
                             }
                             .padding(.vertical, DS.Spacing.xxs)
                         }
 
-                        ForEach(groups) { group in
-                            VStack(alignment: .leading, spacing: DS.Spacing.xs) {
-                                HStack(alignment: .firstTextBaseline) {
-                                    Text(group.modelName).font(.subheadline.weight(.semibold))
-                                    Spacer()
-                                    if let tps = group.medianTPS {
-                                        Text("≈ \(tps.formatted(.number.precision(.fractionLength(1)))) tok/s")
-                                            .font(.caption.monospacedDigit().weight(.semibold))
-                                            .foregroundStyle(theme.readableText)
-                                    }
-                                }
-                                Text("\(group.providerName) · \(group.kind.title)").font(.caption).foregroundStyle(.secondary)
-                                Text("已完成 \(group.completed.count)/\(group.records.count) · 速度样本 \(group.speedSampleCount)")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                HStack(spacing: DS.Spacing.md) {
-                                    if let first = group.medianFirstOutputMs {
-                                        Text("首段 \(RequestLedger.seconds(Int(first)))")
-                                    }
-                                    if let content = group.medianFirstContentMs {
-                                        Text("正文 \(RequestLedger.seconds(Int(content)))")
-                                    }
-                                }
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                                ForEach(RequestLedger.sortedCurrencies(group.costs), id: \.self) { currency in
-                                    Text(RequestLedger.costText(group.costs[currency] ?? 0, currency: currency)).font(.caption)
+                        if horizontalSizeClass == .regular && !dynamicTypeSize.isAccessibilitySize && groups.count >= 2 {
+                            LazyVGrid(
+                                columns: Array(repeating: GridItem(.flexible(), spacing: DS.Spacing.md, alignment: .top), count: 2),
+                                spacing: DS.Spacing.md
+                            ) {
+                                ForEach(groups) { group in
+                                    speedGroupCardContent(group)
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                                        .dsCard(cornerRadius: DS.Radius.md, fill: DS.Surface.subtle, padding: DS.Spacing.md)
                                 }
                             }
-                            .padding(.vertical, 3)
+                            .padding(.vertical, DS.Spacing.xs)
+                        } else {
+                            ForEach(groups) { group in
+                                speedGroupCardContent(group)
+                                    .padding(.vertical, 3)
+                            }
                         }
                     } header: {
                         Text("测速榜（中位数）").foregroundStyle(.primary)
@@ -391,7 +385,9 @@ struct RequestLedgerView: View {
                 }
             }
             .scrollContentBackground(.hidden)
-            .background(DS.Surface.grouped)
+            .frame(maxWidth: horizontalSizeClass == .regular ? 960 : .infinity)
+            .frame(maxWidth: .infinity)
+            .background(DS.Surface.grouped.ignoresSafeArea())
             .navigationTitle("用量与测速")
             .toolbar {
                 if let onClose {
@@ -459,6 +455,37 @@ struct RequestLedgerView: View {
             NavigationStack { ledger }
         } else {
             ledger
+        }
+    }
+
+    private func speedGroupCardContent(_ group: RequestLedger.Group) -> some View {
+        VStack(alignment: .leading, spacing: DS.Spacing.xs) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(group.modelName).font(.subheadline.weight(.semibold))
+                Spacer()
+                if let tps = group.medianTPS {
+                    Text("≈ \(tps.formatted(.number.precision(.fractionLength(1)))) tok/s")
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(theme.readableText)
+                }
+            }
+            Text("\(group.providerName) · \(group.kind.title)").font(.caption).foregroundStyle(.secondary)
+            Text("已完成 \(group.completed.count)/\(group.records.count) · 速度样本 \(group.speedSampleCount)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            HStack(spacing: DS.Spacing.md) {
+                if let first = group.medianFirstOutputMs {
+                    Text("首段 \(RequestLedger.seconds(Int(first)))")
+                }
+                if let content = group.medianFirstContentMs {
+                    Text("正文 \(RequestLedger.seconds(Int(content)))")
+                }
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+            ForEach(RequestLedger.sortedCurrencies(group.costs), id: \.self) { currency in
+                Text(RequestLedger.costText(group.costs[currency] ?? 0, currency: currency)).font(.caption)
+            }
         }
     }
 

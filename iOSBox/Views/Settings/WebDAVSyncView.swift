@@ -162,6 +162,8 @@ struct WebDAVDraftConfig: Equatable, Codable {
 }
 
 struct WebDAVSyncView: View {
+    @State private var enteredSnapshotCode = ""
+    @State private var confirmLegacyRecovery = false
     @Environment(\.modelContext) private var modelContext
     @State private var preferences = AppPreferences.shared
     @State private var coordinator = WebDAVAutoSyncCoordinator.shared
@@ -330,6 +332,19 @@ struct WebDAVSyncView: View {
                         Label("从云端拉取并合并", systemImage: "icloud.and.arrow.down")
                     }
                     .disabled(!canSyncEncrypted || activeBusy || !PersistenceController.canCommitUserData(in: modelContext))
+
+                    TextField("可信设备的快照校验码", text: $enteredSnapshotCode)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    if let code = try? coordinator.trustedSnapshotCode(serverURL: savedDraft.normalizedServerURL,
+                                                                       remotePath: savedDraft.normalizedRemotePath,
+                                                                       username: savedDraft.normalizedUsername) {
+                        LabeledContent("本机快照校验码") {
+                            Text(code.uuidString).font(.footnote.monospaced()).textSelection(.enabled)
+                        }
+                    }
+                    Button("恢复旧版单文件备份…") { confirmLegacyRecovery = true }
+                        .disabled(!canSyncEncrypted || activeBusy || !PersistenceController.canCommitUserData(in: modelContext))
                 }
             } header: {
                 Text("同步操作")
@@ -402,6 +417,12 @@ struct WebDAVSyncView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("这将用本机当前数据替换云端文件；其他设备尚未合并的内容可能丢失。")
+        }
+        .confirmationDialog("恢复旧版备份？", isPresented: $confirmLegacyRecovery, titleVisibility: .visible) {
+            Button("恢复旧版备份", role: .destructive) { Task { await runEncryptedDownloadAndMerge(allowLegacyRecovery: true) } }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("旧版备份没有可核对的快照校验码。请确认这份备份来自可信来源，且确实是你想恢复的版本。")
         }
         .alert("确认清除 WebDAV 配置？", isPresented: $showClearConfirm) {
             Button("取消", role: .cancel) {}
@@ -569,12 +590,17 @@ struct WebDAVSyncView: View {
         }
     }
 
-    private func runEncryptedDownloadAndMerge() async {
+    private func runEncryptedDownloadAndMerge(allowLegacyRecovery: Bool = false) async {
         guard saveConfig() else { return }
         isBusy = true
         statusMessage = nil
         defer { isBusy = false }
         do {
+            let raw = enteredSnapshotCode.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trustedSnapshot = UUID(uuidString: raw)
+            if !allowLegacyRecovery, !raw.isEmpty, trustedSnapshot == nil {
+                throw WebDAVSyncError.snapshotTrustRequired
+            }
             let summary = try await coordinator.forceDownloadAndMerge(
                 serverURL: preferences.webDAVServerURL,
                 remotePath: preferences.webDAVRemotePath,
@@ -582,8 +608,11 @@ struct WebDAVSyncView: View {
                 password: draft.password,
                 passphrase: draft.syncPassphrase,
                 context: modelContext,
-                preferences: preferences
+                preferences: preferences,
+                trustedSnapshot: allowLegacyRecovery ? nil : trustedSnapshot,
+                allowLegacyRecovery: allowLegacyRecovery
             )
+            enteredSnapshotCode = ""
             statusIsError = summary.hasWarnings
             statusMessage = "\(summary.title)：\(summary.description)"
         } catch is CancellationError {

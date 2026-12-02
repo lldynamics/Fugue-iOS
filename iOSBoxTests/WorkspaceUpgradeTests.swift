@@ -24,7 +24,7 @@ final class WorkspaceUpgradeTests: XCTestCase {
         let file = try XCTUnwrap(inbox.draftFiles().first)
         let stored = try inbox.readDraft(file)
         try ExternalReceiptImporter.importDraft(stored, context: context, drafts: drafts, tombstones: deletions)
-        XCTAssertEqual(try drafts.load(entry.id).text, "Compare\n\nhttps://example.org/page\n\nselection")
+        XCTAssertEqual(try drafts.load(entry.id).text, "Compare\n\nhttps://example.org\n\nselection")
         XCTAssertEqual(try drafts.load(entry.id).attachments, [doc])
         try drafts.save(ChatDraft(text: "edited offline"), for: entry.id)
         try ExternalReceiptImporter.importDraft(stored, context: context, drafts: drafts, tombstones: deletions)

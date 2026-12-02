@@ -62,8 +62,7 @@ final class ProjectReviewChecks: XCTestCase {
                                    messageID: receipt.answerMessageID, kind: .sharedReading)
         record.finish(.succeeded, elapsedMs: 5)
         receipt.records = [record.snapshot]
-        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: path) }
+        let path = try TestStoreDirectory.make()
         let store = SystemEntryStore(directory: path)
         try store.save(receipt)
         XCTAssertEqual(try store.receipts().count, 1)
@@ -294,9 +293,7 @@ final class ProjectReviewChecks: XCTestCase {
 
     func testSendReportsUnwritableHistory() async throws {
         let schema = Schema(versionedSchema: CurrentSchema.self)
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
+        let directory = try TestStoreDirectory.make()
         let path = directory.appendingPathComponent("history.store")
         do {
             let config = ModelConfiguration(schema: schema, url: path, cloudKitDatabase: .none)

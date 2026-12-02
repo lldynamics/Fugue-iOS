@@ -6,15 +6,10 @@ import XCTest
 
 @MainActor
 final class LegacyStoreMigrationTests: XCTestCase {
-    private func storeURL() throws -> URL {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        // For verification against a device archive, copy the SQLite sidecars and external storage as a unit.
-        if let archive = ProcessInfo.processInfo.environment["FUGUE_TEST_V11_ARCHIVE"] {
-            try FileManager.default.copyItem(at: URL(fileURLWithPath: archive), to: directory)
-        } else {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        }
-        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+    private func storeURL(useV11Archive: Bool = true) throws -> URL {
+        // Copy the SQLite sidecars and external storage from a device archive as a unit.
+        let archive = useV11Archive ? ProcessInfo.processInfo.environment["FUGUE_TEST_V11_ARCHIVE"] : nil
+        let directory = try TestStoreDirectory.make(copying: archive.map { URL(fileURLWithPath: $0) })
         return directory.appendingPathComponent("default.store")
     }
 
@@ -29,10 +24,38 @@ final class LegacyStoreMigrationTests: XCTestCase {
         return try PersistenceController.open(schema: schema, configuration: ModelConfiguration(schema: schema, url: url, cloudKitDatabase: .none))
     }
 
+    func testV15PresetDeletionSurvivesSidecarFailureAndReopen() throws {
+        let url = try storeURL(useV11Archive: false)
+        let presetID = try autoreleasepool {
+            let old = try open(SchemaV15.self, at: url)
+            let preset = AssistantPreset(name: "Preset fixture", systemPrompt: "Local context")
+            old.mainContext.insert(preset)
+            try old.mainContext.save()
+            return preset.id
+        }
+        let marksURL = url.deletingLastPathComponent().appendingPathComponent("blocked-marks.json")
+        try FileManager.default.createDirectory(at: marksURL, withIntermediateDirectories: false)
+        try autoreleasepool {
+            let current = try migrate(url)
+            let preset = try XCTUnwrap(current.mainContext.fetch(FetchDescriptor<AssistantPreset>()).first)
+            XCTAssertEqual(preset.id, presetID)
+            try PendingSyncDeletions.delete(preset, kind: .preset, id: presetID, in: current.mainContext)
+            XCTAssertThrowsError(try PendingSyncDeletions.flush(in: current, to: SyncTombstoneStore(fileURL: marksURL)))
+        }
+
+        let reopened = try migrate(url)
+        XCTAssertEqual(try reopened.mainContext.fetchCount(FetchDescriptor<AssistantPreset>()), 0)
+        XCTAssertEqual(try reopened.mainContext.fetch(FetchDescriptor<PendingSyncEntityDeletion>()).map(\.entityID), [presetID])
+        try FileManager.default.removeItem(at: marksURL)
+        try PendingSyncDeletions.flush(in: reopened, to: SyncTombstoneStore(fileURL: marksURL))
+        XCTAssertEqual(try ModelContext(reopened).fetchCount(FetchDescriptor<PendingSyncEntityDeletion>()), 0)
+        XCTAssertNotNil(SyncTombstoneStore(fileURL: marksURL).latestDeletion(kind: .preset, id: presetID))
+    }
+
     enum BoundCredentialRelease: VersionedSchema {
         static let versionIdentifier = Schema.Version(1, 0, 0)
         static var models: [any PersistentModel.Type] {
-            CurrentSchema.models.filter { $0 != iOSBox.BookVolume.self } + [BookVolume.self]
+            SchemaV13.models.filter { $0 != iOSBox.BookVolume.self } + [BookVolume.self]
         }
         @Model final class BookVolume {
             @Attribute(.unique) var id: UUID
@@ -59,11 +82,230 @@ final class LegacyStoreMigrationTests: XCTestCase {
         }
     }
 
+    enum LegacySchemaV10: VersionedSchema {
+        static let versionIdentifier = Schema.Version(10, 0, 0)
+        static var models: [any PersistentModel.Type] { LegacySchemaV11.models.filter { $0 != PracticeMeterRecord.self } }
+    }
+
+    enum LegacySchemaV9: VersionedSchema {
+        static let versionIdentifier = Schema.Version(9, 0, 0)
+        static var models: [any PersistentModel.Type] {
+            LegacySchemaV10.models.filter {
+                $0 != iOSBox.PersonalMemory.self && $0 != iOSBox.ShelfReadingState.self && $0 != ReadingAnnotation.self
+            } + [PersonalMemory.self, ShelfReadingState.self]
+        }
+
+        @Model final class PersonalMemory {
+            @Attribute(.unique) var id: UUID
+            var content: String
+            var isEnabled: Bool
+            var createdAt: Date
+
+            init(id: UUID, content: String) {
+                self.id = id
+                self.content = content
+                self.isEnabled = true
+                self.createdAt = Date()
+            }
+        }
+
+        @Model final class ShelfReadingState {
+            @Attribute(.unique) var bookID: UUID
+            var conversationID: UUID?
+            var chapter: Int
+            var paragraph: Int
+
+            init(bookID: UUID, conversationID: UUID) {
+                self.bookID = bookID
+                self.conversationID = conversationID
+                self.chapter = 0
+                self.paragraph = 7
+            }
+        }
+    }
+
+    func testV9AndV10OpenDirectlyAndPreserveManuscriptsAttachmentsAndNotes() throws {
+        for version: any VersionedSchema.Type in [LegacySchemaV9.self, LegacySchemaV10.self] {
+            let url = try storeURL(useV11Archive: false)
+            let chapter = BookChapter(title: "Chapter", text: "Original manuscript")
+            let bookID: UUID
+            let chatID: UUID
+            let memoryID = UUID()
+            let attachmentBytes = Data(repeating: 231, count: 2 * 1024 * 1024)
+            let attachment = MessageAttachment(kind: .document, fileName: "reference.bin", mimeType: "application/octet-stream",
+                                               dataBase64: attachmentBytes.base64EncodedString(), byteSize: attachmentBytes.count)
+            do {
+                let container = try open(version, at: url)
+                let context = container.mainContext
+                let book = LegacySchemaV11.BookVolume(title: "Book", chapterTitles: [chapter.title],
+                                                     manuscript: try JSONEncoder().encode([chapter]))
+                let chat = LegacySchemaV11.Conversation(title: "Old chat")
+                let message = LegacySchemaV11.ChatMessage(role: .user, content: "Original question", sortIndex: 0)
+                message.conversation = chat
+                message.attachmentsData = try JSONEncoder().encode([attachment])
+                context.insert(book)
+                context.insert(chat)
+                context.insert(message)
+                bookID = book.id
+                chatID = chat.id
+                if version == LegacySchemaV9.self {
+                    context.insert(LegacySchemaV9.PersonalMemory(id: memoryID, content: "Keep the original preference"))
+                    context.insert(LegacySchemaV9.ShelfReadingState(bookID: book.id, conversationID: chat.id))
+                } else {
+                    let readingState = ShelfReadingState(bookID: book.id)
+                    readingState.conversationID = chat.id
+                    readingState.paragraph = 7
+                    readingState.updatedTimestamp = 123
+                    context.insert(readingState)
+                    context.insert(PersonalMemory(id: memoryID, content: "Keep the original preference"))
+                    context.insert(ReadingAnnotation(.init(id: UUID(), volumeID: book.id, bookTitle: book.title,
+                                                           chapterTitle: chapter.title, chapterIndex: 0, utf16Offset: 0,
+                                                           excerpt: "Original", note: "Saved note", updatedAt: .now)))
+                }
+                try context.save()
+            }
+            for _ in 0..<2 {
+                let container = try migrate(url)
+                let context = container.mainContext
+                let book = try XCTUnwrap(context.fetch(FetchDescriptor<BookVolume>()).first)
+                XCTAssertEqual(book.id, bookID)
+                XCTAssertEqual(try book.loadChapters(), [chapter])
+                let chat = try XCTUnwrap(context.fetch(FetchDescriptor<Conversation>()).first)
+                XCTAssertEqual(chat.id, chatID)
+                XCTAssertEqual(chat.messages.first?.attachments.first?.hydratedData(from: .shared), attachmentBytes)
+                XCTAssertEqual(try context.fetch(FetchDescriptor<PersonalMemory>()).first?.id, memoryID)
+                let readingState = try XCTUnwrap(context.fetch(FetchDescriptor<ShelfReadingState>()).first)
+                XCTAssertEqual(readingState.conversationID, chatID)
+                XCTAssertEqual(readingState.paragraph, 7)
+                XCTAssertEqual(readingState.updatedTimestamp, version == LegacySchemaV9.self ? nil : 123)
+                if version == LegacySchemaV10.self {
+                    XCTAssertEqual(try context.fetch(FetchDescriptor<ReadingAnnotation>()).first?.note, "Saved note")
+                }
+            }
+        }
+    }
+
+    func testV13DeletionAndPendingSyncSurviveWriteFailureAndRestart() throws {
+        let url = try storeURL(useV11Archive: false)
+        let id = UUID()
+        let saved = try autoreleasepool {
+            let old = try open(SchemaV13.self, at: url)
+            let chat = Conversation(id: id, title: "Before deleting")
+            old.mainContext.insert(chat)
+            try old.mainContext.save()
+            return BackupService.snapshot(chat)
+        }
+        let remote = BackupService.DecodedBackup.full(BackupArchive(formatVersion: BackupArchive.currentFormatVersion,
+            exportedAt: Date(), appVersion: "", providers: [], presets: [], conversations: [saved]))
+        let folder = url.deletingLastPathComponent().appendingPathComponent("sidecar")
+        let marksURL = folder.appendingPathComponent("tombstones.json")
+        try Data().write(to: folder)
+        try autoreleasepool {
+            let current = try migrate(url)
+            let chat = try XCTUnwrap(current.mainContext.fetch(FetchDescriptor<Conversation>()).first)
+            XCTAssertEqual(chat.title, "Before deleting")
+            try PendingConversationDeletion.delete([chat], in: current.mainContext)
+            XCTAssertThrowsError(try PendingSyncDeletions.flush(in: current, to: SyncTombstoneStore(fileURL: marksURL)))
+        }
+        let restarted = try migrate(url)
+        XCTAssertEqual(try restarted.mainContext.fetchCount(FetchDescriptor<Conversation>()), 0)
+        XCTAssertTrue(try PendingConversationDeletion.contains(id, in: restarted.mainContext))
+        try FileManager.default.removeItem(at: folder)
+        let marks = SyncTombstoneStore(fileURL: marksURL)
+        _ = try BackupService.apply(remote, to: restarted.mainContext, knowledgeStore: PresetKnowledgeStore(fileURL: nil),
+                                    tombstonePolicy: .enforce(marks))
+        XCTAssertEqual(try restarted.mainContext.fetchCount(FetchDescriptor<Conversation>()), 0)
+        XCTAssertFalse(try PendingConversationDeletion.contains(id, in: restarted.mainContext))
+        XCTAssertNotNil(SyncTombstoneStore(fileURL: marksURL).latestDeletion(kind: .conversation, id: id))
+        let bytes = try Data(contentsOf: marksURL)
+        try Data("unreadable".utf8).write(to: marksURL)
+        let unreadable = SyncTombstoneStore(fileURL: marksURL)
+        XCTAssertThrowsError(try BackupService.apply(remote, to: restarted.mainContext, tombstonePolicy: .enforce(unreadable)))
+        XCTAssertThrowsError(try BackupService.makeArchive(context: restarted.mainContext, tombstoneStore: unreadable))
+        XCTAssertEqual(try restarted.mainContext.fetchCount(FetchDescriptor<Conversation>()), 0)
+        try bytes.write(to: marksURL)
+        XCTAssertEqual(try unreadable.allTombstones().map(\.id), [id])
+        _ = try BackupService.apply(remote, to: restarted.mainContext, knowledgeStore: PresetKnowledgeStore(fileURL: nil))
+        XCTAssertEqual(try restarted.mainContext.fetch(FetchDescriptor<Conversation>()).map(\.id), [id])
+    }
+
+    func testV14PendingChatAndMemoryDeletionSurviveRestartAndPreventStaleMerge() throws {
+        let url = try storeURL(useV11Archive: false)
+        let id = UUID()
+        let deletion = Date(timeIntervalSince1970: 1_800_000_000.125)
+        let saved = try autoreleasepool {
+            let old = try open(SchemaV14.self, at: url)
+            let memory = PersonalMemory(id: id, content: "Remove this preference", createdAt: deletion.addingTimeInterval(-10))
+            old.mainContext.insert(memory)
+            old.mainContext.insert(PendingConversationDeletion(conversationID: id, deletedAt: deletion))
+            try old.mainContext.save()
+            return memory.snapshot
+        }
+        let remote = BackupService.DecodedBackup.full(BackupArchive(formatVersion: BackupArchive.currentFormatVersion,
+            exportedAt: deletion, appVersion: "", providers: [], presets: [], conversations: [], memories: [saved]))
+        let marksURL = url.deletingLastPathComponent().appendingPathComponent("marks.json")
+        let knowledge = PresetKnowledgeStore(fileURL: nil)
+        _ = try knowledge.saveMemoryCollection(name: "Test", memoryIDs: [id])
+        try FileManager.default.createDirectory(at: marksURL, withIntermediateDirectories: false)
+        try autoreleasepool {
+            let current = try migrate(url)
+            let memory = try XCTUnwrap(current.mainContext.fetch(FetchDescriptor<PersonalMemory>()).first)
+            try PendingMemoryDeletion.delete(memory, in: current.mainContext, at: deletion)
+            let marks = SyncTombstoneStore(fileURL: marksURL)
+            XCTAssertThrowsError(try PendingSyncDeletions.flush(in: current, to: marks, knowledgeStore: knowledge))
+        }
+        let restarted = try migrate(url)
+        let context = restarted.mainContext
+        let marks = SyncTombstoneStore(fileURL: marksURL)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<PersonalMemory>()), 0)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<PendingMemoryDeletion>()).map(\.memoryID), [id])
+        XCTAssertTrue(try PendingConversationDeletion.contains(id, in: context))
+        XCTAssertThrowsError(try BackupService.apply(remote, to: context, knowledgeStore: knowledge, tombstonePolicy: .enforce(marks)))
+        XCTAssertThrowsError(try BackupService.makeArchive(context: context, knowledgeStore: knowledge, tombstoneStore: marks))
+        try FileManager.default.removeItem(at: marksURL)
+        _ = try BackupService.apply(remote, to: context, knowledgeStore: knowledge, tombstonePolicy: .enforce(marks))
+        let archive = try BackupService.makeArchive(context: context, knowledgeStore: knowledge, tombstoneStore: marks)
+        XCTAssertTrue(archive.memories?.isEmpty ?? true)
+        XCTAssertEqual(Set(archive.tombstones ?? []), [SyncTombstone(kind: .conversation, id: id, deletedAt: deletion),
+                                                     SyncTombstone(kind: .memory, id: id, deletedAt: deletion)])
+        XCTAssertEqual(try ModelContext(restarted).fetchCount(FetchDescriptor<PendingMemoryDeletion>()), 0)
+        XCTAssertFalse(try PendingConversationDeletion.contains(id, in: ModelContext(restarted)))
+        XCTAssertEqual(try knowledge.memoryCollections().first?.memoryIDs, [])
+        XCTAssertEqual(SyncTombstoneStore(fileURL: marksURL).latestDeletion(kind: .memory, id: id), deletion)
+    }
+
+    func testIncomingMemoryDeletionRemainsPendingIfMarkerCannotBeWritten() throws {
+        let url = try storeURL(useV11Archive: false)
+        let marksURL = url.deletingLastPathComponent().appendingPathComponent("marks.json")
+        let id = UUID()
+        let deletedAt = Date(timeIntervalSince1970: 1_799_999_999)
+        let deletion = SyncTombstone(kind: .memory, id: id, deletedAt: deletedAt)
+        let backup = BackupService.DecodedBackup.full(BackupArchive(formatVersion: BackupArchive.currentFormatVersion,
+            exportedAt: deletedAt, appVersion: "", providers: [], presets: [], conversations: [], tombstones: [deletion]))
+        let knowledge = PresetKnowledgeStore(fileURL: nil)
+        try autoreleasepool {
+            let current = try migrate(url)
+            let context = current.mainContext
+            context.insert(PersonalMemory(id: id, content: "Already deleted remotely", createdAt: deletedAt.addingTimeInterval(-5)))
+            try context.save()
+            let store = SyncTombstoneStore(fileURL: marksURL)
+            XCTAssertTrue(try store.allTombstones().isEmpty)
+            try FileManager.default.createDirectory(at: marksURL, withIntermediateDirectories: false)
+            XCTAssertThrowsError(try BackupService.apply(backup, to: context, knowledgeStore: knowledge, tombstonePolicy: .enforce(store)))
+        }
+        let restarted = try migrate(url)
+        XCTAssertEqual(try restarted.mainContext.fetchCount(FetchDescriptor<PersonalMemory>()), 0)
+        XCTAssertEqual(try restarted.mainContext.fetch(FetchDescriptor<PendingMemoryDeletion>()).map(\.deletedAt), [deletedAt])
+        try FileManager.default.removeItem(at: marksURL)
+        let store = SyncTombstoneStore(fileURL: marksURL)
+        let archive = try BackupService.makeArchive(context: restarted.mainContext, knowledgeStore: knowledge, tombstoneStore: store)
+        XCTAssertEqual(archive.tombstones, [deletion])
+        XCTAssertEqual(try ModelContext(restarted).fetchCount(FetchDescriptor<PendingMemoryDeletion>()), 0)
+    }
+
     func testBothReleasedCASStoresRemainReadable() throws {
         for version: any VersionedSchema.Type in [FirstCASRelease.self, BoundCredentialRelease.self] {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: directory) }
+            let directory = try TestStoreDirectory.make()
             let store = directory.appendingPathComponent("default.store")
             let id = UUID()
             let chapter = BookChapter(title: "CAS", text: "Existing chapter")

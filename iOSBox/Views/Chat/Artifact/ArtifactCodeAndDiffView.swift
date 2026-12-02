@@ -45,6 +45,42 @@ enum ArtifactDocumentBuilder {
         SVGSafeAllowlistSanitizer.sanitize(rawSVG)
     }
 
+    /// Ensures viewBox-only SVGs carry explicit `width` and `height` attributes on the root `<svg>`
+    /// element so WebKit `<img>` data-URI rendering never collapses intrinsic dimensions to 0x0.
+    static func withIntrinsicDimensionsIfNeeded(_ svg: String) -> String {
+        guard let svgTagRegex = try? NSRegularExpression(pattern: #"<svg\b[^>]*>"#, options: [.caseInsensitive]),
+              let tagMatch = svgTagRegex.firstMatch(in: svg, range: NSRange(svg.startIndex..., in: svg)),
+              let tagRange = Range(tagMatch.range, in: svg) else {
+            return svg
+        }
+        let openTag = String(svg[tagRange])
+        let hasWidth = (try? NSRegularExpression(pattern: #"\bwidth\s*="#, options: [.caseInsensitive]))?
+            .firstMatch(in: openTag, range: NSRange(openTag.startIndex..., in: openTag)) != nil
+        guard !hasWidth,
+              let vbRegex = try? NSRegularExpression(
+                  pattern: #"\bviewBox\s*=\s*["']\s*[-+0-9.eE]+\s*(?:,|\s)\s*[-+0-9.eE]+\s*(?:,|\s)\s*([0-9.eE]+)\s*(?:,|\s)\s*([0-9.eE]+)\s*["']"#,
+                  options: [.caseInsensitive]
+              ),
+              let vbMatch = vbRegex.firstMatch(in: openTag, range: NSRange(openTag.startIndex..., in: openTag)),
+              let wRange = Range(vbMatch.range(at: 1), in: openTag),
+              let hRange = Range(vbMatch.range(at: 2), in: openTag) else {
+            return svg
+        }
+        let w = String(openTag[wRange])
+        let h = String(openTag[hRange])
+        guard let closeBracket = openTag.lastIndex(of: ">") else { return svg }
+        var patchedTag = openTag
+        let insertIdx = patchedTag.index(before: closeBracket)
+        if patchedTag[insertIdx] == "/" {
+            patchedTag.insert(contentsOf: #" width="\#(w)" height="\#(h)""#, at: insertIdx)
+        } else {
+            patchedTag.insert(contentsOf: #" width="\#(w)" height="\#(h)""#, at: closeBracket)
+        }
+        var result = svg
+        result.replaceSubrange(tagRange, with: patchedTag)
+        return result
+    }
+
     /// Prepends `<head>` policy right after an optional leading `<!doctype html>` while stripping
     /// leading HTML comments, ensuring neither `<!-- <head> -->` comments nor pre-`<head>` `<script>`
     /// tags can ever bypass or precede CSP and WebRTC lockdown.
@@ -91,7 +127,7 @@ enum ArtifactDocumentBuilder {
             """
 
         case "svg":
-            let sanitizedSVG = Self.sanitizedSVG(code)
+            let sanitizedSVG = Self.withIntrinsicDimensionsIfNeeded(Self.sanitizedSVG(code))
             let svgBase64 = Data(sanitizedSVG.utf8).base64EncodedString()
             return """
             <!doctype html>
@@ -101,8 +137,8 @@ enum ArtifactDocumentBuilder {
             <meta name="viewport" content="width=device-width, initial-scale=1.0">
             <style>
             :root { color-scheme: light dark; }
-            html, body { margin: 0; padding: 12px; display: flex; justify-content: center; align-items: flex-start; min-height: 100vh; box-sizing: border-box; }
-            img { max-width: 100%; height: auto; }
+            html, body { margin: 0; padding: 20px; width: 100%; box-sizing: border-box; background: transparent; }
+            img { display: block; width: 100%; max-width: 100%; height: auto; }
             </style>
             </head>
             <body>

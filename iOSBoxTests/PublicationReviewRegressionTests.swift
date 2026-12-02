@@ -8,9 +8,7 @@ final class PublicationReviewRegressionTests: XCTestCase {
         let schema = Schema(versionedSchema: CurrentSchema.self)
         let recovery = try PersistenceController.makeRecoveryContainer(schema: schema)
         let runtime = AppRuntime(store: .init(container: recovery, startupNotice: "locked"))
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
+        let directory = try TestStoreDirectory.make()
         let config = ModelConfiguration(schema: schema, url: directory.appendingPathComponent("original.store"), cloudKitDatabase: .none)
         let conversationID: UUID
         do {

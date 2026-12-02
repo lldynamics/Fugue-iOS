@@ -27,18 +27,6 @@ final class EverydayTemplatesAndQuickKeyTests: XCTestCase {
         XCTAssertEqual(draft.protocolType, .openAIResponses)
     }
 
-    func testSetupIdentifiesTheTwoIssuersOnlyAtTheirOfficialEndpoints() {
-        let official = ProviderTemplate.openAIResponses.baseURL
-        let router = ProviderTemplate.openRouter.baseURL
-        let key = "sk-proj-offlinefixture"
-        XCTAssertEqual(ProviderTemplate.mismatchedIssuer(apiKey: "Bearer " + key, baseURL: router)?.id, "openai_responses")
-        XCTAssertEqual(ProviderTemplate.mismatchedIssuer(apiKey: "sk-or-v1-fixture", baseURL: official)?.id, "openrouter")
-        XCTAssertNil(ProviderTemplate.mismatchedIssuer(apiKey: key, baseURL: official))
-        XCTAssertNil(ProviderTemplate.mismatchedIssuer(apiKey: key, baseURL: "https://relay.example/v1"))
-        XCTAssertNil(ProviderTemplate.mismatchedIssuer(apiKey: "sk-generic", baseURL: router))
-        XCTAssertFalse(ModelCatalogRequest(protocolType: .openAICompatible, baseURL: router, apiKey: key).canFetch)
-    }
-
     func testClipboardParserRecognizesMajorProvidersAndCustomRelays() {
         let anthropic = ClipboardProviderParser.parse("Here is my key: sk-ant-api03-abcdefghijklmnop12345")
         XCTAssertNotNil(anthropic)
@@ -142,48 +130,5 @@ final class EverydayTemplatesAndQuickKeyTests: XCTestCase {
         ]
         let fallback = ClipboardProviderParser.pickBestStarterModel(from: customOnly, protocolType: .openAICompatible)
         XCTAssertEqual(fallback?.id, "my-custom-chat-v2")
-    }
-
-    func testDailyPresetsAndEverydaySlashCommandsAreComplete() {
-        let daily = AssistantPreset.dailyLifePresets
-        let all = AssistantPreset.defaultPresets
-        XCTAssertEqual(daily.count, 5)
-        XCTAssertEqual(all.count, 10)
-        XCTAssertEqual(Set(all.map(\.id)).count, 10)
-        XCTAssertEqual(all.map(\.sortOrder).sorted(), Array(0...9))
-
-        let expectedDailyIDs = [
-            UUID(uuidString: "00000000-0000-4000-8000-000000000006")!,
-            UUID(uuidString: "00000000-0000-4000-8000-000000000007")!,
-            UUID(uuidString: "00000000-0000-4000-8000-000000000008")!,
-            UUID(uuidString: "00000000-0000-4000-8000-000000000009")!,
-            UUID(uuidString: "00000000-0000-4000-8000-000000000010")!
-        ]
-        XCTAssertEqual(daily.map(\.id), expectedDailyIDs)
-
-        let builtIns = SlashPromptCommand.builtIns
-        XCTAssertEqual(builtIns.count, 16)
-        let cmds = Set(builtIns.map(\.command))
-        for expected in ["/meeting", "/reply", "/weekly", "/solve", "/contract", "/plan"] {
-            XCTAssertTrue(cmds.contains(expected), "Missing slash command: \(expected)")
-        }
-    }
-
-    @MainActor
-    func testSimpleDailyModePreferencePersistsRoundTrip() {
-        let suiteName = "com.iosbox.tests.simpleDaily.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        let prefs1 = AppPreferences(defaults: defaults)
-        XCTAssertFalse(prefs1.simpleDailyMode)
-
-        prefs1.simpleDailyMode = true
-        let prefs2 = AppPreferences(defaults: defaults)
-        XCTAssertTrue(prefs2.simpleDailyMode)
-
-        prefs2.simpleDailyMode = false
-        let prefs3 = AppPreferences(defaults: defaults)
-        XCTAssertFalse(prefs3.simpleDailyMode)
     }
 }

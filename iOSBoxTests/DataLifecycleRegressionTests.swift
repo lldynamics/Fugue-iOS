@@ -1,5 +1,9 @@
 import Foundation
+import FugueCore
+import PDFKit
+import os
 import SwiftData
+import UIKit
 import XCTest
 @testable import iOSBox
 
@@ -10,6 +14,138 @@ final class DataLifecycleRegressionTests: XCTestCase {
             for: Schema(versionedSchema: CurrentSchema.self),
             configurations: ModelConfiguration(isStoredInMemoryOnly: true)
         )
+    }
+
+    func testOCRFailureRetainsUncommittedPagesAndRetryFillsOriginalBook() async throws {
+        let db = try container()
+        let queue = BackgroundPDFOCRQueue()
+        let data = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 520, height: 200)).pdfData { renderer in
+            renderer.beginPage()
+            renderer.beginPage()
+            ("Reading practice" as NSString).draw(at: CGPoint(x: 24, y: 35), withAttributes: [.font: UIFont.systemFont(ofSize: 32)])
+        }
+        let id = UUID(contentOf: data)
+        func waitForStop() async throws -> PDFOCRJobProgress {
+            let deadline = ContinuousClock.now + .seconds(90)
+            while queue.activeJobs[id]?.status == .running, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            let job = try XCTUnwrap(queue.activeJobs[id], "The OCR job disappeared before its result was observed")
+            XCTAssertNotEqual(job.status, .running, "OCR was still running after 90 seconds at page \(job.completedPages) of \(job.totalPages)")
+            return job
+        }
+
+        queue.enqueue(bookID: id, bookTitle: "Scan", pdfData: data, remainingPageIndices: [0, 1],
+                      totalPDFPages: 2, modelContext: db.mainContext, batchSize: 1)
+        let failed = try await waitForStop()
+        guard case .failed(_, let remaining, let canRetry) = failed.status else { return XCTFail("Expected a failed write") }
+        XCTAssertEqual(failed.completedPages, 1)
+        XCTAssertEqual(remaining, [1])
+        XCTAssertTrue(canRetry)
+
+        let pending = BookChapter(title: "Page 2", text: BackgroundPDFOCRQueue.pendingPageText)
+        let existingPage = BookChapter(title: "Page 1", text: UUID().uuidString)
+        let book = try BookLibrary.store(PreparedBook(BookManuscript(title: "Scan", chapters: [existingPage, pending]), sourcePDFID: id),
+                                         in: db.mainContext)
+        let unchangedBlob = try CASBlobStore.shared.fileURL(forDigest: book.chapterManifest[0].blobDigest)
+        let modificationDate = try unchangedBlob.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        queue.retry(bookID: id)
+        let finished = try await waitForStop()
+        XCTAssertEqual(finished.status, .completed)
+        XCTAssertEqual(finished.completedPages, 2)
+        XCTAssertEqual(finished.recognizedNewPages, 1)
+        let reader = ModelContext(db)
+        let stored = try XCTUnwrap(BookLibrary.find(book.id, in: reader))
+        let chapters = try stored.loadChapters()
+        XCTAssertEqual(chapters.map(\.title), [existingPage.title, pending.title])
+        XCTAssertEqual(chapters.first, existingPage)
+        let recognized = try XCTUnwrap(chapters.last?.text)
+        XCTAssertTrue(recognized.localizedCaseInsensitiveContains("practice"), recognized)
+        XCTAssertEqual(try unchangedBlob.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, modificationDate)
+        queue.dismissFinished(bookID: id)
+        let result = BookImporter.ProgressiveImportResult(prepared: try PreparedBook(BookManuscript(title: "Scan", chapters: [pending])),
+            pdfDataForContinuation: data, remainingPDFPageIndices: [1], totalPDFPages: 2)
+        try await queue.continueImport(result, book: stored, context: db.mainContext)
+        XCTAssertNil(queue.activeJobs[id])
+    }
+
+    func testBoundedBlankOCRRetainsFailedPagesAndReportsNoReadableText() async throws {
+        let db = try container(), queue = BackgroundPDFOCRQueue()
+        let data = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 40, height: 40)).pdfData { renderer in
+            for _ in 0..<8 { renderer.beginPage() }
+        }
+        var attempts = 0
+        let result = try BookImporter.parseProgressive(data, filename: "Blank.pdf", initialOCRPageLimit: 2) { _ in
+            attempts += 1
+            if attempts == 1 { throw CocoaError(.fileReadUnknown) }
+            return ""
+        }
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(result.remainingPDFPageIndices, [0, 2, 3, 4, 5, 6, 7])
+        let book = try BookLibrary.store(result.prepared, in: db.mainContext)
+        try await queue.continueImport(result, book: book, context: db.mainContext)
+        func waitForCompletion() async throws {
+            let deadline = ContinuousClock.now + .seconds(10)
+            while queue.activeJobs[book.id]?.status == .running, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        try await waitForCompletion()
+        XCTAssertEqual(queue.activeJobs[book.id]?.status, .noReadableText)
+        queue.retry(bookID: book.id)
+        XCTAssertEqual(queue.activeJobs[book.id]?.status, .running)
+        try await waitForCompletion()
+        XCTAssertEqual(queue.activeJobs[book.id]?.status, .noReadableText)
+        XCTAssertEqual(try XCTUnwrap(BookLibrary.find(book.id, in: db.mainContext)).chapterTitles.count, 8)
+        queue.dismissFinished(bookID: book.id)
+        XCTAssertNil(queue.activeJobs[book.id])
+    }
+
+    func testReimportEnrichesInitialOCRSlotsWithoutShiftingLegacyReferences() async throws {
+        let db = try container(), queue = BackgroundPDFOCRQueue()
+        let pages = (1...4).map { BookChapter(title: "Page \($0)", text: "Recovered \($0)") }
+        let id = UUID()
+        let original = [BookChapter(title: "Page 1", text: BackgroundPDFOCRQueue.pendingPageText),
+                        BookChapter(title: "Page 3", text: "Saved reference")]
+        let book = try BookLibrary.store(PreparedBook(BookManuscript(title: "Scan", chapters: original), sourcePDFID: id),
+                                         in: db.mainContext)
+        let enriched = try PreparedBook(BookManuscript(title: "Scan", chapters: pages), sourcePDFID: id)
+        let result = BookImporter.ProgressiveImportResult(prepared: enriched, pdfDataForContinuation: nil,
+                                                           remainingPDFPageIndices: [], totalPDFPages: 4)
+        try await queue.continueImport(result, book: book, context: db.mainContext)
+        let read = ModelContext(db)
+        let saved = try XCTUnwrap(BookLibrary.find(id, in: read)).loadChapters()
+        XCTAssertEqual(saved, [pages[0], original[1], pages[3]])
+        XCTAssertEqual(queue.activeJobs[id]?.omittedLegacyPages, [2])
+    }
+
+    func testCancellingReimportAtMergeCommitDoesNotQueueMorePages() async throws {
+        let db = try container(), queue = BackgroundPDFOCRQueue()
+        let data = Data("PDF reimport cancellation".utf8)
+        let id = UUID(contentOf: data)
+        let blank = BackgroundPDFOCRQueue.pendingPageText
+        let original = [BookChapter(title: "Page 1", text: blank), BookChapter(title: "Page 2", text: blank)]
+        let book = try BookLibrary.store(PreparedBook(BookManuscript(title: "Scan", chapters: original), sourcePDFID: id),
+                                         in: db.mainContext)
+        let updated = [BookChapter(title: "Page 1", text: "Recognized"), original[1]]
+        let prepared = try PreparedBook(BookManuscript(title: "Scan", chapters: updated), sourcePDFID: id)
+        let result = BookImporter.ProgressiveImportResult(prepared: prepared, pdfDataForContinuation: data,
+                                                           remainingPDFPageIndices: [1], totalPDFPages: 2)
+        let caller = OSAllocatedUnfairLock(initialState: Optional<Task<Void, Error>>.none)
+        let observer = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: nil) { @Sendable note in
+            guard (note.object as? ModelContext)?.container === db else { return }
+            caller.withLock { $0?.cancel() }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        let task = Task { try await queue.continueImport(result, book: book, context: db.mainContext) }
+        caller.withLock { $0 = task }
+        do {
+            try await task.value
+            XCTFail("Expected reimport cancellation after the merge commit")
+        } catch is CancellationError {}
+        XCTAssertNil(queue.activeJobs[id])
+        let saved = try XCTUnwrap(BookLibrary.find(id, in: ModelContext(db))).loadChapters()
+        XCTAssertEqual(saved, updated)
     }
 
     func testOCRPageEnrichmentRoundTripsForCurrentAndLegacyBackups() throws {
@@ -169,6 +305,60 @@ final class DataLifecycleRegressionTests: XCTestCase {
         XCTAssertEqual(remotePos.chapter, 0)
         XCTAssertFalse(remoteMem.isEnabled)
         XCTAssertFalse(remoteMsg.assistanceMetadata.isBookmarked)
+    }
+
+    func testFriendMemorySidecarFailureReturnsPartialSummaryAndRetries() throws {
+        let database = try container()
+        let directory = try TestStoreDirectory.make()
+        let file = directory.appendingPathComponent("blocked-friend-memory.json")
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        let destination = FriendMemoryStore(fileURL: file, notifySyncChanges: false)
+        let source = FriendMemoryStore(fileURL: nil)
+        let subject = FriendMemorySubject.persona(profileID: UUID(), name: "Friend fixture")
+        XCTAssertNotNil(source.addEntry("Remember this sample", for: subject))
+        let chat = Conversation(title: "Recovery fixture")
+        let archive = BackupArchive(formatVersion: BackupArchive.currentFormatVersion, exportedAt: .now, appVersion: "",
+                                    providers: [], presets: [], conversations: [BackupService.snapshot(chat)],
+                                    friendMemories: source.exportState())
+
+        let first = try BackupService.apply(.full(archive), to: database.mainContext, friendMemoryStore: destination)
+        XCTAssertTrue(first.friendMemoryWriteFailed)
+        XCTAssertTrue(first.hasWarnings)
+        XCTAssertEqual(try database.mainContext.fetchCount(FetchDescriptor<Conversation>()), 1)
+        XCTAssertTrue(destination.record(for: subject).entries.isEmpty)
+
+        try FileManager.default.removeItem(at: file)
+        let retry = try BackupService.apply(.full(archive), to: database.mainContext, friendMemoryStore: destination)
+        XCTAssertFalse(retry.friendMemoryWriteFailed)
+        XCTAssertEqual(try database.mainContext.fetchCount(FetchDescriptor<Conversation>()), 1)
+        XCTAssertEqual(destination.record(for: subject).entries.map(\.content), ["Remember this sample"])
+    }
+
+    func testRejectedRecoveryKeepsStagedFilesOutOfPersistentStorage() throws {
+        let staging = BackupBlobStaging()
+        let text = String(repeating: "Draft fixture ", count: 90) + UUID().uuidString
+        let attachment = try MessageAttachment(kind: .document, fileName: "note.txt", mimeType: "text/plain",
+                                               extractedText: text, byteSize: text.utf8.count).externalized(into: staging.store)
+        let digest = try XCTUnwrap(attachment.extractedTextDigest)
+        let source = try container()
+        let conversation = Conversation(title: "Backup fixture")
+        source.mainContext.insert(conversation)
+        let message = ChatMessage(role: .user, content: "Note", attachments: [attachment], sortIndex: 0)
+        message.conversation = conversation
+        source.mainContext.insert(message)
+        try source.mainContext.save()
+        var archive = BackupArchive(formatVersion: BackupArchive.currentFormatVersion, exportedAt: .now, appVersion: "",
+                                    providers: [], presets: [], conversations: [BackupService.snapshot(conversation)])
+        let destination = try container()
+        let valid = try BackupRecoveryPlan(.plain(.full(archive)), in: destination.mainContext, staging: staging)
+        archive.conversations.append(archive.conversations[0])
+        let invalid = try BackupRecoveryPlan(.plain(.full(archive)), in: destination.mainContext, staging: staging)
+        XCTAssertNil(CASBlobStore.shared.loadData(forDigest: digest))
+        XCTAssertThrowsError(try invalid.apply([.conversations], in: destination.mainContext))
+        XCTAssertEqual(try destination.mainContext.fetchCount(FetchDescriptor<Conversation>()), 0)
+        XCTAssertNil(CASBlobStore.shared.loadData(forDigest: digest))
+        _ = try valid.apply([.conversations], in: destination.mainContext)
+        XCTAssertEqual(CASBlobStore.shared.loadText(forDigest: digest), text)
     }
 
     func testEncryptedDraftTransferPreservesConflictingAttachmentsAndHonorsSelection() throws {

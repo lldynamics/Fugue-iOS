@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 struct ProviderListView: View {
     var onClose: (() -> Void)? = nil
 
-    private struct BackupAlert: Identifiable {
+    private struct ActionAlert: Identifiable {
         let id = UUID()
         let title: String
         let message: String
@@ -25,7 +25,7 @@ struct ProviderListView: View {
     @State private var connectionDraft: ProviderSetupDraft?
     @State private var preferences = AppPreferences.shared
     @State private var navigationPath = NavigationPath()
-    @State private var exportedJSONURL: URL?
+    @State private var exportedBackupURL: URL?
     @State private var isExporting = false
     @State private var isImporting = false
     @State private var showImporter = false
@@ -35,7 +35,7 @@ struct ProviderListView: View {
     @State private var exportPassword = ""
     @State private var pendingEncryptedImportURL: URL?
     @State private var importPassword = ""
-    @State private var backupAlert: BackupAlert?
+    @State private var actionAlert: ActionAlert?
     @State private var providerPendingDeletion: ProviderConfig?
     @State private var probeStates: [UUID: ProbeState] = [:]
     @State private var isBatchProbing = false
@@ -110,7 +110,6 @@ struct ProviderListView: View {
                 }
 
                 Section("模型工具") {
-                    NavigationLink("实时语音") { LiveVoiceView() }
                     ForEach(LabMode.allCases) { mode in
                         NavigationLink(mode.title) { ModelWorkshop(mode: mode) }
                     }
@@ -168,7 +167,7 @@ struct ProviderListView: View {
                             }
                             .font(.subheadline)
                         } else {
-                            Label("导出完整备份 (JSON)", systemImage: "square.and.arrow.up")
+                            Label("导出普通备份 (.fuguebackup)", systemImage: "square.and.arrow.up")
                                 .font(.subheadline)
                         }
                     }
@@ -184,7 +183,7 @@ struct ProviderListView: View {
                     }
                     .disabled(isExporting || !PersistenceController.canCommitUserData(in: modelContext))
 
-                    if let url = exportedJSONURL {
+                    if let url = exportedBackupURL {
                         ShareLink(item: url) {
                             Label("点击分享或保存导出的备份文件", systemImage: "arrow.up.doc.fill")
                                 .font(.subheadline.weight(.medium))
@@ -279,10 +278,10 @@ struct ProviderListView: View {
                 case .success(let url):
                     Task { await importBackup(from: url) }
                 case .failure(let error):
-                    backupAlert = BackupAlert(title: String(localized: "无法打开文件"), message: error.localizedDescription)
+                    actionAlert = ActionAlert(title: String(localized: "无法打开文件"), message: error.localizedDescription)
                 }
             }
-            .alert(item: $backupAlert) { alert in
+            .alert(item: $actionAlert) { alert in
                 Alert(title: Text(alert.title), message: Text(alert.message), dismissButton: .default(Text("好")))
             }
             .alert("设置加密备份密码", isPresented: $showExportPasswordAlert) {
@@ -308,16 +307,13 @@ struct ProviderListView: View {
                     providerPendingDeletion = nil
                 }
                 Button("删除并清除密钥", role: .destructive) {
-                    let deletedProviderID = provider.id
-                    try? SystemIntegration.shared.setEnabled(false, provider: provider, context: modelContext)
-                    provider.deleteAllSecrets()
-                    modelContext.delete(provider)
-                    try? modelContext.save()
-                    probeStates.removeValue(forKey: deletedProviderID)
-                    if !modelContext.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
-                        SyncTombstoneStore.shared.recordDeletion(kind: .provider, id: deletedProviderID)
-                    }
                     providerPendingDeletion = nil
+                    do {
+                        let deletedProviderID = try SystemIntegration.shared.deleteProvider(provider, in: modelContext)
+                        probeStates.removeValue(forKey: deletedProviderID)
+                    } catch {
+                        actionAlert = ActionAlert(title: String(localized: "删除服务商失败"), message: error.localizedDescription)
+                    }
                 }
             } message: { provider in
                 Text("将移除「\(provider.name)」及其保存在本机钥匙串中的 API Key 与敏感请求头。")
@@ -363,9 +359,9 @@ struct ProviderListView: View {
                 recoveryPlan = nil
                 do {
                     let summary = try plan.apply(selected, in: modelContext)
-                    backupAlert = BackupAlert(title: summary.title, message: summary.description)
+                    actionAlert = ActionAlert(title: summary.title, message: summary.description)
                 } catch {
-                    backupAlert = BackupAlert(title: String(localized: "导入失败"), message: error.localizedDescription)
+                    actionAlert = ActionAlert(title: String(localized: "导入失败"), message: error.localizedDescription)
                 }
             }
         }
@@ -376,6 +372,7 @@ struct ProviderListView: View {
     private func toggleProviderEnabled(_ provider: ProviderConfig) {
         let next = !provider.isEnabled
         provider.isEnabled = next
+        if let pending = try? PendingProviderActivation.find(provider.id, in: modelContext) { modelContext.delete(pending) }
         if !next {
             try? SystemIntegration.shared.setEnabled(false, provider: provider, context: modelContext)
         }
@@ -471,18 +468,18 @@ struct ProviderListView: View {
     // MARK: - Backup
 
     private func exportBackup() async {
-        exportedJSONURL = nil
+        exportedBackupURL = nil
         isExporting = true
         defer { isExporting = false }
         do {
-            exportedJSONURL = try await BackupService.exportPlainV2TemporaryFile(context: modelContext)
+            exportedBackupURL = try await BackupService.exportPlainV2TemporaryFile(context: modelContext)
         } catch {
-            backupAlert = BackupAlert(title: String(localized: "导出失败"), message: error.localizedDescription)
+            actionAlert = ActionAlert(title: String(localized: "导出失败"), message: error.localizedDescription)
         }
     }
 
     private func exportEncryptedBackup(password: String) async {
-        exportedJSONURL = nil
+        exportedBackupURL = nil
         isExporting = true
         defer { isExporting = false }
         do {
@@ -491,9 +488,9 @@ struct ProviderListView: View {
                 password: password,
                 includeDrafts: includeDraftsInBackup
             )
-            exportedJSONURL = url
+            exportedBackupURL = url
         } catch {
-            backupAlert = BackupAlert(title: String(localized: "导出失败"), message: error.localizedDescription)
+            actionAlert = ActionAlert(title: String(localized: "导出失败"), message: error.localizedDescription)
         }
     }
 
@@ -502,14 +499,7 @@ struct ProviderListView: View {
         defer { isImporting = false }
         do {
             let (stagedURL, isEncrypted) = try await Task.detached(priority: .userInitiated) {
-                let accessed = url.startAccessingSecurityScopedResource()
-                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-                guard values.isRegularFile == true, let fileSize = values.fileSize else { throw BackupError.unrecognizedFormat }
-                try BackupService.validateFileSize(fileSize)
-                let tempURL = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("fugue-import-\(UUID().uuidString)-\(url.lastPathComponent)")
-                try FileManager.default.copyItem(at: url, to: tempURL)
+                let tempURL = try BackupService.stageImportFile(from: url)
                 return (tempURL, EncryptedBackupService.isEncryptedBackupFile(at: tempURL))
             }.value
             if isEncrypted {
@@ -524,7 +514,7 @@ struct ProviderListView: View {
             }.value
             recoveryPlan = try BackupRecoveryPlan(.plain(decoded), in: modelContext, staging: staging)
         } catch {
-            backupAlert = BackupAlert(title: String(localized: "导入失败"), message: error.localizedDescription)
+            actionAlert = ActionAlert(title: String(localized: "导入失败"), message: error.localizedDescription)
         }
     }
 
@@ -541,7 +531,7 @@ struct ProviderListView: View {
             }.value
             recoveryPlan = try BackupRecoveryPlan(.encrypted(payload), in: modelContext, staging: staging)
         } catch {
-            backupAlert = BackupAlert(title: String(localized: "导入失败"), message: error.localizedDescription)
+            actionAlert = ActionAlert(title: String(localized: "导入失败"), message: error.localizedDescription)
         }
     }
 

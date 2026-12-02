@@ -96,6 +96,8 @@ struct GenerationOptions: Equatable, Sendable {
     var overrideTarget: ResolvedModelTarget?
     var pickedMentions: [PickedGroupMention] = []
     var authorizedGroupMentions: GroupDiscussionCoordinator.MentionParseResult?
+    var automaticAIPlan: AutomaticAIRecipientPlan?
+    var approvedGroupConnections: [String: String]?
 }
 
 struct ComposerRequestOptions: Equatable {

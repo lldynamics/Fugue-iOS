@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import FugueCore
 import SQLite3
 
 private final class SQLiteHandleBox: @unchecked Sendable {
@@ -22,6 +23,8 @@ private final class SQLiteHandleBox: @unchecked Sendable {
 public actor FullTextSearchIndex {
     public static let shared = FullTextSearchIndex()
 
+    private static let pendingPDFPageDigest = CASBlobStore.sha256Hex(of: Data("\u{000C}".utf8))
+    private static let missingChaptersPrefix = "missing_book_chapters:"
     private static let schemaVersion: Int32 = 3
     private static let transientDestructor = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
@@ -266,13 +269,16 @@ public actor FullTextSearchIndex {
 
     public func setStateValue(_ value: String, forKey key: String) throws {
         let handle = try ensureOpen()
-        try withTransaction(handle) {
-            let stmt = try prepare(handle, "INSERT OR REPLACE INTO index_state(key, value) VALUES (?, ?);")
-            defer { sqlite3_finalize(stmt) }
-            bindText(stmt, 1, key)
-            bindText(stmt, 2, value)
-            try stepDone(handle, stmt)
-        }
+        try writeState(value, key: key, handle: handle)
+    }
+
+    private func writeState(_ value: String?, key: String, handle: OpaquePointer) throws {
+        let sql = value == nil ? "DELETE FROM index_state WHERE key = ?;" : "INSERT OR REPLACE INTO index_state(key, value) VALUES (?, ?);"
+        let stmt = try prepare(handle, sql)
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, key)
+        if let value { bindText(stmt, 2, value) }
+        try stepDone(handle, stmt)
     }
 
     // MARK: - Global Full-Text Search Sync & Query
@@ -284,13 +290,18 @@ public actor FullTextSearchIndex {
 
     public struct IndexedConversationSyncState: Sendable {
         public let conversationEpochs: [String: Double]
-        public let messageAttachmentNames: [String: String]
+        public struct AttachmentNames: Sendable {
+            public let names: String
+            public let sourceDigest: String
+        }
+        public let verifiedAttachmentNames: [String: AttachmentNames]
+        public var messageAttachmentNames: [String: String] { verifiedAttachmentNames.mapValues(\.names) }
     }
 
     public func indexedConversationSyncState() throws -> IndexedConversationSyncState {
         let handle = try ensureOpen()
         var convEpochs: [String: Double] = [:]
-        var msgTitles: [String: String] = [:]
+        var msgTitles: [String: IndexedConversationSyncState.AttachmentNames] = [:]
 
         let convStmt = try prepare(handle, "SELECT doc_key, updated_at FROM search_meta WHERE entity_type = ?;")
         defer { sqlite3_finalize(convStmt) }
@@ -299,16 +310,18 @@ public actor FullTextSearchIndex {
             convEpochs[columnString(convStmt, 0)] = sqlite3_column_double(convStmt, 1)
         }
 
-        let msgStmt = try prepare(handle, "SELECT doc_key, title FROM search_meta WHERE entity_type = ?;")
+        let msgStmt = try prepare(handle, "SELECT doc_key, title, fingerprint FROM search_meta WHERE entity_type = ? AND title != '';")
         defer { sqlite3_finalize(msgStmt) }
         bindText(msgStmt, 1, FTSIndexEntityType.message.rawValue)
         while sqlite3_step(msgStmt) == SQLITE_ROW {
-            msgTitles[columnString(msgStmt, 0)] = columnString(msgStmt, 1)
+            let fingerprint = columnString(msgStmt, 2)
+            guard let end = fingerprint.firstIndex(of: ":") else { continue } // Pre-digest index
+            msgTitles[columnString(msgStmt, 0)] = .init(names: columnString(msgStmt, 1), sourceDigest: String(fingerprint[..<end]))
         }
 
         return IndexedConversationSyncState(
             conversationEpochs: convEpochs,
-            messageAttachmentNames: msgTitles
+            verifiedAttachmentNames: msgTitles
         )
     }
 
@@ -340,6 +353,7 @@ public actor FullTextSearchIndex {
         let handle = try ensureOpen()
         let parentKey = volumeID.uuidString
         try withTransaction(handle) {
+            try writeState(nil, key: Self.missingChaptersPrefix + parentKey, handle: handle)
             try deleteGlobalDocs(handle: handle, whereClause: "entity_type = ? AND parent_id = ?", bindParams: { stmt in
                 self.bindText(stmt, 1, FTSIndexEntityType.bookChunk.rawValue)
                 self.bindText(stmt, 2, parentKey)
@@ -353,6 +367,30 @@ public actor FullTextSearchIndex {
         importedAt: Date,
         chapters: [BookChapter]
     ) throws {
+        try indexBookVolume(volumeID: volumeID, title: title, importedAt: importedAt, count: chapters.count) { position in
+            let chapter = chapters[position]
+            return (chapter.title, CASBlobStore.sha256Hex(of: Data(chapter.text.utf8)))
+        } loadText: { chapters[$0].text }
+    }
+
+    /// Diff the manifest before reading chapter files. Unchanged chapters never touch CAS.
+    public func indexBookVolume(volumeID: UUID, title: String, importedAt: Date,
+                                manifest: [BookChapterMeta], store: CASBlobStore = .shared) throws {
+        try indexBookVolume(volumeID: volumeID, title: title, importedAt: importedAt, count: manifest.count, store: store) { position in
+            let chapter = manifest[position]
+            return (chapter.title, chapter.blobDigest)
+        } loadText: { position in
+            let chapter = manifest[position]
+            guard chapter.byteSize >= 0, chapter.byteSize <= BookManuscript.maximumTextBytes,
+                  let bytes = store.loadData(forDigest: chapter.blobDigest, maximumBytes: chapter.byteSize),
+                  bytes.count == chapter.byteSize, CASBlobStore.sha256Hex(of: bytes) == chapter.blobDigest.lowercased() else { return nil }
+            return String(data: bytes, encoding: .utf8)
+        }
+    }
+
+    private func indexBookVolume(volumeID: UUID, title: String, importedAt: Date, count: Int, store: CASBlobStore? = nil,
+                                 chapterMetadata: (Int) -> (title: String, digest: String),
+                                 loadText: (Int) -> String?) throws {
         let handle = try ensureOpen()
         let volumeKey = volumeID.uuidString
         var existingFingerprints: [String: String] = [:]
@@ -369,12 +407,27 @@ public actor FullTextSearchIndex {
         }
 
         var docs: [FTSIndexedDocument] = []
-        docs.reserveCapacity(chapters.count)
-        for (chapIdx, chapter) in chapters.enumerated() {
-            let cleanText = chapter.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !cleanText.isEmpty else { continue }
+        var retained = Set<String>()
+        var missing = Set<String>()
+        for chapIdx in 0..<count {
+            try Task.checkCancellation()
+            let chapter = chapterMetadata(chapIdx)
+            guard chapter.digest != Self.pendingPDFPageDigest else { continue }
             let docKey = "book:\(volumeKey):\(chapIdx)"
-            let fp = Self.textHashHex("\(volumeKey)|\(title)|\(chapIdx)|\(chapter.title)|\(chapter.text.utf8.count)")
+            let fp = "\(title.utf8.count):\(title)\(chapter.title.utf8.count):\(chapter.title)|\(chapter.digest)|\(importedAt.timeIntervalSinceReferenceDate)"
+            if existingFingerprints[docKey] == fp {
+                retained.insert(docKey)
+                continue
+            }
+            guard let text = loadText(chapIdx) else {
+                if let store {
+                    let stamp = Self.fileStamp(for: chapter.digest, in: store) ?? ""
+                    missing.insert("\(chapter.digest):\(stamp)")
+                }
+                continue
+            }
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            retained.insert(docKey)
             docs.append(FTSIndexedDocument(
                 docKey: docKey,
                 entityType: .bookChunk,
@@ -382,7 +435,7 @@ public actor FullTextSearchIndex {
                 itemID: "\(volumeKey):\(chapIdx)",
                 title: title,
                 subtitle: chapter.title,
-                rawBody: chapter.text,
+                rawBody: text,
                 rawAux: chapter.title,
                 folderTag: nil,
                 isBookmarked: false,
@@ -397,10 +450,59 @@ public actor FullTextSearchIndex {
             ))
         }
 
-        let incomingKeys = Set(docs.map(\.docKey))
-        let deletedKeys = existingFingerprints.keys.filter { !incomingKeys.contains($0) }
-        let changedDocs = docs.filter { existingFingerprints[$0.docKey] != $0.fingerprint }
-        try applyDocumentChanges(handle: handle, deletedKeys: deletedKeys, changedDocs: changedDocs)
+        let deletedKeys = existingFingerprints.keys.filter { !retained.contains($0) }
+        let key = Self.missingChaptersPrefix + volumeKey
+        let value = missing.isEmpty ? nil : missing.sorted().joined(separator: ",")
+        try applyDocumentChanges(handle: handle, deletedKeys: deletedKeys, changedDocs: docs,
+                                 stateChange: stateValue(forKey: key) == value ? nil : (key, value))
+    }
+
+    private static func fileStamp(for digest: String, in store: CASBlobStore) -> String? {
+        guard let url = try? store.fileURL(forDigest: digest),
+              let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]),
+              let bytes = values.fileSize, let date = values.contentModificationDate else { return nil }
+        return "\(bytes)/\(date.timeIntervalSinceReferenceDate.bitPattern)"
+    }
+
+    /// A missing chapter cannot make unrelated books or conversations unsearchable.
+    /// Probe only previously unavailable files so a restore can repair their book without rebuilding the library.
+    public func booksWithAvailableMissingChapters(in store: CASBlobStore = .shared) throws -> [UUID] {
+        let handle = try ensureOpen()
+        let stmt = try prepare(handle, "SELECT key, value FROM index_state WHERE key GLOB ?;")
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, Self.missingChaptersPrefix + "*")
+        var ready: [UUID] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let key = columnString(stmt, 0)
+            let missing = columnString(stmt, 1).split(separator: ",")
+            if let id = UUID(uuidString: String(key.dropFirst(Self.missingChaptersPrefix.count))),
+               missing.contains(where: { item in
+                   guard let separator = item.firstIndex(of: ":"),
+                         let stamp = Self.fileStamp(for: String(item[..<separator]), in: store) else { return false }
+                   return stamp != item[item.index(after: separator)...]
+               }) {
+                ready.append(id)
+            }
+        }
+        return ready
+    }
+
+    public func updateConversationDocuments(_ documents: [FTSIndexedDocument], removingMessageIDs: Set<UUID>) throws {
+        try applyDocumentChanges(handle: ensureOpen(), deletedKeys: removingMessageIDs.map { "msg:\($0.uuidString)" },
+                                 changedDocs: documents)
+    }
+
+    /// Only fingerprints produced by a tree-aware reconciliation certify a linear history.
+    public func indexedConversationUsesTree(_ id: UUID) throws -> Bool? {
+        let handle = try ensureOpen()
+        let stmt = try prepare(handle, "SELECT fingerprint FROM search_meta WHERE doc_key = ?;")
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, "chat:\(id.uuidString)")
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        let fingerprint = columnString(stmt, 0)
+        if fingerprint.hasPrefix("tree:") { return true }
+        if fingerprint.hasPrefix("linear:") { return false }
+        return nil
     }
 
     public func syncSingleConversation(
@@ -532,11 +634,13 @@ public actor FullTextSearchIndex {
     private func applyDocumentChanges(
         handle: OpaquePointer,
         deletedKeys: [String],
-        changedDocs: [FTSIndexedDocument]
+        changedDocs: [FTSIndexedDocument],
+        stateChange: (key: String, value: String?)? = nil
     ) throws {
-        guard !deletedKeys.isEmpty || !changedDocs.isEmpty else { return }
+        guard !deletedKeys.isEmpty || !changedDocs.isEmpty || stateChange != nil else { return }
 
         try withTransaction(handle) {
+            if let stateChange { try writeState(stateChange.value, key: stateChange.key, handle: handle) }
             if !deletedKeys.isEmpty {
                 let findRowID = try prepare(handle, "SELECT rowid FROM search_meta WHERE doc_key = ?;")
                 defer { sqlite3_finalize(findRowID) }
@@ -690,7 +794,7 @@ public actor FullTextSearchIndex {
         if bookmarkedChatsOnly {
             sql += " AND m.parent_id IN (SELECT parent_id FROM search_meta WHERE entity_type = 'message' AND is_bookmarked = 1)"
         }
-        sql += " ORDER BY rank_score ASC, m.updated_at DESC LIMIT ?;"
+        sql += " ORDER BY rank_score ASC, m.updated_at DESC, m.doc_key ASC LIMIT ?;"
 
         let stmt = try prepare(handle, sql)
         defer { sqlite3_finalize(stmt) }

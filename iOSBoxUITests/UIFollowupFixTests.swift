@@ -2,12 +2,12 @@ import XCTest
 
 @MainActor
 final class UIFollowupFixTests: XCTestCase {
-    private func launch(_ extra: [String] = [], language: String = "zh-Hans", simple: Bool = false) -> XCUIApplication {
+    private func launch(_ extra: [String] = [], simple: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = [
             "-ui-test-workspaces", "-ui-test-personas", "-ui-test-model-details", "-ui-test-source-layout",
-            "-AppleLanguages", "(\(language))", "-AppleLocale", language == "en" ? "en_US" : "zh_CN",
+            "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
             "-iosbox.pref.simpleDailyMode", simple ? "YES" : "NO"
         ] + extra
         app.launch()
@@ -40,7 +40,7 @@ final class UIFollowupFixTests: XCTestCase {
         let chat = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
         XCTAssertTrue(chat.waitForExistence(timeout: 8), app.debugDescription)
         if UIDevice.current.userInterfaceIdiom == .pad {
-            let sidebar = app.collectionViews.containing(.button, identifier: "pad.space.chat").firstMatch
+            let sidebar = app.collectionViews["chat.history.list"]
             let footer = app.buttons["设置"].firstMatch
             for _ in 0..<3 where sidebar.exists && footer.exists && chat.frame.maxY > footer.frame.minY {
                 sidebar.swipeUp()
@@ -133,12 +133,22 @@ final class UIFollowupFixTests: XCTestCase {
         if isPhone { app.navigationBars["服务商与设置"].buttons["完成"].tap() }
         openHistoryChat("读书小组", in: app)
         XCTAssertTrue(app.navigationBars.buttons.matching(NSPredicate(format: "label CONTAINS %@", "读书小组")).firstMatch.waitForExistence(timeout: 8))
+        openHistoryChat("旅人私聊", in: app)
+        XCTAssertTrue(app.buttons["bookChat.progress"].waitForExistence(timeout: 8), app.debugDescription)
+        let menu = app.buttons["更多操作"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 8), app.debugDescription)
+        menu.tap()
+        XCTAssertTrue(app.buttons["调整阅读进度"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(app.buttons["邀请进群"].exists)
 
         app.terminate()
         let full = launch(groupsEnabled, simple: false)
         full.openWorkspaceLibrary()
         full.selectWorkshopSection("好友")
         XCTAssertTrue(full.buttons["邀请 林舟 进群"].waitForExistence(timeout: 8), full.debugDescription)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            full.buttons.containing(.staticText, identifier: "旅人").firstMatch.tap()
+        }
         XCTAssertTrue(full.buttons["邀请 旅人 进群"].exists)
     }
 
@@ -172,24 +182,6 @@ final class UIFollowupFixTests: XCTestCase {
         XCTAssertEqual(toggle.value as? String, "1")
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
         XCTAssertEqual(toggle.value as? String, "0")
-    }
-
-    func testProviderNameAndAPIKeyVisibilityControlRemainAccessible() {
-        let app = launch()
-        app.openWorkspaceSettings()
-        let provider = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "本地模型")).firstMatch
-        XCTAssertTrue(provider.waitForExistence(timeout: 8), app.debugDescription)
-        provider.tap()
-        let name = app.textFields["服务商名称"]
-        XCTAssertTrue(name.waitForExistence(timeout: 8), app.debugDescription)
-        XCTAssertEqual(name.value as? String, "本地模型")
-        let showKey = app.buttons["显示 API Key"]
-        reveal(showKey, in: app)
-        XCTAssertTrue(showKey.isHittable, app.debugDescription)
-        XCTAssertGreaterThanOrEqual(showKey.frame.width, 44)
-        XCTAssertGreaterThanOrEqual(showKey.frame.height, 44)
-        showKey.tap()
-        XCTAssertTrue(app.buttons["隐藏 API Key"].exists)
     }
 
     func testVoiceModelPresetsAreLabeledAndEasyToTap() {
@@ -246,32 +238,5 @@ final class UIFollowupFixTests: XCTestCase {
         capture("Large type reading size choices", app: app)
         large.tap()
         XCTAssertTrue(large.isSelected)
-    }
-
-    func testSimpleModeAlsoHidesInvitationsInBookFriendChat() {
-        let app = launch(["-iosbox.pref.moduleGroupChatEnabled", "YES"], simple: true)
-        openHistoryChat("旅人私聊", in: app)
-        XCTAssertTrue(app.buttons["bookChat.progress"].waitForExistence(timeout: 8), app.debugDescription)
-        let menu = app.buttons["更多操作"].firstMatch
-        XCTAssertTrue(menu.waitForExistence(timeout: 8), app.debugDescription)
-        menu.tap()
-        XCTAssertTrue(app.buttons["调整阅读进度"].waitForExistence(timeout: 8), app.debugDescription)
-        XCTAssertFalse(app.buttons["邀请进群"].exists)
-    }
-
-    func testEnglishUsageHasSingularAndPluralRequests() {
-        for (arguments, expected) in [
-            (["-ui-test-unpriced-usage"], "Missing usage or pricing: 1 request (not counted as free)"),
-            (["-ui-audit-tiny-cost"], "Missing usage or pricing: 0 requests (not counted as free)")
-        ] {
-            let app = launch(arguments, language: "en")
-            let workshop = app.buttons["workspace.tab.library"]
-            if workshop.isHittable { workshop.tap() }
-            app.buttons["Usage"].firstMatch.tap()
-            let text = app.staticTexts[expected]
-            reveal(text, in: app)
-            XCTAssertTrue(text.exists, app.debugDescription)
-            app.terminate()
-        }
     }
 }

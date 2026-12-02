@@ -8,6 +8,7 @@ struct ConversationMessageRoute: Hashable {
 
 struct ConversationSearchResults: View {
     let conversations: [Conversation]
+    var matchingDrafts: [Conversation] = []
     let query: HistorySearchQuery
     let session: HistorySearchSession
     let retry: () -> Void
@@ -16,17 +17,32 @@ struct ConversationSearchResults: View {
     var onSelectBookHit: ((BookSearchHit) -> Void)? = nil
 
     var body: some View {
+        if !matchingDrafts.isEmpty, let onSelectConversation {
+            Section("草稿") {
+                ForEach(matchingDrafts) { chat in
+                    Button {
+                        onSelectConversation(chat)
+                    } label: {
+                        Label {
+                            Text(verbatim: ChatDraftStore.shared.previews[chat.id]?.heading(for: chat) ?? chat.title)
+                        } icon: { Image(systemName: "square.and.pencil") }
+                    }
+                }
+            }
+        }
         if session.completed != query {
             ProgressView("正在搜索…")
         } else if let error = session.error {
             Text(verbatim: error).foregroundStyle(.secondary)
             Button("重试", action: retry)
-        } else if !session.hasAnyResults {
+        } else if !session.hasAnyResults && matchingDrafts.isEmpty {
             ContentUnavailableView.search(text: query.text)
         } else {
             let byID = Dictionary(uniqueKeysWithValues: conversations.map { ($0.id, $0) })
             ForEach(session.results) { result in
-                if let chat = byID[result.id] { rows(for: result, chat: chat) }
+                if let chat = byID[result.id], !result.hits.isEmpty || !matchingDrafts.contains(where: { $0.id == result.id }) {
+                    rows(for: result, chat: chat)
+                }
             }
 
             if !session.bookHits.isEmpty {
@@ -64,7 +80,7 @@ struct ConversationSearchResults: View {
 
     private func rows(for result: ConversationSearchResult, chat: Conversation) -> some View {
         Section(chat.title) {
-            if result.matchesDetails {
+            if result.matchesDetails && !matchingDrafts.contains(where: { $0.id == chat.id }) {
                 if let onSelectConversation {
                     Button {
                         onSelectConversation(chat)
@@ -236,10 +252,9 @@ struct ConversationSearchDestination: View {
             .navigationBarTitleDisplayMode(.inline)
             .safeAreaInset(edge: .bottom) {
                 Button("在此分支继续") {
-                    let previous = chat.activeLeafMessageID
-                    ConversationTree.switchBranch(to: target, in: chat)
-                    do { try context.save() } catch {
-                        chat.activeLeafMessageID = previous
+                    do {
+                        try ConversationTree.saveBranchSwitch(to: target, in: chat, context: context)
+                    } catch {
                         switchError = error.localizedDescription
                     }
                 }

@@ -1,7 +1,7 @@
 import Foundation
 import SwiftData
 
-struct PracticeProfile: Codable, Equatable {
+struct PracticeProfile: Codable, Equatable, Sendable {
     static let languages = ["en", "ja", "es", "fr", "de", "ko", "it", "zh-Hans"]
     static var scenes: [String] {
         [String(localized: "在咖啡店点单"), String(localized: "到酒店办理入住"),
@@ -102,7 +102,18 @@ enum LanguagePractice {
     """#
 
     static func reviewModels(for provider: ProviderConfig) -> [ModelSpec] {
-        provider.enabledModels.filter { OpenAICompatibleAdapter.isOpenAIChatModel($0.id) }
+        if provider.protocolType == .gemini {
+            return provider.enabledModels.filter { spec in
+                let lower = spec.id.lowercased()
+                return lower.contains("gemini")
+                    && !lower.contains("live")
+                    && !lower.contains("native-audio")
+                    && !lower.contains("embed")
+                    && !lower.contains("tts")
+                    && !lower.contains("imagen")
+            }
+        }
+        return provider.enabledModels.filter { OpenAICompatibleAdapter.isOpenAIChatModel($0.id) }
     }
 
     static func saveTranscript(_ lines: [LiveVoiceSession.Line], model: String, lesson: PracticeLesson? = nil,
@@ -167,7 +178,7 @@ enum LanguagePractice {
 
     static func review(_ chat: Conversation, using model: TaskModel, helpLanguage: String) async throws {
         guard let lesson = chat.assistanceSettings.voicePractice, !lesson.reviewed, lesson.isResumable != true,
-              lesson.providerID == model.provider.id, LiveVoiceSession.isOpenAI(model.provider) else { throw LLMError.unavailableModel }
+              lesson.providerID == model.provider.id, LiveVoiceSession.backend(for: model.provider) != nil else { throw LLMError.unavailableModel }
         let turns = reviewTurns(in: chat)
         guard !turns.isEmpty else { throw ModelTaskError.invalid(String(localized: "本次没有可复盘的发言。")) }
         struct Source: Encodable { let source: Int; let text: String }

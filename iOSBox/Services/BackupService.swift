@@ -2,6 +2,7 @@ import Foundation
 import FugueCore
 import FuguePersistence
 import SwiftData
+import os
 
 
 // MARK: - Service
@@ -11,6 +12,23 @@ enum BackupService {
     static let maximumImportedMessagesPerConversation = 50_000
     static let maximumRevisionsPerMessage = 256
     static let maximumArchiveRevisions = 50_000
+    static let maximumJSONImportRecords = 300_000
+
+    static func validateRestoredAttachments(archive: BackupArchive, drafts: [UUID: ChatDraft]?, store: CASBlobStore) throws {
+        func validate(_ items: [MessageAttachment]) throws {
+            guard MessageAttachment.encodedPayloadSize(items, in: store) != nil else { throw AttachmentError.limit }
+        }
+        for conversation in archive.conversations {
+            for message in conversation.messages {
+                try validate(message.attachments)
+                for revision in message.assistanceMetadata?.revisions ?? [] { try validate(revision.attachments) }
+                for decision in message.assistanceMetadata?.arenaDecisions ?? [] {
+                    for answer in decision.answers { try validate(answer.attachments) }
+                }
+            }
+        }
+        for draft in drafts?.values ?? [:].values { try validate(draft.attachments) }
+    }
 
     static func countRevisions(in message: MessageBackup, remaining: inout Int) throws {
         let count = message.assistanceMetadata?.revisions.count ?? 0
@@ -134,7 +152,6 @@ enum BackupService {
         return paths.contains(path) ? address : ""
     }
 
-    @MainActor
     static func presetSnapshot(_ p: AssistantPreset, bindings: [String: [UUID]]) -> PresetBackup {
         let volumes = bindings[p.id.uuidString] ?? []
         return PresetBackup(
@@ -148,33 +165,113 @@ enum BackupService {
         )
     }
 
+    private struct SidecarSnapshot {
+        let bindings: [String: [UUID]]
+        let includeMemoryCollections: Bool
+        let tombstones: [SyncTombstone]
+        let english: EnglishCoachStore.PersistedState?
+        let friendMemories: FriendMemoryStore.PersistedState?
+        let hasDraft: @Sendable (UUID) -> Bool
+    }
+
+    @MainActor
+    private static func captureSidecars(context: ModelContext, knowledgeStore: PresetKnowledgeStore,
+                                        tombstoneStore: SyncTombstoneStore?, friendMemoryStore: FriendMemoryStore?) throws -> SidecarSnapshot {
+        guard PersistenceController.canCommitUserData(in: context) else { throw BackupError.storageUnavailable }
+        try LedgerPriceRecovery.prepareForRead(in: context.container)
+        if let tombstoneStore {
+            try PendingSyncDeletions.flush(in: context.container, to: tombstoneStore, knowledgeStore: knowledgeStore)
+        }
+        let isPersistent = !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly)
+        let hasDraft: @Sendable (UUID) -> Bool
+        if isPersistent { hasDraft = ChatDraftStore.shared.backupDraftPresence() } else { hasDraft = { _ in false } }
+        return SidecarSnapshot(bindings: try knowledgeStore.readableBindings(),
+                               includeMemoryCollections: tombstoneStore == nil,
+                               tombstones: try tombstoneStore?.allTombstones() ?? [],
+                               english: isPersistent ? try EnglishCoachStore.shared.snapshotForBackup() : nil,
+                               friendMemories: (friendMemoryStore ?? (isPersistent ? .shared : nil))?.exportState(),
+                               hasDraft: hasDraft)
+    }
+
     @MainActor
     static func makeArchive(
-        context: ModelContext,
-        knowledgeStore: PresetKnowledgeStore = .shared,
-        tombstoneStore: SyncTombstoneStore? = nil,
-        friendMemoryStore: FriendMemoryStore? = nil
+        context: ModelContext, knowledgeStore: PresetKnowledgeStore = .shared,
+        tombstoneStore: SyncTombstoneStore? = nil, friendMemoryStore: FriendMemoryStore? = nil
     ) throws -> BackupArchive {
+        let sidecars = try captureSidecars(context: context, knowledgeStore: knowledgeStore, tombstoneStore: tombstoneStore,
+                                           friendMemoryStore: friendMemoryStore)
+        return try archive(context: context, sidecars: sidecars, includeChapters: true, casStore: .shared)
+    }
+
+    @MainActor
+    static func makeV2Payload(context: ModelContext, knowledgeStore: PresetKnowledgeStore = .shared,
+                              tombstoneStore: SyncTombstoneStore? = nil, includeSecrets: Bool,
+                              draftStore: ChatDraftStore? = nil, casStore: CASBlobStore = .shared) async throws -> EncryptedBackupService.FullPayload {
+        try await stableSnapshot(in: context) { container in
+            let sidecars = try captureSidecars(context: context, knowledgeStore: knowledgeStore, tombstoneStore: tombstoneStore,
+                                               friendMemoryStore: nil)
+            let worker = Task.detached(priority: .utility) {
+                let reader = ModelContext(container)
+                reader.autosaveEnabled = false
+                var snapshot = try archive(context: reader, sidecars: sidecars, includeChapters: false, casStore: casStore)
+                if includeSecrets { return try EncryptedBackupService.payloadWithSecrets(archive: snapshot, context: reader) }
+                snapshot.removePrivateSubscriptionURLs()
+                return EncryptedBackupService.FullPayload(archive: snapshot, providerSecrets: [], tavilyAPIKey: "")
+            }
+            var payload = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+            if includeSecrets { payload.drafts = try await draftStore?.archiveSnapshots(for: payload.archive.conversations.map(\.id)) }
+            try Task.checkCancellation()
+            return payload
+        }
+    }
+
+    /// A save in this container can change relationships between fetches. Retry the complete
+    /// value snapshot (including its sidecars) instead of publishing rows from different saves.
+    @MainActor
+    static func stableSnapshot<T>(in context: ModelContext, build: @MainActor (ModelContainer) async throws -> T) async throws -> T {
         guard PersistenceController.canCommitUserData(in: context) else { throw BackupError.storageUnavailable }
+        let container = context.container
+        for _ in 0..<3 {
+            try Task.checkCancellation()
+            if context.hasChanges { try context.save() }
+            let changed = OSAllocatedUnfairLock(initialState: false)
+            let saves = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: nil) { note in
+                if let writer = note.object as? ModelContext, writer.container === container {
+                    changed.withLock { $0 = true }
+                }
+            }
+            defer { NotificationCenter.default.removeObserver(saves) }
+            do {
+                let value = try await build(container)
+                if !changed.withLock({ $0 }) { return value }
+            } catch {
+                try Task.checkCancellation()
+                if error is CancellationError || !changed.withLock({ $0 }) { throw error }
+            }
+        }
+        throw BackupError.snapshotChanged
+    }
+
+    private static func archive(context: ModelContext, sidecars: SidecarSnapshot, includeChapters: Bool, casStore: CASBlobStore) throws -> BackupArchive {
         let providers = try context.fetch(FetchDescriptor<ProviderConfig>(sortBy: [SortDescriptor(\.sortOrder)]))
         let presets = try context.fetch(FetchDescriptor<AssistantPreset>(sortBy: [SortDescriptor(\.sortOrder)]))
-        let conversations = try context.fetch(
-            FetchDescriptor<Conversation>(sortBy: [SortDescriptor(\.updatedAt, order: .reverse)])
-        )
-        let requests = try context.fetch(FetchDescriptor<RequestRecord>(sortBy: [SortDescriptor(\.startedAt)]))
+        func rows<T: PersistentModel>(_ descriptor: FetchDescriptor<T>, batchSize: Int) throws -> AnySequence<T> {
+            // Legacy synchronous callers can supply a context with unsaved edits.
+            guard !context.hasChanges else { return AnySequence(try context.fetch(descriptor)) }
+            var committed = descriptor
+            committed.includePendingChanges = false
+            return AnySequence(try context.fetch(committed, batchSize: batchSize))
+        }
+        let conversations = try rows(FetchDescriptor<Conversation>(sortBy: [SortDescriptor(\.updatedAt, order: .reverse)]), batchSize: 32)
+        let requests = try rows(FetchDescriptor<RequestRecord>(sortBy: [SortDescriptor(\.startedAt)]), batchSize: 128)
         let memories = try context.fetch(FetchDescriptor<PersonalMemory>(sortBy: [SortDescriptor(\.createdAt)]))
-        let bindings = try knowledgeStore.readableBindings()
+        let bindings = sidecars.bindings
         let memoryIDs = Set(memories.map(\.id))
-        let collections: [NamedMemoryCollection] = tombstoneStore == nil ? NamedMemoryCollection.read(bindings).map { group in
+        let collections: [NamedMemoryCollection] = sidecars.includeMemoryCollections ? NamedMemoryCollection.read(bindings).map { group in
             var snapshot = group
             snapshot.memoryIDs = group.memoryIDs.filter { memoryIDs.contains($0) }
             return snapshot
         } : []
-        let tombstones = tombstoneStore?.allTombstones() ?? []
-        let isPersistent = !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly)
-        let englishSnapshot = isPersistent ? EnglishCoachStore.shared.snapshotForBackup() : nil
-        let effectiveFriendStore = friendMemoryStore ?? (isPersistent ? FriendMemoryStore.shared : nil)
-        let friendMemoriesSnapshot = effectiveFriendStore?.exportState()
         var budget = ContentBudget(remaining: maximumFileBytes)
 
         return BackupArchive(
@@ -193,10 +290,10 @@ enum BackupService {
             },
             presets: presets.map { presetSnapshot($0, bindings: bindings) },
             conversations: try conversations.map {
+                try Task.checkCancellation()
                 var chat = snapshot($0, forExport: true)
                 // Pre-fix share drafts copied the source title to the otherwise empty conversation.
-                if isPersistent, chat.messages.isEmpty, chat.organizationEdits?.title == nil,
-                   ChatDraftStore.shared.hasDraftFile(for: chat.id) {
+                if chat.messages.isEmpty, chat.organizationEdits?.title == nil, sidecars.hasDraft(chat.id) {
                     chat.title = String(localized: "分享草稿")
                 }
                 try budget.count(chat)
@@ -205,21 +302,22 @@ enum BackupService {
             requests: requests.map(\.snapshot),
             memories: memories.map(\.snapshot),
             books: try context.fetch(FetchDescriptor<BookVolume>()).map {
-                let book = try $0.snapshot()
-                try budget.count(book)
+                let book = try $0.snapshot(includeChapters: includeChapters, casStore: casStore)
+                if includeChapters { try budget.count(book) } else {
+                    for chapter in book.chapterManifest ?? [] { try budget.countBytes(chapter.byteSize) }
+                }
                 return book
             },
             personaProfiles: try context.fetch(FetchDescriptor<PersonaProfile>()).map { try $0.member().portableProfile },
             shelfPositions: try context.fetch(FetchDescriptor<ShelfReadingState>()).map(\.position),
-            tombstones: tombstones.isEmpty ? nil : tombstones,
-            englishCoach: englishSnapshot,
+            tombstones: sidecars.tombstones.isEmpty ? nil : sidecars.tombstones,
+            englishCoach: sidecars.english,
             annotations: try context.fetch(FetchDescriptor<ReadingAnnotation>()).map(\.snapshot),
             memoryCollections: collections.isEmpty ? nil : collections,
-            friendMemories: friendMemoriesSnapshot
+            friendMemories: sidecars.friendMemories
         )
     }
 
-    @MainActor
     static func snapshot(_ c: Conversation, forExport: Bool = false, includeMessages: Bool = true) -> ConversationBackup {
         let messages = includeMessages ? c.sortedMessages : []
         let exportedError = String(localized: "请求失败，详细错误仅保留在原设备。")
@@ -339,13 +437,7 @@ enum BackupService {
         knowledgeStore: PresetKnowledgeStore = .shared,
         now: Date = Date()
     ) async throws -> URL {
-        let archive = try makeArchive(context: context, knowledgeStore: knowledgeStore)
-        let fullPayload = EncryptedBackupService.FullPayload(
-            archive: archive,
-            providerSecrets: [],
-            tavilyAPIKey: "",
-            drafts: nil
-        )
+        let fullPayload = try await makeV2Payload(context: context, knowledgeStore: knowledgeStore, includeSecrets: false)
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyyMMdd-HHmmss"

@@ -4,6 +4,7 @@ import SwiftUI
 struct AboutAndPrivacyView: View {
     @Environment(\.modelContext) private var modelContext
     @AppStorage(AppCompliance.consentKey, store: AppCompliance.consentDefaults) private var hasConsent = false
+    @AppStorage(AppCompliance.appleSpeechConsentKey, store: AppCompliance.consentDefaults) private var allowsAppleSpeech = false
     @AppStorage(SpotlightIndexService.enabledKey) private var spotlightEnabled = false
     @AppStorage(WidgetSnapshotService.showRecentTitlesKey) private var widgetShowRecentTitles = false
 
@@ -26,10 +27,28 @@ struct AboutAndPrivacyView: View {
                     .foregroundStyle(.secondary)
 
                 if hasConsent {
-                    Button("撤回发送授权", role: .destructive) { hasConsent = false }
+                    Button("撤回发送授权", role: .destructive) {
+                        AppCompliance.setAcceptedAIDisclosure(false)
+                        SpeechService.shared.stopDictationIfActive()
+                        EnglishSpeechCoachService.shared.stopRecording()
+                        LiveVoiceSession.stopForPrivacyLock()
+                    }
                 } else {
                     Text("尚未授权，下次发送前会显示接收方并请你确认。")
                         .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+
+            Section("Apple 语音识别") {
+                Toggle("允许 Apple 联网语音识别", isOn: $allowsAppleSpeech)
+                    .disabled(!hasConsent)
+                Text("设备无法离线听写时，开启此项会将听写和回合练习的麦克风音频发送给 Apple。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            .onChange(of: allowsAppleSpeech) { _, allowed in
+                if !allowed {
+                    SpeechService.shared.stopDictationIfActive()
+                    EnglishSpeechCoachService.shared.stopRecording()
                 }
             }
 
@@ -66,7 +85,7 @@ struct AboutAndPrivacyView: View {
             }
 
             Section("本地存储与权限边界") {
-                Text("API Key 与标记为敏感的请求头仅保存在本机 iOS 钥匙串（Keychain）中；对话、附件、请求记录与个人记忆保存在本机 SwiftData 数据库，支持导出不含密钥的 JSON 备份或使用 AES-256-GCM 密码加密的完整备份，并可随时单条删除、清空对话或移除服务商销毁对应凭据。")
+                Text("API Key 与标记为敏感的请求头保存在本机 iOS 钥匙串（Keychain）中。对话、附件、请求记录与个人记忆保存在本机。普通 .fuguebackup 备份省略密钥，密码加密备份使用 AES-256-GCM，可包含凭据。你可以删除记录、清空对话或移除服务商及其凭据。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
 

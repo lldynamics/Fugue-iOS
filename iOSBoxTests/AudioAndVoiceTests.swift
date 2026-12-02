@@ -124,7 +124,10 @@ final class AudioAndVoiceTests: XCTestCase {
             XCTAssertFalse(Thread.isMainThread)
             released.fulfill()
         })
-        let coach = EnglishSpeechCoachService(audioSession: session)
+        let coach = EnglishSpeechCoachService(audioSession: session, selectVoice: { _ in
+            XCTFail("A cancelled coach must not query the system voice catalog")
+            return nil
+        })
         coach.speakEnglish("Test")
         XCTAssertTrue(coach.isSpeaking)
         coach.stopSpeaking()

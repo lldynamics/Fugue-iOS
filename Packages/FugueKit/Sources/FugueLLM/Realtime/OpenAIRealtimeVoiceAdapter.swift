@@ -1,0 +1,284 @@
+import Foundation
+import FugueCore
+
+public struct OpenAIRealtimeVoiceAdapter: RealtimeVoiceProtocolAdapter {
+    public let backend: RealtimeVoiceBackend = .openAI
+    public let inputSampleRate: Int = 24_000
+    public let outputSampleRate: Int = 24_000
+    public let supportsInPlaceTurnModeSwitch: Bool = true
+
+    private var expectsTurnModeAck = false
+
+    public init() {}
+
+    public func makeWebSocketRequest(
+        apiKey: String,
+        customHeaders: [CustomHeader],
+        config: RealtimeSessionConfiguration
+    ) throws -> URLRequest {
+        let model = config.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !model.isEmpty else { throw LLMError.unavailableModel }
+        var components = URLComponents(string: "wss://api.openai.com/v1/realtime")
+        components?.queryItems = [URLQueryItem(name: "model", value: model)]
+        guard let endpoint = components?.url else { throw LLMError.unavailableModel }
+
+        var request = URLRequest(url: endpoint, timeoutInterval: 30)
+        let cleanKey = EndpointRedactor.sanitizedAPIKey(apiKey)
+        guard !cleanKey.isEmpty else { throw LLMError.unavailableModel }
+        request.setValue("Bearer " + cleanKey, forHTTPHeaderField: "Authorization")
+        LLMClient.applyCustomHeaders(customHeaders, to: &request)
+        return request
+    }
+
+    public func connectFrames(for config: RealtimeSessionConfiguration) -> [[String: Any]] {
+        var vad: [String: Any] = [
+            "type": "server_vad",
+            "create_response": true,
+            "interrupt_response": true
+        ]
+        if config.isCoaching {
+            vad["silence_duration_ms"] = 800
+        }
+        let speakerPractice = config.isCoaching && config.builtInSpeakerActive
+        if speakerPractice {
+            vad["threshold"] = 0.625
+        }
+
+        var transcription: [String: String] = [
+            "model": config.isCoaching
+                ? RealtimeVoiceHostPolicy.openAIPracticeTranscriptionModel
+                : RealtimeVoiceHostPolicy.openAIChatTranscriptionModel
+        ]
+        if config.isCoaching,
+           let practiceLanguage = config.practiceLanguage,
+           let language = Locale(identifier: "en").localizedString(forIdentifier: practiceLanguage) {
+            transcription["prompt"] = "This is a spoken \(language) lesson. Transcribe the learner verbatim, including short interruptions, repetitions, grammar mistakes and switches to another language. Preserve the words they actually said."
+        }
+
+        var input: [String: Any] = [
+            "format": ["type": "audio/pcm", "rate": 24_000],
+            "transcription": transcription,
+            "turn_detection": config.usesTapTurns ? NSNull() as Any : vad
+        ]
+        if speakerPractice {
+            input["noise_reduction"] = ["type": "far_field"]
+        }
+
+        var setup: [String: Any] = [
+            "type": "realtime",
+            "output_modalities": ["audio"],
+            "audio": ["input": input]
+        ]
+        if let instructions = config.instructions {
+            setup["instructions"] = instructions
+        }
+
+        var frames: [[String: Any]] = [
+            ["type": "session.update", "session": setup]
+        ]
+        for turn in config.history {
+            let contentType = turn.role == .assistant ? "output_text" : "input_text"
+            frames.append([
+                "type": "conversation.item.create",
+                "item": [
+                    "type": "message",
+                    "role": turn.role.rawValue,
+                    "content": [["type": contentType, "text": turn.text]]
+                ]
+            ])
+        }
+        return frames
+    }
+
+    public func postSetupFrames(for config: RealtimeSessionConfiguration) -> [[String: Any]] {
+        []
+    }
+
+    public func greetingFrames(for config: RealtimeSessionConfiguration) -> [[String: Any]] {
+        guard config.needsInitialGreeting else { return [] }
+        return [["type": "response.create"]]
+    }
+
+    public func audioAppendFrame(pcmBytes: Data) -> [String: Any] {
+        [
+            "type": "input_audio_buffer.append",
+            "audio": pcmBytes.base64EncodedString()
+        ]
+    }
+
+    public func manualTurnBeginFrames() -> [[String: Any]] {
+        []
+    }
+
+    public func manualTurnSubmitFrames(pcmBytes: Data, triggerResponse: Bool) -> [[String: Any]] {
+        var frames: [[String: Any]] = []
+        let chunkSize = 48_000
+        for offset in stride(from: 0, to: pcmBytes.count, by: chunkSize) {
+            let chunk = pcmBytes[offset..<min(offset + chunkSize, pcmBytes.count)]
+            frames.append([
+                "type": "input_audio_buffer.append",
+                "audio": chunk.base64EncodedString()
+            ])
+        }
+        frames.append(["type": "input_audio_buffer.commit"])
+        if triggerResponse {
+            frames.append(["type": "response.create"])
+        }
+        return frames
+    }
+
+    public func flushAutomaticTurnFrames() -> [[String: Any]] {
+        let silence = Data(repeating: 0, count: 48_000).base64EncodedString()
+        return [["type": "input_audio_buffer.append", "audio": silence]]
+    }
+
+    public func switchToTapTurnsFrames() -> [[String: Any]] {
+        let input: [String: Any] = ["turn_detection": NSNull()]
+        return [[
+            "type": "session.update",
+            "session": ["type": "realtime", "audio": ["input": input]]
+        ]]
+    }
+
+    public mutating func markExpectingTurnModeUpdate(_ expecting: Bool) {
+        expectsTurnModeAck = expecting
+    }
+
+    public func cancelResponseFrame(responseID: String, eventID: String) -> [String: Any]? {
+        [
+            "type": "response.cancel",
+            "response_id": responseID,
+            "event_id": eventID
+        ]
+    }
+
+    public func truncateItemFrame(itemID: String, contentIndex: Int, playedMilliseconds: Int) -> [String: Any]? {
+        [
+            "type": "conversation.item.truncate",
+            "item_id": itemID,
+            "content_index": contentIndex,
+            "audio_end_ms": max(0, playedMilliseconds)
+        ]
+    }
+
+    public mutating func decodeServerFrame(_ event: [String: Any], rates: PracticeAudioRates?) -> [RealtimeServerEvent] {
+        if let error = event["error"] as? [String: Any] {
+            let code = error["code"] as? String
+            let eventID = error["event_id"] as? String ?? (event["event_id"] as? String)
+            let message = (error["message"] as? String) ?? String(localized: "语音服务发生错误")
+            return [.serverError(code: code, eventID: eventID, message: message)]
+        }
+
+        let itemID = event["item_id"] as? String
+        let responseID = event["response_id"] as? String
+        var out: [RealtimeServerEvent] = []
+
+        switch event["type"] as? String {
+        case "session.updated":
+            out.append(.setupCompleted)
+            if expectsTurnModeAck {
+                expectsTurnModeAck = false
+                out.append(.turnModeUpdated(usesTapTurns: true))
+            }
+
+        case "conversation.item.added", "conversation.item.created":
+            if let details = event["item"] as? [String: Any], let id = details["id"] as? String {
+                out.append(.itemRegistered(itemID: id))
+            }
+
+        case "response.created":
+            if let response = event["response"] as? [String: Any], let id = response["id"] as? String {
+                out.append(.responseCreated(responseID: id))
+            }
+
+        case "response.output_audio.delta":
+            if let itemID,
+               let delta = event["delta"] as? String,
+               let data = Data(base64Encoded: delta),
+               data.count >= 2,
+               data.count.isMultiple(of: 2) {
+                let contentIndex = event["content_index"] as? Int ?? 0
+                out.append(.audioDelta(itemID: itemID, responseID: responseID, contentIndex: contentIndex, pcm24kMonoInt16: data))
+            }
+
+        case "response.output_audio.done":
+            if let itemID {
+                out.append(.audioDone(itemID: itemID))
+            }
+
+        case "input_audio_buffer.speech_started":
+            out.append(.speechStarted(itemID: itemID))
+
+        case "input_audio_buffer.speech_stopped":
+            out.append(.speechStopped)
+
+        case "input_audio_buffer.committed":
+            out.append(.inputAudioCommitted(itemID: itemID))
+
+        case "conversation.item.input_audio_transcription.failed":
+            out.append(.transcriptFailed(itemID: itemID))
+            if let itemID {
+                out.append(.transcriptionFinished(itemID: itemID, status: .failed, rawUsageJSON: nil, meter: nil))
+            }
+
+        case "response.output_audio_transcript.delta":
+            if let itemID, let text = event["delta"] as? String, !text.isEmpty {
+                out.append(.transcriptDelta(itemID: itemID, role: .assistant, text: text, isFinal: false))
+            }
+
+        case "response.output_audio_transcript.done":
+            if let itemID, let text = event["transcript"] as? String, !text.isEmpty {
+                out.append(.transcriptDelta(itemID: itemID, role: .assistant, text: text, isFinal: true))
+            }
+
+        case "conversation.item.input_audio_transcription.delta":
+            if let itemID, let text = event["delta"] as? String, !text.isEmpty {
+                out.append(.transcriptDelta(itemID: itemID, role: .user, text: text, isFinal: false))
+            }
+
+        case "conversation.item.input_audio_transcription.completed":
+            let usageDict = event["usage"] as? [String: Any]
+            let usageData = usageDict.flatMap { try? JSONSerialization.data(withJSONObject: $0) }
+            if let itemID {
+                let meter = PracticeMeter(usage: usageDict, kind: .practiceTranscription, rates: rates)
+                out.append(.transcriptionFinished(itemID: itemID, status: .succeeded, rawUsageJSON: usageData, meter: meter))
+            }
+            if let itemID, let text = event["transcript"] as? String, !text.isEmpty {
+                out.append(.transcriptDelta(itemID: itemID, role: .user, text: text, isFinal: true))
+            }
+
+        case "response.done":
+            if let response = event["response"] as? [String: Any] {
+                let id = response["id"] as? String
+                let rawStatus = response["status"] as? String
+                let status: RequestStatus = switch rawStatus {
+                case "completed": .succeeded
+                case "cancelled": .cancelled
+                case "failed": .failed
+                default: .incomplete
+                }
+                let usageDict = response["usage"] as? [String: Any]
+                let usageData = usageDict.flatMap { try? JSONSerialization.data(withJSONObject: $0) }
+                let meter = PracticeMeter(usage: usageDict, kind: .practiceVoice, rates: rates)
+                var errorMessage: String?
+                if rawStatus == "failed" {
+                    let details = response["status_details"] as? [String: Any]
+                    let err = details?["error"] as? [String: Any]
+                    errorMessage = (err?["message"] as? String) ?? String(localized: "语音服务发生错误")
+                }
+                out.append(.responseFinished(
+                    responseID: id,
+                    status: status,
+                    rawUsageJSON: usageData,
+                    meter: meter,
+                    errorMessage: errorMessage
+                ))
+            }
+
+        default:
+            break
+        }
+
+        return out
+    }
+}

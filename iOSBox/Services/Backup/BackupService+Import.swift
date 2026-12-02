@@ -1,4 +1,5 @@
 import Foundation
+import FugueCore
 import SwiftData
 
 
@@ -10,7 +11,10 @@ extension BackupService {
         sidecars: inout PostCommitSidecarUpdates,
         tombstonePolicy: SyncTombstonePolicy,
         profileBase: SyncProfileBaseline?,
-        localBindings: [String: [UUID]]
+        localBindings: [String: [UUID]],
+        importBlobStore: CASBlobStore,
+        providersAwaitingCredentials: Set<UUID>,
+        profileScope: String
     ) throws -> ImportSummary {
         var summary = ImportSummary()
 
@@ -29,7 +33,7 @@ extension BackupService {
             let enforcingTombstones: Bool
             if case .enforce(let store) = tombstonePolicy {
                 enforcingTombstones = true
-                mergedTombstones = store.tombstoneMap()
+                mergedTombstones = try store.readableMap()
                 let cutoff = Date().addingTimeInterval(-SyncTombstoneStore.retentionInterval)
                 let incoming = (archive.tombstones ?? []).filter { $0.kind.retainsDeletion(at: $0.deletedAt, cutoff: cutoff) }
                 sidecars.incomingTombstones = incoming
@@ -62,6 +66,15 @@ extension BackupService {
             var remainingRevisionBudget = maximumArchiveRevisions
             for message in incomingMessages {
                 try countRevisions(in: message, remaining: &remainingRevisionBudget)
+                guard MessageAttachment.encodedPayloadSize(message.attachments, in: importBlobStore) != nil else {
+                    throw AttachmentError.limit
+                }
+                if let meta = message.assistanceMetadata {
+                    guard meta.revisions.allSatisfy({ MessageAttachment.encodedPayloadSize($0.attachments, in: importBlobStore) != nil }),
+                          (meta.arenaDecisions ?? []).allSatisfy({ decision in
+                              decision.answers.allSatisfy { MessageAttachment.encodedPayloadSize($0.attachments, in: importBlobStore) != nil }
+                          }) else { throw AttachmentError.limit }
+                }
             }
             let incomingRequests = archive.requests ?? []
             let latestByMessage = Dictionary(grouping: incomingRequests, by: \.messageID)
@@ -70,7 +83,7 @@ extension BackupService {
             let incomingBooks = archive.books ?? []
             if let learning = archive.englishCoach {
                 guard learning.memory.weakWords.count <= 50, learning.memory.grammarBlindspots.count <= 40,
-                      learning.memory.masteredChunks.count <= 120, learning.recentTopicTitles.count <= 20 else {
+                      learning.memory.seenChunks.count <= 120, learning.recentTopicTitles.count <= 20 else {
                     throw BackupError.unrecognizedFormat
                 }
             }
@@ -99,6 +112,7 @@ extension BackupService {
             }
 
             // Validate personal memory bounds atomically before mutating anything.
+            guard incomingMemories.count <= PersonalMemory.maximumMergedCount else { throw BackupError.personalMemoryLimit }
             for mem in incomingMemories {
                 let trimmed = mem.content.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty, mem.content.count <= PersonalMemory.maximumCharacters else {
@@ -139,12 +153,14 @@ extension BackupService {
                         }
                         txContext.delete(localBook)
                         sidecars.deletedBookIDs.append(localBook.id)
+                        sidecars.deletedSyncEntities.insert(.init(kind: .book, id: localBook.id))
                         summary.deleted += 1
                     }
                 }
                 for savedProfile in try txContext.fetch(FetchDescriptor<PersonaProfile>()) {
                     if isBlockedByTombstone(kind: .personaProfile, id: savedProfile.id, timestamp: nil) {
                         txContext.delete(savedProfile)
+                        sidecars.deletedSyncEntities.insert(.init(kind: .personaProfile, id: savedProfile.id))
                         summary.deleted += 1
                     }
                 }
@@ -168,6 +184,8 @@ extension BackupService {
                             )
                         }
                         txContext.delete(localProvider)
+                        if let activation = try PendingProviderActivation.find(localProvider.id, in: txContext) { txContext.delete(activation) }
+                        sidecars.deletedSyncEntities.insert(.init(kind: .provider, id: localProvider.id))
                         existingProviders.remove(localProvider.id)
                         summary.deleted += 1
                     }
@@ -177,6 +195,7 @@ extension BackupService {
                         txContext.delete(localPreset)
                         existingPresets.remove(localPreset.id)
                         sidecars.deletedPresetIDs.append(localPreset.id)
+                        sidecars.deletedSyncEntities.insert(.init(kind: .preset, id: localPreset.id))
                         summary.deleted += 1
                     }
                 }
@@ -205,6 +224,7 @@ extension BackupService {
                 for (id, item) in saved where isBlockedByTombstone(kind: .readingAnnotation, id: id, timestamp: item.updatedAt) {
                     saved.removeValue(forKey: id)
                     txContext.delete(item)
+                    sidecars.deletedSyncEntities.insert(.init(kind: .readingAnnotation, id: id))
                     summary.deleted += 1
                 }
                 for item in annotations {
@@ -223,7 +243,7 @@ extension BackupService {
                 friend.map { $0.validatingRestoredProgress(chapterCount: chapterCounts[$0.bookID]) }
             }
             for book in incomingBooks {
-                let prepared = try book.validatedManuscript()
+                let prepared = try book.validatedManuscript(casStore: importBlobStore)
                 if isBlockedByTombstone(kind: .book, id: book.id, timestamp: book.importedAt) {
                     continue
                 }
@@ -235,6 +255,7 @@ extension BackupService {
                         txContext.insert(BookVolume(id: prepared.id, title: book.title,
                                                    chapterManifest: prepared.chapterManifest,
                                                    byteCount: prepared.data.count, importedAt: book.importedAt))
+                        sidecars.restoredBookDigests.formUnion(prepared.chapterManifest.map(\.blobDigest))
                         chapterCounts[prepared.id] = prepared.chapterTitles.count
                         summary.books += 1
                         if !enforcingTombstones { sidecars.manuallyRestoredItems.append((.book, prepared.id)) }
@@ -247,6 +268,7 @@ extension BackupService {
                         byteCount: prepared.data.count,
                         importedAt: book.importedAt
                     ))
+                    sidecars.restoredBookDigests.formUnion(prepared.chapterManifest.map(\.blobDigest))
                     chapterCounts[book.id] = prepared.chapterTitles.count
                     summary.books += 1
                     if !enforcingTombstones { sidecars.manuallyRestoredItems.append((.book, book.id)) }
@@ -317,7 +339,7 @@ extension BackupService {
                         }
                     }
                     if let old = settings.privatePersona, let pid = old.profileID, updatedProfileIDs.contains(pid), let updated = linkedProfiles[pid] {
-                        var mergedPersona = updated.preservingFeedProgress(from: old, keepEnabled: true)
+                        var mergedPersona = updated.preservingRedactedFeedAddresses(from: old)
                         mergedPersona.target = old.target
                         mergedPersona.bookFriend = old.bookFriend
                         settings.privatePersona = mergedPersona
@@ -346,11 +368,17 @@ extension BackupService {
                 if existing == nil { txContext.insert(state) }
             }
 
-            for snapshot in incomingRequests where recordsByID[snapshot.id] == nil {
+            for snapshot in incomingRequests {
+                if let local = recordsByID[snapshot.id] {
+                    if try RequestLedger.mergeMissingPrices(from: snapshot, into: local, in: txContext, supplemental: &sidecars.cachePrices) {
+                        summary.requests += 1
+                    }
+                    continue
+                }
                 let record = RequestRecord(snapshot: snapshot, persistCachePrices: false)
                 txContext.insert(record)
                 if record.kind.usesAudioPricing, let meter = snapshot.practiceMeter {
-                    txContext.insert(try PracticeMeterRecord(requestID: record.id, meter: meter))
+                    try PracticeMeterRecord.restoreMeter(meter, for: record.id, in: txContext)
                 }
                 recordsByID[record.id] = record
                 if let pair = snapshot.cachePricePair {
@@ -369,7 +397,9 @@ extension BackupService {
                     local.updatedTimestamp = timestamp
                     continue
                 }
-                guard existingMemories.count < PersonalMemory.maximumCount else { throw BackupError.unrecognizedFormat }
+                // Keep valid offline edits even when the union exceeds the local entry limit.
+                // PersonalMemory.entries still caps the number of memories used in a prompt.
+                guard existingMemories.count < PersonalMemory.maximumMergedCount else { throw BackupError.personalMemoryLimit }
                 let memory = PersonalMemory(
                     id: mem.id,
                     content: mem.content,
@@ -383,6 +413,7 @@ extension BackupService {
                 if !enforcingTombstones { sidecars.manuallyRestoredItems.append((.memory, mem.id)) }
             }
             sidecars.survivingMemoryIDs = existingMemories
+            sidecars.deletedMemoryIDs.removeAll { existingMemories.contains($0) }
 
             let localProvidersByID = Dictionary(uniqueKeysWithValues:
                 localProviders.filter { existingProviders.contains($0.id) }.map { ($0.id, $0) })
@@ -412,6 +443,9 @@ extension BackupService {
                     provider.updatedAt = incomingUpdated
                 }
                 txContext.insert(provider)
+                if enforcingTombstones, p.isEnabled, providersAwaitingCredentials.contains(p.id) {
+                    txContext.insert(PendingProviderActivation(provider: provider, profileScope: profileScope))
+                }
                 existingProviders.insert(p.id)
                 summary.providers += 1
                 if !enforcingTombstones { sidecars.manuallyRestoredItems.append((.provider, p.id)) }

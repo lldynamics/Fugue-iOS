@@ -126,10 +126,22 @@ final class PhaseTwoTests: XCTestCase {
     }
 
     func testShareItemLoadingTextAndSafariPayload() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("txt")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data("Selected text".utf8).write(to: file)
+        let textProvider = NSItemProvider()
+        textProvider.registerFileRepresentation(forTypeIdentifier: UTType.plainText.identifier, fileOptions: [], visibility: .all) { completion in
+            completion(file, false, nil)
+            return nil
+        }
         let textItem = NSExtensionItem()
-        textItem.attachments = [NSItemProvider(item: "Selected text" as NSString, typeIdentifier: UTType.plainText.identifier)]
+        textItem.attachments = [textProvider]
         let text = try await ShareInputLoader.load([textItem])
         XCTAssertEqual(text.text, "Selected text")
+        let attributedItem = NSExtensionItem()
+        attributedItem.attributedContentText = NSAttributedString(string: "Direct text")
+        let attributed = try await ShareInputLoader.load([attributedItem])
+        XCTAssertEqual(attributed.text, "Direct text")
         let safari = NSExtensionItem()
         safari.attachments = [NSItemProvider(item: [NSExtensionJavaScriptPreprocessingResultsKey:
             ["text": "Visible article", "url": "https://example.com", "title": "Title", "truncated": true]] as NSDictionary,
@@ -138,6 +150,18 @@ final class PhaseTwoTests: XCTestCase {
         XCTAssertEqual(result.text, "Visible article")
         XCTAssertEqual(result.title, "Title")
         XCTAssertTrue(result.isTruncated)
+    }
+
+    func testShareAuthorizationExpiresAfterGraceAndRequiresFreshGrant() {
+        let start = Date(timeIntervalSince1970: 100)
+        let deadline = start.addingTimeInterval(30)
+        var original = ShareAuthorizationGrant(epoch: "epoch", startedAt: start)
+        XCTAssertTrue(original.isCurrent(epoch: "epoch", deadline: deadline, now: start))
+        XCTAssertFalse(original.isCurrent(epoch: "epoch", deadline: nil, now: deadline))
+        let later = deadline.addingTimeInterval(1)
+        var authenticatedAgain = ShareAuthorizationGrant(epoch: "epoch", startedAt: later)
+        XCTAssertTrue(authenticatedAgain.isCurrent(epoch: "epoch", deadline: deadline, now: later))
+        XCTAssertFalse(authenticatedAgain.isCurrent(epoch: "revoked", deadline: deadline, now: later))
     }
 
     func testSharedPDFProviderRetainsOriginalBytesThroughLocalDraftHandoff() async throws {

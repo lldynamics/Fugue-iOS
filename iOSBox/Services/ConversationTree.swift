@@ -1,4 +1,5 @@
 import Foundation
+import SwiftData
 
 enum ConversationTree {
     struct ReviewedTurn: Equatable {
@@ -215,6 +216,19 @@ enum ConversationTree {
         }
         conversation.activeLeafMessageID = current.id
         conversation.recomputeSummary()
+    }
+
+    static func saveBranchSwitch(to target: ChatMessage, in conversation: Conversation, context: ModelContext) throws {
+        let previous = conversation.activeLeafMessageID
+        switchBranch(to: target, in: conversation)
+        do {
+            try context.save()
+        } catch {
+            conversation.activeLeafMessageID = previous
+            conversation.recomputeSummary()
+            throw error
+        }
+        SearchIndexer.shared.markConversationDirty(conversation.id, in: context.container)
     }
 
     /// Collects `root` and all transitive descendants in the conversation tree without touching

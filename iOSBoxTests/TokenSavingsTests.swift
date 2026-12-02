@@ -219,6 +219,9 @@ final class TokenSavingsTests: XCTestCase {
         pdf.sendOriginalPDF = true
         for api in APIProtocolType.allCases { XCTAssertEqual(estimate(api), 30_000) }
         pdf.dataBase64 = nil
+        pdf.blobDigest = String(repeating: "a", count: 64)
+        for api in APIProtocolType.allCases { XCTAssertEqual(estimate(api), 30_000) }
+        pdf.blobDigest = nil
         for api in APIProtocolType.allCases {
             XCTAssertGreaterThan(estimate(api), 0)
             XCTAssertLessThan(estimate(api), 100)

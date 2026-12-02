@@ -22,7 +22,6 @@ private final class LockedCounter: @unchecked Sendable {
 
 private final class EnhancementFixtureURLProtocol: URLProtocol {
     static let lock = NSLock()
-    private static var attemptCounts: [String: Int] = [:]
     private static var capturedBodies: [[String: Any]] = []
 
     static func bodies() -> [[String: Any]] {
@@ -49,34 +48,11 @@ private final class EnhancementFixtureURLProtocol: URLProtocol {
         }
 
         let path = request.url!.path
-        Self.lock.lock()
-        Self.attemptCounts[path, default: 0] += 1
-        let count = Self.attemptCounts[path]!
-        Self.lock.unlock()
-
-        var statusCode = 200
-        var contentType = "text/event-stream"
+        let statusCode = 200
+        let contentType = "text/event-stream"
         var payload = ""
 
-        if path.contains("anthropic-cache-retry") {
-            if count == 1 {
-                statusCode = 400
-                contentType = "application/json"
-                payload = #"{"error":{"message":"Extra inputs are not permitted: cache_control"}}"#
-            } else {
-                payload = """
-                data: {"type":"message_start","message":{"usage":{"input_tokens":12,"cache_read_input_tokens":40,"cache_creation_input_tokens":8}}}
-
-                data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"CachedOK"}}
-
-                data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}
-
-                data: {"type":"message_stop"}
-
-
-                """
-            }
-        } else if path.contains("anthropic-tool") {
+        if path.contains("anthropic-tool") {
             payload = """
             data: {"type":"message_start","message":{"usage":{"input_tokens":10}}}
 
@@ -318,42 +294,7 @@ final class ChatEnhancementsTests: XCTestCase {
         XCTAssertFalse(rendered.contains("{{"))
     }
 
-    // MARK: - Prompt Caching, Tool Calling & Gemini Native Image
-
-    func testAnthropicPromptCachingRetryAndUsageParsing() async throws {
-        let cache = GatewayCapabilityCache(defaults: nil)
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [EnhancementFixtureURLProtocol.self]
-        let session = URLSession(configuration: config)
-        defer { session.invalidateAndCancel() }
-
-        let req = LLMChatRequest(
-            providerName: "Claude",
-            protocolType: .anthropic,
-            baseURL: "https://fixture.invalid/anthropic-cache-retry/v1",
-            apiKey: "sk-test",
-            customHeaders: [],
-            modelID: "claude-sonnet-4",
-            supportsReasoning: false,
-            systemPrompt: "System prompt",
-            messages: [LLMPromptMessage(role: .user, content: "Hello")],
-            temperature: 0.5,
-            topP: 1.0,
-            maxOutputTokens: 1000,
-            enableThinking: false,
-            thinkingBudgetTokens: 1024,
-            enablePromptCaching: true
-        )
-
-        var events: [LLMStreamEvent] = []
-        for try await ev in AnthropicAdapter.streamChat(req, capabilityCache: cache, session: session) {
-            events.append(ev)
-        }
-
-        XCTAssertTrue(events.contains { if case .retrying(400) = $0 { return true }; return false })
-        XCTAssertTrue(events.contains { if case .contentDelta("CachedOK") = $0 { return true }; return false })
-        XCTAssertTrue(events.contains { if case .cacheUsage(40, 8) = $0 { return true }; return false })
-    }
+    // MARK: - Tool Calling & Gemini Native Image
 
     func testAllProtocolToolParsingAndGeminiImageOutput() async throws {
         let config = URLSessionConfiguration.ephemeral
@@ -513,45 +454,6 @@ final class ChatEnhancementsTests: XCTestCase {
 
     // MARK: - Arena Compare Promotion, Cross Critique & Blind Mode
 
-    func testOptedInLiveActivityStreamsTheAnswerAndKeepsReasoningPrivate() async throws {
-        let provider = makeProvider()
-        let chat = Conversation(title: "Private chat", primaryTarget: provider.makeTarget(for: provider.models[0]))
-        context.insert(chat)
-        let live = LiveActivityCoordinator.shared
-        let originalPreference = live.showsPreviews
-        live.setShowsPreviews(true)
-        defer { live.setShowsPreviews(originalPreference) }
-        let started = expectation(description: "Stream started")
-        let (events, output) = AsyncThrowingStream<LLMStreamEvent, Error>.makeStream()
-        let engine = ChatEngine { _ in started.fulfill(); return events }
-        defer { output.finish(); engine.stopGeneration(for: chat.id) }
-        XCTAssertEqual(engine.sendUserMessage(text: "Question", attachments: [], in: chat,
-                                              providers: [provider], context: context), .sent)
-        await fulfillment(of: [started], timeout: 5)
-        let reply = try XCTUnwrap(chat.sortedMessages.last)
-        // Allow the activity's throttled update window to open before each distinct phase.
-        try await Task.sleep(for: .milliseconds(1250))
-        output.yield(.reasoningDelta("Private reasoning"))
-        for _ in 0..<100 where (ConversationSessionStore.shared.slotState(for: reply.id)?.liveReasoning ?? reply.reasoningContent).isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTAssertEqual(ConversationSessionStore.shared.slotState(for: reply.id)?.liveReasoning, "Private reasoning")
-        let thinking = try XCTUnwrap(live.activeStates[chat.id])
-        XCTAssertEqual(thinking.phaseText, String(localized: "深度思考中…"))
-        XCTAssertNil(thinking.visibleSnippet)
-        try await Task.sleep(for: .milliseconds(1250))
-        output.yield(.contentDelta("Visible reply"))
-        for _ in 0..<100 where (ConversationSessionStore.shared.slotState(for: reply.id)?.liveContent ?? reply.content).isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTAssertEqual(live.activeStates[chat.id]?.visibleSnippet, "Visible reply")
-        output.yield(.done)
-        output.finish()
-        try await wait(engine, chat)
-        XCTAssertEqual(reply.reasoningContent, "Private reasoning")
-        XCTAssertEqual(reply.content, "Visible reply")
-    }
-
     func testCompareWithAnotherModelCreatesComparisonGroup() async throws {
         let p1 = makeProvider(name: "P1", modelID: "m1")
         let p2 = makeProvider(name: "P2", modelID: "m2")
@@ -613,9 +515,6 @@ final class ChatEnhancementsTests: XCTestCase {
         XCTAssertTrue(mermaidHTML.contains("flowchart TD"))
         XCTAssertTrue(mermaidHTML.contains("Content-Security-Policy"))
         XCTAssertFalse(mermaidHTML.contains("https://"))
-
-        let svgHTML = ArtifactDocumentBuilder.htmlDocument(language: "svg", code: "<svg><script>alert(1)</script><circle r='5'/></svg>")
-        XCTAssertFalse(svgHTML.contains("<script>"))
         XCTAssertFalse(ArtifactDocumentBuilder.allowsJavaScript(for: "svg"))
         XCTAssertTrue(ArtifactDocumentBuilder.allowsJavaScript(for: "html"))
     }

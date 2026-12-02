@@ -99,13 +99,17 @@ struct ModelWorkshop: View {
     @State private var accepted = Set<Int>()
     @State private var critique = ""
     @State private var revision = ""
+    @State private var showsRevisionConflict = false
     @State private var localAction: LocalAction = .summarize
     @State private var issue = ""
     @State private var task: Task<Void, Never>?
     @State private var consent = AIConsentGate()
     @State private var exportURL: URL?
+    @State private var preferences = AppPreferences.shared
     @Environment(\.scenePhase) private var phase
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
+    private var theme: DS.AccentTheme { preferences.accentTheme }
     private var options: [TaskModel] { TaskModel.options(providers) }
     private var current: BlindCase? { cases.first { $0.id == caseID } }
     private var columns: [String] {
@@ -147,27 +151,71 @@ struct ModelWorkshop: View {
             if !issue.isEmpty { Text(issue).foregroundStyle(.secondary) }
             if mode == .blind { blindResults }
             if mode == .extract { extractionResults }
-            if !draft.isEmpty { Section("原稿") { Text(draft).textSelection(.enabled) } }
-            if !critique.isEmpty { Section("审校意见") { Text(critique).textSelection(.enabled) } }
+            if horizontalSizeClass == .regular && !draft.isEmpty && !critique.isEmpty {
+                Section {
+                    HStack(alignment: .top, spacing: DS.Spacing.md) {
+                        VStack(alignment: .leading, spacing: DS.Spacing.sm) {
+                            Label("原稿", systemImage: "doc.text")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(.primary)
+                            Divider().overlay(DS.Surface.hairline)
+                            Text(draft)
+                                .font(.subheadline)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                        .dsCard(cornerRadius: DS.Radius.md, fill: DS.Surface.subtle, padding: DS.Spacing.md)
+
+                        VStack(alignment: .leading, spacing: DS.Spacing.sm) {
+                            Label("审校意见", systemImage: "checklist")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(theme.readableText)
+                            Divider().overlay(DS.Surface.hairline)
+                            Text(critique)
+                                .font(.subheadline)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                        .dsCard(cornerRadius: DS.Radius.md, fill: DS.Surface.subtle, padding: DS.Spacing.md)
+                    }
+                    .padding(.vertical, DS.Spacing.xxs)
+                }
+            } else {
+                if !draft.isEmpty { Section("原稿") { Text(draft).textSelection(.enabled) } }
+                if !critique.isEmpty { Section("审校意见") { Text(critique).textSelection(.enabled) } }
+            }
             if !revision.isEmpty || (mode == .review && patch != nil) {
                 if mode == .review, let patch {
                     Section("逐项采纳修订") {
                         ForEach(patch.changes.filter(\.changed)) { edit in
                             Toggle(isOn: Binding(get: { accepted.contains(edit.id) }, set: { on in
+                                guard let result = patch.applying(edit, accept: on, accepted: accepted, to: revision) else {
+                                    showsRevisionConflict = true
+                                    return
+                                }
                                 if on { accepted.insert(edit.id) } else { accepted.remove(edit.id) }
-                                revision = patch.text(accepting: accepted)
+                                revision = result
                             })) {
                                 VStack(alignment: .leading) {
                                     ForEach(edit.before.indices, id: \.self) { Text("− " + edit.before[$0]).foregroundStyle(.red) }
                                     ForEach(edit.after.indices, id: \.self) { Text("+ " + edit.after[$0]).foregroundStyle(.green) }
                                 }
                             }
+                            .accessibilityIdentifier("modelWorkshop.revisionToggle.\(edit.id)")
                         }
                     }
                 }
-                Section("结果（可编辑）") { TextEditor(text: $revision).frame(minHeight: 120); ShareLink(item: revision) }
+                Section("结果（可编辑）") {
+                    TextEditor(text: $revision)
+                        .frame(minHeight: 120)
+                        .accessibilityIdentifier("modelWorkshop.revisionResult")
+                    ShareLink(item: revision)
+                }
             }
-        }.scrollDismissesKeyboard(.immediately)
+        }.accessibilityIdentifier("modelWorkshop.form")
+        .scrollDismissesKeyboard(.immediately)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 if inputFocused {
@@ -176,6 +224,11 @@ struct ModelWorkshop: View {
             }
         }
         .navigationTitle(mode.title).aiConsentSheet(consent)
+        .alert("请手动合并这处修订", isPresented: $showsRevisionConflict) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text("当前编辑结果已保留。请对照这处修订，在结果中调整对应文字。")
+        }
         .sheet(isPresented: $showsExtractionPreview) {
             NavigationStack {
                 List(previewedSources) { source in
@@ -189,7 +242,18 @@ struct ModelWorkshop: View {
             }
         }
         .onChange(of: rows) { exportURL = nil }
-        .onAppear { if mode == .blind { do { cases = try BlindLibrary.read() } catch { issue = error.localizedDescription } } }
+        .onAppear {
+            if mode == .blind { do { cases = try BlindLibrary.read() } catch { issue = error.localizedDescription } }
+            #if DEBUG && targetEnvironment(simulator)
+            if mode == .review, patch == nil, ProcessInfo.processInfo.arguments.contains("-ui-test-review-revision") {
+                draft = "Original opening\nBody"
+                revision = "Revised opening\nBody"
+                let edits = DraftRevision(original: draft, revision: revision)
+                patch = edits
+                accepted = Set(edits.changes.filter(\.changed).map(\.id))
+            }
+            #endif
+        }
         .onDisappear { task?.cancel() }.onChange(of: phase) { if phase == .background { task?.cancel() } }
     }
     @ViewBuilder private var pricingPreview: some View {
@@ -274,15 +338,130 @@ struct ModelWorkshop: View {
         if let current {
             ForEach(current.rounds.reversed()) { round in
                 Section(round.date.formatted()) {
-                    ForEach(Array(round.answers.enumerated()), id: \.element.id) { index, answer in
-                        Text("回答 \(index + 1)").bold()
-                        Text(answer.text).textSelection(.enabled)
-                        if round.vote != nil {
-                            Text("\(answer.model) · \(answer.seconds.formatted()) s · \(answer.cost)").font(.caption)
-                        } else if answer.failed != true { Button("采纳回答 \(index + 1)") { vote("回答 \(index + 1)", round: round.id) }.accessibilityIdentifier("modelWorkshop.vote.\(index)") }
+                    if horizontalSizeClass == .regular {
+                        VStack(alignment: .leading, spacing: DS.Spacing.md) {
+                            LazyVGrid(
+                                columns: [GridItem(.adaptive(minimum: 260), spacing: DS.Spacing.md, alignment: .top)],
+                                spacing: DS.Spacing.md
+                            ) {
+                                ForEach(Array(round.answers.enumerated()), id: \.element.id) { index, answer in
+                                    let isSelected = round.vote == "回答 \(index + 1)"
+                                    VStack(alignment: .leading, spacing: DS.Spacing.sm) {
+                                        HStack(spacing: DS.Spacing.xs) {
+                                            Text("回答 \(index + 1)")
+                                                .font(.subheadline.weight(.bold))
+                                                .foregroundStyle(.primary)
+                                            if isSelected {
+                                                Image(systemName: "checkmark.circle.fill")
+                                                    .font(.caption.weight(.bold))
+                                                    .foregroundStyle(theme.readableText)
+                                            }
+                                            Spacer(minLength: 0)
+                                        }
+
+                                        if round.vote != nil {
+                                            Text("\(answer.model) · \(answer.seconds.formatted()) s · \(answer.cost)")
+                                                .font(.caption.monospacedDigit())
+                                                .foregroundStyle(DS.Surface.inkSecondary)
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 4)
+                                                .background(DS.Surface.card, in: RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
+                                        }
+
+                                        Text(answer.text)
+                                            .font(.subheadline)
+                                            .foregroundStyle(.primary)
+                                            .textSelection(.enabled)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                                        if round.vote == nil && answer.failed != true {
+                                            Spacer(minLength: 0)
+                                            Button {
+                                                vote("回答 \(index + 1)", round: round.id)
+                                            } label: {
+                                                Text("采纳回答 \(index + 1)")
+                                                    .font(.caption.weight(.semibold))
+                                                    .foregroundStyle(.primary)
+                                                    .padding(.horizontal, DS.Spacing.md)
+                                                    .padding(.vertical, 8)
+                                                    .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
+                                                    .background(theme.softFill, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+                                                    .contentShape(Rectangle())
+                                            }
+                                            .buttonStyle(.plain)
+                                            .hoverEffect(.highlight)
+                                            .accessibilityIdentifier("modelWorkshop.vote.\(index)")
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                                    .dsCard(
+                                        cornerRadius: DS.Radius.md,
+                                        fill: DS.Surface.subtle,
+                                        borderColor: isSelected ? theme.tintColor.opacity(0.45) : DS.Surface.hairline,
+                                        padding: DS.Spacing.md
+                                    )
+                                }
+                            }
+
+                            Divider().overlay(DS.Surface.hairline)
+
+                            if let selectedVote = round.vote {
+                                HStack(spacing: DS.Spacing.xs) {
+                                    Image(systemName: "checkmark.seal.fill")
+                                        .font(.subheadline)
+                                        .foregroundStyle(theme.readableText)
+                                    Text("选择 · \(localizedVote(selectedVote))")
+                                        .font(.subheadline.weight(.semibold))
+                                        .accessibilityIdentifier("modelWorkshop.selection")
+                                }
+                            } else {
+                                HStack(spacing: DS.Spacing.sm) {
+                                    Button {
+                                        vote("平局", round: round.id)
+                                    } label: {
+                                        Text("平局")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.primary)
+                                            .padding(.horizontal, DS.Spacing.md)
+                                            .frame(minHeight: DS.TouchTarget.minimum)
+                                            .background(DS.Surface.subtle, in: Capsule())
+                                            .overlay(Capsule().strokeBorder(DS.Surface.hairline, lineWidth: 1))
+                                            .contentShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .hoverEffect(.highlight)
+
+                                    Button {
+                                        vote("都不满意", round: round.id)
+                                    } label: {
+                                        Text("都不满意")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.primary)
+                                            .padding(.horizontal, DS.Spacing.md)
+                                            .frame(minHeight: DS.TouchTarget.minimum)
+                                            .background(DS.Surface.subtle, in: Capsule())
+                                            .overlay(Capsule().strokeBorder(DS.Surface.hairline, lineWidth: 1))
+                                            .contentShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .hoverEffect(.highlight)
+
+                                    Spacer(minLength: 0)
+                                }
+                            }
+                        }
+                        .padding(.vertical, DS.Spacing.xxs)
+                    } else {
+                        ForEach(Array(round.answers.enumerated()), id: \.element.id) { index, answer in
+                            Text("回答 \(index + 1)").bold()
+                            Text(answer.text).textSelection(.enabled)
+                            if round.vote != nil {
+                                Text("\(answer.model) · \(answer.seconds.formatted()) s · \(answer.cost)").font(.caption)
+                            } else if answer.failed != true { Button("采纳回答 \(index + 1)") { vote("回答 \(index + 1)", round: round.id) }.accessibilityIdentifier("modelWorkshop.vote.\(index)") }
+                        }
+                        if let vote = round.vote { Text("选择 · \(localizedVote(vote))").accessibilityIdentifier("modelWorkshop.selection") }
+                        else { Button("平局") { vote("平局", round: round.id) }; Button("都不满意") { vote("都不满意", round: round.id) } }
                     }
-                    if let vote = round.vote { Text("选择 · \(localizedVote(vote))").accessibilityIdentifier("modelWorkshop.selection") }
-                    else { Button("平局") { vote("平局", round: round.id) }; Button("都不满意") { vote("都不满意", round: round.id) } }
                 }
             }
         }
@@ -328,28 +507,171 @@ struct ModelWorkshop: View {
         }.disabled(selectedBooks.isEmpty)
         TextField("字段（逗号分隔）", text: $fields)
     }
-    @ViewBuilder private var extractionResults: some View {
-        if !rows.isEmpty {
-            ForEach($rows) { $cell in
-                VStack(alignment: .leading) {
-                    Text("第 \(cell.row) 行 · \(cell.column)").font(.caption)
-                    TextField(cell.column, text: $cell.value)
-                    if let source = cell.source { NavigationLink(source.marker) { SourceReader(source: source) } }
+    private func cellValueBinding(id: UUID) -> Binding<String> {
+        Binding(
+            get: { rows.first(where: { $0.id == id })?.value ?? "" },
+            set: { newValue in
+                if let idx = rows.firstIndex(where: { $0.id == id }) {
+                    rows[idx].value = newValue
                 }
             }
-            Button("生成 CSV") {
-                do {
-                    let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(String(localized: "提取"))-\(UUID()).csv")
-                    try Data(Self.csv(rows).utf8).write(to: url, options: [.atomic, .completeFileProtection])
-                    exportURL = url
-                } catch { issue = error.localizedDescription }
+        )
+    }
+
+    private func rowCitations(in rowCells: [ExtractCell]) -> [ReadingCitation] {
+        var unique: [ReadingCitation] = []
+        for cell in rowCells {
+            if let source = cell.source, !unique.contains(source) {
+                unique.append(source)
             }
-            if let exportURL { ShareLink(item: exportURL) }
+        }
+        return unique
+    }
+
+    private var exportCSVButton: some View {
+        Button("生成 CSV") {
+            do {
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(String(localized: "提取"))-\(UUID()).csv")
+                try Data(Self.csv(rows).utf8).write(to: url, options: [.atomic, .completeFileProtection])
+                exportURL = url
+            } catch { issue = error.localizedDescription }
+        }
+    }
+
+    @ViewBuilder private var extractionResults: some View {
+        if !rows.isEmpty {
+            let tableColumns: [String] = {
+                let firstRowCols = rows.filter { $0.row == 1 }.map(\.column)
+                return firstRowCols.isEmpty ? columns : firstRowCols
+            }()
+            if horizontalSizeClass == .regular && !columns.isEmpty && !tableColumns.isEmpty {
+                let rowNumbers = Array(Set(rows.map(\.row))).sorted()
+                Section {
+                    ScrollView(.horizontal, showsIndicators: true) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            HStack(spacing: 0) {
+                                Text(verbatim: "#")
+                                    .font(.caption.monospacedDigit().weight(.bold))
+                                    .foregroundStyle(DS.Surface.inkSecondary)
+                                    .frame(width: 44, alignment: .center)
+                                    .padding(.vertical, 10)
+
+                                ForEach(tableColumns, id: \.self) { col in
+                                    Rectangle().fill(DS.Surface.hairline).frame(width: 1)
+                                    Text(verbatim: col)
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                        .padding(.horizontal, DS.Spacing.sm)
+                                        .padding(.vertical, 10)
+                                        .frame(width: 185, alignment: .leading)
+                                }
+
+                                Rectangle().fill(DS.Surface.hairline).frame(width: 1)
+                                Text("出处")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(DS.Surface.inkSecondary)
+                                    .padding(.horizontal, DS.Spacing.sm)
+                                    .padding(.vertical, 10)
+                                    .frame(minWidth: 160, alignment: .leading)
+                            }
+                            .background(DS.Surface.subtle)
+
+                            ForEach(rowNumbers, id: \.self) { rowNumber in
+                                let rowCells = rows.filter { $0.row == rowNumber }
+                                let citations = rowCitations(in: rowCells)
+
+                                Divider().overlay(DS.Surface.hairline)
+
+                                HStack(spacing: 0) {
+                                    Text("\(rowNumber)")
+                                        .font(.caption.monospacedDigit().weight(.semibold))
+                                        .foregroundStyle(DS.Surface.inkSecondary)
+                                        .frame(width: 44)
+                                        .frame(minHeight: DS.TouchTarget.minimum, alignment: .center)
+
+                                    ForEach(tableColumns, id: \.self) { col in
+                                        Rectangle().fill(DS.Surface.hairline).frame(width: 1)
+                                        if let cell = rowCells.first(where: { $0.column == col }) {
+                                            TextField(cell.column, text: cellValueBinding(id: cell.id))
+                                                .textFieldStyle(.plain)
+                                                .font(.subheadline)
+                                                .padding(.horizontal, DS.Spacing.sm)
+                                                .frame(width: 185, alignment: .leading)
+                                                .frame(minHeight: DS.TouchTarget.minimum)
+                                        } else {
+                                            Color.clear
+                                                .frame(width: 185, height: DS.TouchTarget.minimum)
+                                        }
+                                    }
+
+                                    Rectangle().fill(DS.Surface.hairline).frame(width: 1)
+                                    HStack(spacing: 6) {
+                                        if citations.isEmpty {
+                                            Text(verbatim: "—")
+                                                .font(.caption)
+                                                .foregroundStyle(.tertiary)
+                                        } else {
+                                            ForEach(Array(citations.enumerated()), id: \.offset) { _, source in
+                                                NavigationLink {
+                                                    SourceReader(source: source)
+                                                } label: {
+                                                    HStack(spacing: 4) {
+                                                        Image(systemName: "book.pages")
+                                                            .font(.caption2)
+                                                        Text(source.marker)
+                                                            .font(.caption.weight(.semibold))
+                                                            .lineLimit(1)
+                                                    }
+                                                    .padding(.horizontal, 10)
+                                                    .padding(.vertical, 6)
+                                                    .foregroundStyle(theme.readableText)
+                                                    .background(theme.softFill, in: Capsule())
+                                                    .frame(minHeight: 32)
+                                                    .contentShape(Capsule())
+                                                }
+                                                .buttonStyle(.plain)
+                                                .hoverEffect(.highlight)
+                                            }
+                                        }
+                                    }
+                                    .padding(.horizontal, DS.Spacing.sm)
+                                    .frame(minWidth: 160, minHeight: DS.TouchTarget.minimum, alignment: .leading)
+                                }
+                            }
+                        }
+                        .background(DS.Surface.card)
+                        .clipShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                                .strokeBorder(DS.Surface.hairline, lineWidth: 1)
+                        )
+                    }
+                    .padding(.vertical, DS.Spacing.xxs)
+
+                    exportCSVButton
+                    if let exportURL { ShareLink(item: exportURL) }
+                }
+            } else {
+                ForEach($rows) { $cell in
+                    VStack(alignment: .leading) {
+                        Text("第 \(cell.row) 行 · \(cell.column)").font(.caption)
+                        TextField(cell.column, text: $cell.value)
+                        if let source = cell.source { NavigationLink(source.marker) { SourceReader(source: source) } }
+                    }
+                }
+                exportCSVButton
+                if let exportURL { ShareLink(item: exportURL) }
+            }
         }
     }
     static func csv(_ cells: [ExtractCell]) -> String {
         func escape(_ value: String) -> String {
-            let safe = value.first.map { "=+-@\t\r".contains($0) } == true ? "'" + value : value
+            let scalars = value.unicodeScalars
+            let leading = scalars.prefix { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) }
+            let startsFormula = scalars.dropFirst(leading.count).first.map { "=+-@".unicodeScalars.contains($0) } ?? false
+            let startsControl = leading.contains { CharacterSet.controlCharacters.contains($0) }
+            let safe = startsFormula || startsControl ? "'" + value : value
             return "\"" + safe.replacingOccurrences(of: "\"", with: "\"\"") + "\""
         }
         let header = cells.filter { $0.row == 1 }.map(\.column)
@@ -455,8 +777,16 @@ struct ModelWorkshop: View {
     }
     private func extract(_ model: TaskModel) async throws {
         guard !selectedBooks.isEmpty, !columns.isEmpty, Set(columns).count == columns.count else { throw ModelTaskError.invalid(String(localized: "请选择资料并填写不重复的字段")) }
-        let sources = try await extractionSources()
-        rows = try await Self.extractRows(sources: sources, columns: columns, model: model)
+        let approvedSources = previewedSources
+        let approvedColumns = columns
+        let currentSources = try await extractionSources()
+        try Task.checkCancellation()
+        guard !approvedSources.isEmpty, approvedSources == currentSources, approvedColumns == columns else {
+            previewedSources = currentSources
+            showsExtractionPreview = true
+            throw ModelTaskError.invalid(String(localized: "请先核对最新正文预览，再发送资料。"))
+        }
+        rows = try await Self.extractRows(sources: approvedSources, columns: approvedColumns, model: model)
         exportURL = nil
         if rows.isEmpty { issue = String(localized: "没有可提取的行") }
     }

@@ -38,6 +38,7 @@ final class AppLockController {
         let defaults = UserDefaults(suiteName: SystemEntryLocation.groupID)
         if defaults?.bool(forKey: sharedAppLockFlagKey) != enabled {
             defaults?.set(enabled, forKey: sharedAppLockFlagKey)
+            SystemEntryLocation.setAuthorizationDeadline(nil)
             SystemEntryLocation.invalidateAuthorization()
         }
     }
@@ -47,6 +48,8 @@ final class AppLockController {
             if isLocked && !oldValue {
                 SystemEntryLocation.invalidateAuthorization()
                 LiveVoiceSession.stopForPrivacyLock()
+                SpeechService.shared.stopDictationIfActive()
+                EnglishSpeechCoachService.shared.stopRecording()
             }
         }
     }
@@ -128,6 +131,7 @@ final class AppLockController {
     func handleLaunch(preferences suppliedPreferences: AppPreferences? = nil) {
         let preferences = suppliedPreferences ?? .shared
         Self.syncSharedAppLockState(preferences.appLockEnabled)
+        SystemEntryLocation.setAuthorizationDeadline(nil)
         guard preferences.appLockEnabled else {
             isLocked = false
             isPrivacyShieldVisible = false
@@ -158,6 +162,11 @@ final class AppLockController {
             if preferences.appLockEnabled {
                 if backgroundedAt == nil && !isLocked {
                     backgroundedAt = now
+                }
+                if let backgroundedAt, !isLocked {
+                    SystemEntryLocation.setAuthorizationDeadline(
+                        backgroundedAt.addingTimeInterval(TimeInterval(preferences.appLockGracePeriod.rawValue))
+                    )
                 }
                 if preferences.appLockGracePeriod.rawValue <= 0 {
                     isLocked = true
@@ -201,6 +210,7 @@ final class AppLockController {
         @unknown default:
             break
         }
+        if newPhase == .active { SystemEntryLocation.setAuthorizationDeadline(nil) }
     }
 
     func lockNow() {

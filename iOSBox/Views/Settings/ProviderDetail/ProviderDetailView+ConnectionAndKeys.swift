@@ -39,6 +39,7 @@ extension ProviderDetailView {
                 get: { provider.isEnabled },
                 set: { newValue in
                     provider.isEnabled = newValue
+                    if let pending = try? PendingProviderActivation.find(provider.id, in: modelContext) { modelContext.delete(pending) }
                     if !newValue {
                         try? SystemIntegration.shared.setEnabled(false, provider: provider, context: modelContext)
                         shareAccessEnabled = false

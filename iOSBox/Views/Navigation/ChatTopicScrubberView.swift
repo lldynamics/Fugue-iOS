@@ -25,9 +25,11 @@ struct ChatTopicScrubberView: View {
     let onSelectMilestone: (UUID) -> Void
 
     @State private var activeIndex: Int?
+    @State private var hoveredIndex: Int?
     @State private var preferences = AppPreferences.shared
 
     private var theme: DS.AccentTheme { preferences.accentTheme }
+    private var previewIndex: Int? { activeIndex ?? hoveredIndex }
 
     private var displayedMilestones: [PromptMilestone] {
         guard milestones.count > 18 else { return milestones }
@@ -46,8 +48,8 @@ struct ChatTopicScrubberView: View {
         let items = displayedMilestones
         if items.count >= 3 {
             HStack(spacing: DS.Spacing.sm) {
-                if let activeIndex, items.indices.contains(activeIndex) {
-                    let hit = items[activeIndex]
+                if let shown = previewIndex, items.indices.contains(shown) {
+                    let hit = items[shown]
                     HStack(spacing: 6) {
                         Text("第 \(hit.index + 1) 问")
                             .font(.caption2.monospacedDigit().weight(.bold))
@@ -67,7 +69,7 @@ struct ChatTopicScrubberView: View {
                 GeometryReader { geo in
                     VStack(spacing: 7) {
                         ForEach(Array(items.enumerated()), id: \.element.id) { idx, _ in
-                            let isCurrent = activeIndex == idx
+                            let isCurrent = previewIndex == idx
                             Capsule()
                                 .fill(isCurrent ? theme.solidFill : Color.secondary.opacity(0.32))
                                 .frame(width: isCurrent ? 13 : 7, height: isCurrent ? 3 : 2)
@@ -77,6 +79,23 @@ struct ChatTopicScrubberView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
                     .padding(.trailing, 5)
                     .contentShape(Rectangle())
+                    .onContinuousHover { phase in
+                        switch phase {
+                        case .active(let location):
+                            let height = max(geo.size.height, 1)
+                            let ratio = min(max(location.y / height, 0), 0.999)
+                            let targetIdx = Int(ratio * CGFloat(items.count))
+                            if hoveredIndex != targetIdx, items.indices.contains(targetIdx) {
+                                withAnimation(.snappy(duration: 0.14)) {
+                                    hoveredIndex = targetIdx
+                                }
+                            }
+                        case .ended:
+                            withAnimation(.easeOut(duration: 0.18)) {
+                                hoveredIndex = nil
+                            }
+                        }
+                    }
                     .gesture(
                         DragGesture(minimumDistance: 0)
                             .onChanged { value in
@@ -155,10 +174,13 @@ struct QuestionDirectorySheet: View {
                 Button("切换分支并定位") {
                     guard !ChatEngine.shared.isGenerating(in: conversation.id),
                           let message = conversation.messages.first(where: { $0.id == question.id }) else { return }
-                    let previous = conversation.activeLeafMessageID
-                    ConversationTree.switchBranch(to: message, in: conversation)
-                    do { try context.save(); dismiss(); jump(message.id) }
-                    catch { conversation.activeLeafMessageID = previous; self.error = error.localizedDescription }
+                    do {
+                        try ConversationTree.saveBranchSwitch(to: message, in: conversation, context: context)
+                        dismiss()
+                        jump(message.id)
+                    } catch {
+                        self.error = error.localizedDescription
+                    }
                 }
             }
             .alert("无法更新对话记录", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {

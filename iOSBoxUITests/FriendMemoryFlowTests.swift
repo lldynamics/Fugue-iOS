@@ -26,7 +26,7 @@ final class FriendMemoryFlowTests: XCTestCase {
             XCTAssertTrue(app.navigationBars["好友"].waitForExistence(timeout: 5), app.debugDescription)
         } else if useFriendsTab {
             let friends = app.buttons["pad.space.friends"]
-            if !friends.isHittable { app.openWorkspaceDrawerIfNeeded() }
+            if !friends.isHittable { app.expandPadWorkspacesIfNeeded() }
             friends.tap()
         } else {
             app.openWorkspaceLibrary()
@@ -42,6 +42,23 @@ final class FriendMemoryFlowTests: XCTestCase {
         app.openWorkspaceLibrary()
         app.selectWorkshopSection("好友")
         verifyFriendCreationMenu(in: app)
+    }
+
+    func testProfileReferenceEditorOffersManualArticleImportWithoutGroupSubscriptions() {
+        let app = launchFriendsWorkspace(useFriendsTab: true)
+        app.navigationBars.buttons["friends.addMenu"].tap()
+        app.buttons["新建人物档案"].tap()
+        let sources = app.buttons["人物参考资料"]
+        for _ in 0..<4 where !sources.isHittable { app.swipeUp() }
+        XCTAssertTrue(sources.isHittable, app.debugDescription)
+        sources.tap()
+        let add = app.buttons["导入参考资料"]
+        XCTAssertTrue(add.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(app.buttons["添加订阅"].exists)
+        XCTAssertFalse(app.textFields["博客主页或 RSS / Atom 地址"].exists)
+        add.tap()
+        app.buttons["博客文章"].tap()
+        XCTAssertTrue(app.buttons["查看可导入的文章"].waitForExistence(timeout: 5))
     }
 
     func testExistingGroupOpensFromFriendsDirectory() {
@@ -190,6 +207,12 @@ final class FriendMemoryFlowTests: XCTestCase {
         let app = launchFriendsWorkspace()
 
         let bookFriendMemoryButton = app.buttons["旅人 的好友记忆"]
+        if UIDevice.current.userInterfaceIdiom == .pad && !bookFriendMemoryButton.exists {
+            let bookFriendRow = app.buttons.containing(.staticText, identifier: "旅人").firstMatch
+            if bookFriendRow.waitForExistence(timeout: 5) {
+                bookFriendRow.tap()
+            }
+        }
         for _ in 0..<3 where !bookFriendMemoryButton.isHittable {
             app.swipeUp()
         }

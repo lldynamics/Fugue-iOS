@@ -203,7 +203,7 @@ struct FugueKitSmokeTests {
 
         let chapters = [
             BookChapter(title: "第一章", text: "风雪夜归人，围炉话江湖。"),
-            BookChapter(title: "第二章", text: "清晨推门见山雪。")
+            BookChapter(title: "第二章", text: "清晨 / 推门\n见山雪。🌨️")
         ]
         let metas = try BookChapterCASHelper.shardChapters(chapters, into: store)
         #expect(metas.count == 2)
@@ -211,6 +211,11 @@ struct FugueKitSmokeTests {
         #expect(ch0 == chapters[0])
         let slice = BookChapterCASHelper.sliceUTF16Text(chapterText: chapters[0].text, utf16Offset: 6, utf16Length: 4)
         #expect(slice == "围炉话江")
+        let canonical = try BookChapterCASHelper.encodeCanonicalManuscript(chapters)
+        #expect(try BookChapterCASHelper.manuscriptIdentifier(manifest: metas, from: store) == UUID(contentOf: canonical))
+        let original = try store.fileURL(forDigest: metas[1].blobDigest)
+        try Data(repeating: 0x78, count: metas[1].byteSize).write(to: original)
+        #expect(throws: (any Error).self) { try BookChapterCASHelper.manuscriptIdentifier(manifest: metas, from: store) }
     }
 
     @Test("FugueV2 LZFSE + AES-GCM and per-blob encryption round-trip")
@@ -251,4 +256,25 @@ struct FugueKitSmokeTests {
         #expect(snap.medianFirstOutputMs == 420)
         #expect(snap.medianTPS == 64.0)
     }
+    @Test("The on-disk usage summary follows concurrent completions and rolls over without a restart")
+    func usageSummaryPersistenceAndMonth() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("usage.json")
+        let store = UsageSummaryStore(fileURL: url)
+        let provider = UUID()
+        DispatchQueue.concurrentPerform(iterations: 64) { _ in
+            store.recordCompletedRequest(startedAt: .now, providerID: provider, succeeded: true,
+                                         promptTokens: 1, completionTokens: 2, cost: 1, currency: "USD",
+                                         firstOutputMs: nil, tokensPerSecond: nil)
+        }
+        #expect(UsageSummaryStore(fileURL: url).currentSnapshot().allTimeRequestCount == 64)
+        store.replaceSummary(.init(monthIdentifier: "1999-01", monthlyRequestCount: 7, allTimeRequestCount: 11,
+                                   monthlyCostByCurrency: ["USD": 3]))
+        let current = store.currentSnapshot()
+        #expect(current.monthIdentifier == UsageSummaryStore.currentMonthIdentifier())
+        #expect(current.monthlyRequestCount == 0 && current.monthlyCostByCurrency.isEmpty)
+        #expect(current.allTimeRequestCount == 11)
+    }
+
 }

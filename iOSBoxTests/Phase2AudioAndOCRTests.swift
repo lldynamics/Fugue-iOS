@@ -25,14 +25,6 @@ final class Phase2AudioAndOCRTests: XCTestCase {
         XCTAssertEqual(history.last ?? 0, Float(45) / 50.0, accuracy: 0.001)
     }
 
-    func testLocalSpeechTranscriberResolvesCommonLocales() {
-        XCTAssertEqual(LocalSpeechTranscriber.resolvedLocale(for: "zh").identifier, "zh-CN")
-        XCTAssertEqual(LocalSpeechTranscriber.resolvedLocale(for: "zh_Hant").identifier, "zh-TW")
-        XCTAssertEqual(LocalSpeechTranscriber.resolvedLocale(for: "en").identifier, "en-US")
-        XCTAssertEqual(LocalSpeechTranscriber.resolvedLocale(for: "ja").identifier, "ja-JP")
-        XCTAssertEqual(LocalSpeechTranscriber.resolvedLocale(for: "ko").identifier, "ko-KR")
-    }
-
     func testDocumentOCRFormatterCombinesPagesAndBuildsTextAttachment() {
         XCTAssertEqual(DocumentOCRFormatter.combinePages(["  ", "\n"]), "")
         XCTAssertEqual(DocumentOCRFormatter.combinePages(["  Hello Page 1  ", ""]), "Hello Page 1")

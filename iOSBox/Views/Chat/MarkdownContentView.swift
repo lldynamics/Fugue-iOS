@@ -70,6 +70,7 @@ private struct MarkdownBlockView: View, Equatable {
             InlineMarkdownText(raw: content, cacheable: !isStreaming, size: headingSize(level), serif: useSerif, weight: .bold)
                 .font(DS.Typography.prose(size: headingSize(level), serif: useSerif))
                 .fontWeight(.bold)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, level == 1 ? 7 : 4)
                 .accessibilityAddTraits(.isHeader)
 
@@ -77,6 +78,7 @@ private struct MarkdownBlockView: View, Equatable {
             InlineMarkdownText(raw: content, cacheable: !isStreaming, size: bodySize, serif: useSerif, spacing: useSerif ? 5.5 : 4)
                 .font(bodyFont)
                 .lineSpacing(useSerif ? 5.5 : 4)
+                .fixedSize(horizontal: false, vertical: true)
 
         case .codeBlock(let language, let code):
             CodeBlockCard(language: language, code: code, cacheable: !isStreaming)
@@ -88,18 +90,21 @@ private struct MarkdownBlockView: View, Equatable {
             MarkdownTableView(table: table, cacheable: !isStreaming)
 
         case .blockquote(let content):
-            HStack(alignment: .top, spacing: 10) {
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(Color.accentColor.opacity(0.75))
-                    .frame(width: 3)
-                InlineMarkdownText(raw: content, cacheable: !isStreaming, size: max(13, bodySize - 0.5), serif: useSerif, spacing: 4, color: .secondaryLabel)
-                    .font(DS.Typography.prose(size: max(13, bodySize - 0.5), serif: useSerif))
-                    .foregroundStyle(.secondary)
-                    .lineSpacing(4)
-            }
-            .padding(.vertical, 6)
-            .padding(.horizontal, 10)
-            .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            InlineMarkdownText(raw: content, cacheable: !isStreaming, size: max(13, bodySize - 0.5), serif: useSerif, spacing: 4, color: .secondaryLabel)
+                .font(DS.Typography.prose(size: max(13, bodySize - 0.5), serif: useSerif))
+                .foregroundStyle(.secondary)
+                .lineSpacing(4)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 13)
+                .overlay(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(Color.accentColor.opacity(0.75))
+                        .frame(width: 3)
+                }
+                .padding(.vertical, 6)
+                .padding(.horizontal, 10)
+                .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
         case .listItem(let marker, let content, let level):
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -109,6 +114,7 @@ private struct MarkdownBlockView: View, Equatable {
                 InlineMarkdownText(raw: content, cacheable: !isStreaming, size: bodySize, serif: useSerif, spacing: useSerif ? 4.5 : 3)
                     .font(bodyFont)
                     .lineSpacing(useSerif ? 4.5 : 3)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.leading, CGFloat(level) * 18)
 
@@ -279,6 +285,7 @@ private struct CopyButton: View {
             .background(Color.primary.opacity(0.06), in: Capsule())
         }
         .buttonStyle(.plain)
+        .hoverEffect(.highlight)
     }
 }
 
@@ -306,6 +313,8 @@ private struct CodeBlockCard: View {
     let code: String
     var cacheable: Bool = true
 
+    @Environment(\.openDockedArtifact) private var openDockedArtifact
+    @Environment(\.openDetachedArtifactWindow) private var openDetachedArtifactWindow
     @State private var showLineNumbers = AppPreferences.shared.codeDefaultLineNumbers
     @State private var isExpanded = false
     @State private var showArtifactPreview = false
@@ -332,6 +341,7 @@ private struct CodeBlockCard: View {
                 Text(language.isEmpty ? "code" : language.lowercased())
                     .font(.caption.monospaced().weight(.medium))
                     .foregroundStyle(.secondary)
+                    .draggable(code)
 
                 if ArtifactDocumentBuilder.isPreviewable(language: language) && cacheable {
                     Button {
@@ -350,12 +360,17 @@ private struct CodeBlockCard: View {
                         .background(Color.accentColor.opacity(0.12), in: Capsule())
                     }
                     .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
 
                     Button {
-                        showArtifactPreview = true
+                        if let openDockedArtifact {
+                            openDockedArtifact(DockedArtifactPayload(language: language, code: code))
+                        } else {
+                            showArtifactPreview = true
+                        }
                     } label: {
                         HStack(spacing: 3) {
-                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            Image(systemName: openDockedArtifact != nil ? "sidebar.right" : "arrow.up.left.and.arrow.down.right")
                             Text("预览")
                         }
                         .font(.caption2.weight(.medium))
@@ -365,6 +380,7 @@ private struct CodeBlockCard: View {
                         .background(Color.primary.opacity(0.06), in: Capsule())
                     }
                     .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
                 }
 
                 Spacer()
@@ -380,6 +396,7 @@ private struct CodeBlockCard: View {
                         .background(Color.primary.opacity(0.06), in: Capsule())
                 }
                 .buttonStyle(.plain)
+                .hoverEffect(.highlight)
                 .accessibilityLabel("显示行号")
 
                 CopyButton(text: code, idleTitle: String(localized: "复制代码"))
@@ -387,6 +404,34 @@ private struct CodeBlockCard: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
             .background(Color.primary.opacity(0.05))
+            .contextMenu {
+                Button {
+                    UIPasteboard.general.string = code
+                } label: {
+                    Label("复制代码", systemImage: "doc.on.doc")
+                }
+                if ArtifactDocumentBuilder.isPreviewable(language: language) && cacheable {
+                    if let openDockedArtifact {
+                        Button {
+                            openDockedArtifact(DockedArtifactPayload(language: language, code: code))
+                        } label: {
+                            Label("右侧分栏预览", systemImage: "sidebar.right")
+                        }
+                    }
+                    if let openDetachedArtifactWindow {
+                        Button {
+                            openDetachedArtifactWindow.open(DockedArtifactPayload(language: language, code: code))
+                        } label: {
+                            Label("在新窗口预览", systemImage: "uiwindow.split.2x1")
+                        }
+                    }
+                    Button {
+                        showArtifactPreview = true
+                    } label: {
+                        Label("全屏预览", systemImage: "arrow.up.left.and.arrow.down.right")
+                    }
+                }
+            }
 
             Divider().opacity(0.4)
 
@@ -432,10 +477,16 @@ private struct CodeBlockCard: View {
                         .background(Color.primary.opacity(0.03))
                     }
                     .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
                 }
             }
         }
         .cardStyle()
+        .onAppear {
+            if ArtifactDocumentBuilder.isPreviewable(language: language) {
+                ArtifactContentRuleListProvider.prewarm()
+            }
+        }
         .sheet(isPresented: $showArtifactPreview) {
             ArtifactPreviewSheet(language: language, code: code)
         }
@@ -788,12 +839,19 @@ enum MarkdownBlockParser {
         let lines = lineEntries.map(\.text)
         var blocks: [MarkdownBlock] = []
         var paragraphBuffer: [String] = []
+        var quoteBuffer: [String] = []
         var index = 0
         var remainingTableCells = initialRemainingTableCells
 
         var checkpointEndIndex: String.Index?
         var checkpointBlockCount = 0
         var checkpointRemainingTableCells = initialRemainingTableCells
+
+        func flushQuote() {
+            guard !quoteBuffer.isEmpty else { return }
+            blocks.append(.blockquote(quoteBuffer.joined(separator: "\n")))
+            quoteBuffer.removeAll(keepingCapacity: true)
+        }
 
         func flushParagraph() {
             guard !paragraphBuffer.isEmpty else { return }
@@ -807,7 +865,7 @@ enum MarkdownBlockParser {
         }
 
         while index < lines.count {
-            if index > 0 && paragraphBuffer.isEmpty && !blocks.isEmpty && !isLastBlockBlockquote() {
+            if index > 0 && paragraphBuffer.isEmpty && quoteBuffer.isEmpty && !blocks.isEmpty && !isLastBlockBlockquote() {
                 let prevLine = lines[index - 1]
                 let safeFromTableLookahead = (index + 1 < lines.count)
                     || prevLine.trimmingCharacters(in: .whitespaces).isEmpty
@@ -823,6 +881,7 @@ enum MarkdownBlockParser {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
 
             if let fence = fenceMarker(trimmed) {
+                flushQuote()
                 flushParagraph()
                 let language = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
                 var codeLines: [String] = []
@@ -837,6 +896,7 @@ enum MarkdownBlockParser {
             }
 
             if let math = parseMathBlock(lines: lines, from: index) {
+                flushQuote()
                 flushParagraph()
                 blocks.append(.mathBlock(math.tex))
                 index = math.nextIndex
@@ -844,6 +904,7 @@ enum MarkdownBlockParser {
             }
 
             if let table = parseTable(lines: lines, from: index, remainingCells: remainingTableCells) {
+                flushQuote()
                 flushParagraph()
                 blocks.append(table.block)
                 remainingTableCells -= table.cellCount
@@ -859,12 +920,14 @@ enum MarkdownBlockParser {
             }
 
             if trimmed == "---" || trimmed == "***" || trimmed == "___" {
+                flushQuote()
                 flushParagraph()
                 blocks.append(.divider)
                 continue
             }
 
             if let heading = parseHeading(trimmed) {
+                flushQuote()
                 flushParagraph()
                 blocks.append(.heading(heading.level, heading.text))
                 continue
@@ -873,15 +936,12 @@ enum MarkdownBlockParser {
             if trimmed.hasPrefix("> ") || trimmed == ">" {
                 flushParagraph()
                 let quoteBody = trimmed.count > 2 ? String(trimmed.dropFirst(2)) : ""
-                if case .blockquote(let prev) = blocks.last {
-                    blocks[blocks.count - 1] = .blockquote(prev + "\n" + quoteBody)
-                } else {
-                    blocks.append(.blockquote(quoteBody))
-                }
+                quoteBuffer.append(quoteBody)
                 continue
             }
 
             let level = indentLevel(of: line)
+            flushQuote()
 
             if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("+ ") {
                 flushParagraph()
@@ -907,6 +967,7 @@ enum MarkdownBlockParser {
             paragraphBuffer.append(line)
         }
 
+        flushQuote()
         flushParagraph()
         return CheckpointParseResult(
             blocks: blocks,

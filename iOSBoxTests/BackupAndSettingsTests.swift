@@ -1,5 +1,7 @@
 import XCTest
 import SwiftData
+import FuguePersistence
+import FugueCore
 @testable import iOSBox
 
 @MainActor
@@ -45,6 +47,48 @@ final class BackupServiceTests: XCTestCase {
         }
         try? context.save()
         return (provider, conversation)
+    }
+
+    func testBackgroundV2SnapshotIncludesPendingChangesDraftsAndBookFingerprints() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = CASBlobStore(rootDirectory: folder.appendingPathComponent("blobs"))
+        let drafts = ChatDraftStore(directory: folder.appendingPathComponent("drafts"))
+        let chapters = [BookChapter(title: "A", text: "one"), BookChapter(title: "B", text: "two")]
+        let prepared = try PreparedBook(BookManuscript(title: "Test book", chapters: chapters), casStore: store)
+        let context = try makeContext()
+        let book = BookVolume(id: prepared.id, title: "Test book", chapterManifest: prepared.chapterManifest)
+        let chat = Conversation(title: "Unsaved conversation")
+        context.insert(chat)
+        context.insert(book)
+        try drafts.save(ChatDraft(text: "Draft for this conversation"), for: chat.id)
+        let result = try await BackupService.makeV2Payload(context: context, knowledgeStore: PresetKnowledgeStore(fileURL: nil),
+                                                           includeSecrets: true, draftStore: drafts, casStore: store)
+        XCTAssertEqual(result.archive.conversations.map(\.id), [chat.id])
+        XCTAssertEqual(result.drafts?[chat.id]?.text, "Draft for this conversation")
+        let snapshot = try XCTUnwrap(result.archive.books?.first)
+        XCTAssertTrue(snapshot.chapters.isEmpty)
+        XCTAssertEqual(snapshot.chapterManifest, book.chapterManifest)
+        XCTAssertEqual(snapshot.manuscriptID, prepared.id)
+        XCTAssertEqual(snapshot.resolvedChapters(from: store), chapters)
+        XCTAssertTrue(result.providerSecrets.isEmpty)
+    }
+
+    func testConcurrentCommitRetriesTheCompleteSnapshot() async throws {
+        let context = try makeContext()
+        var attempts = 0
+        let copied = try await BackupService.stableSnapshot(in: context) { container in
+            attempts += 1
+            let other = ModelContext(container)
+            let count = try other.fetchCount(FetchDescriptor<Conversation>())
+            if attempts == 1 {
+                other.insert(Conversation(title: "Committed while exporting"))
+                try other.save()
+            }
+            return count
+        }
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(copied, 1)
     }
 
     func testFullBackupRoundTripsIntoEmptyStore() throws {
@@ -137,9 +181,7 @@ final class BackupServiceTests: XCTestCase {
     }
 
     func testProviderPersistencePreservesExistingCredentialAccount() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
+        let directory = try TestStoreDirectory.make()
         let url = directory.appendingPathComponent("migration.store")
         let id = UUID()
         do {
@@ -202,6 +244,27 @@ final class BackupServiceTests: XCTestCase {
         XCTAssertThrowsError(try BackupService.decode(Data(#"{"formatVersion":99}"#.utf8))) { error in
             guard case BackupError.newerFormat(99) = error else { return XCTFail("\(error)") }
         }
+    }
+
+    func testJSONBackupChecksAttachmentCountBeforeDecodingRecords() throws {
+        let placeholders = Array(repeating: "{}", count: MessageAttachment.maximumAttachmentsPerMessage + 1).joined(separator: ",")
+        let shape = """
+        {"formatVersion":8,"conversations":[{"messages":[{"attachments":[\(placeholders)]}]}]}
+        """
+        XCTAssertThrowsError(try BackupService.decode(Data(shape.utf8))) { error in
+            guard case BackupError.fileTooLarge = error else { return XCTFail("\(error)") }
+        }
+    }
+
+    func testStagesOnlyFilesWithinImportBudget() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let bytes = Data([1, 2, 3, 4])
+        try bytes.write(to: url)
+        XCTAssertThrowsError(try BackupService.stageImportFile(from: url, maximumBytes: 3))
+        let staged = try BackupService.stageImportFile(from: url, maximumBytes: 4)
+        defer { try? FileManager.default.removeItem(at: staged) }
+        XCTAssertEqual(try Data(contentsOf: staged), bytes)
     }
 
     func testCrossPlatformInteropWireFormatContract() throws {

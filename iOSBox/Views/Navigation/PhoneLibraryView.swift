@@ -23,13 +23,27 @@ struct PhoneLibraryView: View {
     @Query private var personaProfiles: [PersonaProfile]
     @Query(filter: #Predicate<ChatMessage> { $0.assistanceMetadataData != nil }) private var metadataMessages: [ChatMessage]
 
+    private enum CoachSheetRoute: Identifiable {
+        case hub
+        case resume(UUID)
+
+        var id: String {
+            switch self {
+            case .hub: return "hub"
+            case .resume(let id): return "resume-\(id.uuidString)"
+            }
+        }
+    }
+
     @State private var preferences = AppPreferences.shared
+    @State private var coachStore = EnglishCoachStore.shared
     @State private var ocrQueue = BackgroundPDFOCRQueue.shared
     @State private var pickingBookFile = false
     @State private var importingBook = false
     @State private var showingReadingNotes = false
     @State private var startingLibraryDiscussion = false
     @State private var createdLibraryChat: Conversation?
+    @State private var coachSheetRoute: CoachSheetRoute?
     @State private var bookError: String?
 
     private var theme: DS.AccentTheme { preferences.accentTheme }
@@ -51,8 +65,8 @@ struct PhoneLibraryView: View {
         return nil
     }
 
-    private var pausedVoicePractice: Conversation? {
-        conversations.first(where: { $0.assistanceSettings.voicePractice?.isResumable == true })
+    private var pausedPracticeSession: CoachPracticeSession? {
+        coachStore.resumableFreeSession
     }
 
     private var metadataCounts: (bookmarks: Int, arenaDecisions: Int) {
@@ -105,12 +119,12 @@ struct PhoneLibraryView: View {
                     ocrJobsSection
                 }
 
-                if readingSession != nil || pausedVoicePractice != nil {
+                if readingSession != nil || pausedPracticeSession != nil {
                     VStack(alignment: .leading, spacing: DS.Spacing.sm) {
                         if let session = readingSession {
                             continueReadingCard(session)
                         }
-                        if let paused = pausedVoicePractice {
+                        if let paused = pausedPracticeSession {
                             pausedPracticeRow(paused)
                         }
                     }
@@ -197,6 +211,25 @@ struct PhoneLibraryView: View {
                 startingLibraryDiscussion = false
             }
         }
+        .sheet(item: $coachSheetRoute, onDismiss: routeCreatedLibraryChatIfNeeded) { route in
+            switch route {
+            case .hub:
+                EnglishCoachHubView(
+                    onClose: { coachSheetRoute = nil },
+                    onOpenConversation: { chat in createdLibraryChat = chat }
+                )
+            case .resume(let sessionID):
+                EnglishCoachHubView(
+                    onClose: { coachSheetRoute = nil },
+                    initialTab: .freePractice,
+                    initialFreeSessionID: sessionID,
+                    onOpenConversation: { chat in createdLibraryChat = chat }
+                )
+            }
+        }
+        .onAppear {
+            coachStore.absorbLegacyVoicePracticeIfNeeded(in: modelContext)
+        }
         .fileImporter(
             isPresented: $pickingBookFile,
             allowedContentTypes: [.plainText, .pdf] + ["epub", "docx", "xlsx", "pptx", "md", "markdown"].compactMap { UTType(filenameExtension: $0) }
@@ -245,44 +278,8 @@ struct PhoneLibraryView: View {
     private var ocrJobsSection: some View {
         VStack(alignment: .leading, spacing: DS.Spacing.sm) {
             ForEach(ocrQueue.orderedJobs) { job in
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Image(systemName: job.isFinished ? "checkmark.circle.fill" : "doc.text.viewfinder")
-                            .foregroundStyle(job.isFinished ? DS.StatusText.success : theme.readableText)
-                            .accessibilityHidden(true)
-                        Text(verbatim: job.bookTitle)
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
-                        Spacer()
-                        if job.isFinished {
-                            Button { ocrQueue.dismissFinished(bookID: job.id) } label: {
-                                Text("完成")
-                                    .font(.caption)
-                                    .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(theme.readableText)
-                        } else {
-                            Button { ocrQueue.cancel(bookID: job.id) } label: {
-                                Text("取消")
-                                    .font(.caption)
-                                    .foregroundStyle(DS.Surface.inkSecondary)
-                                    .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    ProgressView(value: job.fractionCompleted)
-                        .tint(job.isFinished ? DS.StatusText.success : theme.readableText)
-                    Text(job.isFinished
-                         ? String(localized: "后台 OCR 已完成，新增识别 \(job.recognizedNewPages) 页")
-                         : String(localized: "后台渐进 OCR：\(job.completedPages)/\(job.totalPages) 页（可随时开始阅读）"))
-                        .font(.caption2)
-                        .foregroundStyle(DS.Surface.inkSecondary)
-                }
-                .dsCard(cornerRadius: DS.Radius.md, fill: DS.Surface.card)
+                PDFOCRJobRow(job: job, queue: ocrQueue, theme: theme)
+                    .dsCard(cornerRadius: DS.Radius.md, fill: DS.Surface.card)
             }
         }
     }
@@ -347,9 +344,9 @@ struct PhoneLibraryView: View {
         .accessibilityIdentifier("workspace.workshop.resumeReading")
     }
 
-    private func pausedPracticeRow(_ paused: Conversation) -> some View {
-        NavigationLink {
-            VoicePracticeView(savedLesson: paused)
+    private func pausedPracticeRow(_ paused: CoachPracticeSession) -> some View {
+        Button {
+            coachSheetRoute = .resume(paused.id)
         } label: {
             HStack(spacing: DS.Spacing.md) {
                 DSIconTile(systemImage: "waveform", tint: theme.readableText, size: 36, cornerRadius: DS.Radius.sm)
@@ -357,7 +354,7 @@ struct PhoneLibraryView: View {
                     Text("继续上次练习")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
-                    Text(verbatim: paused.title)
+                    Text(verbatim: "\(paused.profile.languageName) · \(paused.displayTitle)")
                         .font(.caption)
                         .foregroundStyle(DS.Surface.inkSecondary)
                         .lineLimit(1)
@@ -636,7 +633,18 @@ struct PhoneLibraryView: View {
 
                 if preferences.showsEnglishCoach {
                     Divider().overlay(DS.Surface.hairline).padding(.leading, 48)
-                    shortcutRow(.study, title: "学习", countText: nil, symbol: "rectangle.on.rectangle")
+                    let dueCount = coachStore.dueReviewCards(limit: 99).count
+                    Button {
+                        coachSheetRoute = .hub
+                    } label: {
+                        groupedRowContent(
+                            title: String(localized: "语习私教"),
+                            countText: dueCount > 0 ? "\(dueCount)" : nil,
+                            symbol: "waveform.and.mic"
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("workspace.workshop.study")
                 }
             }
             .background(DS.Surface.card, in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
@@ -757,20 +765,7 @@ struct PhoneLibraryView: View {
         Task { @MainActor in
             defer { importingBook = false }
             do {
-                let result = try await Task.detached(priority: .userInitiated) {
-                    try BookImporter.readProgressive(url)
-                }.value
-                let stored = try BookLibrary.store(result.prepared, in: modelContext)
-                if let pdfData = result.pdfDataForContinuation, !result.remainingPDFPageIndices.isEmpty {
-                    ocrQueue.enqueue(
-                        bookID: stored.id,
-                        bookTitle: stored.title,
-                        pdfData: pdfData,
-                        remainingPageIndices: result.remainingPDFPageIndices,
-                        totalPDFPages: result.totalPDFPages,
-                        modelContext: modelContext
-                    )
-                }
+                try await BookImporter.importToShelf(url, in: modelContext)
             } catch {
                 bookError = error.localizedDescription
             }

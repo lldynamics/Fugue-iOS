@@ -172,26 +172,31 @@ extension ChatEngine {
 @MainActor
 struct PromptHistoryAttachments {
     let contextLimit: Int
+    let loadBinaryPayloads: Bool
+    private let store: CASBlobStore
     private var laterUserMessages = 0
     private var mediaTurnsKept = 0
 
-    init(contextLimit: Int) {
+    init(contextLimit: Int, loadBinaryPayloads: Bool = true, store: CASBlobStore = .shared) {
         self.contextLimit = contextLimit
+        self.loadBinaryPayloads = loadBinaryPayloads
+        self.store = store
     }
 
     mutating func attachments(for message: ChatMessage) -> [MessageAttachment] {
         var attachments = message.attachments
+        guard MessageAttachment.encodedPayloadSize(attachments, in: store) != nil else { return attachments }
         if attachments.contains(where: \.hasBinaryPayload) {
             let limit = AppPreferences.shared.mediaMessageLimit
             let keepOriginal = limit == 0 ? (message.role == .user && laterUserMessages == 0) : mediaTurnsKept < limit
             if keepOriginal {
                 mediaTurnsKept += 1
-                attachments = attachments.map { $0.hydratedForRequest(from: .shared) }
+                attachments = attachments.map(prepare)
             } else {
-                attachments = attachments.map(ChatEngine.textOnlyVersion)
+                attachments = attachments.map { PromptAssembler.textOnlyVersion(of: $0, from: store) }
             }
         } else {
-            attachments = attachments.map { $0.hydratedForRequest(from: .shared) }
+            attachments = attachments.map(prepare)
         }
 
         guard message.role == .user else { return attachments }
@@ -199,12 +204,19 @@ struct PromptHistoryAttachments {
         guard AppPreferences.shared.excerptHistoricalDocuments, contextLimit > 0, laterUserMessages >= 2 else { return attachments }
         return attachments.map { attachment in
             guard attachment.kind == .document,
-                  let text = attachment.hydratedExtractedText(from: .shared),
+                  let text = attachment.hydratedExtractedText(from: store),
                   text.utf8.count > 8_000, text.count > 8_000 else { return attachment }
             var excerpt = attachment
             excerpt.extractedText = text.prefix(3_000) + "\n\n[… historical attachment excerpt; middle omitted …]\n\n" + text.suffix(1_000)
             excerpt.extractedTextDigest = nil
             return excerpt
         }
+    }
+
+    private func prepare(_ attachment: MessageAttachment) -> MessageAttachment {
+        if loadBinaryPayloads { return attachment.hydratedForRequest(from: store) }
+        var metadata = attachment
+        metadata.extractedText = attachment.hydratedExtractedText(from: store)
+        return metadata
     }
 }

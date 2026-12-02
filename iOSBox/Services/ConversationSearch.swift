@@ -199,13 +199,21 @@ final class AttachmentSearchMetadataCache: @unchecked Sendable {
     private let maxEntries = 4_096
 
     func fileNames(for messageID: UUID, data: Data) -> [String] {
-        guard !data.isEmpty else { return [] }
+        entry(for: messageID, data: data)?.fileNames ?? []
+    }
+
+    func joinedFileNames(for messageID: UUID, data: Data, digest: SHA256.Digest? = nil) -> String {
+        entry(for: messageID, data: data, digest: digest)?.joinedNames ?? ""
+    }
+
+    private func entry(for messageID: UUID, data: Data, digest supplied: SHA256.Digest? = nil) -> Entry? {
+        guard !data.isEmpty else { return nil }
         let count = data.count
-        let digest = SHA256.hash(data: data)
+        let digest = supplied ?? SHA256.hash(data: data)
         if let hit = lock.withLock({ entries[messageID] }),
            hit.byteCount == count,
            hit.digest == digest {
-            return hit.fileNames
+            return hit
         }
 
         let names: [String] = autoreleasepool {
@@ -215,31 +223,14 @@ final class AttachmentSearchMetadataCache: @unchecked Sendable {
             }
             return parsed.map(\.fileName)
         }
-        let joined = names.joined(separator: " ")
+        let entry = Entry(byteCount: count, digest: digest, fileNames: names, joinedNames: names.joined(separator: " "))
         lock.withLock {
             if entries.count >= maxEntries {
                 entries.removeAll(keepingCapacity: true)
             }
-            entries[messageID] = Entry(
-                byteCount: count,
-                digest: digest,
-                fileNames: names,
-                joinedNames: joined
-            )
+            entries[messageID] = entry
         }
-        return names
-    }
-
-    func joinedFileNames(for messageID: UUID, data: Data) -> String {
-        guard !data.isEmpty else { return "" }
-        let count = data.count
-        let digest = SHA256.hash(data: data)
-        if let hit = lock.withLock({ entries[messageID] }),
-           hit.byteCount == count,
-           hit.digest == digest {
-            return hit.joinedNames
-        }
-        return fileNames(for: messageID, data: data).joined(separator: " ")
+        return entry
     }
 
 

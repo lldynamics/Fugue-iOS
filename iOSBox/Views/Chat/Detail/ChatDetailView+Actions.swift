@@ -54,6 +54,10 @@ extension ChatDetailView {
         guard plan.candidates.contains(where: { $0.contains(where: isReady) }) else { beginModelSetup(); return }
         let targets = disclosureTargets(for: plan)
         let requestOptionsSnapshot = options
+        let automaticPlan = engine.automaticAIRecipientPlan(
+            in: conversation, providers: providers, answerTargets: plan.candidates.flatMap { $0 }.filter(isReady),
+            omitMemory: options.omitMemory, includeAutoTitle: titleDisclosureTarget(for: plan) != nil
+        )
         options.authorizedGroupMentions = plan.mentionOnly ? plan.groupMentions : nil
         let usesTools = !conversation.isArenaMode && !conversation.isGroupMode && conversation.assistanceSettings.enableAgentTools
         let usesSearch = options.searchQuery != nil || (usesTools && TavilySearchClient.isConfigured)
@@ -83,7 +87,11 @@ extension ChatDetailView {
                   let latest = engine.sendTargets(text: text, attachments: attachments, in: conversation,
                                                   providers: providers, override: options.overrideTarget,
                                                   pickedMentions: latestOptions.pickedMentions) else { return false }
-            return disclosureTargets(for: latest) == targets && latest.mentionOnly == plan.mentionOnly
+            let currentAutomaticPlan = engine.automaticAIRecipientPlan(
+                in: conversation, providers: providers, answerTargets: latest.candidates.flatMap { $0 }.filter(isReady),
+                omitMemory: options.omitMemory, includeAutoTitle: titleDisclosureTarget(for: latest) != nil
+            )
+            return automaticPlan == currentAutomaticPlan && disclosureTargets(for: latest) == targets && latest.mentionOnly == plan.mentionOnly
                 && (!plan.mentionOnly || latest.groupMentions == plan.groupMentions)
         }
         let proceed: (Set<UUID>?) -> Void = { selected in
@@ -94,10 +102,16 @@ extension ChatDetailView {
             }
             var approved = options
             approved.selectedMemoryIDs = selected
-            authorize(targets, search: usesSearch, tools: usesTools, isCurrent: isCurrent) { sendDraft(approved) }
+            approved.automaticAIPlan = automaticPlan
+            authorize(targets, search: usesSearch, tools: usesTools, automaticPlan: automaticPlan, isCurrent: isCurrent) {
+                if conversation.isGroupMode {
+                    approved.approvedGroupConnections = ChatEngine.groupConnectionSnapshot(for: plan.candidates.flatMap { $0 }, providers: providers)
+                }
+                sendDraft(approved)
+            }
         }
         if showReview, let review = makeSendReview(plan: plan, options: options, memories: memorySnapshot,
-                                                  searchConfigured: searchConfigured, proceed: proceed) {
+                                                 searchConfigured: searchConfigured, automaticPlan: automaticPlan, proceed: proceed) {
             inputFocused = false
             sendReview = review
         } else {
@@ -107,6 +121,7 @@ extension ChatDetailView {
 
     func makeSendReview(plan: ChatEngine.SendTargets, options: GenerationOptions, memories: [ChatSendReview.MemoryItem],
                                 searchConfigured: Bool,
+                                automaticPlan: AutomaticAIRecipientPlan,
                                 proceed: @escaping (Set<UUID>?) -> Void) -> ChatSendReview? {
         var knowledgeIDs = Set(options.omitKnowledge ? [] : conversation.assistanceSettings.knowledgeVolumeIDs)
         if let friend = conversation.activeBookFriend { knowledgeIDs.insert(friend.bookID) }
@@ -173,7 +188,7 @@ extension ChatDetailView {
                               adjustModels: {
                                   reviewedSend = { presentSheet(conversation.isGroupMode ? .groupSetup : .arena) }
                                   sendReview = nil
-                              }, memories: memories, send: proceed)
+                              }, memories: memories, automaticRecipients: automaticPlan.disclosures, send: proceed)
     }
 
     func groupCosts(_ opening: ChatEngine.GroupOpening, history: [ChatMessage], omittedMemory: Bool,
@@ -228,19 +243,22 @@ extension ChatDetailView {
     }
 
     func authorize(_ targets: [ResolvedModelTarget], search: Bool = false, tools: Bool = false,
+                           automaticPlan: AutomaticAIRecipientPlan? = nil,
                            isCurrent: @escaping () -> Bool = { true },
                            send: @escaping () -> Void) {
         let reviewedTurns = ConversationTree.reviewSnapshot(in: conversation)
         let shown = recipients(for: targets)
         let identities = recipientIdentities(for: targets)
         consent.perform(recipients: shown, search: search, tools: tools,
+                        automaticRecipients: automaticPlan?.disclosures ?? [],
+                        automaticScopes: automaticPlan?.supplementaryScopes ?? [],
                         isCurrent: { reviewedTurns == ConversationTree.reviewSnapshot(in: conversation) && recipientIdentities(for: targets) == identities && recipients(for: targets) == shown && isCurrent() }, send: send)
     }
 
     private func recipientIdentities(for targets: [ResolvedModelTarget]) -> [[String]] {
         targets.map { target in
             guard let provider = providers.first(where: { $0.id == target.providerID && $0.isEnabled && !$0.isDeleted }) else { return [] }
-            return [target.id, provider.credentialID.uuidString, provider.protocolRaw, provider.baseURL]
+            return [target.id, AutomaticAIRecipientPlan.Entry.connectionIdentity(for: provider)]
         }
     }
 
@@ -260,12 +278,15 @@ extension ChatDetailView {
         }
         let isGroupMsg = message.assistanceMetadata.groupMemberID != nil || conversation.isGroupMode
         let backups = engine.replyFallbacks(for: message, after: target, in: conversation, providers: providers)
+        let targets = [target] + backups
+        let automaticPlan = automaticReplyPlan(message, answerTargets: targets)
         let usesTools = message.comparisonGroupID == nil && !isGroupMsg && !message.isSynthesis && conversation.assistanceSettings.enableAgentTools
-        let usesSearchOnRetry = message.assistanceMetadata.requestedSearchQuery != nil
-        authorize([target] + backups, search: usesSearchOnRetry, tools: usesTools, isCurrent: {
-            engine.replyFallbacks(for: message, after: target, in: conversation, providers: providers) == backups
+        authorize(targets, tools: usesTools, automaticPlan: automaticPlan, isCurrent: {
+            engine.replyFallbacks(for: message, after: target, in: conversation, providers: providers) == backups &&
+                automaticReplyPlan(message, answerTargets: targets) == automaticPlan
         }) {
-            engine.regenerate(assistantMessage: message, overrideTarget: target, in: conversation, providers: providers, context: modelContext)
+            engine.regenerate(assistantMessage: message, overrideTarget: target, in: conversation, providers: providers,
+                              context: modelContext, automaticAIPlan: automaticPlan)
         }
     }
 
@@ -275,12 +296,25 @@ extension ChatDetailView {
             return
         }
         let backups = engine.replyFallbacks(for: message, after: target, in: conversation, providers: providers)
-        authorize([target] + backups, isCurrent: {
-            engine.replyFallbacks(for: message, after: target, in: conversation, providers: providers) == backups
+        let targets = [target] + backups
+        let automaticPlan = automaticReplyPlan(message, answerTargets: targets)
+        authorize(targets, automaticPlan: automaticPlan, isCurrent: {
+            engine.replyFallbacks(for: message, after: target, in: conversation, providers: providers) == backups &&
+                automaticReplyPlan(message, answerTargets: targets) == automaticPlan
         }) {
             isPinnedToBottom = true
-            engine.continueGeneration(assistantMessage: message, in: conversation, providers: providers, context: modelContext)
+            engine.continueGeneration(assistantMessage: message, in: conversation, providers: providers,
+                                      context: modelContext, automaticAIPlan: automaticPlan)
         }
+    }
+
+    private func automaticReplyPlan(_ message: ChatMessage, answerTargets: [ResolvedModelTarget]) -> AutomaticAIRecipientPlan {
+        guard !message.isSynthesis, let index = activeMessages.firstIndex(where: { $0.id == message.id }) else {
+            return .init(conversationID: conversation.id, entries: [])
+        }
+        let metadata = ChatEngine.replyMetadata(for: message, prior: Array(activeMessages[..<index]))
+        return engine.automaticAIRecipientPlan(in: conversation, providers: providers, answerTargets: answerTargets,
+                                                omitMemory: metadata.omittedMemory)
     }
 
     func toggleSpeechWithOptionalCloud(for msg: ChatMessage) {
@@ -342,9 +376,14 @@ extension ChatDetailView {
             return
         }
         let previousAnswer = activeMessages.dropFirst(index + 1).first { $0.role == .assistant }
-        var targets = plan.candidates.flatMap { $0 }
+        let answerTargets = plan.candidates.flatMap { $0 }
+        var targets = answerTargets
+        let omitMemory = message.assistanceMetadata.omittedMemory || previousAnswer?.assistanceMetadata.omittedMemory == true
         let shouldRetitle = !plan.mentionOnly && conversation.assistanceSettings.autoGenerateTitle
             && message.id == activeMessages.first(where: { $0.role == .user })?.id
+        let automaticPlan = engine.automaticAIRecipientPlan(in: conversation, providers: providers,
+                                                            answerTargets: answerTargets.filter(isReady), omitMemory: omitMemory,
+                                                            includeAutoTitle: shouldRetitle)
         if shouldRetitle, let title = engine.titleTarget(in: conversation, providers: providers) { targets.append(title) }
         let reviewedTurns = ConversationTree.reviewSnapshot(in: conversation)
         let identities = recipientIdentities(for: targets)
@@ -353,15 +392,19 @@ extension ChatDetailView {
                 && identities == recipientIdentities(for: targets)
                 && (!shouldRetitle || targets.last == engine.titleTarget(in: conversation, providers: providers))
                 && plan.candidates == engine.sendTargets(text: text, attachments: message.attachments, in: conversation, providers: providers)?.candidates
+                && automaticPlan == engine.automaticAIRecipientPlan(in: conversation, providers: providers,
+                                                                    answerTargets: answerTargets.filter(isReady), omitMemory: omitMemory,
+                                                                    includeAutoTitle: shouldRetitle)
         }
-        authorize(targets, search: previousAnswer?.assistanceMetadata.requestedSearchQuery != nil,
-                  tools: !conversation.isArenaMode && !conversation.isGroupMode && conversation.assistanceSettings.enableAgentTools,
+        authorize(targets, tools: !conversation.isArenaMode && !conversation.isGroupMode && conversation.assistanceSettings.enableAgentTools,
+                  automaticPlan: automaticPlan,
                   isCurrent: stillCurrent) {
             isPinnedToBottom = true
             Task {
                 let outcome = await engine.editUserMessageAndResend(userMessage: message, newText: text, in: conversation,
                                                                     providers: providers, context: modelContext, keepBranch: true,
-                                                                    authorizedGroupMentions: plan.mentionOnly ? plan.groupMentions : nil, authorizationIsCurrent: stillCurrent)
+                                                                    authorizedGroupMentions: plan.mentionOnly ? plan.groupMentions : nil,
+                                                                    automaticAIPlan: automaticPlan, authorizationIsCurrent: stillCurrent)
                 if outcome != .sent { sendBlockedReason = outcome }
             }
         }
@@ -457,6 +500,7 @@ extension ChatDetailView {
         do {
             clearedHistory = try BackupService.clearMessages(in: conversation, context: modelContext)
             SpotlightIndexService.shared.removeConversation(id: conversation.id)
+            LiveActivityCoordinator.shared.dismissForDeletion(conversation.id)
         } catch { presentHistoryError(error.localizedDescription) }
     }
 }

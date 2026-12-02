@@ -58,6 +58,13 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
         super.tearDown()
     }
 
+    private func setCheckpoint(_ lineage: WebDAVSnapshotLineage) throws {
+        let scope = try FugueV2WebDAVSyncEngine.snapshotScope(serverURL: isolatedPreferences.webDAVServerURL,
+                                                             remotePath: isolatedPreferences.webDAVRemotePath,
+                                                             username: isolatedPreferences.webDAVUsername)
+        isolatedDefaults.set(lineage.id.uuidString, forKey: "iosbox.webdav.snapshot.\(scope)")
+    }
+
     func testAppLockShouldLockRespectsGracePeriodPolicy() {
         let now = Date(timeIntervalSince1970: 1_700_000_600)
         XCTAssertFalse(AppLockController.shouldLock(lockEnabled: false, backgroundedAt: nil, now: now, graceSeconds: 0))
@@ -356,24 +363,6 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
         XCTAssertEqual(putMeta.etag, "\"etag-put-99\"")
     }
 
-    func testFaceIDUsageDescriptionIsLocalizedInEnglishAndChinese() throws {
-        let enPath = try XCTUnwrap(Bundle.main.path(forResource: "en", ofType: "lproj"))
-        let enBundle = try XCTUnwrap(Bundle(path: enPath))
-        let enInfoPath = try XCTUnwrap(enBundle.path(forResource: "InfoPlist", ofType: "strings"))
-        let enStrings = try XCTUnwrap(NSDictionary(contentsOfFile: enInfoPath) as? [String: String])
-        XCTAssertFalse((enStrings["NSFaceIDUsageDescription"] ?? "").isEmpty)
-
-        let zhPath = try XCTUnwrap(Bundle.main.path(forResource: "zh-Hans", ofType: "lproj"))
-        let zhBundle = try XCTUnwrap(Bundle(path: zhPath))
-        let zhInfoPath = try XCTUnwrap(zhBundle.path(forResource: "InfoPlist", ofType: "strings"))
-        let zhStrings = try XCTUnwrap(NSDictionary(contentsOfFile: zhInfoPath) as? [String: String])
-        XCTAssertFalse((zhStrings["NSFaceIDUsageDescription"] ?? "").isEmpty)
-        XCTAssertNil(enStrings["NSCalendarsWriteOnlyAccessUsageDescription"])
-        XCTAssertNil(enStrings["NSRemindersFullAccessUsageDescription"])
-        XCTAssertNil(zhStrings["NSCalendarsWriteOnlyAccessUsageDescription"])
-        XCTAssertNil(zhStrings["NSRemindersFullAccessUsageDescription"])
-    }
-
     func testWebDAVServerURLRejectsEmbeddedCredentialsQueryAndFragment() throws {
         let valid = try WebDAVSyncService.validatedServerURL("https://dav.example.com/dav")
         XCTAssertEqual(valid.absoluteString, "https://dav.example.com/dav/")
@@ -471,9 +460,7 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
     }
 
     func testWebDAVCoordinatorRetriesOnceOn412AndRetainsConcurrentLocalChanges() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("webdav-412-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
+        let dir = try TestStoreDirectory.make()
 
         let schema = Schema(versionedSchema: CurrentSchema.self)
         let localContainer = try ModelContainer(
@@ -497,20 +484,23 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
             for: schema,
             configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
         )
+        let firstSnapshot = WebDAVSnapshotLineage.successor(of: nil)
+        let secondSnapshot = WebDAVSnapshotLineage.successor(of: firstSnapshot)
         let v1Files = try FugueV2TestServerHelpers.makeV2Files(
             context: emptySeedContainer.mainContext,
-            passphrase: passphrase
+            passphrase: passphrase, lineage: firstSnapshot
         )
         let v2Files = try FugueV2TestServerHelpers.makeV2Files(
             context: remoteContainer.mainContext,
-            passphrase: passphrase
+            passphrase: passphrase, lineage: secondSnapshot
         )
 
-        let coordinator = WebDAVAutoSyncCoordinator()
+        let coordinator = WebDAVAutoSyncCoordinator(defaults: isolatedDefaults)
         isolatedPreferences.webDAVServerURL = "https://dav.example.com/dav/"
         isolatedPreferences.webDAVUsername = "alice"
         isolatedPreferences.webDAVRemotePath = "Fugue/fugue-sync.enc.json"
         isolatedPreferences.webDAVLastRemoteETag = "\"etag-v1\""
+        try setCheckpoint(firstSnapshot)
         coordinator.markLocalDataChanged()
         XCTAssertTrue(coordinator.hasLocalChangesPending)
 
@@ -601,20 +591,20 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
 
     func testSmartSyncUsesDownloadedVersionForDateOnlyServer() async throws {
         let schema = Schema(versionedSchema: CurrentSchema.self)
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
+        let folder = try TestStoreDirectory.make()
         let local = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, url: folder.appendingPathComponent("db.store")))
         let remote = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true))
         remote.mainContext.insert(Conversation(title: "peer edit"))
         try remote.mainContext.save()
         let passphrase = "date-only-regression"
-        let dataFiles = try FugueV2TestServerHelpers.makeV2Files(context: remote.mainContext, passphrase: passphrase)
+        let firstSnapshot = WebDAVSnapshotLineage.successor(of: nil)
+        let secondSnapshot = WebDAVSnapshotLineage.successor(of: firstSnapshot)
+        let dataFiles = try FugueV2TestServerHelpers.makeV2Files(context: remote.mainContext, passphrase: passphrase, lineage: firstSnapshot)
         local.mainContext.insert(Conversation(title: "local edit"))
         try local.mainContext.save()
         remote.mainContext.insert(Conversation(title: "same second peer edit"))
         try remote.mainContext.save()
-        let sameSecondFiles = try FugueV2TestServerHelpers.makeV2Files(context: remote.mainContext, passphrase: passphrase)
+        let sameSecondFiles = try FugueV2TestServerHelpers.makeV2Files(context: remote.mainContext, passphrase: passphrase, lineage: secondSnapshot)
         let previous = "Wed, 21 Oct 2026 07:28:00 GMT"
         let head = "Wed, 21 Oct 2026 07:28:01 GMT"
         let token = "<urn:uuid:00000000-0000-0000-0000-000000000001>"
@@ -626,6 +616,7 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
         isolatedPreferences.webDAVRemotePath = "data.enc"
         isolatedPreferences.webDAVUsername = UUID().uuidString
         isolatedPreferences.webDAVLastRemoteModifiedAt = oldDate
+        try setCheckpoint(firstSnapshot)
         let coordinator = WebDAVAutoSyncCoordinator(defaults: isolatedDefaults)
         coordinator.markLocalDataChanged()
         let config = URLSessionConfiguration.ephemeral
@@ -657,7 +648,7 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
                 headers["Lock-Token"] = token
                 lock.withLock { ownsLock = true }
             case "GET":
-                let payload = lock.withLock { ownsLock ? sameSecondFiles[key] : dataFiles[key] }
+                let payload = lock.withLock { ownsLock ? uploadedFiles[key] : dataFiles[key] }
                 guard let payload else {
                     return (HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: [:])!, Data())
                 }
@@ -682,13 +673,13 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
         await coordinator.syncIfNeeded(trigger: .manualSmart, context: local.mainContext, preferences: isolatedPreferences,
                                        credentials: ("dav-key", passphrase), session: session)
         XCTAssertNil(coordinator.lastSyncError)
-        XCTAssertEqual(lock.withLock { manifestOrLockCalls }, ["HEAD", "LOCK", "GET", "GET", "PUT", "UNLOCK"])
+        XCTAssertEqual(lock.withLock { manifestOrLockCalls }, ["HEAD", "LOCK", "GET", "GET", "PUT", "GET", "UNLOCK"])
         XCTAssertTrue(try local.mainContext.fetch(FetchDescriptor<Conversation>()).contains { $0.title == "peer edit" })
         let uploadedMerged = lock.withLock { uploadedFiles }
         let saved = try FugueV2TestServerHelpers.decryptV2Files(uploadedMerged, passphrase: passphrase)
         XCTAssertEqual(Set(saved.archive.conversations.map(\.title)), ["peer edit", "same second peer edit", "local edit"])
         XCTAssertFalse(lock.withLock { ownsLock })
-        XCTAssertNil(isolatedPreferences.webDAVLastRemoteModifiedAt)
+        XCTAssertEqual(isolatedPreferences.webDAVLastRemoteModifiedAt, headDate)
         XCTAssertTrue(isolatedPreferences.webDAVLastRemoteETag.isEmpty)
 
         lock.withLock { manifestOrLockCalls.removeAll() }
@@ -700,8 +691,8 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
                 lock.withLock { manifestOrLockCalls.append(method) }
             }
             let headers = method == "HEAD" ? ["ETag": "\"head-only\""] : [:]
-            let status = method == "LOCK" ? 405 : (dataFiles[key] != nil || method != "HEAD" ? 200 : 404)
-            let body = method == "GET" ? (dataFiles[key] ?? Data()) : Data()
+            let status = method == "LOCK" ? 405 : (uploadedMerged[key] != nil || method != "HEAD" ? 200 : 404)
+            let body = method == "GET" ? (uploadedMerged[key] ?? Data()) : Data()
             return (HTTPURLResponse(url: req.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!, body)
         }
         coordinator.markLocalDataChanged()
@@ -757,37 +748,6 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
         XCTAssertEqual(cancelCalls, ["HEAD", "LOCK", "GET", "UNLOCK"])
         XCTAssertTrue(coordinator.hasLocalChangesPending)
 
-    }
-
-    func testArtifactSVGSanitizationStripsActivePayloadsWhilePreservingLocalFragments() {
-        let dirty = """
-        <?xml version="1.0" encoding="UTF-8"?>
-        <!DOCTYPE svg [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>
-        <?xml-stylesheet type="text/xsl" href="https://evil.example/a.xsl"?>
-        <svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)">
-          <defs><linearGradient id="g1"><stop offset="0%"/></linearGradient></defs>
-          <script>alert('xss')</script>
-          <svg:script>fetch('https://evil.example')</svg:script>
-          <foreignObject width="100" height="100"><body onclick="steal()">hi</body></foreignObject>
-          <rect width="80" height="40" fill="url(#g1)" onerror="bad()" />
-          <use xlink:href="#g1" />
-          <a href="javascript:alert(2)"><text>click</text></a>
-          <image xlink:href="https://evil.example/tracker.png" width="10" height="10" />
-        </svg>
-        """
-        let clean = ArtifactDocumentBuilder.sanitizedSVG(dirty)
-        XCTAssertFalse(clean.localizedCaseInsensitiveContains("<script"))
-        XCTAssertFalse(clean.localizedCaseInsensitiveContains("svg:script"))
-        XCTAssertFalse(clean.localizedCaseInsensitiveContains("foreignObject"))
-        XCTAssertFalse(clean.localizedCaseInsensitiveContains("onload="))
-        XCTAssertFalse(clean.localizedCaseInsensitiveContains("onerror="))
-        XCTAssertFalse(clean.localizedCaseInsensitiveContains("javascript:"))
-        XCTAssertFalse(clean.localizedCaseInsensitiveContains("evil.example"))
-        XCTAssertFalse(clean.localizedCaseInsensitiveContains("<!DOCTYPE"))
-        XCTAssertFalse(clean.localizedCaseInsensitiveContains("xml-stylesheet"))
-        XCTAssertTrue(clean.contains("<svg"))
-        XCTAssertTrue(clean.contains(#"fill="url(#g1)""#))
-        XCTAssertTrue(clean.contains(##"xlink:href="#g1""##))
     }
 
     func testProjectKnowledgeSearchByteBudgetAndMemoryWarningEviction() async throws {

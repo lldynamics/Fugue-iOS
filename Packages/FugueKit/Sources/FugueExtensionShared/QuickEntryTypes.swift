@@ -211,6 +211,9 @@ public struct WidgetSnapshotStore: Sendable {
             let locked = appLockEnabled ?? (shared?.bool(forKey: Self.sharedLockKey) ?? true)
             // Older snapshots predate the shared preference and already contain the user's opt-in.
             let titlesEnabled = recentTitlesEnabled ?? (shared?.object(forKey: Self.recentTitlesKey) as? Bool ?? value.showRecentTitles)
+            if locked {
+                value.bookmarkedCount = 0
+            }
             if locked || !titlesEnabled {
                 value.showRecentTitles = false
                 value.recentConversations = []

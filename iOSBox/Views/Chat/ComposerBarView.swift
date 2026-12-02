@@ -46,6 +46,16 @@ struct ComposerBarView: View {
     @State var preferences = AppPreferences.shared
     @State var dictationBaseText = ""
     @State var debouncedEstimateText = ""
+    @State var isDropTargeted = false
+
+    var usesPadCapabilityPopover: Bool {
+        !usesPhoneWorkspace && widthClass == .regular
+    }
+
+    private var constrainsPadColumnWidth: Bool {
+        !usesPhoneWorkspace && !writingFirst && !conversation.isArenaMode
+    }
+
     var body: some View {
         VStack(spacing: DS.Spacing.sm) {
             if showSlashPopover {
@@ -69,8 +79,8 @@ struct ComposerBarView: View {
                 mentionPopover
             }
 
-            // Inline capability & attachment drawer (expanded via '+')
-            if isCapabilityDrawerOpen {
+            // Inline capability & attachment drawer (expanded via '+' on compact screens; iPad regular uses anchored popover)
+            if isCapabilityDrawerOpen && !usesPadCapabilityPopover {
                 capabilityDrawer
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
@@ -210,6 +220,16 @@ struct ComposerBarView: View {
             }
         }
         .padding(.top, DS.Spacing.xs)
+        .overlay {
+            if isDropTargeted {
+                dropHighlightOverlay
+            }
+        }
+        .frame(maxWidth: constrainsPadColumnWidth ? 840 : nil)
+        .frame(maxWidth: constrainsPadColumnWidth ? .infinity : nil)
+        .onDrop(of: Self.supportedDropTypes, isTargeted: $isDropTargeted) { providers in
+            handleDrop(providers: providers)
+        }
         .onAppear {
             refreshMonthlyBudgetNotice()
             guard let entry = phoneEntry else { return }

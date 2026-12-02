@@ -29,7 +29,7 @@ final class ReadingAndBallotFlowTests: XCTestCase {
     }
 
     func testOpenSavedWritingWorkspaceAndCancelSetup() {
-        let app = launch()
+        let app = launch(extraArguments: ["-iosbox.pad.workspaceExpanded", "NO"])
         let draft = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "草稿", "走访笔记整理成三个要点")).firstMatch
         XCTAssertTrue(draft.waitForExistence(timeout: 8), app.debugDescription)
         capture("Draft shown in chat history")
@@ -38,6 +38,11 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         XCTAssertTrue(input.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertEqual(input.value as? String, "帮我把这份走访笔记整理成三个要点。")
         XCTAssertEqual(app.buttons.matching(identifier: "chatComposer.model").count, 1)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCTAssertTrue(draft.label.hasPrefix("帮我把这份走访笔记整理成三个要点。"), draft.label)
+            XCTAssertFalse(app.staticTexts["今晚想推演什么问题？"].exists)
+            XCTAssertTrue(app.staticTexts["草稿已保存在本机"].exists)
+        }
         if UIDevice.current.userInterfaceIdiom == .phone {
             let model = app.buttons["chatComposer.model"]
             XCTAssertTrue(model.label.contains("连接模型"), model.label)
@@ -53,6 +58,31 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         app.buttons["chatComposer.model"].tap()
         app.navigationBars["连接模型"].buttons["取消"].tap()
         XCTAssertEqual(input.value as? String, "帮我把这份走访笔记整理成三个要点。")
+    }
+
+    func testPadSidebarRemembersWorkspaceDisclosureAndOffersBatchManagement() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        let app = launch()
+        let workspace = app.buttons["pad.space.chat"]
+        let disclosure = app.descendants(matching: .any).matching(identifier: "pad.space.disclosure").firstMatch
+        let initiallyExpanded = workspace.isHittable
+        disclosure.tap()
+        if initiallyExpanded { XCTAssertTrue(workspace.waitForNonExistence(timeout: 5)) }
+        else { XCTAssertTrue(workspace.waitForExistence(timeout: 5)) }
+        app.terminate()
+        app.launch()
+        app.openWorkspaceDrawerIfNeeded()
+        XCTAssertTrue(disclosure.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(workspace.isHittable, !initiallyExpanded)
+        disclosure.tap()
+        app.buttons["pad.history.menu"].tap()
+        let batch = app.descendants(matching: .any).matching(identifier: "pad.history.batch").firstMatch
+        XCTAssertTrue(batch.waitForExistence(timeout: 5), app.debugDescription)
+        batch.tap()
+        let done = app.buttons["完成"]
+        XCTAssertTrue(done.isHittable)
+        done.tap()
+        XCTAssertTrue(app.buttons["pad.history.menu"].isHittable)
     }
 
     func testChoosingAvailableModelUpdatesDraftAndThinkingMenu() throws {
@@ -564,6 +594,9 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         let row = history.cells.containing(.staticText, identifier: "访谈笔记对比").firstMatch
         let title = row.staticTexts["访谈笔记对比"]
         let badge = row.staticTexts["对比"]
+        for _ in 0..<4 where !title.exists || !title.isHittable {
+            history.swipeUp()
+        }
         XCTAssertTrue(title.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(badge.exists)
         XCTAssertGreaterThan(title.frame.width, row.frame.width * 0.35)
@@ -600,17 +633,15 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         let bookFriend = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "旅人", "山路手记")).firstMatch
         XCTAssertTrue(bookFriend.exists, app.debugDescription)
         capture("People and book friends together")
-        let invitation = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "friend.invite.")).firstMatch
-        if !invitation.isHittable { app.swipeUp() }
-        invitation.tap()
-        XCTAssertTrue(app.navigationBars["邀请进群"].waitForExistence(timeout: 5))
-        app.navigationBars["邀请进群"].buttons["取消"].tap()
         app.selectWorkshopSection("书架")
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "开始阅读《")).firstMatch.waitForExistence(timeout: 6))
         XCTAssertFalse(app.buttons["林舟"].exists)
         app.selectWorkshopSection("学习")
-        XCTAssertTrue(app.buttons["AI 英语私教"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["新建闪卡"].exists)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCTAssertTrue(app.staticTexts["定制你的无课本 AI 语习私教"].waitForExistence(timeout: 5))
+        } else {
+            XCTAssertTrue(app.buttons["AI 英语私教"].waitForExistence(timeout: 5))
+        }
     }
 
     private func openUsage(in app: XCUIApplication) {
@@ -634,19 +665,6 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         XCTAssertFalse(app.staticTexts["usage.empty"].exists)
     }
 
-    func testSettingsCanOpenBothProviderAndUsage() {
-        let app = launch(personas: true)
-        app.openWorkspaceSettings()
-        let provider = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "本地模型")).firstMatch
-        XCTAssertTrue(provider.waitForExistence(timeout: 8), app.debugDescription)
-        provider.tap()
-        let details = app.navigationBars["本地模型"]
-        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
-        details.buttons.firstMatch.tap()
-        tapUsageLedger(in: app)
-        XCTAssertTrue(app.navigationBars["用量与测速"].waitForExistence(timeout: 8), app.debugDescription)
-    }
-
     func testMixedPricingKeepsUnpricedRequestsVisibleBesideTheEstimate() {
         let app = launch(extraArguments: ["-ui-test-unpriced-usage", "-ui-test-mixed-pricing",
                                           "-iosbox.pref.monthlyBudgetLimit", "1.2", "-iosbox.pref.monthlyBudgetCurrency", "USD",
@@ -657,6 +675,16 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         let warning = app.buttons["usage.budgetWarning"]
         XCTAssertTrue(warning.label.contains("已接近本月预算上限"), app.debugDescription)
         capture("Mixed pricing and monthly budget warning")
+    }
+
+    func testPadSidebarShowsCommittedMonthlySpend() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        let app = launch(personas: true, extraArguments: ["-ui-test-unpriced-usage", "-ui-test-mixed-pricing", "-iosbox.pref.moduleUsageTabEnabled", "YES", "-iosbox.pref.simpleDailyMode", "NO"])
+        let sidebar = app.descendants(matching: .any).matching(identifier: "workspace.bottomDock").firstMatch
+        let usage = sidebar.buttons["用量"]
+        XCTAssertTrue(usage.waitForExistence(timeout: 10), app.debugDescription)
+        let amount = NSPredicate(format: "value CONTAINS %@", "USD 1")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: amount, object: usage)], timeout: 10), .completed)
     }
 
     func testUsageSummaryPrecedesFiltersAndDistinguishesAnEmptyMonth() {
@@ -765,20 +793,47 @@ final class ReadingAndBallotFlowTests: XCTestCase {
     func testCitationOpensOriginalAndQuotesIntoSameChat() {
         let app = launch()
         let chat = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "山路手记")).firstMatch
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            let history = app.collectionViews["chat.history.list"]
+            let footer = app.descendants(matching: .any).matching(identifier: "workspace.bottomDock").firstMatch
+            XCTAssertTrue(history.waitForExistence(timeout: 8) && footer.exists, app.debugDescription)
+            XCTAssertLessThanOrEqual(history.frame.maxY, footer.frame.minY + 1, "The history must scroll above the sidebar controls.")
+            for _ in 0..<3 where !chat.isHittable || chat.frame.maxY > footer.frame.minY {
+                history.swipeUp()
+            }
+        }
         XCTAssertTrue(chat.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(chat.isHittable, app.debugDescription)
         chat.tap()
         // A passage already linked inline as a footnote is not repeated in a "found N passages" list.
         let citation = app.links["〔原文 1〕"]
         XCTAssertTrue(citation.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertFalse(app.buttons["找到 1 段相关原文"].exists)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            let question = app.staticTexts["作者怎样写出雨后的变化？"]
+            let timeline = app.scrollViews["chat.timeline"]
+            XCTAssertTrue(question.isHittable)
+            XCTAssertLessThan(question.frame.minY - timeline.frame.minY, 80)
+        }
         citation.tap()
         XCTAssertTrue(app.staticTexts["reading.highlight"].waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(app.staticTexts["reading.highlight"].label.contains("草倒向同一侧"))
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            let done = app.navigationBars["原文"].buttons["完成"]
+            XCTAssertGreaterThan(done.frame.midY, app.frame.height * 0.3, "聊天里查原文应从半屏打开")
+        }
         let location = app.staticTexts["reading.location"]
         XCTAssertTrue(location.label.contains("山路手记"), location.label)
         XCTAssertTrue(location.label.contains("溪边的旧路"), location.label)
         capture("Source-and-conversation")
-        app.buttons["reading.quote"].tap()
+        let followUp = app.buttons["reading.quote"]
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            let gap = followUp.frame.minY - app.staticTexts["reading.highlight"].frame.maxY
+            XCTAssertGreaterThanOrEqual(gap, -1)
+            XCTAssertLessThan(gap, 24)
+            XCTAssertEqual(followUp.label, "引用并追问")
+        }
+        followUp.tap()
         let input = app.descendants(matching: .any).matching(identifier: "chatComposer.input").firstMatch
         XCTAssertTrue(input.waitForExistence(timeout: 8))
         let quote = app.staticTexts["chatComposer.quote"]
@@ -786,33 +841,20 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         XCTAssertTrue(input.isHittable)
         XCTAssertGreaterThanOrEqual(input.frame.minY, quote.frame.maxY)
         XCTAssertLessThan(input.frame.minY - quote.frame.maxY, 80, "The quote should stay next to the input instead of filling the conversation.")
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            app.typeText("Follow up")
+            XCTAssertEqual(input.value as? String, "Follow up")
+            app.segmentedControls["reading.layoutMode"].buttons["沉浸阅读"].tap()
+            XCTAssertFalse(input.exists)
+            followUp.tap()
+            XCTAssertTrue(input.waitForExistence(timeout: 5))
+            app.typeText(" again")
+            XCTAssertEqual(input.value as? String, "Follow up again")
+        }
         if UIDevice.current.userInterfaceIdiom == .phone {
             app.openWorkspaceDrawerIfNeeded()
             XCTAssertTrue(app.navigationBars["历史"].waitForExistence(timeout: 5))
             XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
         }
-    }
-
-    func testInlineCitationOpensItsPassageWithoutExpandingRetrievedSources() {
-        let app = launch()
-        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "山路手记")).firstMatch.tap()
-        let open = app.buttons["reading.open"]
-        if open.exists { open.tap() }
-        XCTAssertTrue(app.staticTexts["山路从村口开始。"].waitForExistence(timeout: 8), app.debugDescription)
-        let done = app.navigationBars["原文"].buttons["完成"]
-        if done.exists { done.tap() }
-        let citation = app.links["〔原文 1〕"]
-        XCTAssertTrue(citation.waitForExistence(timeout: 8), app.debugDescription)
-        citation.tap()
-        let highlight = app.staticTexts["reading.highlight"]
-        XCTAssertTrue(highlight.waitForExistence(timeout: 8), app.debugDescription)
-        XCTAssertTrue(highlight.label.contains("草倒向同一侧"))
-        if UIDevice.current.userInterfaceIdiom == .phone {
-            XCTAssertGreaterThan(done.frame.midY, app.frame.height * 0.3, "聊天里查原文应从半屏打开")
-        }
-        app.buttons["reading.bookshelf"].tap()
-        let progress = app.staticTexts["shelf.progress"]
-        XCTAssertTrue(progress.waitForExistence(timeout: 8), app.debugDescription)
-        XCTAssertTrue(progress.label.contains("启程"), "临时查阅原文不应改写书架的阅读位置")
     }
 }

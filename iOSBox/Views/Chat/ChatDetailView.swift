@@ -10,11 +10,13 @@ struct ChatDetailView: View {
     @State var pendingPhoneEntry: PhoneComposeEntry?
 
     @Environment(WorkspaceNavigation.self) var workspaceNavigation: WorkspaceNavigation?
+    @Environment(\.padSpaceNavigationControl) var padSpaceNavigationControl
     @Environment(\.modelContext) var modelContext
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
     @Environment(\.usesPhoneWorkspace) var usesPhoneWorkspace
     @Environment(\.dynamicTypeSize) var dynamicTypeSize
     @Environment(\.scenePhase) var scenePhase
+    @Environment(\.openWindow) var openWindow
     @Query(sort: \ProviderConfig.sortOrder) var providers: [ProviderConfig]
     @Query(sort: \AssistantPreset.sortOrder) var presets: [AssistantPreset]
 
@@ -37,9 +39,19 @@ struct ChatDetailView: View {
     @State var draft: ChatDraftState
     @State var readingRequest: ReadingRequest?
     @State var showsShelfReader = false
-    @State var showPadInspector = false
-    @State var readingSplitLayout: ReadingSplitLayout = .split
-    @State var readingSplitFraction: CGFloat = 0.56
+    @State var focusOnShowingReadingChat = false
+    @SceneStorage("iosbox.scene.showPadInspector") var showPadInspector = false
+    @SceneStorage("iosbox.scene.padInspectorTab") var padInspectorTab: PadInspectorTab = .overview
+    @State var canFitInspector = false
+    @State var activeDockedArtifact: DockedArtifactPayload?
+    @State var collapsedArtifactSheet: DockedArtifactPayload?
+    @SceneStorage("iosbox.scene.artifactSplitFraction") var artifactSplitFraction: Double = 0.46
+    @State var artifactDragStartFraction: CGFloat?
+    @State var stageWidth: CGFloat = 0
+    @State var isStageDropTargeted = false
+    @SceneStorage("iosbox.scene.readingSplitLayout") var readingSplitLayout: ReadingSplitLayout = .split
+    @State var readingLayoutBeforeSidePane: ReadingSplitLayout?
+    @SceneStorage("iosbox.scene.readingSplitFraction") var readingSplitFraction: Double = 0.56
     @State var readingDragStartFraction: CGFloat?
     @State var citationVolumeID: UUID?
     @State var citationPlace = BookReadingPlace()
@@ -50,7 +62,6 @@ struct ChatDetailView: View {
     @State var pendingReaderCoverDismissAction: (() -> Void)?
     @State var infoAlert: ChatAlertItem?
     @State var modelDirectory = ChatModelDirectory()
-    @State var checkingFeeds = false
     @State var showRenameAlert = false
     @State var renameDraft = ""
     @State var sendBlockedReason: SendOutcome?
@@ -96,6 +107,7 @@ struct ChatDetailView: View {
 
     func openBookConversation(_ chat: Conversation) {
         if let onOpenConversation { onOpenConversation(chat) }
+        else if let workspaceNavigation { workspaceNavigation.openConversation(id: chat.id) }
         else { SystemEntryRouter.shared.conversationID = chat.id }
     }
 
@@ -181,15 +193,14 @@ struct ChatDetailView: View {
     func quoteAndFocus(_ text: String) {
         draft.quotedText = String(text.prefix(600))
         draft.save()
-        if usesPhoneWorkspace { inputFocused = true }
+        inputFocused = true
     }
 
     func messageActions(for msg: ChatMessage) -> MessageRowActions {
         var actions = MessageRowActions()
         actions.onOpenCitation = { openCitation($0) }
         actions.onSwitchBranch = { targetMsg in
-            ConversationTree.switchBranch(to: targetMsg, in: conversation)
-            try? modelContext.save()
+            try? ConversationTree.saveBranchSwitch(to: targetMsg, in: conversation, context: modelContext)
         }
         if msg.role == .assistant {
             actions.onSelectRevision = { revIndex in
@@ -256,10 +267,44 @@ struct ChatDetailView: View {
     var body: some View {
         chatWithDraftControls
         .onReceive(NotificationCenter.default.publisher(for: .fugueToggleInspector)) { _ in
-            guard usesDockedInspector else { return }
-            withAnimation(.snappy(duration: 0.22)) {
-                showPadInspector.toggle()
+            guard !usesPhoneWorkspace,
+                  workspaceNavigation?.isActiveCommandTarget(fallbackScenePhase: scenePhase)
+                    ?? WorkspaceNavigation.isFallbackActiveScene(scenePhase: scenePhase) else { return }
+            togglePadInspector()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .fugueFocusComposer)) { _ in
+            guard workspaceNavigation?.isActiveCommandTarget(fallbackScenePhase: scenePhase)
+                    ?? WorkspaceNavigation.isFallbackActiveScene(scenePhase: scenePhase) else { return }
+            if hasInlineBook && readingSplitLayout == .bookOnly {
+                focusOnShowingReadingChat = true
+                readingSplitLayout = .split
+            } else {
+                inputFocused = true
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .fugueFindInConversation)) { _ in
+            guard workspaceNavigation?.isActiveCommandTarget(fallbackScenePhase: scenePhase)
+                    ?? WorkspaceNavigation.isFallbackActiveScene(scenePhase: scenePhase) else { return }
+            if usesDockedInspector {
+                togglePadInspector(tab: .outline)
+            } else {
+                presentSheet(.search)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .fugueOpenChatSettings)) { _ in
+            guard workspaceNavigation?.isActiveCommandTarget(fallbackScenePhase: scenePhase)
+                    ?? WorkspaceNavigation.isFallbackActiveScene(scenePhase: scenePhase) else { return }
+            if usesDockedInspector {
+                togglePadInspector(tab: .settings)
+            } else {
+                presentSheet(.settings)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .fugueStopGeneration)) { _ in
+            guard workspaceNavigation?.isActiveCommandTarget(fallbackScenePhase: scenePhase)
+                    ?? WorkspaceNavigation.isFallbackActiveScene(scenePhase: scenePhase),
+                  engine.isGenerating(in: conversation.id) else { return }
+            engine.stopGeneration(for: conversation.id)
         }
         .onChange(of: conversation.readingVolumeID) { _, _ in
             readingRequest = nil
@@ -269,6 +314,9 @@ struct ChatDetailView: View {
         }
         .sheet(item: $sheetHandoff.active, onDismiss: handleActiveSheetDismiss) { sheet in
             sheetContent(for: sheet)
+        }
+        .sheet(item: $collapsedArtifactSheet) { item in
+            ArtifactPreviewSheet(language: item.language, code: item.code)
         }
         .sheet(item: $sendReview, onDismiss: {
             let action = reviewedSend

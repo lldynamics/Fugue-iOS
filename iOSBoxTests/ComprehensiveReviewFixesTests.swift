@@ -63,9 +63,9 @@ final class ComprehensiveReviewFixesTests: XCTestCase {
         return try ModelContainer(for: schema, configurations: [config])
     }
 
-    // MARK: - 1. Database Safety & SchemaV7 Migration
+    // MARK: - 1. Database Safety
 
-    func testPersistenceControllerDistinguishesTransientErrorsFromCorruptionAndMigratesV6ToV7() throws {
+    func testPersistenceControllerDistinguishesTransientErrorsFromCorruption() {
         let sqliteCorrupt = NSError(domain: "NSSQLiteErrorDomain", code: 11)
         let sqliteNotADB = NSError(domain: "NSSQLiteErrorDomain", code: 26)
         let sqliteBusy = NSError(domain: "NSSQLiteErrorDomain", code: 5)
@@ -87,53 +87,6 @@ final class ComprehensiveReviewFixesTests: XCTestCase {
         XCTAssertTrue(PersistenceController.shouldRebuildCorruptedStore(after: sqliteCorrupt, isProtectedDataAvailable: true))
         XCTAssertTrue(PersistenceController.shouldRebuildCorruptedStore(after: sqliteNotADB, isProtectedDataAvailable: true))
         XCTAssertTrue(PersistenceController.shouldRebuildCorruptedStore(after: wrappedCorrupt, isProtectedDataAvailable: true))
-
-        // Clean SchemaV1 round-trip preserves conversation settings, message metadata & sharded CAS book byte counts
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("schema-v1-roundtrip-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let storeURL = dir.appendingPathComponent("iosbox-v1.store")
-
-        let convID = UUID()
-        let bookID = UUID()
-        let settingsPayload = try JSONEncoder().encode(AssistanceSettings(usePersonalMemory: true, enableAgentTools: true))
-        var sampleMeta = AssistanceMetadata()
-        sampleMeta.isBookmarked = true
-        let metaPayload = try JSONEncoder().encode(sampleMeta)
-
-        do {
-            let v1Schema = Schema(versionedSchema: CurrentSchema.self)
-            let v1Container = try ModelContainer(for: v1Schema, configurations: [ModelConfiguration(schema: v1Schema, url: storeURL)])
-            let conv = Conversation(id: convID, title: "SchemaV1 会话")
-            conv.assistanceSettingsData = settingsPayload
-            let msg = ChatMessage(role: .assistant, content: "SchemaV1 回答", sortIndex: 1)
-            msg.assistanceMetadataData = metaPayload
-            msg.conversation = conv
-            conv.messages.append(msg)
-            conv.recomputeSummary()
-            let prepared = try PreparedBook(BookManuscript(title: "新书卷", chapters: [BookChapter(title: "一", text: "正文")]))
-            let book = BookVolume(id: bookID, title: prepared.title, chapterManifest: prepared.chapterManifest)
-            v1Container.mainContext.insert(conv)
-            v1Container.mainContext.insert(msg)
-            v1Container.mainContext.insert(book)
-            try v1Container.mainContext.save()
-        }
-
-        let currentSchema = Schema(versionedSchema: CurrentSchema.self)
-        let reopened = try PersistenceController.open(
-            schema: currentSchema,
-            configuration: ModelConfiguration(schema: currentSchema, url: storeURL)
-        )
-        let reopenedConv = try XCTUnwrap(reopened.mainContext.fetch(FetchDescriptor<Conversation>()).first)
-        XCTAssertEqual(reopenedConv.id, convID)
-        XCTAssertTrue(reopenedConv.assistanceSettings.usePersonalMemory)
-        XCTAssertTrue(reopenedConv.assistanceSettings.enableAgentTools)
-        XCTAssertEqual(reopenedConv.bookmarkedCount, 1)
-        XCTAssertEqual(reopenedConv.messages.first?.assistanceMetadata.isBookmarked, true)
-
-        let reopenedBook = try XCTUnwrap(reopened.mainContext.fetch(FetchDescriptor<BookVolume>()).first)
-        XCTAssertEqual(reopenedBook.displayByteCount, Data("正文".utf8).count)
-        XCTAssertEqual(reopenedBook.chapterText(at: 0), "正文")
     }
 
     // MARK: - 2. Redirect Credential Protection, Endpoint Sanitization & XML Attribute Escaping

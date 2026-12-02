@@ -6,9 +6,6 @@ struct PersonaEditorView: View {
     var isProfile = false
     @State private var importing = false
     @State private var editing: PersonaMaterial?
-    @State private var address = ""
-    @State private var error: String?
-
     private var persona: GroupPersona { member.persona ?? GroupPersona() }
 
     var body: some View {
@@ -31,52 +28,22 @@ struct PersonaEditorView: View {
                 if isProfile { Text("最多 6 份。人物私聊和群内发言会选取相关片段，发送到这个人物绑定的模型。回复可展开查看所用片段。") }
                 else { Text("最多 6 份。发言时，相关片段会发送给这位成员绑定的模型。群内发言标注为 AI 模拟，资料随对话备份导出。") }
             }
-            Section {
-                ForEach(persona.feeds) { feed in
-                    if feed.kind == .x {
-                        LabeledContent {
-                            Text("已停止更新")
-                        } label: {
-                            Label(feed.displayName, systemImage: "link")
-                        }
-                    } else if isProfile {
-                        Label(feed.displayName, systemImage: "link")
-                    } else { Toggle(isOn: Binding(get: { feed.enabled }, set: { enabled in
-                        update { value in
-                            if let i = value.feeds.firstIndex(where: { $0.id == feed.id }) { value.feeds[i].enabled = enabled }
-                        }
-                    })) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(verbatim: feed.displayName).lineLimit(2)
-                            if let failure = feed.lastError {
-                                Text(verbatim: failure).font(.caption).foregroundStyle(DS.StatusText.warning)
-                            } else if let date = feed.lastChecked {
-                                Text("上次检查 \(date.formatted(date: .abbreviated, time: .shortened))")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            } else {
-                                Text("等待首次检查").font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    } }
+            let savedSources = persona.feeds.filter { !$0.address.isEmpty }
+            if !savedSources.isEmpty {
+                Section("已保存的来源地址") {
+                    ForEach(savedSources) { source in
+                        Text(verbatim: source.displayName).textSelection(.enabled)
+                    }
+                    .onDelete { offsets in
+                        let ids = Set(offsets.map { savedSources[$0].id })
+                        update { $0.feeds.removeAll { ids.contains($0.id) } }
+                    }
                 }
-                .onDelete { offsets in update { $0.feeds.remove(atOffsets: offsets) } }
-                TextField("博客主页或 RSS / Atom 地址", text: $address)
-                    .keyboardType(.URL).autocorrectionDisabled().textInputAutocapitalization(.never)
-                Button { addFeed() } label: { Label("添加订阅", systemImage: "plus") }
-                    .disabled(address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || persona.feeds.count >= 4)
-            } header: {
-                Text(isProfile ? "可供群聊订阅的来源" : "自动分享到本群")
-            } footer: {
-                if isProfile { Text("邀请进群后，可在各群分别开启订阅。") }
-                else { Text("首次检查只记录现有内容。之后的新动态会附原文链接发进本群。iOS 决定后台检查时间，也可从群聊菜单手动检查。") }
             }
         }
-        .navigationTitle("人物资料与动态")
+        .navigationTitle("人物参考资料")
         .sheet(isPresented: $importing) { PersonaMaterialSheet(speaker: member.name, onSave: store) }
         .sheet(item: $editing) { PersonaMaterialSheet(speaker: member.name, material: $0, onSave: store) }
-        .alert("无法更新人物设置", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
-            Button("好", role: .cancel) {}
-        } message: { Text(verbatim: error ?? "") }
     }
 
     private func update(_ change: (inout GroupPersona) -> Void) {
@@ -90,17 +57,6 @@ struct PersonaEditorView: View {
             if let i = value.materials.firstIndex(where: { $0.id == material.id }) { value.materials[i] = material }
             else if value.materials.count < PersonaMaterial.maximumCount { value.materials.append(material) }
         }
-    }
-
-    private func addFeed() {
-        do {
-            let feed = try PersonaFeedReader.source(address, kind: .blog)
-            guard !persona.feeds.contains(where: { $0.kind == .blog && $0.address == feed.address }) else {
-                error = String(localized: "已添加这个订阅。"); return
-            }
-            update { $0.feeds.append(feed) }
-            address = ""
-        } catch { self.error = error.localizedDescription }
     }
 }
 
@@ -160,14 +116,13 @@ private struct PersonaMaterialSheet: View {
                         Section("博客文章") {
                             TextField("文章或博客主页的 HTTPS 地址", text: $address).keyboardType(.URL)
                                 .textInputAutocapitalization(.never).autocorrectionDisabled()
-                            Button("从博客订阅挑选文章") {
+                            Button("查看可导入的文章") {
                                 perform {
-                                    let source = try PersonaFeedReader.source(address, kind: .blog)
-                                    guard let url = URL(string: source.address) else { throw URLReaderError.unsafeURL }
+                                    guard let url = URL(string: address.trimmingCharacters(in: .whitespacesAndNewlines)) else { throw URLReaderError.unsafeURL }
                                     let found = try await PersonaFeedReader().blogEntries(at: url)
                                     try Task.checkCancellation()
                                     articles = Array(found.items.prefix(20))
-                                    if articles.isEmpty { error = String(localized: "订阅里还没有可选的文章。") }
+                                    if articles.isEmpty { error = String(localized: "这个博客暂时没有可选的文章。") }
                                 }
                             }.disabled(address.isEmpty)
                             ForEach(articles, id: \.id) { article in

@@ -12,6 +12,7 @@ final class SystemQuickEntryTests: XCTestCase {
         SystemEntryRouter.shared.conversationID = nil
         SystemEntryRouter.shared.messageID = nil
         SystemEntryRouter.shared.pendingQuickAction = nil
+        SystemEntryRouter.shared.externalQuickActionForConfirmation = nil
         SystemEntryRouter.shared.pendingChatToolRequest = nil
     }
 
@@ -21,6 +22,7 @@ final class SystemQuickEntryTests: XCTestCase {
         SystemEntryRouter.shared.conversationID = nil
         SystemEntryRouter.shared.messageID = nil
         SystemEntryRouter.shared.pendingQuickAction = nil
+        SystemEntryRouter.shared.externalQuickActionForConfirmation = nil
         SystemEntryRouter.shared.pendingChatToolRequest = nil
         super.tearDown()
     }
@@ -88,6 +90,11 @@ final class SystemQuickEntryTests: XCTestCase {
         XCTAssertTrue(SystemEntryRouter.shared.route(QuickEntryAction.bookmarks.deepLinkURL))
         XCTAssertEqual(SystemEntryRouter.shared.pendingQuickAction, .bookmarks)
         XCTAssertFalse(SystemEntryRouter.shared.route(URL(string: "iosbox://bad/path")!))
+
+        SystemEntryRouter.shared.pendingQuickAction = nil
+        XCTAssertTrue(SystemEntryRouter.shared.route(QuickEntryAction.scanDocument.deepLinkURL))
+        XCTAssertNil(SystemEntryRouter.shared.pendingQuickAction)
+        XCTAssertEqual(SystemEntryRouter.shared.externalQuickActionForConfirmation, .scanDocument)
 
         let inbox = QuickEntryInbox(notificationCenter: NotificationCenter())
         inbox.enqueue(.newChat)
@@ -160,6 +167,7 @@ final class SystemQuickEntryTests: XCTestCase {
             providers: [provider],
             bookmarkedCount: 5,
             showsRecentTitles: false,
+            appLockEnabled: false,
             now: Date(timeIntervalSince1970: 1_700_003_000)
         )
         XCTAssertEqual(hiddenSnapshot.readyModelCount, 2)
@@ -172,6 +180,7 @@ final class SystemQuickEntryTests: XCTestCase {
             providers: [provider],
             bookmarkedCount: 5,
             showsRecentTitles: true,
+            appLockEnabled: false,
             now: Date(timeIntervalSince1970: 1_700_003_000)
         )
         XCTAssertTrue(visibleSnapshot.showRecentTitles)
@@ -184,10 +193,11 @@ final class SystemQuickEntryTests: XCTestCase {
         let locked = store.load(appLockEnabled: true)
         XCTAssertTrue(locked.recentConversations.isEmpty)
         XCTAssertFalse(locked.showRecentTitles)
-        XCTAssertEqual(locked.bookmarkedCount, visibleSnapshot.bookmarkedCount)
+        XCTAssertEqual(locked.bookmarkedCount, 0)
         let optedOut = store.load(appLockEnabled: false, recentTitlesEnabled: false)
         XCTAssertTrue(optedOut.recentConversations.isEmpty)
         XCTAssertFalse(optedOut.showRecentTitles)
+        XCTAssertEqual(optedOut.bookmarkedCount, 5)
         let loaded = store.load(appLockEnabled: false, recentTitlesEnabled: true)
         XCTAssertEqual(loaded, visibleSnapshot)
         XCTAssertTrue(loaded.samePayload(as: visibleSnapshot))

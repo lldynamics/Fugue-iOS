@@ -8,10 +8,12 @@ import SwiftData
 
 actor ConversationHistorySearch {
     private let suppliedIndex: FullTextSearchIndex?
+    private let bookStore: CASBlobStore
     private lazy var ephemeralIndex = FullTextSearchIndex(databaseURL: nil)
 
-    init(index: FullTextSearchIndex? = nil) {
+    init(index: FullTextSearchIndex? = nil, bookStore: CASBlobStore = .shared) {
         self.suppliedIndex = index
+        self.bookStore = bookStore
     }
 
     func resolveIndex(for container: ModelContainer) -> FullTextSearchIndex {
@@ -29,9 +31,9 @@ actor ConversationHistorySearch {
         let index = resolveIndex(for: container)
         try await index.resetGlobalSearchTables()
         let driver = SearchModelDriver(modelContainer: container)
-        try await driver.fullSync(into: index, includeConversations: true, includeBooks: true)
+        try await driver.fullSync(into: index, includeConversations: true, includeBooks: true, bookStore: bookStore)
         if !container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
-            try await index.setStateValue("1", forKey: "bootstrapped_v3")
+            try await index.setStateValue("1", forKey: SearchIndexer.bootstrapStateKey)
         }
         return await index.stats()
     }
@@ -49,11 +51,11 @@ actor ConversationHistorySearch {
             try await SearchIndexer.shared.ensureReadyForSearch(in: container, index: index)
         } else if container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
             let driver = SearchModelDriver(modelContainer: container)
-            try await driver.fullSync(into: index, includeConversations: true, includeBooks: true)
-        } else if await index.stateValue(forKey: "bootstrapped_v3") != "1" {
+            try await driver.fullSync(into: index, includeConversations: true, includeBooks: true, bookStore: bookStore)
+        } else if await index.stateValue(forKey: SearchIndexer.bootstrapStateKey) != "1" {
             let driver = SearchModelDriver(modelContainer: container)
-            try await driver.fullSync(into: index, includeConversations: true, includeBooks: true)
-            try await index.setStateValue("1", forKey: "bootstrapped_v3")
+            try await driver.fullSync(into: index, includeConversations: true, includeBooks: true, bookStore: bookStore)
+            try await index.setStateValue("1", forKey: SearchIndexer.bootstrapStateKey)
         }
         try Task.checkCancellation()
 
@@ -61,6 +63,16 @@ actor ConversationHistorySearch {
         let hasBooks = container.schema.entities.contains { $0.name == "BookVolume" }
         let wantConversations = hasConversations && (request.scope == .all || request.scope == .conversations)
         let wantBooks = hasBooks && (request.scope == .all || request.scope == .books) && request.tag == nil && !request.bookmarkedChatsOnly
+        if wantBooks {
+            let repaired = try await index.booksWithAvailableMissingChapters(in: bookStore)
+            if !repaired.isEmpty {
+                let driver = SearchModelDriver(modelContainer: container)
+                for id in repaired {
+                    try Task.checkCancellation()
+                    try await driver.extractAndIndexBook(id: id, into: index, store: bookStore)
+                }
+            }
+        }
 
         let cleanTag = request.tag?.trimmingCharacters(in: .whitespacesAndNewlines)
         let activeTag = (cleanTag?.isEmpty == false) ? cleanTag : nil
@@ -110,7 +122,8 @@ actor ConversationHistorySearch {
         let hydrated = try await driver.hydrateTopHits(
             conversationIDs: Array(hitConvIDs),
             messageIDs: hitMsgIDs,
-            bookChapters: hitBookPairs
+            bookChapters: hitBookPairs,
+            bookStore: bookStore
         )
 
         var output = GlobalSearchResults()
@@ -154,7 +167,10 @@ actor ConversationHistorySearch {
             let matchedConvIDs = detailMatchedIDs.union(messageHitsByConv.keys)
             var convResults: [ConversationSearchResult] = []
             for cid in matchedConvIDs {
-                let sortedHits = (messageHitsByConv[cid] ?? []).sorted { $0.createdAt > $1.createdAt }
+                let sortedHits = (messageHitsByConv[cid] ?? []).sorted { lhs, rhs in
+                    if lhs.createdAt != rhs.createdAt { return lhs.createdAt > rhs.createdAt }
+                    return lhs.id.uuidString < rhs.id.uuidString
+                }
                 convResults.append(ConversationSearchResult(
                     id: cid,
                     matchesDetails: detailMatchedIDs.contains(cid),
@@ -165,12 +181,10 @@ actor ConversationHistorySearch {
             convResults.sort { lhs, rhs in
                 let lRank = bestRankByConv[lhs.id] ?? 0
                 let rRank = bestRankByConv[rhs.id] ?? 0
-                if abs(lRank - rRank) > 0.25 {
-                    return lRank < rRank
-                }
                 let lDate = hydrated.conversationUpdatedAt[lhs.id] ?? .distantPast
                 let rDate = hydrated.conversationUpdatedAt[rhs.id] ?? .distantPast
-                return lDate > rDate
+                return Self.precedes(rank: lRank, date: lDate, id: lhs.id,
+                                     otherRank: rRank, otherDate: rDate, otherID: rhs.id)
             }
             output.conversations = convResults
         }
@@ -181,7 +195,7 @@ actor ConversationHistorySearch {
                 guard let vid = UUID(uuidString: hit.parentID),
                       let chapIdx = hit.chapterIndex,
                       seenChapters.insert(hit.docKey).inserted else { continue }
-                let chapterText = hydrated.bookChapterTexts["\(vid.uuidString):\(chapIdx)"] ?? ""
+                guard let chapterText = hydrated.bookChapterTexts["\(vid.uuidString):\(chapIdx)"] else { continue }
                 let excerpt = SearchExcerpt.fallbackSnippet(in: chapterText, query: trimmedQuery)
                     ?? SearchExcerpt.fallbackSnippet(in: hit.subtitle, query: trimmedQuery)
                 guard let excerpt else { continue }
@@ -205,6 +219,15 @@ actor ConversationHistorySearch {
         }
 
         return output
+    }
+
+    static func precedes(rank: Double, date: Date, id: UUID, otherRank: Double, otherDate: Date, otherID: UUID) -> Bool {
+        // A fixed band preserves recency for close matches without pair-dependent comparisons.
+        let band = floor(rank * 4), otherBand = floor(otherRank * 4)
+        if band != otherBand { return band < otherBand }
+        if date != otherDate { return date > otherDate }
+        if rank != otherRank { return rank < otherRank }
+        return id.uuidString < otherID.uuidString
     }
 
     static func resolveMessageExcerpt(

@@ -1,6 +1,107 @@
+import FugueLLM
 import SwiftUI
 import SwiftData
 import NaturalLanguage
+
+private struct RealtimeConnectivityProbeRow: View {
+    let provider: ProviderConfig
+    let consent: AIConsentGate
+    @State private var probing = false
+    @State private var probeSummary: String?
+    @State private var probeTask: Task<Void, Never>?
+
+    private var realtimeModelID: String {
+        RealtimeModelDiscoveryPicker.resolvedModelID(for: provider)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("实时音频握手实测（\(realtimeModelID)）")
+                    if let probeSummary {
+                        Text(probeSummary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Button(probing ? "停止" : "测试连通") {
+                    if let probeTask {
+                        probeTask.cancel()
+                        return
+                    }
+                    runRealtimeHandshakeProbe()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+        .onDisappear { probeTask?.cancel() }
+    }
+
+    private func runRealtimeHandshakeProbe() {
+        let modelID = realtimeModelID
+        guard !modelID.isEmpty, let backend = LiveVoiceSession.backend(for: provider) else { return }
+        let recipient = AppCompliance.recipient(provider: provider.name, model: modelID, baseURL: provider.baseURL)
+        consent.perform(recipients: [recipient]) {
+            guard probeTask == nil else { return }
+            probing = true
+            probeSummary = String(localized: "正在建立加密语音握手…")
+            probeTask = Task {
+                defer {
+                    probing = false
+                    probeTask = nil
+                }
+                let start = ContinuousClock.now
+                let config = RealtimeSessionConfiguration(model: modelID)
+                var adapter = RealtimeVoiceAdapterFactory.makeAdapter(for: backend)
+                do {
+                    let req = try adapter.makeWebSocketRequest(
+                        apiKey: provider.apiKey,
+                        customHeaders: provider.resolvedCustomHeaders,
+                        config: config
+                    )
+                    let session = URLSession(configuration: .ephemeral, delegate: SameOriginRedirectDelegate.shared, delegateQueue: nil)
+                    defer { session.invalidateAndCancel() }
+                    let socket = session.webSocketTask(with: req)
+                    socket.resume()
+                    defer { socket.cancel(with: .goingAway, reason: nil) }
+                    for frame in adapter.connectFrames(for: config) {
+                        let raw = try JSONSerialization.data(withJSONObject: frame)
+                        try await socket.send(.string(String(decoding: raw, as: UTF8.self)))
+                    }
+                    while !Task.isCancelled {
+                        let incoming = try await socket.receive()
+                        let data: Data
+                        switch incoming {
+                        case .data(let d): data = d
+                        case .string(let s): data = Data(s.utf8)
+                        @unknown default: continue
+                        }
+                        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                        let events = adapter.decodeServerFrame(json, rates: nil)
+                        if let err = events.compactMap({ e -> String? in
+                            if case .serverError(_, _, let msg) = e { return msg }
+                            return nil
+                        }).first {
+                            throw ModelTaskError.invalid(err)
+                        }
+                        if events.contains(.setupCompleted) {
+                            let ms = max(1, LLMClient.elapsedMs(since: start))
+                            probeSummary = String(localized: "握手成功 · \(ms) ms")
+                            return
+                        }
+                    }
+                } catch {
+                    if !Task.isCancelled {
+                        probeSummary = error.localizedDescription
+                    }
+                }
+            }
+        }
+    }
+}
 
 struct CapabilityChecks: View {
     let model: TaskModel
@@ -33,6 +134,10 @@ struct CapabilityChecks: View {
                 if let task { task.cancel(); return }
                 run(CapabilityProbe.allCases.filter(selected.contains))
             }.disabled(selected.isEmpty || !model.spec.isSelectable)
+
+            if LiveVoiceSession.supports(model.provider) {
+                RealtimeConnectivityProbeRow(provider: model.provider, consent: consent)
+            }
         }.aiConsentSheet(consent).onDisappear { task?.cancel() }
     }
 

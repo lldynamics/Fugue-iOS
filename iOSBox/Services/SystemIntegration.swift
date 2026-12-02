@@ -51,6 +51,7 @@ final class SystemEntryRouter {
     var messageID: UUID?
     var openOriginalForChatID: UUID?
     var pendingQuickAction: QuickEntryAction?
+    var externalQuickActionForConfirmation: QuickEntryAction?
     var pendingChatToolRequest: ChatToolLaunchRequest?
     private(set) var isLocked = false
 
@@ -60,7 +61,10 @@ final class SystemEntryRouter {
 
     func setLocked(_ locked: Bool, inbox: QuickEntryInbox = .shared) {
         isLocked = locked
-        guard !locked else { return }
+        guard !locked else {
+            externalQuickActionForConfirmation = nil
+            return
+        }
         if let url = deferredURL {
             deferredURL = nil
             _ = route(url)
@@ -94,7 +98,11 @@ final class SystemEntryRouter {
             messageID = nil
             conversationID = id
         case .action(let action):
-            pendingQuickAction = action
+            if action == .bookmarks {
+                pendingQuickAction = action
+            } else {
+                externalQuickActionForConfirmation = action
+            }
         }
         return true
     }
@@ -150,35 +158,67 @@ final class SystemIntegration {
     }
 
     func setEnabled(_ enabled: Bool, provider: ProviderConfig, context: ModelContext) throws {
-        let providerID = provider.id
-        let grantID = provider.credentialID
-        if enabled {
-            guard PersistenceController.canCommitUserData(in: context) else { throw SystemEntryError.storage }
-            try context.save()
+        guard enabled else {
+            try revokeProviderGrant(providerID: provider.id, credentialID: provider.credentialID)
+            return
         }
+        guard PersistenceController.canCommitUserData(in: context) else { throw SystemEntryError.storage }
+        try context.save()
+        setProviderGrant(Self.destinationDigest(for: provider), providerID: provider.id, credentialID: provider.credentialID)
+        try publish(context: context, force: true)
+    }
+
+    private func setProviderGrant(_ destination: String?, providerID: UUID, credentialID: UUID) {
         var grants = destinationGrants
         var legacyIDs = Set(defaults.stringArray(forKey: Self.legacyEnabledKey) ?? [])
-        legacyIDs.remove(grantID.uuidString)
+        legacyIDs.remove(credentialID.uuidString)
         legacyIDs.remove(providerID.uuidString)
         defaults.set(Array(legacyIDs), forKey: Self.legacyEnabledKey)
-        if enabled {
-            grants[grantID.uuidString] = Self.destinationDigest(for: provider)
-        } else {
-            grants.removeValue(forKey: grantID.uuidString)
-            grants.removeValue(forKey: providerID.uuidString)
-        }
+        grants[credentialID.uuidString] = destination
+        if destination == nil { grants.removeValue(forKey: providerID.uuidString) }
         defaults.set(grants, forKey: Self.destinationsKey)
-        if enabled {
-            try publish(context: context, force: true)
-        } else {
-            // Revoking an existing grant does not depend on saving or fetching the chat database.
-            lastPublishedDigest = nil
-            let store = try SystemEntryStore()
-            let previous = try store.models()
-            let removed = previous.filter { $0.target.providerID == providerID }
-            try Self.revoke(removed, keeping: previous.filter { $0.target.providerID != providerID },
-                            save: store.saveModels, delete: SharedConnectionKeychain().delete)
+    }
+
+    private func revokeProviderGrant(providerID: UUID, credentialID: UUID) throws {
+        // Revocation works from stable IDs, even after the provider has been deleted.
+        setProviderGrant(nil, providerID: providerID, credentialID: credentialID)
+        lastPublishedDigest = nil
+        let store = try SystemEntryStore()
+        let previous = try store.models()
+        let removed = previous.filter { $0.target.providerID == providerID }
+        try Self.revoke(removed, keeping: previous.filter { $0.target.providerID != providerID },
+                        save: store.saveModels, delete: SharedConnectionKeychain().delete)
+    }
+
+    func deleteProvider(
+        _ provider: ProviderConfig, in context: ModelContext,
+        tombstones: SyncTombstoneStore = .shared,
+        commitDeletion: (ModelContext) throws -> Void = { try $0.save() }
+    ) throws -> UUID {
+        guard provider.modelContext === context, !provider.isDeleted,
+              PersistenceController.canCommitUserData(in: context) else { throw SystemEntryError.storage }
+        let providerID = provider.id
+        let credentialID = provider.credentialID
+        let headerIDs = provider.customHeaders.filter(\.isSecret).map(\.id)
+
+        if context.hasChanges { try context.save() }
+        do {
+            try PendingSyncDeletions.stage(kind: .provider, id: providerID, in: context)
+            if let activation = try PendingProviderActivation.find(providerID, in: context) { context.delete(activation) }
+            context.delete(provider)
+            try commitDeletion(context)
+        } catch {
+            context.rollback()
+            throw error
         }
+
+        ProviderConfig.deleteSecrets(providerID: providerID, credentialID: credentialID, secretHeaderIDs: headerIDs)
+        if context.container.configurations.contains(where: { !$0.isStoredInMemoryOnly }) {
+            try? PendingSyncDeletions.flush(in: context.container, to: tombstones)
+        }
+        do { try revokeProviderGrant(providerID: providerID, credentialID: credentialID) }
+        catch { self.error = error.localizedDescription }
+        return providerID
     }
 
     static func revoke(_ removed: [SharedModelEntry], keeping retained: [SharedModelEntry],
@@ -338,6 +378,8 @@ enum ExternalReceiptImporter {
             throw SystemEntryError.importFailed
         }
         let id = receipt.id
+        guard try !PendingConversationDeletion.contains(id, in: context),
+              try SyncTombstoneStore.shared.readableMap()[SyncTombstoneKey(kind: .conversation, id: id)] == nil else { return nil }
         var conversations = FetchDescriptor<Conversation>(predicate: #Predicate { $0.id == id })
         conversations.fetchLimit = 1
         if try context.fetch(conversations).first != nil { try context.save(); return id }
@@ -382,7 +424,8 @@ enum ExternalReceiptImporter {
     static func importDraft(_ entry: SharedDraftEntry, context: ModelContext, drafts: ChatDraftStore,
                             tombstones: SyncTombstoneStore = .shared) throws {
         let id = entry.id
-        guard tombstones.latestDeletion(kind: .conversation, id: id) == nil else { return }
+        guard try !PendingConversationDeletion.contains(id, in: context),
+              try tombstones.readableMap()[SyncTombstoneKey(kind: .conversation, id: id)] == nil else { return }
         var lookup = FetchDescriptor<Conversation>(predicate: #Predicate { $0.id == id })
         lookup.fetchLimit = 1
         guard try context.fetch(lookup).isEmpty else { return }

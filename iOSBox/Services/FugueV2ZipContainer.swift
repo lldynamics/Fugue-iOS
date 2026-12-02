@@ -2,10 +2,15 @@ import Foundation
 import FuguePersistence
 import ZIPFoundation
 
+private let maximumBackupZipEntries = 50_000
+private let maximumBackupZipPathBytes = 4 * 1024 * 1024
+
 final class ZIPFoundationContainerWriter: FugueV2ArchiveContainerWriter {
     private let archive: Archive
 
     private var remainingBytes = FugueV2Constants.maximumArchiveBytes
+    private var remainingEntries = maximumBackupZipEntries
+    private var remainingPathBytes = maximumBackupZipPathBytes
 
     init(creatingAt url: URL) throws {
         let fm = FileManager.default
@@ -16,8 +21,11 @@ final class ZIPFoundationContainerWriter: FugueV2ArchiveContainerWriter {
     }
 
     func writeEntry(path: String, data: Data, compressed: Bool) throws {
-        guard data.count <= remainingBytes else { throw BackupError.fileTooLarge }
+        guard data.count <= remainingBytes, remainingEntries > 0,
+              path.utf8.count <= remainingPathBytes else { throw BackupError.fileTooLarge }
         remainingBytes -= data.count
+        remainingEntries -= 1
+        remainingPathBytes -= path.utf8.count
         try autoreleasepool {
             let method: CompressionMethod = compressed ? .deflate : .none
             let byteCount = Int64(data.count)
@@ -37,13 +45,30 @@ final class ZIPFoundationContainerWriter: FugueV2ArchiveContainerWriter {
 
 final class ZIPFoundationContainerReader: FugueV2ArchiveContainerReader {
     private let archive: Archive
+    private let entries: [String: Entry]
+    private let paths: [String]
 
     private var remainingBytes = FugueV2Constants.maximumArchiveBytes
 
     init(openingAt url: URL) throws {
         let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize
         guard let size, size <= FugueV2Constants.maximumArchiveBytes else { throw BackupError.fileTooLarge }
-        self.archive = try Archive(url: url, accessMode: .read)
+        let archive = try Archive(url: url, accessMode: .read)
+        var entries: [String: Entry] = [:]
+        var paths: [String] = []
+        var remainingPathBytes = maximumBackupZipPathBytes
+        for entry in archive {
+            try Task.checkCancellation()
+            guard paths.count < maximumBackupZipEntries else { throw BackupError.fileTooLarge }
+            let path = entry.path
+            guard path.utf8.count <= remainingPathBytes else { throw BackupError.fileTooLarge }
+            guard entries.updateValue(entry, forKey: path) == nil else { throw BackupError.unrecognizedFormat }
+            remainingPathBytes -= path.utf8.count
+            paths.append(path)
+        }
+        self.archive = archive
+        self.entries = entries
+        self.paths = paths
     }
 
     static func isZipFile(at url: URL) -> Bool {
@@ -54,11 +79,11 @@ final class ZIPFoundationContainerReader: FugueV2ArchiveContainerReader {
     }
 
     func entryPaths() -> [String] {
-        archive.map(\.path)
+        paths
     }
 
     func readEntry(path: String) throws -> Data? {
-        guard let entry = archive[path] else { return nil }
+        guard let entry = entries[path] else { return nil }
         let limit = min(remainingBytes, path == FugueV2Constants.kdfFileName ? 4096 : remainingBytes)
         guard entry.type == .file, entry.uncompressedSize <= UInt64(limit) else { throw BackupError.fileTooLarge }
         var collected = Data()

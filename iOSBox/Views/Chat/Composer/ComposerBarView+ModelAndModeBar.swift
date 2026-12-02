@@ -95,9 +95,7 @@ extension ComposerBarView {
     }
 
     var hasDraftContent: Bool {
-        !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || !draft.attachments.isEmpty
-            || (draft.quotedText?.isEmpty == false)
+        draft.hasContent
     }
 
     var showSlashPopover: Bool {
@@ -279,7 +277,12 @@ extension ComposerBarView {
                             .foregroundStyle(theme.readableText)
                             .padding(.horizontal, DS.Spacing.sm)
                             .padding(.vertical, 4)
-                            .background(theme.softFill, in: Capsule())
+                            .background {
+                                Capsule()
+                                    .fill(DS.Surface.card)
+                                    .overlay(Capsule().fill(theme.softFill))
+                                    .overlay(Capsule().strokeBorder(theme.tintColor.opacity(0.28), lineWidth: 1))
+                            }
                         }
                         .disabled(isGenerating)
                     }

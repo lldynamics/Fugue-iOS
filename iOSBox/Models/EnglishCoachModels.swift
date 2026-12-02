@@ -122,18 +122,24 @@ struct EnglishGrammarBlindspot: Codable, Identifiable, Equatable, Sendable {
     var updatedAt: Date = Date()
 }
 
-struct EnglishMasteredChunk: Codable, Identifiable, Equatable, Sendable {
+struct EnglishEncounteredChunk: Codable, Identifiable, Equatable, Sendable {
     var id: UUID = UUID()
     var phrase: String
     var phonetic: String
     var meaningZh: String
     var sampleSentence: String
+    var usedIndependently: Bool?
 }
 
 struct EnglishLearnerMemory: Codable, Equatable, Sendable {
     var weakWords: [EnglishWeakWordItem] = []
     var grammarBlindspots: [EnglishGrammarBlindspot] = []
-    var masteredChunks: [EnglishMasteredChunk] = []
+    var seenChunks: [EnglishEncounteredChunk] = []
+    // Older versions stored every presented expression under this key.
+    enum CodingKeys: String, CodingKey {
+        case weakWords, grammarBlindspots, tutorNotes, tutorNotesUpdatedAt, removedWeakWords, removedPatterns
+        case seenChunks = "masteredChunks"
+    }
     var tutorNotes: String = ""
     var tutorNotesUpdatedAt: Date?
     var removedWeakWords: [String: Date]?
@@ -158,9 +164,13 @@ struct EnglishLearnerMemory: Codable, Equatable, Sendable {
                 .map { "\($0.pattern) (e.g. \"\($0.userExample)\" -> \"\($0.nativeFix)\")" }
             sections.append("Recurring grammar/Chinglish blindspots: " + topSpots.joined(separator: "; "))
         }
-        if !masteredChunks.isEmpty {
-            let recent = masteredChunks.prefix(10).map(\.phrase)
-            sections.append("Recently learned expressions (spiral review occasionally, avoid exact duplicate lessons): " + recent.joined(separator: ", "))
+        let used = seenChunks.filter { $0.usedIndependently == true }.prefix(10).map(\.phrase)
+        let seenOnly = seenChunks.filter { $0.usedIndependently != true }.prefix(10).map(\.phrase)
+        if !seenOnly.isEmpty {
+            sections.append("Previously presented expressions to practice in roleplay: " + seenOnly.joined(separator: ", "))
+        }
+        if !used.isEmpty {
+            sections.append("Expressions the learner independently used in roleplay: " + used.joined(separator: ", "))
         }
         if !tutorNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             sections.append("Long-term tutor observations: " + tutorNotes)
@@ -193,6 +203,7 @@ struct EnglishShadowingDrill: Codable, Identifiable, Equatable, Sendable {
     var lastSpokenTranscript: String? = nil
     var lastEvaluationTokens: [ShadowingWordResult]? = nil
     var aiCoachFeedback: String? = nil
+    var lastAttemptAt: Date?
 }
 
 enum ShadowingWordState: String, Codable, Equatable, Sendable {
@@ -222,6 +233,7 @@ struct EnglishRoleplayTurn: Codable, Identifiable, Equatable, Sendable {
     var nativeRecast: String? = nil
     var blindspotPattern: String? = nil
     var usedTargetPhrases: [String] = []
+    var interrupted: Bool? = nil
     var createdAt: Date = Date()
 }
 
@@ -240,18 +252,32 @@ struct EnglishDailyLesson: Codable, Identifiable, Equatable, Sendable {
     var isCompleted: Bool = false
     var createdAt: Date = Date()
 
-    var completedDrillCount: Int {
-        drills.filter { $0.bestScore != nil }.count
+    // Rebuilt from the journal after decoding. The archive stores a single copy of this baseline.
+    var archivedEntry: EnglishStudyLogEntry?
+    enum CodingKeys: String, CodingKey {
+        case id, dateKey, dayNumber, title, scenarioBrief, tutorGreeting, roleplayMission, chunks, drills
+        case roleplayTurns, activatedPhrases, isCompleted, createdAt
     }
 
-    var averageDrillScore: Int? {
-        let scores = drills.compactMap(\.bestScore).filter { (0...100).contains($0) }
-        guard !scores.isEmpty else { return nil }
-        return Int((scores.reduce(0.0) { $0 + Double($1) } / Double(scores.count)).rounded())
+    var practice: EnglishLessonPractice {
+        var result = archivedEntry?.recordedPractice ?? EnglishLessonPractice()
+        for drill in drills {
+            if let score = drill.bestScore, (0...100).contains(score) {
+                result.record(score: score, for: drill.id)
+            }
+        }
+        let turns = roleplayTurns.filter { $0.speaker == .learner }
+        result.addTurns(turns.map(\.id), phrases: turns.flatMap(\.usedTargetPhrases))
+        return result
     }
 
-    var learnerTurnCount: Int {
-        roleplayTurns.filter { $0.speaker == .learner }.count
+    var completedDrillCount: Int { max(practice.drillScores.count, archivedEntry?.shadowingCompletedCount ?? 0) }
+    var averageDrillScore: Int? { practice.average(including: archivedEntry) }
+    var learnerTurnCount: Int { max(practice.learnerTurnIDs.count, archivedEntry?.spokenTurnCount ?? 0) }
+
+    var hasUnfinishedPractice: Bool {
+        !isCompleted && (drills.contains { $0.lastAttemptAt != nil || $0.bestScore != nil }
+            || roleplayTurns.contains { $0.speaker == .learner })
     }
 }
 
@@ -276,4 +302,138 @@ struct EnglishStudyLogEntry: Codable, Identifiable, Equatable, Sendable {
     var recastPairs: [EnglishRecastPair]
     var newChunks: [String]
     var tutorSummary: String
+    // The shared ISO-8601 encoder truncates Dates to seconds. Preserve edit ordering across a backup round trip.
+    var summaryEditTimestamp: TimeInterval?
+    var summaryUpdatedAt: Date? {
+        get { summaryEditTimestamp.map { Date(timeIntervalSince1970: $0) } }
+        set { summaryEditTimestamp = newValue?.timeIntervalSince1970 }
+    }
+    var practice: EnglishLessonPractice?
+}
+
+// MARK: - Unified Multi-Language Free Practice & Cross-Provider SRS Review Pool
+
+enum CoachPracticeMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case realtime
+    case turnBased
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .realtime: return String(localized: "实时通话")
+        case .turnBased: return String(localized: "回合精练")
+        }
+    }
+}
+
+struct CoachReviewCard: Codable, Identifiable, Equatable, Sendable {
+    static let intervalDays = [1, 3, 7, 14, 30]
+
+    var id: UUID = UUID()
+    var language: String = "en"
+    var expression: String
+    var quote: String
+    var note: String
+    var sourceSessionID: UUID? = nil
+    var due: Date? = nil
+    var successes: Int = 0
+    var updatedAt: Date = Date()
+
+    var dedupeKey: String {
+        "\(language.lowercased())|\(expression.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
+    }
+
+    var isDueNow: Bool {
+        due.map { $0 <= Date() } ?? false
+    }
+
+    mutating func setScheduled(_ scheduled: Bool, now: Date = .now) {
+        due = scheduled ? now : nil
+        successes = 0
+        updatedAt = now
+    }
+
+    mutating func rate(recalled: Bool, now: Date = .now, calendar: Calendar = .current) {
+        let days = Self.intervalDays
+        successes = recalled ? min(max(0, successes), days.count - 1) + 1 : 0
+        due = recalled
+            ? calendar.date(byAdding: .day, value: days[successes - 1], to: calendar.startOfDay(for: now))
+            : now
+        updatedAt = now
+    }
+}
+
+struct CoachPracticeTargetOutcome: Codable, Identifiable, Equatable, Sendable {
+    var id: UUID
+    var expression: String
+    var recalled: Bool? = nil
+}
+
+struct RoleplayTurnAnnotation: Codable, Equatable, Sendable {
+    var turnID: UUID
+    var grammarCorrection: String?
+    var nativeRecast: String?
+    var blindspotPattern: String?
+}
+
+struct CoachPracticeSession: Codable, Identifiable, Equatable, Sendable {
+    var id: UUID = UUID()
+    var profile: PracticeProfile
+    var lastMode: CoachPracticeMode = .realtime
+    var turns: [EnglishRoleplayTurn] = []
+    var targets: [CoachPracticeTargetOutcome] = []
+    var callSeconds: Double = 0
+    var isResumable: Bool = true
+    var reviewed: Bool = false
+    var incompleteTranscript: Bool = false
+    var tutorSummary: String? = nil
+    var preferredProviderID: UUID? = nil
+    var preferredRealtimeModelID: String? = nil
+    var createdAt: Date = Date()
+    var updatedAt: Date = Date()
+
+    var learnerTurnCount: Int {
+        turns.filter { $0.speaker == .learner }.count
+    }
+
+    var displayTitle: String {
+        let scene = profile.trimmedScene
+        return scene.isEmpty ? String(localized: "自由口语练习") : scene
+    }
+
+    mutating func mergeSession(_ other: Self) {
+        guard id == other.id else { return }
+        if other.updatedAt > updatedAt {
+            profile = other.profile
+            lastMode = other.lastMode
+            if let summary = other.tutorSummary, !summary.isEmpty {
+                tutorSummary = summary
+            }
+            preferredProviderID = other.preferredProviderID ?? preferredProviderID
+            preferredRealtimeModelID = other.preferredRealtimeModelID ?? preferredRealtimeModelID
+            updatedAt = other.updatedAt
+        } else if tutorSummary == nil {
+            tutorSummary = other.tutorSummary
+        }
+
+        callSeconds = max(callSeconds, other.callSeconds)
+        reviewed = reviewed || other.reviewed
+        incompleteTranscript = incompleteTranscript || other.incompleteTranscript
+        if !other.isResumable {
+            isResumable = false
+        }
+
+        turns = EnglishRoleplayTurn.mergedTranscript(turns, other.turns)
+
+        var targetIndices = Dictionary(targets.indices.map { (targets[$0].id, $0) }, uniquingKeysWith: min)
+        for incomingTarget in other.targets {
+            if let index = targetIndices[incomingTarget.id] {
+                if targets[index].recalled == nil { targets[index].recalled = incomingTarget.recalled }
+            } else {
+                targetIndices[incomingTarget.id] = targets.count
+                targets.append(incomingTarget)
+            }
+        }
+    }
 }

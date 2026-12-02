@@ -123,17 +123,13 @@ struct ModelInspectorSheet: View {
                         if ModelPricingDisplay.configuredRates(for: spec) == nil && spec.audioRates == nil,
                            let preset = ModelPricingCatalog.match(modelID: spec.id, baseURL: provider.baseURL) {
                             Button {
-                                persist { ModelPricingCatalog.apply(preset, to: &$0) }
-                                if let updatedSpec = currentSpec,
-                                   let records = try? modelContext.fetch(FetchDescriptor<RequestRecord>()) {
-                                    _ = RequestLedger.backfillUnpricedRecords(
-                                        in: records,
-                                        providerID: provider.id,
-                                        modelID: modelID,
-                                        spec: updatedSpec
-                                    )
-                                    try? modelContext.save()
-                                }
+                                var models = provider.models
+                                guard let index = models.firstIndex(where: { $0.id == modelID }) else { return }
+                                ModelPricingCatalog.apply(preset, to: &models[index])
+                                do {
+                                    try RequestLedger.savePricing([.init(provider: provider, models: models, backfill: [models[index]])], in: modelContext)
+                                    saveError = nil
+                                } catch { saveError = error.localizedDescription }
                             } label: {
                                 Label("一键填入主流参考价（\(preset.label)）", systemImage: "wand.and.stars")
                                     .font(.footnote)

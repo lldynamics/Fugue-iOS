@@ -1,0 +1,115 @@
+import Foundation
+import SwiftData
+import XCTest
+@testable import iOSBox
+
+@MainActor
+final class SyncTombstonePrecisionTests: XCTestCase {
+    private let second: TimeInterval = 1_700_000_000
+
+    private func makeContainer() throws -> ModelContainer {
+        let schema = Schema(versionedSchema: CurrentSchema.self)
+        return try ModelContainer(for: schema, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+    }
+
+    private func temporaryDirectory() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    private func archive(memories: [PersonalMemory.Snapshot] = [], tombstones: [SyncTombstone] = []) -> BackupArchive {
+        BackupArchive(formatVersion: BackupArchive.currentFormatVersion, exportedAt: Date(), appVersion: "audit",
+                      providers: [], presets: [], conversations: [], memories: memories, tombstones: tombstones)
+    }
+
+    private func wireRoundTrip(_ archive: BackupArchive) throws -> BackupService.DecodedBackup {
+        let input = EncryptedBackupService.FullPayload(archive: archive, providerSecrets: [], tavilyAPIKey: "", drafts: nil)
+        let encoded = try FugueV2Packager.partitionPayload(input, isEncrypted: true, deviceID: "audit-fixture")
+        let decoded = try FugueV2Packager.assembleFullPayload(hotData: encoded.hotData, coldData: encoded.coldData,
+                                                            manifest: encoded.manifest)
+        return .full(decoded.archive)
+    }
+
+    private func verifyPersistedDeletion(editOffset: TimeInterval, deletionOffset: TimeInterval,
+                                         restartSidecar: Bool, expectRestored: Bool) throws {
+        let dir = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("tombstones.json")
+        let container = try makeContainer()
+        let context = container.mainContext
+        let memory = PersonalMemory(content: "fixture preference", createdAt: Date(timeIntervalSince1970: second - 60))
+        memory.updatedTimestamp = second + editOffset
+        context.insert(memory)
+        try context.save()
+
+        // The remote device still has its copy of the memory when the local deletion is committed.
+        let peerBackup = try wireRoundTrip(archive(memories: [memory.snapshot]))
+        let id = memory.id
+        context.delete(memory)
+        try context.save()
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<PersonalMemory>()), 0)
+
+        let liveStore = SyncTombstoneStore(fileURL: url)
+        let deletion = Date(timeIntervalSince1970: second + deletionOffset)
+        liveStore.recordDeletion(kind: .memory, id: id, at: deletion)
+        XCTAssertEqual(liveStore.latestDeletion(kind: .memory, id: id), deletion)
+        let mergeStore = restartSidecar ? SyncTombstoneStore(fileURL: url) : liveStore
+        XCTAssertEqual(mergeStore.latestDeletion(kind: .memory, id: id), deletion)
+
+        let summary = try BackupService.apply(peerBackup, to: context, knowledgeStore: PresetKnowledgeStore(fileURL: nil),
+                                              tombstonePolicy: .enforce(mergeStore))
+        let saved = try ModelContext(container).fetch(FetchDescriptor<PersonalMemory>())
+        XCTAssertEqual(saved.map(\.id), expectRestored ? [id] : [])
+        XCTAssertEqual(summary.memories, expectRestored ? 1 : 0)
+        let finalStore = SyncTombstoneStore(fileURL: url)
+        XCTAssertEqual(finalStore.latestDeletion(kind: .memory, id: id) == nil, expectRestored)
+    }
+
+    func testOlderEditCannotResurrectDeletedMemoryAfterReopeningSidecar() throws {
+        try verifyPersistedDeletion(editOffset: 0.2, deletionOffset: 0.8, restartSidecar: true, expectRestored: false)
+    }
+
+    func testSameOlderEditIsBlockedBeforeReopeningSidecar() throws {
+        try verifyPersistedDeletion(editOffset: 0.2, deletionOffset: 0.8, restartSidecar: false, expectRestored: false)
+    }
+
+    func testGenuinelyLaterPeerEditSurvivesSameSecondDeletion() throws {
+        try verifyPersistedDeletion(editOffset: 0.8, deletionOffset: 0.2, restartSidecar: true, expectRestored: true)
+    }
+
+    func testLegacyWholeSecondDeletionRemainsReadableAndUnknownDiskKindsDoNotHideIt() throws {
+        let dir = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("tombstones.json")
+        let id = UUID()
+        let bytes = try JSONSerialization.data(withJSONObject: [
+            ["kind": "futureKind", "id": UUID().uuidString, "deletedAt": "2023-11-14T22:13:20Z"],
+            ["kind": "memory", "id": id.uuidString, "deletedAt": "2023-11-14T22:13:20Z"]
+        ])
+        try bytes.write(to: url)
+        let store = SyncTombstoneStore(fileURL: url)
+        XCTAssertEqual(try store.allTombstones().map(\.id), [id])
+        XCTAssertEqual(store.latestDeletion(kind: .memory, id: id), Date(timeIntervalSince1970: second))
+    }
+
+    func testWireTombstoneRemovesAnOlderLocalEdit() throws {
+        let dir = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = SyncTombstoneStore(fileURL: dir.appendingPathComponent("tombstones.json"))
+        let container = try makeContainer()
+        let memory = PersonalMemory(content: "peer retained this copy", createdAt: Date(timeIntervalSince1970: second - 60))
+        memory.updatedTimestamp = second + 0.2
+        container.mainContext.insert(memory)
+        try container.mainContext.save()
+        let mark = SyncTombstone(kind: .memory, id: memory.id, deletedAt: Date(timeIntervalSince1970: second + 0.8))
+        let remote = try wireRoundTrip(archive(tombstones: [mark]))
+        guard case .full(let payload) = remote else { return XCTFail("Expected a complete archive") }
+        XCTAssertEqual(payload.tombstones?.first?.deletedAt, mark.deletedAt)
+        let summary = try BackupService.apply(remote, to: container.mainContext,
+                                              knowledgeStore: PresetKnowledgeStore(fileURL: nil), tombstonePolicy: .enforce(store))
+        XCTAssertEqual(summary.deleted, 1)
+        XCTAssertEqual(try ModelContext(container).fetch(FetchDescriptor<PersonalMemory>()).map(\.id), [])
+        XCTAssertEqual(store.latestDeletion(kind: .memory, id: memory.id), mark.deletedAt)
+    }
+}

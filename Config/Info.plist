@@ -53,10 +53,6 @@
 	     French ANSSI encryption declaration in App Store Connect and add ITSEncryptionExportComplianceCode. -->
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
-	<key>UIBackgroundModes</key>
-	<array><string>fetch</string></array>
-	<key>BGTaskSchedulerPermittedIdentifiers</key>
-	<array><string>$(PRODUCT_BUNDLE_IDENTIFIER).persona-refresh</string></array>
 	<key>UILaunchScreen</key>
 	<dict/>
 </dict>

@@ -240,6 +240,80 @@ final class GroupChatTests: XCTestCase {
         XCTAssertNotNil(active[3].assistanceMetadata.groupReplyToExcerpt)
     }
 
+    func testLaterGroupTurnRequiresTheConnectionApprovedAtSend() async throws {
+        let container = try makeInMemoryContainer()
+        defer { withExtendedLifetime(container) {} }
+        let context = container.mainContext
+        let provider = makeLocalProvider()
+        context.insert(provider)
+        let targets = provider.enabledModels.map { provider.makeTarget(for: $0) }
+        let members = Array(GroupRoomTemplate.builtInTemplates[1].instantiate(using: targets).prefix(2))
+        let conversation = Conversation(title: "Group", primaryTarget: targets[0])
+        var settings = AssistanceSettings()
+        settings.isGroupMode = true
+        settings.groupMembers = members
+        conversation.assistanceSettings = settings
+        context.insert(conversation)
+        try context.save()
+
+        let capture = GroupRequestCapture()
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let engine = ChatEngine(stream: { request in
+            capture.append(request)
+            return AsyncThrowingStream { continuation in
+                let task = Task {
+                    for await _ in gate { break }
+                    continuation.yield(.contentDelta("【赞成】同意。"))
+                    continuation.yield(.done)
+                    continuation.finish()
+                }
+                continuation.onTermination = { _ in task.cancel() }
+            }
+        })
+        XCTAssertEqual(engine.startGroupVote(in: conversation, providers: [provider], context: context), .sent)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while capture.requests.isEmpty && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(capture.requests.count, 1)
+        provider.baseURL = "http://127.0.0.1:11435/v1"
+        release.yield(())
+        release.finish()
+        await waitUntilIdle(engine, conversationID: conversation.id)
+        XCTAssertFalse(engine.isGenerating(in: conversation.id))
+        XCTAssertEqual(capture.requests.count, 1)
+    }
+
+    func testGroupFollowUpsRequireDurableHostMessageBeforeSending() throws {
+        let container = try makeInMemoryContainer()
+        let context = container.mainContext
+        let provider = makeLocalProvider()
+        context.insert(provider)
+        let targets = provider.enabledModels.map { provider.makeTarget(for: $0) }
+        let members = GroupRoomTemplate.builtInTemplates[1].instantiate(using: targets)
+        let conversation = Conversation(title: "Group", primaryTarget: targets[0])
+        var settings = AssistanceSettings()
+        settings.isGroupMode = true
+        settings.groupMembers = members
+        conversation.assistanceSettings = settings
+        context.insert(conversation)
+        try context.save()
+
+        let captured = GroupRequestCapture()
+        let engine = ChatEngine(search: { _ in throw URLError(.unsupportedURL) },
+                                persistNewTurn: { _ in throw CocoaError(.fileWriteOutOfSpace) },
+                                stream: { request in
+                                    captured.append(request)
+                                    return AsyncThrowingStream { $0.finish() }
+                                })
+        XCTAssertEqual(engine.startGroupVote(in: conversation, providers: [provider], context: context), .saveFailed)
+        XCTAssertEqual(engine.summarizeGroupDiscussion(in: conversation, providers: [provider], context: context), .saveFailed)
+        XCTAssertFalse(engine.isGenerating(in: conversation.id))
+        XCTAssertTrue(captured.requests.isEmpty)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<ChatMessage>()), 0)
+    }
+
     func testGroupVoteSummaryAndBargeInInterruption() async throws {
         let container = try makeInMemoryContainer()
         let context = container.mainContext
@@ -659,7 +733,7 @@ final class GroupChatTests: XCTestCase {
         XCTAssertEqual(syncedMsg.assistanceMetadata.groupReactions.first?.emoji, "🤨")
     }
 
-    func testDraftAutosaveGeminiThoughtSignatureReplayAndPersonaVoiceBucket() async throws {
+    func testDraftAutosaveAndGeminiThoughtSignatureReplay() async throws {
         // 1. Debounced ChatDraftState autosave
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("DraftAutosave-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -705,10 +779,6 @@ final class GroupChatTests: XCTestCase {
         let modelParts = try XCTUnwrap(contents[1]["parts"] as? [[String: Any]])
         XCTAssertEqual(modelParts.first?["thought"] as? Bool, true)
         XCTAssertEqual(modelParts.first?["thoughtSignature"] as? String, "sig-thought")
-
-        // 3. Deterministic persona voice bucket
-        let fixedID = UUID(uuidString: "12345678-1234-1234-1234-1234567890AB")!
-        XCTAssertEqual(SpeechService.personaVoiceBucket(for: fixedID), SpeechService.personaVoiceBucket(for: fixedID))
     }
 }
 

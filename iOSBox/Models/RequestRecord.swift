@@ -185,23 +185,10 @@ final class RequestRecord {
         outputChunkCount += 1
     }
 
-    func finish(_ status: RequestStatus, elapsedMs: Int, now: Date = Date(), summaryStore: UsageSummaryStore? = .shared) {
+    func finish(_ status: RequestStatus, elapsedMs: Int, now: Date = Date()) {
         self.status = status
         durationMs = elapsedMs
         endedAt = now
-        if status != .running, status != .blocked {
-            summaryStore?.recordCompletedRequest(
-                startedAt: startedAt,
-                providerID: providerID,
-                succeeded: status == .succeeded,
-                promptTokens: LLMUsage.valid(promptTokens),
-                completionTokens: LLMUsage.valid(completionTokens),
-                cost: estimatedCost,
-                currency: currency,
-                firstOutputMs: firstOutputMs,
-                tokensPerSecond: tokensPerSecond
-            )
-        }
     }
 
     func applyBufferedMetrics(_ metrics: PendingRequestMetrics) {

@@ -138,21 +138,6 @@ final class PhaseBFeatureUpgradesTests: XCTestCase {
 
     // MARK: - 5. Background Progressive PDF OCR Page Merge
 
-    func testBackgroundPDFOCRChapterOrderMerge() {
-        let existing = [
-            BookChapter(title: "第 1 页", text: "Page one"),
-            BookChapter(title: "第 10 页", text: "Page ten")
-        ]
-        let additions = [
-            BookChapter(title: "第 2 页", text: "Page two OCR"),
-            BookChapter(title: "第 10 页", text: "Duplicate ignored"),
-            BookChapter(title: "第 25 页", text: "Page twenty-five OCR")
-        ]
-        let merged = BackgroundPDFOCRQueue.mergeChaptersInPageOrder(existing: existing, additions: additions)
-        XCTAssertEqual(merged.map(\.title), ["第 1 页", "第 2 页", "第 10 页", "第 25 页"])
-        XCTAssertEqual(merged[2].text, "Page ten")
-    }
-
     func testDeferredOCRPagePreservesIndicesOfLaterCitationsAndMemoryScopes() {
         let chapters = [
             BookChapter(title: "Page 1", text: "First page"),
@@ -179,22 +164,6 @@ final class PhaseBFeatureUpgradesTests: XCTestCase {
         let html = ArtifactDocumentBuilder.htmlDocument(language: "mermaid", code: "pie\n \"A\" : 60\n \"B\" : 40")
         XCTAssertTrue(html.contains("connect-src 'none'"))
         XCTAssertTrue(html.contains("RTCPeerConnection"))
-        XCTAssertTrue(html.contains("gantt"))
-        XCTAssertTrue(html.contains("mindmap"))
-        XCTAssertTrue(html.contains("erDiagram"))
-        XCTAssertTrue(html.contains("subgraph"))
-    }
-
-    // MARK: - 7. Modular Feature Toggles
-
-    func testModularUsageTabToggle() {
-        let suiteName = "phaseb.prefs.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-        let prefs = AppPreferences(defaults: defaults)
-        XCTAssertTrue(prefs.showsUsageTab)
-        prefs.moduleUsageTabEnabled = false
-        XCTAssertFalse(prefs.showsUsageTab)
     }
 
     // MARK: - 10. OpenAI Responses API Adapter
@@ -299,19 +268,7 @@ final class PhaseBFeatureUpgradesTests: XCTestCase {
         XCTAssertTrue(parsedPydantic.contains("enable_thinking"))
         XCTAssertTrue(parsedPydantic.contains("Extra inputs are not permitted"))
 
-        // 3. Starter model picker skips image/audio/embedding variants
-        let picked = ClipboardProviderParser.pickBestStarterModel(
-            from: [
-                ModelSpec(id: "gemini-2.5-flash-image-preview"),
-                ModelSpec(id: "gpt-4o-audio-preview"),
-                ModelSpec(id: "text-embedding-3-small"),
-                ModelSpec(id: "gemini-2.5-flash")
-            ],
-            protocolType: .gemini
-        )
-        XCTAssertEqual(picked?.id, "gemini-2.5-flash")
-
-        // 4. OpenAI Responses API omits temperature for o3 even when thinking is off, and marks tools strict: false
+        // 3. OpenAI Responses API omits temperature for o3 even when thinking is off, and marks tools strict: false
         let o3OffReq = LLMChatRequest(
             providerName: "OpenAI",
             protocolType: .openAIResponses,

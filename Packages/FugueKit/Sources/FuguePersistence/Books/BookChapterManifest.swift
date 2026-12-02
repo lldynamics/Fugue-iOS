@@ -4,7 +4,11 @@ import FugueCore
 
 public extension UUID {
     init(contentOf data: Data) {
-        let b = Array(SHA256.hash(data: data).prefix(16))
+        self.init(manuscriptDigest: SHA256.hash(data: data))
+    }
+
+    fileprivate init(manuscriptDigest: SHA256.Digest) {
+        let b = Array(manuscriptDigest.prefix(16))
         self.init(uuid: (
             b[0], b[1], b[2], b[3], b[4], b[5], (b[6] & 15) | 128, b[7],
             (b[8] & 63) | 128, b[9], b[10], b[11], b[12], b[13], b[14], b[15]
@@ -129,6 +133,27 @@ public enum BookChapterCASHelper {
             guard let text = store.loadText(forDigest: meta.blobDigest) else { return nil }
             return BookChapter(title: meta.title, text: text)
         }
+    }
+
+    /// Hash the same compact JSON array used for book IDs while keeping one chapter in memory.
+    public static func manuscriptIdentifier(manifest: [BookChapterMeta], from store: CASBlobStore) throws -> UUID {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        var hash = SHA256()
+        hash.update(data: Data([0x5b])) // [
+        for (index, meta) in manifest.enumerated() {
+            try Task.checkCancellation()
+            try autoreleasepool {
+                guard meta.index == index, meta.byteSize >= 0,
+                      let bytes = store.loadData(forDigest: meta.blobDigest, maximumBytes: meta.byteSize),
+                      bytes.count == meta.byteSize, CASBlobStore.sha256Hex(of: bytes) == meta.blobDigest.lowercased(),
+                      let text = String(data: bytes, encoding: .utf8) else { throw CocoaError(.fileReadCorruptFile) }
+                if index > 0 { hash.update(data: Data([0x2c])) }
+                hash.update(data: try encoder.encode(BookChapter(title: meta.title, text: text)))
+            }
+        }
+        hash.update(data: Data([0x5d])) // ]
+        return UUID(manuscriptDigest: hash.finalize())
     }
 
     public static func encodeCanonicalManuscript(_ chapters: [BookChapter]) throws -> Data {

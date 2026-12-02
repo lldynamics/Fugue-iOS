@@ -3,6 +3,8 @@ var ExtensionPreprocessingJS = {
     run: function (arguments) {
         try {
             var maxChars = 60000;
+            var maxURLChars = 8192;
+            var remainingNodeBudget = 20000;
             var wasTruncated = false;
 
             var excludedTags = {
@@ -54,7 +56,8 @@ var ExtensionPreprocessingJS = {
                     } catch (_) {}
                 }
                 var cur = el;
-                while (cur && cur.nodeType === 1) {
+                var parentBudget = 128;
+                while (cur && cur.nodeType === 1 && parentBudget-- > 0) {
                     if (cur.style && typeof cur.style.fontSize === "string" && cur.style.fontSize.length > 0) {
                         return parseFloat(cur.style.fontSize) === 0;
                     }
@@ -62,32 +65,6 @@ var ExtensionPreprocessingJS = {
                         var st = cur.getAttribute("style");
                         var m = st && /(?:^|;)\s*font-size\s*:\s*([^;]+)/i.exec(st);
                         if (m) return parseFloat(m[1]) === 0;
-                    }
-                    cur = cur.parentElement || cur.parentNode;
-                }
-                return false;
-            }
-
-            function isHiddenOrExcludedInAncestors(el, stopAt) {
-                var cur = el;
-                while (cur && cur !== stopAt && cur.nodeType === 1) {
-                    if (excludedTags[tagNameOf(cur)] || isNodeSelfHidden(cur)) {
-                        return true;
-                    }
-                    cur = cur.parentElement || cur.parentNode;
-                }
-                return false;
-            }
-
-            function hasAncestorInSet(el, lookupSet, fallbackList) {
-                var cur = el ? (el.parentElement || el.parentNode) : null;
-                while (cur) {
-                    if (lookupSet) {
-                        if (lookupSet.has(cur)) return true;
-                    } else {
-                        for (var i = 0; i < fallbackList.length; i++) {
-                            if (fallbackList[i] === cur) return true;
-                        }
                     }
                     cur = cur.parentElement || cur.parentNode;
                 }
@@ -149,8 +126,6 @@ var ExtensionPreprocessingJS = {
 
                 var segments = [];
                 var totalLen = 0;
-                var visitedNodes = 0;
-                var maxVisitedNodes = 20000;
                 var hitLimit = false;
                 var rootIsPre = tagNameOf(rootNode) === "PRE";
                 var rootIsCode = tagNameOf(rootNode) === "CODE";
@@ -170,8 +145,7 @@ var ExtensionPreprocessingJS = {
                     }
                     var node = item.node;
                     if (!node) continue;
-                    visitedNodes++;
-                    if (visitedNodes > maxVisitedNodes) {
+                    if (remainingNodeBudget-- <= 0) {
                         hitLimit = true;
                         break;
                     }
@@ -220,7 +194,7 @@ var ExtensionPreprocessingJS = {
 
                         var kids = node.childNodes;
                         if (kids && kids.length) {
-                            var remainingNodes = Math.max(0, maxVisitedNodes - visitedNodes - stack.length);
+                            var remainingNodes = Math.max(0, remainingNodeBudget - stack.length);
                             if (kids.length > remainingNodes) hitLimit = true;
                             for (var k = Math.min(kids.length, remainingNodes) - 1; k >= 0; k--) {
                                 stack.push({
@@ -242,39 +216,44 @@ var ExtensionPreprocessingJS = {
                 return { text: normalizeSegments(segments), truncated: hitLimit };
             }
 
-            var rawSelection = String((window.getSelection && window.getSelection()) || "");
+            var fullSelection = String((window.getSelection && window.getSelection()) || "");
+            var rawSelection = fullSelection.slice(0, maxChars + 1);
             var text = "";
             if (rawSelection.trim()) {
+                wasTruncated = rawSelection.length < fullSelection.length;
                 text = rawSelection
                     .replace(/\r\n?/g, "\n")
                     .replace(/\n{3,}/g, "\n\n")
                     .replace(/^\n+|\s+$/g, "");
             } else {
-                var rawArticles = [];
-                if (document.querySelectorAll) {
-                    var nodeList = document.querySelectorAll("article");
-                    for (var a = 0; a < nodeList.length; a++) {
-                        rawArticles.push(nodeList[a]);
-                    }
-                } else if (document.querySelector) {
-                    var singleArticle = document.querySelector("article");
-                    if (singleArticle) rawArticles.push(singleArticle);
-                }
-
-                var visibleArticles = [];
-                for (var idx = 0; idx < rawArticles.length; idx++) {
-                    var art = rawArticles[idx];
-                    if (art && !isHiddenOrExcludedInAncestors(art, null)) {
-                        visibleArticles.push(art);
-                    }
-                }
-                var visibleSet = (typeof Set !== "undefined") ? new Set(visibleArticles) : null;
                 var topArticles = [];
-                for (var t = 0; t < visibleArticles.length; t++) {
-                    if (!hasAncestorInSet(visibleArticles[t], visibleSet, visibleArticles)) {
-                        topArticles.push(visibleArticles[t]);
+                var mainEl = null;
+                var roleMain = null;
+                var discoveryBudget = 10000;
+                var root = document.documentElement || document.body;
+                var pending = root ? [{ node: root, inArticle: false }] : [];
+                var discoveryTruncated = false;
+                while (pending.length && discoveryBudget > 0) {
+                    var entry = pending.pop();
+                    discoveryBudget--;
+                    var el = entry.node;
+                    if (!el || el.nodeType !== 1) continue;
+                    var tag = tagNameOf(el);
+                    if (excludedTags[tag] || isNodeSelfHidden(el)) continue;
+                    if (!mainEl && tag === "MAIN") mainEl = el;
+                    if (!roleMain && el.getAttribute && el.getAttribute("role") === "main") roleMain = el;
+                    if (!entry.inArticle && tag === "ARTICLE") {
+                        if (topArticles.length < 128) topArticles.push(el);
+                        else discoveryTruncated = true;
+                    }
+                    var children = el.childNodes || [];
+                    var slots = Math.min(children.length, Math.max(0, discoveryBudget - pending.length));
+                    if (slots < children.length) discoveryTruncated = true;
+                    for (var k = slots - 1; k >= 0; k--) {
+                        pending.push({ node: children[k], inArticle: entry.inArticle || tag === "ARTICLE" });
                     }
                 }
+                mainEl = mainEl || roleMain;
 
                 var substantiveTexts = [];
                 var cumulativeSubstantiveLen = 0;
@@ -300,15 +279,6 @@ var ExtensionPreprocessingJS = {
                     ? substantiveTexts.join("\n\n")
                     : bestArticleText;
 
-                var mainEl = null;
-                if (document.querySelector) {
-                    var m1 = document.querySelector("main");
-                    var m2 = !m1 ? document.querySelector("[role='main'], [role=\"main\"]") : null;
-                    var pickedMain = m1 || m2;
-                    if (pickedMain && !isHiddenOrExcludedInAncestors(pickedMain, null)) {
-                        mainEl = pickedMain;
-                    }
-                }
                 var bodyEl = (document.body && !isNodeSelfHidden(document.body))
                     ? document.body
                     : document.documentElement;
@@ -337,7 +307,7 @@ var ExtensionPreprocessingJS = {
                 }
 
                 text = chosenText;
-                wasTruncated = chosenTruncated;
+                wasTruncated = discoveryTruncated || chosenTruncated;
             }
 
             if (text.length > maxChars) {
@@ -346,6 +316,7 @@ var ExtensionPreprocessingJS = {
             }
             var pageTitle = String(document.title || "").slice(0, 300);
             var pageURL = String(document.URL || (window.location && window.location.href) || "");
+            if (pageURL.length > maxURLChars) pageURL = "";
             arguments.completionFunction({
                 title: pageTitle,
                 url: pageURL,
@@ -355,7 +326,7 @@ var ExtensionPreprocessingJS = {
         } catch (e) {
             arguments.completionFunction({
                 title: String((document && document.title) || "").slice(0, 300),
-                url: String((window.location && window.location.href) || ""),
+                url: "",
                 text: "",
                 truncated: false
             });

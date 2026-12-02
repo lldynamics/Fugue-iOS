@@ -10,10 +10,68 @@ private final class PDFOCRCancellationToken: @unchecked Sendable {
     func cancel() { state.withLock { $0 = true } }
 }
 
-private final class SendablePDFBox: @unchecked Sendable {
-    let document: PDFDocument?
-    init(data: Data) {
-        self.document = PDFDocument(data: data)
+private enum PDFOCRInput: Sendable {
+    case memory(Data)
+    case retained(PDFOCRJobStore)
+
+    var store: PDFOCRJobStore? {
+        if case .retained(let store) = self { return store }
+        return nil
+    }
+}
+
+/// PDFKit objects stay on the worker. The main actor only receives committed progress.
+private actor PDFOCRWorker {
+    private var document: PDFDocument?
+    private var documentID: UUID?
+
+    func release(_ id: UUID) {
+        if documentID == id {
+            document = nil
+            documentID = nil
+        }
+    }
+
+    func process(_ pages: ArraySlice<Int>, input: PDFOCRInput, id: UUID, total: Int, container: ModelContainer,
+                 cancellation: PDFOCRCancellationToken) async throws -> (recognized: Int, changed: Bool) {
+        guard !cancellation.isCancelled else { throw CancellationError() }
+        if documentID != id || document == nil {
+            document = nil
+            documentID = nil
+            let data: Data
+            switch input {
+            case .memory(let bytes): data = bytes
+            case .retained(let store):
+                let url = store.source(id)
+                let info = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+                guard info.isRegularFile == true, let size = info.fileSize, size <= BookImporter.maximumFileBytes else {
+                    throw BookImportError.fileLimit
+                }
+                data = try Data(contentsOf: url, options: .mappedIfSafe)
+            }
+            guard data.count <= BookImporter.maximumFileBytes, UUID(contentOf: data) == id,
+                  let pdf = PDFDocument(data: data), pdf.pageCount == total else { throw BookImportError.invalidBook }
+            guard !pdf.isLocked, pdf.allowsCopying else { throw BookImportError.locked }
+            document = pdf
+            documentID = id
+        }
+        guard let document else { throw BookImportError.invalidBook }
+        var chapters: [BookChapter] = []
+        for index in pages {
+            guard !cancellation.isCancelled else { throw CancellationError() }
+            let image = try autoreleasepool {
+                guard let page = document.page(at: index) else { throw BookImportError.invalidBook }
+                return try PDFOCRService.rasterize(page)
+            }
+            guard let image else { continue }
+            let text = try await DocumentOCRService.recognizePageImage(image)
+            if !text.isEmpty { chapters.append(BookChapter(title: String(localized: "第 \(index + 1) 页"), text: text)) }
+        }
+        guard !chapters.isEmpty else { return (0, false) }
+        let added = try BookChapterCASHelper.shardChapters(chapters, into: .shared)
+        let changed = try BackgroundPDFOCRQueue.mergeIntoStoredBook(bookID: id, additions: added, container: container,
+                                                                   cancellation: cancellation).changed
+        return (chapters.count, changed)
     }
 }
 
@@ -23,8 +81,12 @@ struct PDFOCRJobProgress: Identifiable, Equatable, Sendable {
     var completedPages: Int
     var totalPages: Int
     var recognizedNewPages: Int
-    var isFinished: Bool = false
-    var errorMessage: String? = nil
+    var omittedLegacyPages: [Int] = []
+    enum Status: Equatable {
+        case running, completed, noReadableText
+        case failed(message: String, remaining: [Int], canRetry: Bool)
+    }
+    var status: Status = .running
 
     var fractionCompleted: Double {
         guard totalPages > 0 else { return 1.0 }
@@ -43,10 +105,118 @@ final class BackgroundPDFOCRQueue {
     @ObservationIgnored private var runningTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var cancellationTokens: [UUID: PDFOCRCancellationToken] = [:]
     @ObservationIgnored private var jobTokens: [UUID: UUID] = [:]
+    @ObservationIgnored private var retryActions: [UUID: () -> Void] = [:]
+    @ObservationIgnored private var retainedStores: [UUID: PDFOCRJobStore] = [:]
+    @ObservationIgnored private var owners: [UUID: ObjectIdentifier] = [:]
     @ObservationIgnored private var serialWorkerTail: Task<Void, Never>?
+    @ObservationIgnored private let serialOCRWorker = PDFOCRWorker()
 
     var orderedJobs: [PDFOCRJobProgress] {
         activeJobs.values.sorted { $0.bookTitle < $1.bookTitle }
+    }
+
+    func continueImport(_ result: BookImporter.ProgressiveImportResult, book: BookVolume, context: ModelContext) async throws {
+        try Task.checkCancellation()
+        guard result.totalPDFPages > 0 else { return }
+        let id = book.id, container = context.container
+        let previous = runningTasks[id]
+        if previous != nil || activeJobs[id] != nil { stopInMemory(id) }
+        if let previous { await previous.value }
+        try Task.checkCancellation()
+        var manifest = book.chapterManifest
+        let incoming = result.prepared.chapterManifest
+        if result.prepared.id == id, previous != nil || incoming != manifest {
+            let worker = Task.detached(priority: .utility) {
+                try Self.mergeIntoStoredBook(bookID: id, additions: incoming, container: container)
+            }
+            let update = try await withTaskCancellationHandler {
+                try await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            manifest = update.manifest
+            if update.changed { await didUpdateBook(id, in: container) }
+        }
+        let deferred = Set(result.remainingPDFPageIndices)
+        let pageNumbers = Set(manifest.compactMap { Self.extractPageNumber(from: $0.title) })
+        let omitted = incoming.compactMap { chapter -> Int? in
+            guard let number = Self.extractPageNumber(from: chapter.title), !pageNumbers.contains(number),
+                  deferred.contains(number - 1) || !chapter.previewSnippet.isEmpty else { return nil }
+            return number
+        }
+        let readable = Set(manifest.compactMap { $0.previewSnippet.isEmpty ? nil : Self.extractPageNumber(from: $0.title) })
+        let remaining = result.remainingPDFPageIndices.filter { pageNumbers.contains($0 + 1) && !readable.contains($0 + 1) }
+        try Task.checkCancellation()
+        let store = PDFOCRJobStore(container: container)
+        if let data = result.pdfDataForContinuation, !remaining.isEmpty {
+            let record = PDFOCRJobStore.Record(remaining: remaining, total: result.totalPDFPages, omitted: omitted)
+            try store?.save(record, for: id)
+            start(id, title: book.title, input: store.map(PDFOCRInput.retained) ?? .memory(data),
+                  record: record, context: context)
+        } else {
+            try store?.remove(id)
+            retainedStores.removeValue(forKey: id)
+            if !omitted.isEmpty {
+                activeJobs[id] = PDFOCRJobProgress(id: id, bookTitle: book.title, completedPages: result.totalPDFPages - omitted.count,
+                    totalPages: result.totalPDFPages, recognizedNewPages: 0, omittedLegacyPages: omitted, status: .completed)
+            }
+        }
+    }
+
+    func resumePending(in context: ModelContext) async {
+        guard PersistenceController.canCommitUserData(in: context), let store = PDFOCRJobStore(container: context.container) else { return }
+        let ids: [UUID]
+        do { ids = try await Task.detached(priority: .utility) { try store.ids() }.value }
+        catch {
+            Logger(subsystem: "Fugue", category: "PDFOCR").error("Could not enumerate saved OCR jobs: \(error.localizedDescription)")
+            return
+        }
+        let reader = ModelContext(context.container)
+        for id in ids {
+            guard !Task.isCancelled else { return }
+            guard activeJobs[id] == nil else { continue }
+            var title = id.uuidString
+            do {
+                guard let book = try BookLibrary.find(id, in: reader) else { try store.remove(id); continue }
+                title = book.title
+                var record = try store.load(id)
+                let manifest = book.chapterManifest
+                let available = Set(manifest.compactMap { Self.extractPageNumber(from: $0.title) })
+                let readable = Set(manifest.compactMap { $0.previewSnippet.isEmpty ? nil : Self.extractPageNumber(from: $0.title) })
+                // A process may have stopped after committing a batch but before advancing the cursor.
+                let missing = record.remaining.filter { !available.contains($0 + 1) }.map { $0 + 1 }
+                record.omitted = Set(record.omitted).union(missing).sorted()
+                record.recognized += record.remaining.filter { readable.contains($0 + 1) }.count
+                record.remaining.removeAll { readable.contains($0 + 1) || !available.contains($0 + 1) }
+                if record.noReadableText && !readable.isEmpty { record.noReadableText = false }
+                start(id, title: title, input: .retained(store), record: record, context: context)
+            } catch {
+                retainedStores[id] = store
+                owners[id] = ObjectIdentifier(context.container)
+                activeJobs[id] = .init(id: id, bookTitle: title, completedPages: 0, totalPages: 0, recognizedNewPages: 0,
+                                       status: .failed(message: error.localizedDescription, remaining: [], canRetry: true))
+                retryActions[id] = { [weak self] in
+                    self?.stopInMemory(id)
+                    Task { await self?.resumePending(in: context) }
+                }
+            }
+        }
+    }
+
+    /// iOS can suspend the process at any point after backgrounding. The next foreground
+    /// uses the same checkpoint path as launching in a new process.
+    func suspend(in container: ModelContainer) {
+        let ids = runningTasks.keys.filter { owners[$0] == ObjectIdentifier(container) && retainedStores[$0] != nil }
+        for id in ids { stopInMemory(id) }
+    }
+
+    private func didUpdateBook(_ id: UUID, in container: ModelContainer) async {
+        if !container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
+            WebDAVAutoSyncCoordinator.shared.markLocalDataChanged()
+            SearchIndexer.shared.markBookDirty(id, in: container)
+        }
+        await BookReferenceSearch.shared.invalidate(bookID: id)
+        await ProjectKnowledgeSearch.shared.invalidate(volumeID: id)
     }
 
     func enqueue(
@@ -56,171 +226,198 @@ final class BackgroundPDFOCRQueue {
         remainingPageIndices: [Int],
         totalPDFPages: Int,
         modelContext: ModelContext,
-        batchSize: Int = 8
+        batchSize: Int = 8,
+        previouslyRecognized: Int = 0,
+        omittedLegacyPages: [Int] = []
     ) {
         guard !remainingPageIndices.isEmpty else { return }
-        cancel(bookID: bookID)
+        start(bookID, title: bookTitle, input: .memory(pdfData),
+              record: .init(remaining: remainingPageIndices, total: totalPDFPages, recognized: previouslyRecognized,
+                            omitted: omittedLegacyPages), context: modelContext, batchSize: batchSize)
+    }
 
-        let jobToken = UUID()
-        let cancelToken = PDFOCRCancellationToken()
-        jobTokens[bookID] = jobToken
-        cancellationTokens[bookID] = cancelToken
+    private func start(_ id: UUID, title: String, input: PDFOCRInput, record: PDFOCRJobStore.Record,
+                       context: ModelContext, batchSize: Int = 8) {
+        stopInMemory(id)
+        let generation = UUID()
+        jobTokens[id] = generation
+        owners[id] = ObjectIdentifier(context.container)
+        retainedStores[id] = input.store
+        activeJobs[id] = PDFOCRJobProgress(id: id, bookTitle: title,
+            completedPages: record.total - record.remaining.count - record.omitted.count, totalPages: record.total,
+            recognizedNewPages: record.recognized, omittedLegacyPages: record.omitted)
+        if record.noReadableText {
+            offerBlankRetry(id, title: title, input: input, record: record, context: context, batchSize: batchSize)
+            return
+        }
 
-        let alreadyDone = max(0, totalPDFPages - remainingPageIndices.count)
-        activeJobs[bookID] = PDFOCRJobProgress(
-            id: bookID,
-            bookTitle: bookTitle,
-            completedPages: alreadyDone,
-            totalPages: max(totalPDFPages, remainingPageIndices.count),
-            recognizedNewPages: 0
-        )
-
-        let safeBatch = max(1, batchSize)
-        let container = modelContext.container
-        let previousTail = serialWorkerTail
-
-        let task = Task { [weak self] in
-            if let previousTail {
-                await previousTail.value
-            }
-            guard !Task.isCancelled && !cancelToken.isCancelled else {
-                await MainActor.run { [weak self] in
-                    guard let self, self.jobTokens[bookID] == jobToken else { return }
-                    self.runningTasks.removeValue(forKey: bookID)
-                    self.cancellationTokens.removeValue(forKey: bookID)
-                    self.jobTokens.removeValue(forKey: bookID)
-                    self.activeJobs.removeValue(forKey: bookID)
-                }
-                return
-            }
-
-            let pdfBox = await Task.detached(priority: .utility) {
-                UUID(contentOf: pdfData) == bookID ? SendablePDFBox(data: pdfData) : nil
-            }.value
-
-            guard let pdfBox, pdfBox.document?.pageCount == totalPDFPages else {
-                if self?.jobTokens[bookID] == jobToken {
-                    self?.activeJobs[bookID]?.errorMessage = BookImportError.invalidBook.localizedDescription
-                    self?.activeJobs[bookID]?.isFinished = true
-                    self?.runningTasks.removeValue(forKey: bookID)
-                    self?.cancellationTokens.removeValue(forKey: bookID)
-                }
-                return
-            }
-            var pendingIndex = 0
-            while pendingIndex < remainingPageIndices.count {
-                if Task.isCancelled || cancelToken.isCancelled { break }
-                let end = min(pendingIndex + safeBatch, remainingPageIndices.count)
-                let slice = Array(remainingPageIndices[pendingIndex..<end])
-                pendingIndex = end
-
-                let recognized: [BookChapter] = await Task.detached(priority: .utility) {
-                    guard !cancelToken.isCancelled, let pdf = pdfBox.document, !pdf.isLocked else { return [] }
-                    var found: [BookChapter] = []
-                    for pageIndex in slice {
-                        if Task.isCancelled || cancelToken.isCancelled { break }
-                        let text: String = autoreleasepool {
-                            guard let page = pdf.page(at: pageIndex) else { return "" }
-                            return PDFOCRService.recognizeText(on: page)
-                        }
-                        if !text.isEmpty {
-                            found.append(BookChapter(
-                                title: String(localized: "第 \(pageIndex + 1) 页"),
-                                text: text
-                            ))
-                        }
-                    }
-                    return found
-                }.value
-
-                if Task.isCancelled || cancelToken.isCancelled { break }
-
-                guard let self, self.jobTokens[bookID] == jobToken else { return }
-                do {
-                    if !recognized.isEmpty {
-                        try self.mergeIntoStoredBook(bookID: bookID, additions: recognized, container: container)
-                    }
-                    if var progress = self.activeJobs[bookID] {
-                        progress.completedPages = min(progress.totalPages, progress.completedPages + slice.count)
-                        progress.recognizedNewPages += recognized.count
-                        self.activeJobs[bookID] = progress
-                    }
-                } catch {
-                    self.activeJobs[bookID]?.errorMessage = error.localizedDescription
-                    break
+        let token = PDFOCRCancellationToken()
+        cancellationTokens[id] = token
+        let task = Task(priority: .utility) { [weak self] in
+            guard let self, !token.isCancelled else { return }
+            defer {
+                self.releaseQueuedDocument(id)
+                if self.jobTokens[id] == generation {
+                    self.runningTasks[id] = nil
+                    self.cancellationTokens[id] = nil
                 }
             }
-
-            await MainActor.run { [weak self] in
-                guard let self, self.jobTokens[bookID] == jobToken else { return }
-                self.runningTasks.removeValue(forKey: bookID)
-                self.cancellationTokens.removeValue(forKey: bookID)
-                guard !Task.isCancelled && !cancelToken.isCancelled else {
-                    self.jobTokens.removeValue(forKey: bookID)
-                    self.activeJobs.removeValue(forKey: bookID)
-                    return
+            var cursor = record
+            do {
+                while !cursor.remaining.isEmpty {
+                    let pages = cursor.remaining.prefix(min(4, max(1, batchSize)))
+                    let batch = try await self.processQueuedBatch(pages, input: input, id: id, total: record.total,
+                                                                  container: context.container, cancellation: token)
+                    if batch.changed { await self.didUpdateBook(id, in: context.container) }
+                    guard !token.isCancelled, self.jobTokens[id] == generation else { return }
+                    var next = cursor
+                    next.recognized += batch.recognized
+                    next.remaining.removeFirst(pages.count)
+                    try input.store?.save(next, for: id)
+                    cursor = next
+                    self.activeJobs[id]?.completedPages = cursor.total - cursor.remaining.count - cursor.omitted.count
+                    self.activeJobs[id]?.recognizedNewPages = cursor.recognized
                 }
-                if var progress = self.activeJobs[bookID] {
-                    if progress.errorMessage == nil { progress.completedPages = progress.totalPages }
-                    progress.isFinished = true
-                    self.activeJobs[bookID] = progress
-                }
-                Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: .seconds(5))
-                    guard let self, self.jobTokens[bookID] == jobToken else { return }
-                    if self.activeJobs[bookID]?.isFinished == true && self.activeJobs[bookID]?.errorMessage == nil {
-                        self.activeJobs.removeValue(forKey: bookID)
-                        self.jobTokens.removeValue(forKey: bookID)
+                guard !token.isCancelled else { return }
+                if cursor.recognized == 0 && cursor.omitted.isEmpty {
+                    guard let book = try BookLibrary.find(id, in: ModelContext(context.container)) else { throw BookImportError.unavailable }
+                    if !book.chapterManifest.contains(where: { !$0.previewSnippet.isEmpty }) {
+                        cursor.noReadableText = true
+                        try input.store?.save(cursor, for: id)
+                        self.offerBlankRetry(id, title: title, input: input, record: cursor, context: context, batchSize: batchSize)
+                        return
                     }
+                }
+                try input.store?.remove(id)
+                self.retainedStores[id] = nil
+                self.activeJobs[id]?.status = .completed
+                if cursor.omitted.isEmpty {
+                    Task { @MainActor [weak self] in
+                        try? await Task.sleep(for: .seconds(5))
+                        guard let self, self.jobTokens[id] == generation else { return }
+                        self.stopInMemory(id)
+                    }
+                }
+            } catch {
+                guard !token.isCancelled, self.jobTokens[id] == generation else { return }
+                self.activeJobs[id]?.status = .failed(message: error.localizedDescription, remaining: cursor.remaining, canRetry: true)
+                self.retryActions[id] = { [weak self] in
+                    self?.start(id, title: title, input: input, record: cursor, context: context, batchSize: batchSize)
                 }
             }
         }
-        runningTasks[bookID] = task
-        serialWorkerTail = task
+        runningTasks[id] = task
     }
 
-    func cancel(bookID: UUID) {
-        cancellationTokens.removeValue(forKey: bookID)?.cancel()
-        runningTasks.removeValue(forKey: bookID)?.cancel()
-        jobTokens.removeValue(forKey: bookID)
-        activeJobs.removeValue(forKey: bookID)
+    private func processQueuedBatch(_ pages: ArraySlice<Int>, input: PDFOCRInput, id: UUID, total: Int,
+                                    container: ModelContainer, cancellation: PDFOCRCancellationToken) async throws -> (recognized: Int, changed: Bool) {
+        let previous = serialWorkerTail
+        let worker = serialOCRWorker
+        let batch = Task(priority: .utility) {
+            await previous?.value
+            try Task.checkCancellation()
+            return try await worker.process(pages, input: input, id: id, total: total,
+                                            container: container, cancellation: cancellation)
+        }
+        serialWorkerTail = Task { _ = await batch.result }
+        return try await withTaskCancellationHandler { try await batch.value } onCancel: { batch.cancel() }
+    }
+
+    private func releaseQueuedDocument(_ id: UUID) {
+        let previous = serialWorkerTail
+        let worker = serialOCRWorker
+        serialWorkerTail = Task {
+            await previous?.value
+            await worker.release(id)
+        }
+    }
+
+    private func offerBlankRetry(_ id: UUID, title: String, input: PDFOCRInput, record: PDFOCRJobStore.Record,
+                                 context: ModelContext, batchSize: Int) {
+        activeJobs[id]?.status = .noReadableText
+        retryActions[id] = { [weak self] in
+            guard let self else { return }
+            let retry = PDFOCRJobStore.Record(remaining: Array(0..<record.total), total: record.total)
+            do {
+                try input.store?.save(retry, for: id)
+                self.start(id, title: title, input: input, record: retry, context: context, batchSize: batchSize)
+            } catch {
+                self.activeJobs[id]?.status = .failed(message: error.localizedDescription, remaining: retry.remaining, canRetry: true)
+            }
+        }
+    }
+
+    func retry(bookID: UUID) { retryActions[bookID]?() }
+
+    private func stopInMemory(_ id: UUID) {
+        retryActions[id] = nil
+        cancellationTokens.removeValue(forKey: id)?.cancel()
+        runningTasks.removeValue(forKey: id)?.cancel()
+        jobTokens[id] = nil
+        owners[id] = nil
+        retainedStores[id] = nil
+        activeJobs[id] = nil
+    }
+
+    func cancel(bookID: UUID, in container: ModelContainer? = nil) {
+        let store: PDFOCRJobStore?
+        if let container { store = PDFOCRJobStore(container: container) }
+        else { store = retainedStores[bookID] }
+        if let container, let owner = owners[bookID], owner != ObjectIdentifier(container) {
+            do { try store?.remove(bookID) }
+            catch { Logger(subsystem: "Fugue", category: "PDFOCR").error("Could not remove a saved OCR job: \(error.localizedDescription)") }
+            return
+        }
+        let title = activeJobs[bookID]?.bookTitle ?? bookID.uuidString
+        stopInMemory(bookID)
+        do {
+            try store?.remove(bookID)
+            retainedStores[bookID] = nil
+        } catch {
+            retainedStores[bookID] = store
+            activeJobs[bookID] = .init(id: bookID, bookTitle: title, completedPages: 0, totalPages: 0,
+                recognizedNewPages: 0, status: .failed(message: error.localizedDescription, remaining: [], canRetry: false))
+        }
     }
 
     func dismissFinished(bookID: UUID) {
-        if activeJobs[bookID]?.isFinished == true {
-            activeJobs.removeValue(forKey: bookID)
-            jobTokens.removeValue(forKey: bookID)
-        }
+        guard let job = activeJobs[bookID], job.status != .running else { return }
+        cancel(bookID: bookID)
     }
 
-    private func mergeIntoStoredBook(bookID: UUID, additions: [BookChapter], container: ModelContainer) throws {
-        let ctx = ModelContext(container)
-        guard let book = try BookLibrary.find(bookID, in: ctx) else { throw BookImportError.unavailable }
-        let existing = try book.loadChapters()
+    fileprivate nonisolated static func mergeIntoStoredBook(bookID: UUID, additions: [BookChapterMeta],
+                container: ModelContainer, cancellation: PDFOCRCancellationToken? = nil) throws -> (manifest: [BookChapterMeta], changed: Bool) {
+        try Task.checkCancellation()
+        let context = ModelContext(container)
+        var fetch = FetchDescriptor<BookVolume>(predicate: #Predicate { $0.id == bookID })
+        fetch.fetchLimit = 1
+        guard let book = try context.fetch(fetch).first else { throw BookImportError.unavailable }
+        let existing = book.chapterManifest
         guard !existing.isEmpty else { throw BookImportError.invalidBook }
-        let merged = Self.mergeChaptersInPageOrder(existing: existing, additions: additions)
-        let manuscript = BookManuscript(title: book.title, chapters: merged)
-        let encoded = try manuscript.encoded()
-        let bookTitle = book.title
-        let importedAt = book.importedAt
-        let isPersistent = !container.configurations.allSatisfy(\.isStoredInMemoryOnly)
-        try book.setChapters(merged, canonicalByteCount: encoded.count)
-        try ctx.save()
-        if isPersistent {
-            WebDAVAutoSyncCoordinator.shared.markLocalDataChanged()
+        // Older sparse manifests may already have citations, reading positions and spoiler limits keyed by ordinal.
+        // Fill an existing slot or append after the last page. Never shift an existing chapter.
+        let numbers = Set(existing.compactMap { extractPageNumber(from: $0.title) })
+        let maximum = numbers.max() ?? 0
+        let added = additions.filter { chapter in
+            guard let page = extractPageNumber(from: chapter.title) else { return false }
+            return numbers.contains(page) || page > maximum
         }
-        Task {
-            await ProjectKnowledgeSearch.shared.invalidate(volumeID: bookID)
-            await BookReferenceSearch.shared.invalidate(bookID: bookID)
-            if isPersistent {
-                try? await FullTextSearchIndex.shared.indexBookVolume(
-                    volumeID: bookID,
-                    title: bookTitle,
-                    importedAt: importedAt,
-                    chapters: merged
-                )
-            }
+        let blankDigest = FugueV2Crypto.sha256Hex(of: Data(pendingPageText.utf8))
+        var merged = mergePages(existing: existing, additions: added, title: \.title) { $0.blobDigest == blankDigest }
+        guard merged.count <= BookManuscript.maximumChapters else { throw BookImportError.textLimit }
+        var size = 0
+        for index in merged.indices {
+            merged[index].index = index
+            let remaining = BookManuscript.maximumTextBytes - size - merged[index].title.utf8.count
+            guard merged[index].byteSize >= 0, merged[index].byteSize <= remaining else { throw BookImportError.textLimit }
+            size += merged[index].byteSize + merged[index].title.utf8.count
         }
+        try Task.checkCancellation()
+        guard cancellation?.isCancelled != true else { throw CancellationError() }
+        guard merged != existing else { return (existing, false) }
+        book.chapterManifest = merged
+        try context.save()
+        return (merged, true)
     }
 
     enum PageTitleStyle: Sendable {
@@ -257,42 +454,51 @@ final class BackgroundPDFOCRQueue {
         existing: [BookChapter],
         additions: [BookChapter]
     ) -> [BookChapter] {
-        let preferredStyle = existing.first.flatMap { PageTitleStyle.detect(from: $0.title) }
+        mergePages(existing: existing, additions: additions, title: \.title) { $0.text == pendingPageText }
+    }
+
+    private nonisolated static func mergePages<Page>(existing: [Page], additions: [Page],
+                                                      title: WritableKeyPath<Page, String>,
+                                                      isPending: (Page) -> Bool) -> [Page] {
+        let preferredStyle = existing.first.flatMap { PageTitleStyle.detect(from: $0[keyPath: title]) }
         var seenPages = Set<Int>()
         var seenTitles = Set<String>()
         var pendingSlots: [Int: Int] = [:]
-        var ordered: [BookChapter] = []
-
-        for ch in existing {
-            if let page = extractPageNumber(from: ch.title) {
+        var ordered: [Page] = []
+        for item in existing {
+            let label = item[keyPath: title]
+            if let page = extractPageNumber(from: label) {
                 guard seenPages.insert(page).inserted else { continue }
-                if ch.text == pendingPageText { pendingSlots[page] = ordered.count }
+                if isPending(item) { pendingSlots[page] = ordered.count }
             } else {
-                guard seenTitles.insert(ch.title).inserted else { continue }
+                guard seenTitles.insert(label).inserted else { continue }
             }
-            ordered.append(ch)
+            ordered.append(item)
         }
-        for var add in additions {
-            if let page = extractPageNumber(from: add.title) {
+        for var item in additions {
+            let label = item[keyPath: title]
+            if let page = extractPageNumber(from: label) {
                 if let index = pendingSlots.removeValue(forKey: page) {
-                    ordered[index] = BookChapter(title: ordered[index].title, text: add.text)
+                    item[keyPath: title] = ordered[index][keyPath: title]
+                    ordered[index] = item
                     continue
                 }
                 guard seenPages.insert(page).inserted else { continue }
-                if let preferredStyle, PageTitleStyle.detect(from: add.title) != nil {
-                    add.title = preferredStyle.format(page: page)
+                if let preferredStyle, PageTitleStyle.detect(from: label) != nil {
+                    item[keyPath: title] = preferredStyle.format(page: page)
                 }
             } else {
-                guard seenTitles.insert(add.title).inserted else { continue }
+                guard seenTitles.insert(label).inserted else { continue }
             }
-            ordered.append(add)
+            ordered.append(item)
         }
-        return ordered.sorted { lhs, rhs in
-            let lNum = extractPageNumber(from: lhs.title) ?? Int.max
-            let rNum = extractPageNumber(from: rhs.title) ?? Int.max
-            if lNum != rNum { return lNum < rNum }
-            return lhs.title < rhs.title
+        // Legacy PDFs could omit empty pages or have unsorted chapters.
+        let pageKeys = ordered.map {
+            let label = $0[keyPath: title]
+            return (extractPageNumber(from: label) ?? Int.max, label)
         }
+        guard zip(pageKeys, pageKeys.dropFirst()).contains(where: { $0.0 > $0.1 }) else { return ordered }
+        return ordered.indices.sorted { pageKeys[$0] < pageKeys[$1] }.map { ordered[$0] }
     }
 
     nonisolated static func extractPageNumber(from title: String) -> Int? {

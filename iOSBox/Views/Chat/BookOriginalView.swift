@@ -11,17 +11,27 @@ struct BookOriginalView: View {
     @Binding var request: ReadingRequest?
     @Binding var place: BookReadingPlace
     let openShelf: (() -> Void)?
+    let showsInlineFollowUp: Bool
+    let onPopOutToWindow: (() -> Void)?
+    let onOpenCompanion: (() -> Void)?
     let quote: (ReadingCitation) -> Void
 
     @Query private var books: [BookVolume]
     @ScaledMetric(relativeTo: .body) private var readingSize: CGFloat = 25
+    @AppStorage("iosbox.reader.fontDelta") private var readerFontDelta: Double = 0
+    @AppStorage("iosbox.reader.lineSpacing") private var readerLineSpacing: Double = 8
+    @AppStorage("iosbox.reader.narrowColumn") private var readerNarrowColumn = true
     @Environment(\.horizontalSizeClass) private var widthClass
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var showNotes = false
+    @State private var showTypographyPopover = false
+    @State private var showChaptersPopover = false
+    @State private var chapterSearchQuery = ""
     @State private var noteDraft: ReadingNoteDraft?
     @State private var selectionDraft: ReadingNoteDraft?
-    @State private var chapters: [BookChapter] = []
+    @State private var loadedManifest: Data?
+    @State private var chapters: [BookChapterMeta] = []
     @State private var page: BookReadingPage?
     @State private var error: String?
     @State private var scrollID: Int?
@@ -29,19 +39,28 @@ struct BookOriginalView: View {
     @State private var restoring = false
 
     init(volumeID: UUID, throughChapter: Int?, request: Binding<ReadingRequest?>,
-         place: Binding<BookReadingPlace>, companionID: UUID? = nil, openShelf: (() -> Void)?, quote: @escaping (ReadingCitation) -> Void) {
+         place: Binding<BookReadingPlace>, companionID: UUID? = nil, showsInlineFollowUp: Bool = false,
+         openShelf: (() -> Void)?,
+         onPopOutToWindow: (() -> Void)? = nil,
+         onOpenCompanion: (() -> Void)? = nil,
+         quote: @escaping (ReadingCitation) -> Void) {
         self.volumeID = volumeID
         self.throughChapter = throughChapter
         self.companionID = companionID
         _request = request
         _place = place
         self.openShelf = openShelf
+        self.showsInlineFollowUp = showsInlineFollowUp
+        self.onPopOutToWindow = onPopOutToWindow
+        self.onOpenCompanion = onOpenCompanion
         self.quote = quote
         _books = Query(filter: #Predicate<BookVolume> { $0.id == volumeID })
     }
 
     private struct LoadKey: Equatable {
         let available: Bool
+        let throughChapter: Int?
+        let manifest: Data?
         let requestID: UUID?
     }
 
@@ -52,7 +71,25 @@ struct BookOriginalView: View {
                     if let openShelf {
                         Button(action: openShelf) { Label("书架", systemImage: "book") }
                             .frame(minHeight: 44)
+                            .hoverEffect(.highlight)
                             .accessibilityIdentifier("reading.bookshelf")
+                    } else if let onOpenCompanion {
+                        HStack(spacing: DS.Spacing.sm) {
+                            Label(book.title, systemImage: "book.pages")
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                            Button(action: onOpenCompanion) {
+                                Label("伴读对话", systemImage: "bubble.left.and.bubble.right")
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, DS.Spacing.sm)
+                                    .padding(.vertical, 6)
+                                    .background(DS.Surface.neutralChipFill, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .hoverEffect(.highlight)
+                            .frame(minHeight: 44)
+                            .accessibilityIdentifier("readerWindow.openCompanion")
+                        }
                     } else {
                         if page == nil {
                             Label(book.title, systemImage: "book.pages").lineLimit(1)
@@ -61,21 +98,66 @@ struct BookOriginalView: View {
                         }
                     }
                     Spacer()
+                    if let onPopOutToWindow, widthClass == .regular, UIApplication.shared.supportsMultipleScenes {
+                        Button(action: onPopOutToWindow) {
+                            Image(systemName: "uiwindow.split.2x1")
+                                .frame(minWidth: 44, minHeight: 48)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .hoverEffect(.highlight)
+                        .accessibilityLabel("弹出到独立窗口")
+                        .accessibilityIdentifier("reading.popOutWindow")
+                    }
+                    if widthClass == .regular {
+                        Button {
+                            showTypographyPopover = true
+                        } label: {
+                            Image(systemName: "textformat.size")
+                                .frame(minWidth: 44, minHeight: 48)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .hoverEffect(.highlight)
+                        .accessibilityLabel("排版设置")
+                        .accessibilityIdentifier("reading.typography")
+                        .popover(isPresented: $showTypographyPopover, arrowEdge: .top) {
+                            readerTypographyPopover
+                        }
+                    }
                     Button { showNotes = true } label: {
                         Label("阅读笔记", systemImage: "note.text")
                             .labelStyle(.iconOnly)
                             .frame(minWidth: 48, minHeight: 48)
                             .contentShape(Rectangle())
                     }
+                    .hoverEffect(.highlight)
                     .accessibilityIdentifier("reading.notes")
                     if !chapters.isEmpty {
-                        Menu {
-                            Picker("章节", selection: Binding(get: { page?.chapterIndex ?? 0 },
-                                                           set: { request = ReadingRequest(chapter: $0) })) {
-                                ForEach(chapters.indices, id: \.self) { i in Text(verbatim: chapters[i].title).tag(i) }
+                        if widthClass == .regular && chapters.count > 8 {
+                            Button {
+                                chapterSearchQuery = ""
+                                showChaptersPopover = true
+                            } label: {
+                                Label("章节", systemImage: "list.bullet")
+                                    .frame(minHeight: 44)
+                                    .contentShape(Rectangle())
                             }
-                        } label: { Label("章节", systemImage: "list.bullet") }
-                        .accessibilityIdentifier("reading.chapters")
+                            .hoverEffect(.highlight)
+                            .accessibilityIdentifier("reading.chapters")
+                            .popover(isPresented: $showChaptersPopover, arrowEdge: .top) {
+                                searchableChaptersPopover
+                            }
+                        } else {
+                            Menu {
+                                Picker("章节", selection: Binding(get: { page?.chapterIndex ?? 0 },
+                                                               set: { request = ReadingRequest(chapter: $0) })) {
+                                    ForEach(chapters.indices, id: \.self) { i in Text(verbatim: chapters[i].title).tag(i) }
+                                }
+                            } label: { Label("章节", systemImage: "list.bullet") }
+                            .hoverEffect(.highlight)
+                            .accessibilityIdentifier("reading.chapters")
+                        }
                     }
                 }
                 .font(.subheadline.weight(.medium)).padding(.horizontal, 20).frame(minHeight: 48)
@@ -99,6 +181,7 @@ struct BookOriginalView: View {
                         }
                     }
             } else if let page, chapters.indices.contains(page.chapterIndex) {
+                let followUpParagraph = showsInlineFollowUp ? page.paragraphs.last(where: { $0.highlight != nil })?.id : nil
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 16) {
@@ -114,27 +197,27 @@ struct BookOriginalView: View {
                                 Button("上一页") { request = ReadingRequest(chapter: page.chapterIndex, paragraph: first.id - BookReadingPage.pageSize) }
                             }
                             ForEach(page.paragraphs) { paragraph in
-                                Text(formatted(paragraph))
-                                    .font(widthClass == .regular ? .system(size: readingSize, design: .serif) : .system(.title3, design: .serif))
-                                    .lineSpacing(8)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .contentShape(Rectangle())
-                                    .contextMenu {
-                                        if let citation = source(for: paragraph, chapter: page.chapterIndex) {
-                                            Button("引用这段") { quote(citation) }
-                                            Button("摘录与批注") { noteDraft = ReadingNoteDraft(citation: citation) }
-                                            Button("选择文本") { selectionDraft = ReadingNoteDraft(citation: citation) }
+                                VStack(alignment: .leading, spacing: 4) {
+                                    paragraphText(paragraph, chapter: page.chapterIndex)
+                                    if paragraph.id == followUpParagraph, let citation = request?.citation {
+                                        Button { quote(citation) } label: {
+                                            Label("引用并追问", systemImage: "text.quote")
+                                                .font(.subheadline.weight(.medium))
+                                                .frame(minHeight: DS.TouchTarget.minimum)
                                         }
+                                        .accessibilityIdentifier("reading.quote")
                                     }
-                                    .id(paragraph.id)
-                                    .accessibilityIdentifier(paragraph.highlight == nil ? "reading.paragraph.\(paragraph.id)" : "reading.highlight")
+                                }
+                                .id(paragraph.id)
                             }
                             if page.hasMoreParagraphs, let last = page.paragraphs.last {
                                 Button("下一页") { request = ReadingRequest(chapter: page.chapterIndex, paragraph: last.id + 1) }
                             } else { chapterFooter(at: page.chapterIndex) }
                         }
                         .scrollTargetLayout()
+                        .frame(maxWidth: widthClass == .regular && readerNarrowColumn ? 720 : .infinity, alignment: .leading)
                         .padding(widthClass == .regular ? 36 : 20)
+                        .frame(maxWidth: .infinity)
                     }
                     .scrollPosition(id: $scrollID, anchor: .top)
                     .onChange(of: scrollID) { _, id in
@@ -151,7 +234,7 @@ struct BookOriginalView: View {
                         restoring = false
                     }
                 }
-                if page.located, let citation = request?.citation {
+                if !showsInlineFollowUp, page.located, let citation = request?.citation {
                     Button { quote(citation) } label: {
                         Label("就这段提问", systemImage: "text.quote").frame(minHeight: 44)
                     }
@@ -162,6 +245,44 @@ struct BookOriginalView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(DS.Surface.canvas)
+        .background {
+            if widthClass == .regular {
+                HStack(spacing: 0) {
+                    Button("增大字号") {
+                        readerFontDelta = min(8, min(max(readerFontDelta, -4), 8) + 1)
+                    }
+                    .keyboardShortcut("+", modifiers: .command)
+
+                    Button("减小字号") {
+                        readerFontDelta = max(-4, min(max(readerFontDelta, -4), 8) - 1)
+                    }
+                    .keyboardShortcut("-", modifiers: .command)
+
+                    Button("重置字号") {
+                        readerFontDelta = 0
+                    }
+                    .keyboardShortcut("0", modifiers: .command)
+
+                    Button("上一章") {
+                        if let current = page?.chapterIndex, current > 0 {
+                            request = ReadingRequest(chapter: current - 1)
+                        }
+                    }
+                    .keyboardShortcut("[", modifiers: .command)
+
+                    Button("下一章") {
+                        if let current = page?.chapterIndex, current + 1 < chapters.count {
+                            request = ReadingRequest(chapter: current + 1)
+                        }
+                    }
+                    .keyboardShortcut("]", modifiers: .command)
+                }
+                .opacity(0.001)
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
         .sheet(item: $noteDraft) { ReadingNoteEditor(draft: $0) }
         .sheet(item: $selectionDraft) { ReadingPassageSelection(source: $0.citation) }
         .sheet(isPresented: $showNotes) {
@@ -176,7 +297,221 @@ struct BookOriginalView: View {
         .onChange(of: place.chapter) { _, _ in recordPosition() }
         .onDisappear { flushPosition() }
         .onChange(of: scenePhase) { _, phase in if phase != .active { flushPosition() } }
-        .task(id: LoadKey(available: !books.isEmpty, requestID: request?.id)) { await load() }
+        .task(id: LoadKey(available: !books.isEmpty, throughChapter: throughChapter, manifest: books.first?.chapterManifestData, requestID: request?.id)) { await load() }
+    }
+
+    private var readerTypographyPopover: some View {
+        let clampedDelta = min(max(readerFontDelta, -4), 8)
+        let clampedSpacing = min(max(readerLineSpacing, 4), 16)
+        let isDefault = clampedDelta == 0 && clampedSpacing == 8 && readerNarrowColumn
+
+        return VStack(alignment: .leading, spacing: DS.Spacing.md) {
+            HStack {
+                Text("排版设置")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                if clampedDelta != 0 {
+                    Text(String(format: "%+.0f pt", clampedDelta))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: DS.Spacing.xs) {
+                Text("字号")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+
+                HStack(spacing: DS.Spacing.xs) {
+                    Button {
+                        readerFontDelta = max(-4, clampedDelta - 1)
+                    } label: {
+                        Text(verbatim: "A−")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
+                            .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .disabled(clampedDelta <= -4)
+                    .opacity(clampedDelta <= -4 ? 0.45 : 1)
+                    .accessibilityLabel("减小字号")
+
+                    Button {
+                        readerFontDelta = 0
+                        readerLineSpacing = 8
+                        readerNarrowColumn = true
+                    } label: {
+                        Text("重置")
+                            .font(.footnote.weight(.medium))
+                            .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
+                            .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .disabled(isDefault)
+                    .opacity(isDefault ? 0.45 : 1)
+
+                    Button {
+                        readerFontDelta = min(8, clampedDelta + 1)
+                    } label: {
+                        Text(verbatim: "A+")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
+                            .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .disabled(clampedDelta >= 8)
+                    .opacity(clampedDelta >= 8 ? 0.45 : 1)
+                    .accessibilityLabel("增大字号")
+                }
+            }
+
+            VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
+                HStack {
+                    Text("行距")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(verbatim: "\(Int(clampedSpacing)) pt")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Slider(value: $readerLineSpacing, in: 4...16, step: 2)
+                    .accessibilityLabel("行距")
+            }
+
+            Divider()
+
+            Toggle("居中适读栏宽", isOn: $readerNarrowColumn)
+                .font(.subheadline)
+        }
+        .padding(DS.Spacing.lg)
+        .frame(width: 292)
+        .presentationCompactAdaptation(.popover)
+    }
+
+    private var searchableChaptersPopover: some View {
+        let trimmed = chapterSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filteredIndices = chapters.indices.filter { idx in
+            guard !trimmed.isEmpty else { return true }
+            return chapters[idx].title.localizedStandardContains(trimmed)
+                || "\(idx + 1)".contains(trimmed)
+        }
+        let currentIdx = page?.chapterIndex ?? 0
+
+        return VStack(spacing: 0) {
+            HStack(spacing: DS.Spacing.xs) {
+                Image(systemName: "magnifyingglass")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                TextField("搜索章节", text: $chapterSearchQuery)
+                    .font(.subheadline)
+                    .textFieldStyle(.plain)
+                if !chapterSearchQuery.isEmpty {
+                    Button {
+                        chapterSearchQuery = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("清除搜索")
+                }
+            }
+            .padding(.horizontal, DS.Spacing.md)
+            .padding(.vertical, 9)
+            .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+            .padding(DS.Spacing.md)
+
+            Divider()
+
+            if filteredIndices.isEmpty {
+                ContentUnavailableView.search(text: trimmed)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 2) {
+                            ForEach(filteredIndices, id: \.self) { idx in
+                                let isCurrent = (idx == currentIdx)
+                                Button {
+                                    request = ReadingRequest(chapter: idx)
+                                    showChaptersPopover = false
+                                } label: {
+                                    HStack(spacing: DS.Spacing.sm) {
+                                        Text(verbatim: "\(idx + 1).")
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                            .frame(minWidth: 26, alignment: .trailing)
+
+                                        Text(verbatim: chapters[idx].title)
+                                            .font(.subheadline.weight(isCurrent ? .semibold : .regular))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(2)
+                                            .multilineTextAlignment(.leading)
+
+                                        Spacer(minLength: 4)
+
+                                        if isCurrent {
+                                            Image(systemName: "checkmark")
+                                                .font(.caption.weight(.bold))
+                                                .foregroundStyle(Color.accentColor)
+                                        }
+                                    }
+                                    .padding(.horizontal, DS.Spacing.md)
+                                    .padding(.vertical, 9)
+                                    .frame(minHeight: DS.TouchTarget.minimum)
+                                    .background(
+                                        isCurrent ? Color.accentColor.opacity(0.10) : Color.clear,
+                                        in: RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous)
+                                    )
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .hoverEffect(.highlight)
+                                .id(idx)
+                            }
+                        }
+                        .padding(DS.Spacing.xs)
+                    }
+                    .onAppear {
+                        if trimmed.isEmpty && chapters.indices.contains(currentIdx) {
+                            proxy.scrollTo(currentIdx, anchor: .center)
+                        }
+                    }
+                }
+            }
+        }
+        .frame(width: 336, height: 420)
+        .presentationCompactAdaptation(.popover)
+    }
+
+    private func paragraphText(_ paragraph: BookReadingPage.Paragraph, chapter: Int) -> some View {
+        let clampedDelta = min(max(readerFontDelta, -4), 8)
+        let clampedSpacing = min(max(readerLineSpacing, 4), 16)
+        let effectiveSize = max(16, readingSize + CGFloat(clampedDelta))
+        return Text(formatted(paragraph))
+            .font(widthClass == .regular ? .system(size: effectiveSize, design: .serif) : .system(.title3, design: .serif))
+            .lineSpacing(widthClass == .regular ? CGFloat(clampedSpacing) : 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .contextMenu {
+                if let citation = source(for: paragraph, chapter: chapter) {
+                    Button("引用这段") { quote(citation) }
+                    Button("摘录与批注") { noteDraft = ReadingNoteDraft(citation: citation) }
+                    Button("选择文本") { selectionDraft = ReadingNoteDraft(citation: citation) }
+                }
+            }
+            .onDrag {
+                if let citation = source(for: paragraph, chapter: chapter) {
+                    return CrossWindowDragPayload.readingCitation(citation).makeItemProvider()
+                }
+                return NSItemProvider(object: paragraph.text as NSString)
+            }
+            .accessibilityIdentifier(paragraph.highlight == nil ? "reading.paragraph.\(paragraph.id)" : "reading.highlight")
     }
 
     private func source(for paragraph: BookReadingPage.Paragraph, chapter: Int) -> ReadingCitation? {
@@ -238,14 +573,16 @@ struct BookOriginalView: View {
             return
         }
         do {
-            if chapters.isEmpty {
-                let manifest = book.chapterManifest, limit = throughChapter
-                let decoded = try await Task.detached(priority: .userInitiated) {
-                    try BookReadingPage.chapters(from: manifest, through: limit)
-                }.value
-                try Task.checkCancellation()
-                chapters = decoded
+            let source = book.chapterManifestData
+            let refreshingPages = !chapters.isEmpty && loadedManifest != source
+            let manifest = book.chapterManifest
+            if let throughChapter {
+                guard manifest.indices.contains(throughChapter) else { throw BookImportError.invalidBook }
+                chapters = Array(manifest.prefix(throughChapter + 1))
+            } else {
+                chapters = manifest
             }
+            loadedManifest = source
             if let companionID, savedState == nil {
                 savedState = try BookLibrary.readingState(for: book, companionID: companionID, in: context)
                 if place.volumeID != volumeID, request == nil, let state = savedState {
@@ -254,13 +591,19 @@ struct BookOriginalView: View {
             }
             let sameBook = place.volumeID == volumeID
             let newRequest = request != nil && (!sameBook || place.lastRequest != request?.id)
-            let preferred = request?.chapter ?? (sameBook ? place.chapter : 0)
+            let activeRequest = refreshingPages && !newRequest ? nil : request
+            let preferred = activeRequest?.chapter ?? (sameBook ? place.chapter : 0)
             let savedParagraph = sameBook ? place.paragraph : 0
-            let allowed = chapters, citation = request?.citation
+            let allowed = chapters, citation = activeRequest?.citation
             let requestedParagraph = newRequest ? (request?.paragraph ?? 0) : (savedParagraph ?? 0)
-            let result = try await Task.detached(priority: .userInitiated) {
-                try BookReadingPage.make(chapters: allowed, preferred: preferred, citation: citation, paragraph: requestedParagraph)
-            }.value
+            let loader = Task.detached(priority: .userInitiated) {
+                try BookReadingPage.make(manifest: allowed, preferred: preferred, citation: citation, paragraph: requestedParagraph)
+            }
+            let result = try await withTaskCancellationHandler {
+                try await loader.value
+            } onCancel: {
+                loader.cancel()
+            }
             try Task.checkCancellation()
             restoring = true
             let matched = result.paragraphs.first { $0.highlight != nil }?.id
@@ -270,7 +613,11 @@ struct BookOriginalView: View {
             page = result
             scrollRevision += 1
         } catch is CancellationError { }
-        catch { self.error = error.localizedDescription; page = nil }
+        catch {
+            guard !Task.isCancelled else { return }
+            self.error = error.localizedDescription
+            page = nil
+        }
     }
 
     private func formatted(_ paragraph: BookReadingPage.Paragraph) -> AttributedString {

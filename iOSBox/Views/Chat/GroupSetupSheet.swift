@@ -256,7 +256,6 @@ struct GroupSetupSheet: View {
                             existing.isGroupMode = false
                             do {
                                 try modelContext.save()
-                                PersonaRefreshDelegate.schedule(in: modelContext)
                                 dismiss()
                             } catch {
                                 existing.assistanceSettingsData = previous
@@ -419,21 +418,6 @@ struct GroupSetupSheet: View {
                 if profiles.contains(where: { $0.id == m.profileID }) {
                     Text("人物资料和模型可在「助手」中的人物档案编辑。")
                         .font(.footnote).foregroundStyle(.secondary)
-                    ForEach((m.persona?.feeds ?? []).filter { $0.kind == .blog }) { feed in
-                        Toggle(isOn: Binding(get: {
-                            member.wrappedValue.persona?.feeds.first { $0.id == feed.id }?.enabled ?? false
-                        }, set: { enabled in
-                            if let i = member.wrappedValue.persona?.feeds.firstIndex(where: { $0.id == feed.id }) {
-                                member.wrappedValue.persona?.feeds[i].enabled = enabled
-                            }
-                        })) {
-                            VStack(alignment: .leading) {
-                                Text("自动分享到本群")
-                                Text(verbatim: feed.displayName).font(.caption).foregroundStyle(.secondary)
-                                if let error = feed.lastError { Text(verbatim: error).font(.caption).foregroundStyle(DS.StatusText.warning) }
-                            }
-                        }
-                    }
                 } else {
                     roleSettings(member)
                 }
@@ -486,7 +470,7 @@ struct GroupSetupSheet: View {
             editingPersonaID = m.id
         } label: {
             HStack {
-                Label("人物资料与动态", systemImage: "person.text.rectangle")
+                Label("人物参考资料", systemImage: "person.text.rectangle")
                 Spacer()
                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
             }
@@ -693,9 +677,7 @@ struct GroupSetupSheet: View {
             }
             var s = conv.assistanceSettings
             s.isGroupMode = true
-            s.groupMembers = sanitizedMembers.map { member in
-                member.preservingFeedProgress(from: conv.groupMembers.first { $0.id == member.id })
-            }
+            s.groupMembers = sanitizedMembers
             s.groupSpeakingMode = speakingMode
             s.groupSpeechStyle = speechStyle
             s.groupMaxRelayTurns = maxRelayTurns
@@ -708,7 +690,6 @@ struct GroupSetupSheet: View {
                 saveError = error.localizedDescription
                 return
             }
-            startSubscriptions(for: conv)
             dismiss()
         } else {
             let conv = Conversation(
@@ -732,15 +713,8 @@ struct GroupSetupSheet: View {
                 saveError = error.localizedDescription
                 return
             }
-            startSubscriptions(for: conv)
             dismiss()
             onCreated?(conv)
         }
-    }
-    private func startSubscriptions(for conversation: Conversation) {
-        PersonaRefreshDelegate.schedule(in: modelContext)
-        guard PersonaFeedService.hasSubscriptions(conversation) else { return }
-        let id = conversation.id
-        Task { await PersonaFeedService.shared.refresh(in: modelContext, chatID: id) }
     }
 }

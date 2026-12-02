@@ -216,11 +216,11 @@ public struct MessageAttachment: Codable, Hashable, Identifiable, Sendable {
     }
 
     public func hydratedExtractedText(from store: CASBlobStore) -> String? {
-        if let extractedText, !extractedText.isEmpty {
+        if let extractedText, !extractedText.isEmpty, extractedText.utf8.count <= Self.maximumRequestTextBytes {
             return extractedText
         }
-        if let extractedTextDigest {
-            return store.loadText(forDigest: extractedTextDigest)
+        if let extractedTextDigest, let data = store.loadData(forDigest: extractedTextDigest, maximumBytes: Self.maximumRequestTextBytes) {
+            return String(data: data, encoding: .utf8)
         }
         return nil
     }
@@ -229,12 +229,39 @@ public struct MessageAttachment: Codable, Hashable, Identifiable, Sendable {
     public func hydratedForRequest(from store: CASBlobStore) -> Self {
         var copy = self
         if let digest = copy.blobDigest {
-            copy.dataBase64 = store.loadData(forDigest: digest)?.base64EncodedString()
+            copy.dataBase64 = store.loadData(forDigest: digest, maximumBytes: Self.maximumRequestBinaryBytes)?.base64EncodedString()
         }
-        if copy.extractedText == nil, let digest = copy.extractedTextDigest, let text = store.loadText(forDigest: digest) {
-            copy.extractedText = text
+        if copy.extractedText == nil {
+            copy.extractedText = hydratedExtractedText(from: store)
         }
         return copy
+    }
+
+    public static let maximumRequestBinaryBytes = 20 * 1024 * 1024
+    public static let maximumRequestTextBytes = 4 * 1024 * 1024
+    public static let maximumAttachmentsPerMessage = 12
+    public static let maximumEncodedBytesPerMessage = 64 * 1024 * 1024
+
+    /// Count the actual stored payload. Backup metadata is not a trustworthy byte count.
+    public static func encodedPayloadSize(_ attachments: [Self], in store: CASBlobStore) -> Int? {
+        guard attachments.count <= maximumAttachmentsPerMessage else { return nil }
+        func size(of digest: String?) -> Int? {
+            guard let digest, let url = try? store.fileURL(forDigest: digest) else { return nil }
+            return try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        }
+        let maximumBase64 = (maximumRequestBinaryBytes + 2) / 3 * 4
+        var remaining = maximumEncodedBytesPerMessage
+        for attachment in attachments {
+            let binary = size(of: attachment.blobDigest) ?? 0
+            let inline = attachment.dataBase64?.utf8.count ?? 0
+            let text = max(attachment.extractedText?.utf8.count ?? 0, size(of: attachment.extractedTextDigest) ?? 0)
+            guard (0...maximumRequestBinaryBytes).contains(binary), inline <= maximumBase64,
+                  text <= maximumRequestTextBytes else { return nil }
+            let payloadSize = max((binary + 2) / 3 * 4, inline) + text
+            guard payloadSize <= remaining else { return nil }
+            remaining -= payloadSize
+        }
+        return maximumEncodedBytesPerMessage - remaining
     }
 
     public func referencedCASDigests() -> Set<String> {

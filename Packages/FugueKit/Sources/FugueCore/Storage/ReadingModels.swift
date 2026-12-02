@@ -39,13 +39,13 @@ public struct ReadingInput: Sendable {
     }
 
     public static func sharedSourceURL(_ input: String) -> URL? {
-        guard var parts = URLComponents(string: input.trimmingCharacters(in: .whitespacesAndNewlines)),
+        guard let parts = URLComponents(string: input.trimmingCharacters(in: .whitespacesAndNewlines)),
               ["https", "http"].contains(parts.scheme?.lowercased() ?? ""), parts.host?.isEmpty == false else { return nil }
-        parts.user = nil
-        parts.password = nil
-        parts.query = nil
-        parts.fragment = nil
-        return parts.url
+        var origin = URLComponents()
+        origin.scheme = parts.scheme
+        origin.host = parts.host
+        origin.port = parts.port
+        return origin.url
     }
 
     public static func from(text: String) -> ReadingInput {
@@ -86,7 +86,7 @@ public struct ReadingInput: Sendable {
         }
         let payload = [
             "title": String(title.prefix(300)),
-            "source_url": url?.absoluteString ?? "",
+            "source_url": url.flatMap { Self.sharedSourceURL($0.absoluteString)?.absoluteString } ?? "",
             "text": String(text.prefix(URLReader.maximumCharacters)),
             "truncated": isTruncated || text.count > URLReader.maximumCharacters ? "true" : "false"
         ]
@@ -126,7 +126,8 @@ public struct ReadingInput: Sendable {
             instruction = trimmedQuestion.isEmpty ? defaultAnalysisPrompt : String(trimmedQuestion.prefix(1500))
         }
         guard !trimmedText.isEmpty else { return instruction }
-        let source = [title, url?.absoluteString ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")
+        let source = [title, url.flatMap { Self.sharedSourceURL($0.absoluteString)?.absoluteString } ?? ""]
+            .filter { !$0.isEmpty }.joined(separator: "\n")
         let notice = isTruncated || text.count > URLReader.maximumCharacters
             ? "\n\n" + String(localized: "内容较长，仅发送前 60000 个字符。") : ""
         return instruction + "\n\n" + (source.isEmpty ? "" : source + "\n\n")

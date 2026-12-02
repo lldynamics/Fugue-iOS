@@ -1,4 +1,10 @@
 import SwiftUI
+import UIKit
+
+extension EnvironmentValues {
+    @Entry var arenaReasoningExpanded: Bool? = nil
+    @Entry var onToggleArenaReasoning: (() -> Void)? = nil
+}
 
 struct ArenaComparisonGroupView: View {
     let groupID: UUID
@@ -15,11 +21,15 @@ struct ArenaComparisonGroupView: View {
     let onSynthesize: @MainActor () -> Void
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.usesPhoneWorkspace) private var usesPhoneWorkspace
     @State private var decision: ArenaDecision?
     @State private var activeTabID: UUID?
     @State private var sideBySideLayout: Bool = false
     @State private var didApplyInitialLayout = false
+    @State private var userOverrodeLayout = false
+    @State private var syncedReasoningExpanded: Bool? = nil
     @State private var preferences = AppPreferences.shared
+    @State private var availableWidth: CGFloat = 0
 
     private var currentActiveMessage: ChatMessage? {
         let pool = messages
@@ -36,9 +46,15 @@ struct ArenaComparisonGroupView: View {
         return msg.modelDisplayName
     }
 
+    private var usesPadGridLayout: Bool {
+        !usesPhoneWorkspace && horizontalSizeClass == .regular && (availableWidth == 0 || availableWidth >= 560)
+    }
+
     var body: some View {
         let pool = messages
         let completeCount = ArenaSynthesis.eligibleSources(in: messages, groupID: groupID).count
+        let completedReasoningCount = pool.filter { !$0.reasoningContent.isEmpty && !$0.isStreaming }.count
+        let effectiveReasoningExpanded = syncedReasoningExpanded ?? !preferences.autoCollapseReasoning
         let theme = preferences.accentTheme
 
         return VStack(alignment: .leading, spacing: DS.Spacing.sm) {
@@ -54,14 +70,37 @@ struct ArenaComparisonGroupView: View {
 
                 Spacer()
 
+                if sideBySideLayout && completedReasoningCount >= 2 {
+                    Button {
+                        withAnimation(.snappy(duration: 0.25)) {
+                            syncedReasoningExpanded = !effectiveReasoningExpanded
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: effectiveReasoningExpanded ? "chevron.up.circle" : "chevron.down.circle")
+                            Text(effectiveReasoningExpanded ? String(localized: "收起全部思考") : String(localized: "展开全部思考"))
+                        }
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, DS.Spacing.sm)
+                        .padding(.vertical, DS.Spacing.xxs)
+                        .background(DS.Surface.neutralChipFill, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                }
+
                 Button {
+                    userOverrodeLayout = true
                     withAnimation(.snappy(duration: 0.25)) {
                         sideBySideLayout.toggle()
                     }
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: sideBySideLayout ? "rectangle.stack" : "rectangle.split.2x1")
-                        Text(sideBySideLayout ? String(localized: "标签视图") : String(localized: "并排横滑"))
+                        Text(sideBySideLayout
+                             ? String(localized: "标签视图")
+                             : (usesPadGridLayout ? String(localized: "并排对比") : String(localized: "并排横滑")))
                     }
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(.secondary)
@@ -70,16 +109,21 @@ struct ArenaComparisonGroupView: View {
                     .background(DS.Surface.neutralChipFill, in: Capsule())
                 }
                 .buttonStyle(.plain)
+                .hoverEffect(.highlight)
             }
 
             // Answer-First Content Stage
             if sideBySideLayout {
-                if horizontalSizeClass == .regular && pool.count >= 2 {
-                    let colCount = min(pool.count, 3)
-                    let cols = Array(repeating: GridItem(.flexible(minimum: 220), spacing: DS.Spacing.md, alignment: .top), count: colCount)
-                    LazyVGrid(columns: cols, alignment: .leading, spacing: DS.Spacing.md) {
+                if usesPadGridLayout {
+                    let measured = availableWidth > 0 ? availableWidth : 900
+                    let maxCols: Int = measured >= 1000 ? 4 : (measured >= 840 ? 3 : 2)
+                    let gridSpacing = (maxCols == 4 && pool.count >= 4) ? DS.Spacing.sm : DS.Spacing.md
+                    let minColWidth: CGFloat = maxCols == 4 ? 240 : 272
+                    let colCount = max(1, min(pool.count, maxCols, Int((measured + gridSpacing) / (minColWidth + gridSpacing))))
+                    let cols = Array(repeating: GridItem(.flexible(minimum: 0), spacing: gridSpacing, alignment: .top), count: colCount)
+                    LazyVGrid(columns: cols, alignment: .leading, spacing: gridSpacing) {
                         ForEach(pool) { msg in
-                            singleModelCard(msg)
+                            singleModelCard(msg, compactPadding: colCount >= 4)
                         }
                     }
                 } else {
@@ -142,6 +186,7 @@ struct ArenaComparisonGroupView: View {
                                 )
                             }
                             .buttonStyle(.plain)
+                            .hoverEffect(.highlight)
                         }
                     }
                 }
@@ -172,6 +217,9 @@ struct ArenaComparisonGroupView: View {
             }
         }
         .dsCard(cornerRadius: DS.Radius.lg, fill: DS.Surface.subtle.opacity(0.7), padding: DS.Spacing.md)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            if width > 0 { availableWidth = width }
+        }
         .sheet(item: $decision) { entry in
             if let message = messages.first(where: { $0.id == entry.selectedID }) {
                 ArenaDecisionEditor(entry: entry, message: message)
@@ -184,6 +232,10 @@ struct ArenaComparisonGroupView: View {
                     sideBySideLayout = true
                 }
             }
+        }
+        .onChange(of: horizontalSizeClass) { _, newClass in
+            guard !userOverrodeLayout, searchFocus == nil else { return }
+            sideBySideLayout = (newClass == .regular)
         }
         .onChange(of: searchFocus, initial: true) { _, focus in
             guard let focus, focus.groupID == groupID else { return }
@@ -217,7 +269,7 @@ struct ArenaComparisonGroupView: View {
     }
 
     @ViewBuilder
-    private func singleModelCard(_ msg: ChatMessage) -> some View {
+    private func singleModelCard(_ msg: ChatMessage, compactPadding: Bool = false) -> some View {
         let theme = preferences.accentTheme
 
         VStack(alignment: .leading, spacing: DS.Spacing.sm) {
@@ -256,32 +308,59 @@ struct ArenaComparisonGroupView: View {
                 isCompactCard: true,
                 actions: cardActions(for: msg)
             )
+            .environment(\.arenaReasoningExpanded, sideBySideLayout ? syncedReasoningExpanded : nil)
+            .environment(\.onToggleArenaReasoning, sideBySideLayout && syncedReasoningExpanded != nil ? {
+                withAnimation(.snappy(duration: 0.25)) {
+                    let current = syncedReasoningExpanded ?? !preferences.autoCollapseReasoning
+                    syncedReasoningExpanded = !current
+                }
+            } : nil)
 
             Divider().opacity(0.45)
 
             // Action controls cleanly anchored at card bottom
-            HStack(spacing: DS.Spacing.sm) {
-                Button { onFollowUp(msg) } label: {
-                    if msg.isSelectedInGroup {
-                        Label("当前追问回复", systemImage: "checkmark.circle.fill")
-                    } else {
-                        Text("沿这条回答追问")
-                    }
+            let followUpButton = Button { onFollowUp(msg) } label: {
+                if msg.isSelectedInGroup {
+                    Label("当前追问回复", systemImage: "checkmark.circle.fill")
+                        .lineLimit(1)
+                } else {
+                    Text("沿这条回答追问")
+                        .lineLimit(1)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(isGenerating || (msg.isSynthesis && (!ArenaSynthesis.isComplete(msg) || !ArenaSynthesis.isCurrent(msg, in: messages))))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .fixedSize(horizontal: true, vertical: false)
+            .disabled(isGenerating || (msg.isSynthesis && (!ArenaSynthesis.isComplete(msg) || !ArenaSynthesis.isCurrent(msg, in: messages))))
 
-                if msg.isSelectedInGroup, ArenaSynthesis.isComplete(msg) {
-                    Button("记录采纳理由") { decision = ArenaDecision.capture(selected: msg, peers: messages) }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(isGenerating)
+            if msg.isSelectedInGroup, ArenaSynthesis.isComplete(msg) {
+                let rationaleButton = Button("记录采纳理由") { decision = ArenaDecision.capture(selected: msg, peers: messages) }
+                    .lineLimit(1)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .disabled(isGenerating)
+
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: DS.Spacing.sm) {
+                        followUpButton
+                        rationaleButton
+                        Spacer(minLength: 0)
+                    }
+                    VStack(alignment: .leading, spacing: DS.Spacing.xs) {
+                        followUpButton
+                        rationaleButton
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Spacer(minLength: 0)
+            } else {
+                HStack(spacing: DS.Spacing.sm) {
+                    followUpButton
+                    Spacer(minLength: 0)
+                }
             }
         }
-        .padding(DS.Spacing.md)
+        .padding(compactPadding ? DS.Spacing.sm : DS.Spacing.md)
         .background(DS.Surface.card, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
         .overlay(alignment: .leading) {
             UnevenRoundedRectangle(

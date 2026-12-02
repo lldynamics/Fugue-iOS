@@ -124,6 +124,8 @@ struct AddProviderSheet: View {
     }
 
     private func createProvider() {
+        do { try EndpointResolver.requireSafeProviderAddress(draft.baseURL) }
+        catch { saveError = error.localizedDescription; return }
         var initialModels = ProviderModelCatalog.merging(catalog.models ?? draft.suggestedModels, with: [], choosing: selectedID,
                                                         fromAPI: catalog.models != nil)
         if !draft.manualModelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !initialModels.isEmpty {

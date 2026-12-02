@@ -236,11 +236,12 @@ extension MessageRowView {
                             actions.onEditAndResend?(updated)
                         }
                         .fontWeight(.semibold)
+                        .keyboardShortcut(.return, modifiers: .command)
                         .disabled(!canResend)
                     }
                 }
             }
-            .presentationDetents([.medium])
+            .presentationDetents(usesPhoneWorkspace ? [.medium, .large] : [.large])
         }
         .sheet(isPresented: $showTextSelectionSheet) {
             TextSelectionSheet(text: message.content)
@@ -312,6 +313,8 @@ extension MessageRowView {
                                         )
                                 }
                                 .buttonStyle(.plain)
+                                .hoverEffect(.highlight)
+                                .draggable(Image(uiImage: uiImg))
                                 .accessibilityLabel("查看图片 \(att.fileName)")
                                 if message.role == .assistant {
                                     Button("选区改图") { editingImage = att }

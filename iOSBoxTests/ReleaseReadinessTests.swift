@@ -11,13 +11,6 @@ final class ReleaseReadinessTests: XCTestCase {
         return try ModelContainer(for: schema, configurations: config)
     }
 
-    private func directory() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        addTeardownBlock { try FileManager.default.removeItem(at: url) }
-        return url
-    }
-
     private var archive: BackupArchive {
         BackupArchive(formatVersion: BackupArchive.currentFormatVersion, exportedAt: .now, appVersion: "test",
                       providers: [], presets: [], conversations: [], requests: [], memories: [])
@@ -38,7 +31,7 @@ final class ReleaseReadinessTests: XCTestCase {
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<Conversation>()), 0)
         XCTAssertThrowsError(try BackupService.makeArchive(context: context))
         XCTAssertThrowsError(try EncryptedBackupService.makeExportPayload(context: context))
-        let disk = try directory().appendingPathComponent("library.store")
+        let disk = try TestStoreDirectory.make().appendingPathComponent("library.store")
         do {
             let target = try container(at: disk)
             XCTAssertEqual(try BackupService.apply(.full(data), to: target.mainContext).conversations, 1)

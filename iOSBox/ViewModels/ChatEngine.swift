@@ -444,10 +444,9 @@ final class ChatEngine {
         if isFirstUserTurnOnBranch && Conversation.isDefaultTitle(conversation.title) {
             conversation.title = Self.makeConversationTitle(from: trimmed, attachments: attachments)
         }
-        let titleSnapshotForAutoGen = autoTitleApproval(for: conversation, providers: providers)
+        let titleSnapshotForAutoGen = approvedAutoTitle(for: conversation, providers: providers,
+                                                        answerTargets: slotsTargets.flatMap { $0 }, plan: options.automaticAIPlan)
         conversation.updatedAt = Date()
-        conversation.recomputeSummary()
-
         let historySnapshot = buildPromptHistory(
             messages: priorBranchMessages + [userMsg],
             limit: conversation.contextMessageLimit, conversation: conversation
@@ -468,6 +467,7 @@ final class ChatEngine {
             if shouldUseTree {
                 conversation.activeLeafMessageID = userMsg.id
             }
+            conversation.recomputeSummary()
             guard saveNewTurn(in: context) else { return .saveFailed }
             let shouldAutoTitle = kind == .answer && !plan.mentionOnly
                 && conversation.assistanceSettings.autoGenerateTitle
@@ -485,7 +485,9 @@ final class ChatEngine {
                 ),
                 in: conversation,
                 providers: providers,
-                context: context
+                context: context,
+                automaticAIPlan: options.automaticAIPlan,
+                approvedConnections: options.approvedGroupConnections
             )
             return .sent
         }
@@ -549,10 +551,18 @@ final class ChatEngine {
             conversation.activeLeafMessageID = firstReply.id
         }
 
-        conversation.recomputeSummary()
+        let incrementalAppend = original == nil && !shouldUseTree && !isArena && !conversation.isArenaMode
+            && (priorBranchMessages.last?.createdAt ?? .distantPast) <= userMsg.createdAt
+            && slots.count == 1
+            && conversation.summarizeLinearAppend(user: userMsg, reply: slots[0].message, previousCount: priorBranchMessages.count)
+        if !incrementalAppend { conversation.recomputeSummary() }
         guard saveNewTurn(in: context) else { return .saveFailed }
         sessionStore.existingSession(for: conversation.id)?.invalidateTimelineSnapshot()
-        SearchIndexer.shared.markConversationDirty(conversation.id, in: context.container)
+        if incrementalAppend {
+            SearchIndexer.shared.markMessagesChanged([userMsg.id, slots[0].message.id], conversationID: conversation.id, in: context.container)
+        } else {
+            SearchIndexer.shared.markConversationDirty(conversation.id, in: context.container)
+        }
 
         let shouldAutoTitle = kind == .answer
             && conversation.assistanceSettings.autoGenerateTitle
@@ -565,7 +575,9 @@ final class ChatEngine {
             conversation: conversation,
             providers: providers,
             context: context,
-            expectedTitleForAutoGenerate: shouldAutoTitle ? titleSnapshotForAutoGen : nil
+            expectedTitleForAutoGenerate: shouldAutoTitle ? titleSnapshotForAutoGen : nil,
+            appendedReply: incrementalAppend ? slots[0].message : nil,
+            automaticAIPlan: options.automaticAIPlan
         )
         return .sent
     }

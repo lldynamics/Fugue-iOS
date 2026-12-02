@@ -182,14 +182,36 @@ final class BookVolume {
         }
     }
 
+    // A verified immutable manifest determines the canonical manuscript ID. V2 still checks
+    // the actual blob bytes before writing them to a backup or uploading a new remote blob.
+    private nonisolated(unsafe) static let backupFingerprints: NSCache<NSData, NSUUID> = {
+        let cache = NSCache<NSData, NSUUID>()
+        cache.countLimit = 256
+        cache.totalCostLimit = 2 * 1024 * 1024
+        return cache
+    }()
+
     func snapshot(includeChapters: Bool = true, casStore: CASBlobStore = .shared) throws -> Snapshot {
         let metas = chapterManifest
+        guard !metas.isEmpty, metas.map(\.title) == chapterTitles else { throw BookImportError.invalidBook }
+        if !includeChapters {
+            let fingerprint: UUID
+            let key = casStore === CASBlobStore.shared ? chapterManifestData as NSData? : nil
+            if let key, let cached = Self.backupFingerprints.object(forKey: key) {
+                fingerprint = cached as UUID
+            } else {
+                fingerprint = try BookChapterCASHelper.manuscriptIdentifier(manifest: metas, from: casStore)
+                if let key { Self.backupFingerprints.setObject(fingerprint as NSUUID, forKey: key, cost: key.length) }
+            }
+            return Snapshot(id: id, title: title, chapterManifest: metas, importedAt: importedAt, manuscriptID: fingerprint)
+        }
         let chapters = BookChapterCASHelper.loadChapters(manifest: metas, from: casStore)
+        guard chapters.count == metas.count else { throw BookImportError.invalidBook }
         let canonical = try BookChapterCASHelper.encodeCanonicalManuscript(chapters)
         return Snapshot(
             id: id,
             title: title,
-            chapters: includeChapters ? chapters : [],
+            chapters: chapters,
             chapterManifest: metas,
             importedAt: importedAt,
             manuscriptID: BookManuscript.identifier(for: canonical)
@@ -399,18 +421,19 @@ enum BookLibrary {
     static func remove(_ book: BookVolume, in context: ModelContext) throws {
         guard PersistenceController.canCommitUserData(in: context) else { throw BookImportError.cannotSave }
         let removedID = book.id
-        BackgroundPDFOCRQueue.shared.cancel(bookID: removedID)
         try context.save()
         try PresetKnowledgeStore.shared.removeVolume(removedID) {
             try context.transaction {
                 if let state = try ShelfReadingState.find(removedID, in: context) { context.delete(state) }
+                try PendingSyncDeletions.stage(kind: .book, id: removedID, in: context)
                 context.delete(book)
                 try context.save()
             }
         }
+        BackgroundPDFOCRQueue.shared.cancel(bookID: removedID, in: context.container)
         let isPersistent = !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly)
         if isPersistent {
-            SyncTombstoneStore.shared.recordDeletion(kind: .book, id: removedID)
+            try? PendingSyncDeletions.flush(in: context.container, to: .shared)
             FriendMemoryStore.shared.removeMemoriesForBook(bookID: removedID)
         }
         Task {
@@ -460,10 +483,15 @@ extension BookLibrary {
             chapterManifest: manifest,
             byteCount: prepared.data.count
         )
-        context.insert(book)
-        do { try context.save() } catch { context.delete(book); throw error }
-        if !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
+        let isPersistent = !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly)
+        try context.transaction {
+            if isPersistent { try PendingSyncDeletions.cancel(kind: .book, id: prepared.id, in: context) }
+            context.insert(book)
+            try context.save()
+        }
+        if isPersistent {
             SyncTombstoneStore.shared.removeTombstone(kind: .book, id: prepared.id)
+            SearchIndexer.shared.markBookDirty(prepared.id, in: context.container)
         }
         return book
     }

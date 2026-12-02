@@ -79,15 +79,17 @@ enum TokenEstimator {
             // Its actual text and attachments can then change without decoding historical blobs.
             let sampleText = hasBody ? "x" : ""
             let sampleMedia = hasMedia ? [MessageAttachment(kind: .image, fileName: "", mimeType: "image/png",
-                                                            dataBase64: "AA==", extractedText: nil, byteSize: 1)] : []
+                                                            dataBase64: "", extractedText: nil, byteSize: 0)] : []
             let draft = ChatMessage(role: .user, content: sampleText, attachments: sampleMedia)
             let messages = ConversationTree.activeMessages(in: conversation) + [draft]
             let history: [LLMPromptMessage]
             if conversation.isGroupMode, let member = conversation.activeGroupMembers.first {
                 history = GroupDiscussionCoordinator.buildPromptHistory(messages: messages, for: member,
-                                                                         limit: conversation.contextMessageLimit)
+                                                                         limit: conversation.contextMessageLimit,
+                                                                         loadBinaryPayloads: false)
             } else {
-                history = ChatEngine.shared.buildPromptHistory(messages: messages, limit: conversation.contextMessageLimit, conversation: conversation)
+                history = PromptAssembler.buildPromptHistory(messages: messages, limit: conversation.contextMessageLimit,
+                                                             conversation: conversation, loadBinaryPayloads: false)
             }
             return history.reduce(0) { $0 + estimateTokens(for: $1.content, attachments: $1.attachments, api: api, role: $1.role) + 4 }
                 - estimateTokens(for: sampleText, attachments: sampleMedia, api: api)
@@ -123,8 +125,8 @@ enum TokenEstimator {
                 let sendsFile: Bool
                 switch api {
                 case .openAICompatible: sendsFile = att.hasRequestedPDFFile
-                case .openAIResponses: sendsFile = att.mimeType == "application/pdf" && att.dataBase64?.isEmpty == false
-                case .anthropic, .gemini: sendsFile = att.mimeType == "application/pdf" && att.dataBase64 != nil
+                case .openAIResponses: sendsFile = att.mimeType == "application/pdf" && (att.blobDigest != nil || att.dataBase64?.isEmpty == false)
+                case .anthropic, .gemini: sendsFile = att.mimeType == "application/pdf" && att.hasBinaryPayload
                 }
                 if role == .user, sendsFile {
                     let pages = att.textCoverage?.totalPages ?? max(1, att.byteSize / 45_000)
@@ -218,7 +220,7 @@ enum TokenEstimator {
         let body = ChatEngine.promptContent(draftText.trimmingCharacters(in: .whitespacesAndNewlines),
                                             quotedExcerpt: quote.map { String($0.prefix(1200)) },
                                             separator: conversation.isGroupMode ? "\n" : "\n\n")
-        tokens += historyTokens(in: conversation, hasMedia: attachments.contains { $0.dataBase64 != nil },
+        tokens += historyTokens(in: conversation, hasMedia: attachments.contains(where: \.hasBinaryPayload),
                                 hasBody: !body.isEmpty, api: api)
         tokens += estimateTokens(for: body, attachments: attachments, api: api)
 

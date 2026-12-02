@@ -79,14 +79,16 @@ final class ConversationVoiceWriter {
     private let selectedMemoryIDs: Set<UUID>?
     private let omitMemory: Bool
     private let firstIndex: Int
+    private let searchIndexer: SearchIndexer
     private var owned: [UUID: ChatMessage] = [:]
 
     init(chat: Conversation, target: ResolvedModelTarget, context: ModelContext,
-         selectedMemoryIDs: Set<UUID>? = nil, omitMemory: Bool = false) {
+         selectedMemoryIDs: Set<UUID>? = nil, omitMemory: Bool = false, searchIndexer: SearchIndexer = .shared) {
         self.selectedMemoryIDs = selectedMemoryIDs
         self.omitMemory = omitMemory
         self.chat = chat
         self.target = target
+        self.searchIndexer = searchIndexer
         self.context = context
         anchor = ConversationTree.currentAnchorID(in: chat) ?? ConversationTree.virtualRootID
         firstIndex = chat.nextMessageSortIndex()
@@ -111,6 +113,7 @@ final class ConversationVoiceWriter {
                 message.assistanceMetadata.omittedMemory = omitMemory
                 message.conversation = chat
                 context.insert(message)
+                if !chat.messages.contains(where: { $0.id == message.id }) { chat.messages.append(message) }
                 owned[line.id] = message
             }
             if message.sortIndex != firstIndex + index { message.sortIndex = firstIndex + index }
@@ -130,8 +133,8 @@ final class ConversationVoiceWriter {
                 chat.title = ChatEngine.makeConversationTitle(from: line.text, attachments: [])
             }
         }
-        chat.activeLeafMessageID = parent
-        chat.updatedAt = Date()
-        try context.save()
+        if chat.activeLeafMessageID != parent { chat.activeLeafMessageID = parent }
+        guard context.hasChanges else { return }
+        try ChatEngine.shared.jobScheduler.saveConversationChanges(chat, context: context, searchIndexer: searchIndexer)
     }
 }

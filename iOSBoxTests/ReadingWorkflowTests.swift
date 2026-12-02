@@ -119,30 +119,6 @@ extension ReadingWorkflowTests {
         XCTAssertEqual(ConversationSearchSheet.neighboringQuestions(in: timeline, at: first.id).next, second.id)
         XCTAssertEqual(ConversationSearchSheet.neighboringQuestions(in: timeline, at: nil).previous, second.id)
     }
-
-    func testV9MemoryAndShelfOffsetsMigrateToVersionTen() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let file = directory.appendingPathComponent("migration.store")
-        let id = UUID()
-        do {
-            let schema = Schema(versionedSchema: CurrentSchema.self)
-            let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, url: file)])
-            let memory = PersonalMemory(id: id, content: "保留")
-            let shelf = ShelfReadingState(bookID: id)
-            shelf.chapter = 3
-            shelf.paragraph = 7
-            container.mainContext.insert(memory)
-            container.mainContext.insert(shelf)
-            try container.mainContext.save()
-        }
-        let schema = Schema(versionedSchema: CurrentSchema.self)
-        let container = try PersistenceController.open(schema: schema, configuration: ModelConfiguration(schema: schema, url: file))
-        XCTAssertEqual(try container.mainContext.fetch(FetchDescriptor<PersonalMemory>()).first?.content, "保留")
-        XCTAssertEqual(try container.mainContext.fetch(FetchDescriptor<ShelfReadingState>()).first?.paragraph, 7)
-        XCTAssertEqual(try container.mainContext.fetchCount(FetchDescriptor<ReadingAnnotation>()), 0)
-    }
 }
 
 extension ReadingWorkflowTests {

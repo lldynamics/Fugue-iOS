@@ -49,6 +49,16 @@ public struct UsageSummarySnapshot: Codable, Equatable, Sendable {
         self.updatedAt = updatedAt
     }
 
+    fileprivate mutating func rollOver(to month: String) {
+        guard monthIdentifier != month else { return }
+        monthIdentifier = month
+        monthlyRequestCount = 0
+        monthlyInputTokens = 0
+        monthlyOutputTokens = 0
+        monthlyCostByCurrency.removeAll()
+        perProviderMonthlyCost.removeAll()
+    }
+
     public var medianFirstOutputMs: Double? {
         Self.median(recentFirstOutputMsSample)
     }
@@ -80,15 +90,7 @@ public final class UsageSummaryStore: Sendable {
         if let fileURL,
            let data = try? Data(contentsOf: fileURL),
            var decoded = try? JSONDecoder().decode(UsageSummarySnapshot.self, from: data) {
-            let currentMonth = Self.currentMonthIdentifier()
-            if decoded.monthIdentifier != currentMonth {
-                decoded.monthIdentifier = currentMonth
-                decoded.monthlyRequestCount = 0
-                decoded.monthlyInputTokens = 0
-                decoded.monthlyOutputTokens = 0
-                decoded.monthlyCostByCurrency = [:]
-                decoded.perProviderMonthlyCost = [:]
-            }
+            decoded.rollOver(to: Self.currentMonthIdentifier())
             loaded = decoded
         } else {
             loaded = UsageSummarySnapshot()
@@ -110,7 +112,11 @@ public final class UsageSummaryStore: Sendable {
     }
 
     public func currentSnapshot() -> UsageSummarySnapshot {
-        state.withLock { $0 }
+        let month = Self.currentMonthIdentifier()
+        return state.withLock { snapshot in
+            snapshot.rollOver(to: month)
+            return snapshot
+        }
     }
 
     public func recordCompletedRequest(
@@ -126,16 +132,8 @@ public final class UsageSummaryStore: Sendable {
     ) {
         let nowMonth = Self.currentMonthIdentifier()
         let requestMonth = Self.currentMonthIdentifier(date: startedAt)
-        let snapshotToSave: UsageSummarySnapshot = state.withLock { s in
-            if s.monthIdentifier != nowMonth {
-                s.monthIdentifier = nowMonth
-                s.monthlyRequestCount = 0
-                s.monthlyInputTokens = 0
-                s.monthlyOutputTokens = 0
-                s.monthlyCostByCurrency = [:]
-                s.perProviderMonthlyCost = [:]
-            }
-
+        state.withLock { s in
+            s.rollOver(to: nowMonth)
             s.allTimeRequestCount += 1
             let safeIn = max(0, promptTokens ?? 0)
             let safeOut = max(0, completionTokens ?? 0)
@@ -175,24 +173,25 @@ public final class UsageSummaryStore: Sendable {
 
             s.isBootstrapped = true
             s.updatedAt = Date()
-            return s
+            persist(s)
         }
-        persist(snapshotToSave)
     }
 
     public func replaceSummary(_ snapshot: UsageSummarySnapshot) {
         var copy = snapshot
         copy.isBootstrapped = true
         copy.updatedAt = Date()
-        state.withLock { $0 = copy }
-        persist(copy)
+        state.withLock {
+            $0 = copy
+            persist(copy)
+        }
     }
 
     public func reset() {
         let fresh = UsageSummarySnapshot()
-        state.withLock { $0 = fresh }
-        if let fileURL {
-            try? FileManager.default.removeItem(at: fileURL)
+        state.withLock {
+            $0 = fresh
+            if let fileURL { try? FileManager.default.removeItem(at: fileURL) }
         }
     }
 

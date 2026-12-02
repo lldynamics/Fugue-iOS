@@ -1,9 +1,90 @@
 import CoreFoundation
 import Foundation
+import os
 import PDFKit
+import SwiftData
+import UniformTypeIdentifiers
 
 enum BookImporter {
     static let maximumFileBytes = 64 * 1_024 * 1_024
+    private static let documentExtensions = ["epub", "docx", "xlsx", "pptx", "md", "markdown"]
+    private static let sourceExtensions = Set(documentExtensions + ["pdf", "txt", "text"])
+    static let sourceContentTypes: [UTType] = [.plainText, .pdf] + documentExtensions.compactMap { UTType(filenameExtension: $0) }
+    static let dropContentTypes = [UTType.fileURL] + sourceContentTypes
+    static let maximumDroppedBooks = 8
+
+    final class DropBudget: Sendable {
+        private let remaining = OSAllocatedUnfairLock(initialState: 128 * 1_024 * 1_024)
+
+        func consume(_ bytes: Int) throws {
+            try remaining.withLock { remaining in
+                guard bytes <= remaining else { throw BookImportError.fileLimit }
+                remaining -= bytes
+            }
+        }
+    }
+
+    /// Claim the provider during the drop and copy its bytes before the provider's grant or temporary file expires.
+    @MainActor
+    static func stageDrop(
+        _ provider: NSItemProvider,
+        budget: DropBudget = .init(),
+        completion: @escaping @Sendable (Result<URL, any Error>) -> Void
+    ) {
+        let contentType = provider.registeredTypeIdentifiers.compactMap { UTType($0) }.first { type in
+            sourceContentTypes.contains { type.conforms(to: $0) }
+        }
+        let suggestedName = provider.suggestedName
+        let loadFile: @MainActor (any Error) -> Void = { originalError in
+            guard let contentType else { completion(.failure(originalError)); return }
+            _ = provider.loadFileRepresentation(forTypeIdentifier: contentType.identifier) { url, error in
+                guard let url else { completion(.failure(error ?? originalError)); return }
+                completion(Result {
+                    let name = suggestedName.map { ($0 as NSString).lastPathComponent } ?? url.lastPathComponent
+                    let ext = (name as NSString).pathExtension.lowercased()
+                    let filename = sourceExtensions.contains(ext) ? name : "\(name).\(contentType.preferredFilenameExtension ?? url.pathExtension)"
+                    return try stageFile(url, filename: filename, budget: budget)
+                })
+            }
+        }
+
+        guard provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) else {
+            loadFile(BookImportError.fileType)
+            return
+        }
+        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, error in
+            let url = (item as? URL) ?? (item as? Data).flatMap { $0.count <= 8_192 ? URL(dataRepresentation: $0, relativeTo: nil) : nil }
+            guard let url, url.isFileURL else {
+                Task { @MainActor in loadFile(error ?? BookImportError.fileType) }
+                return
+            }
+            do {
+                completion(.success(try stageFile(url, filename: url.lastPathComponent, budget: budget)))
+            } catch let error as BookImportError {
+                completion(.failure(error))
+            } catch {
+                Task { @MainActor in loadFile(error) }
+            }
+        }
+    }
+
+    private static func stageFile(_ source: URL, filename: String, budget: DropBudget) throws -> URL {
+        guard source.isFileURL,
+              sourceExtensions.contains((filename as NSString).pathExtension.lowercased()) else {
+            throw BookImportError.fileType
+        }
+        let data = try readBoundedData(source, dropBudget: budget)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Fugue-ShelfDrop-\(UUID())", isDirectory: true)
+        let destination = directory.appendingPathComponent(filename, isDirectory: false)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        do {
+            try data.write(to: destination, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            return destination
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            throw error
+        }
+    }
 
     struct ProgressiveImportResult: Sendable {
         let prepared: PreparedBook
@@ -17,6 +98,48 @@ enum BookImporter {
         return try PreparedBook(parse(data, filename: url.lastPathComponent))
     }
 
+    @MainActor
+    @discardableResult
+    static func importToShelf(_ url: URL, in context: ModelContext) async throws -> BookVolume {
+        let store = PDFOCRJobStore(container: context.container)
+        let importTask = Task.detached(priority: .userInitiated) {
+            // Keep selectable text immediately. Queue every scanned page only after its source
+            // and book are recoverable, including the very first Vision request.
+            let result = try readProgressive(url, initialOCRPageLimit: 0)
+            let file = try result.pdfDataForContinuation.flatMap { try store?.stagePDF($0) }
+            return (result, file)
+        }
+        let (result, stagedPDF) = try await withTaskCancellationHandler {
+            try await importTask.value
+        } onCancel: {
+            importTask.cancel()
+        }
+        defer { if let stagedPDF { try? FileManager.default.removeItem(at: stagedPDF.deletingLastPathComponent()) } }
+        try Task.checkCancellation()
+        guard PersistenceController.canCommitUserData(in: context) else { throw BookImportError.cannotSave }
+        let id = result.prepared.id
+        let existing = try BookLibrary.find(id, in: context)
+        let stored: BookVolume
+        do {
+            if let stagedPDF, let store {
+                // Also cover a kill between publishing the book and starting its worker.
+                var pending = Set(result.remainingPDFPageIndices)
+                if let existing {
+                    let readable = Set(existing.chapterManifest.filter { !$0.previewSnippet.isEmpty }.map(\.title))
+                    for (index, chapter) in result.prepared.chapterManifest.enumerated()
+                    where !chapter.previewSnippet.isEmpty && !readable.contains(chapter.title) { pending.insert(index) }
+                }
+                try store.install(stagedPDF, for: id, initial: .init(remaining: pending.sorted(), total: result.totalPDFPages))
+            }
+            stored = try BookLibrary.store(result.prepared, in: context)
+        } catch {
+            if existing == nil, stagedPDF != nil { try? store?.remove(id) }
+            throw error
+        }
+        try await BackgroundPDFOCRQueue.shared.continueImport(result, book: stored, context: context)
+        return stored
+    }
+
     /// Fast-path import that recognizes selectable PDF text plus an initial batch of scanned pages
     /// immediately, returning any remaining scanned page indices for `BackgroundPDFOCRQueue` (no 120-page cap).
     static func readProgressive(_ url: URL, initialOCRPageLimit: Int = 24) throws -> ProgressiveImportResult {
@@ -27,7 +150,8 @@ enum BookImporter {
     static func parseProgressive(
         _ data: Data,
         filename: String,
-        initialOCRPageLimit: Int = 24
+        initialOCRPageLimit: Int = 24,
+        recognizePage: (PDFPage) throws -> String = PDFOCRService.recognizePage(on:)
     ) throws -> ProgressiveImportResult {
         guard data.count <= maximumFileBytes else { throw BookImportError.fileLimit }
         let file = URL(fileURLWithPath: filename)
@@ -49,34 +173,36 @@ enum BookImporter {
         var pages: [BookChapter] = []
         var size = 0
         var ocrPagesUsed = 0
+        var hasReadableText = false
         var remainingOCR: [Int] = []
-        let initialCap = max(1, initialOCRPageLimit)
+        let initialCap = max(0, initialOCRPageLimit)
 
         for index in 0..<pdf.pageCount {
             try Task.checkCancellation()
-            let (pageText, deferred) = autoreleasepool { () -> (String, Bool) in
-                guard let pdfPage = pdf.page(at: index) else { return ("", false) }
-                let direct = pdfPage.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                if !direct.isEmpty { return (direct, false) }
-                if ocrPagesUsed < initialCap {
-                    ocrPagesUsed += 1
-                    return (PDFOCRService.recognizeText(on: pdfPage), false)
-                }
-                return ("", true)
+            let (pageText, deferred) = try autoreleasepool { () throws -> (String, Bool) in
+                guard let pdfPage = pdf.page(at: index) else { throw BookImportError.invalidBook }
+                let direct = PDFOCRService.selectableText(on: pdfPage, maximumCharacters: BookManuscript.maximumTextBytes - size, allowPartial: false)
+                guard !direct.truncated else { throw BookImportError.textLimit }
+                if !direct.text.isEmpty { return (direct.text, false) }
+                guard ocrPagesUsed < initialCap else { return ("", true) }
+                ocrPagesUsed += 1
+                do { return (try recognizePage(pdfPage), false) }
+                catch is CancellationError { throw CancellationError() }
+                catch { return ("", true) }
             }
-            if deferred {
-                remainingOCR.append(index)
-                // Reserve the ordinal so recognition can fill this page without shifting saved reading scopes.
+            if deferred { remainingOCR.append(index) }
+            if pageText.isEmpty {
+                // Preserve page ordinals even if a later retry recognizes a formerly blank page.
                 pages.append(BookChapter(title: String(localized: "第 \(index + 1) 页"), text: BackgroundPDFOCRQueue.pendingPageText))
                 continue
             }
-            guard !pageText.isEmpty else { continue }
+            hasReadableText = true
             size += pageText.utf8.count
             guard size <= BookManuscript.maximumTextBytes else { throw BookImportError.textLimit }
             pages.append(BookChapter(title: String(localized: "第 \(index + 1) 页"), text: pageText))
         }
 
-        guard pages.contains(where: { $0.text != BackgroundPDFOCRQueue.pendingPageText }) else { throw BookImportError.noText }
+        guard hasReadableText || !remainingOCR.isEmpty else { throw BookImportError.noText }
         let prepared = try PreparedBook(BookManuscript(title: title, chapters: pages), sourcePDFID: UUID(contentOf: data))
         return ProgressiveImportResult(
             prepared: prepared,
@@ -86,7 +212,7 @@ enum BookImporter {
         )
     }
 
-    private static func readBoundedData(_ url: URL) throws -> Data {
+    private static func readBoundedData(_ url: URL, dropBudget: DropBudget? = nil) throws -> Data {
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         let info = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
@@ -97,6 +223,7 @@ enum BookImporter {
         while let part = try file.read(upToCount: 256 * 1_024), !part.isEmpty {
             try Task.checkCancellation()
             guard data.count <= maximumFileBytes - part.count else { throw BookImportError.fileLimit }
+            try dropBudget?.consume(part.count)
             data.append(part)
         }
         return data
@@ -117,9 +244,11 @@ enum BookImporter {
             var pages: [BookChapter] = [], size = 0, ocrPagesUsed = 0
             for index in 0..<pdf.pageCount {
                 try Task.checkCancellation()
-                let pageText: String = autoreleasepool {
+                let pageText: String = try autoreleasepool {
                     guard let pdfPage = pdf.page(at: index) else { return "" }
-                    var text = pdfPage.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let direct = PDFOCRService.selectableText(on: pdfPage, maximumCharacters: BookManuscript.maximumTextBytes - size, allowPartial: false)
+                    guard !direct.truncated else { throw BookImportError.textLimit }
+                    var text = direct.text
                     if text.isEmpty && ocrPagesUsed < 120 {
                         ocrPagesUsed += 1
                         text = PDFOCRService.recognizeText(on: pdfPage)

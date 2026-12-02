@@ -88,6 +88,7 @@ extension MessageRowView {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .hoverEffect(.highlight)
         }
 
         if actions.onQuote != nil || actions.onDeleteMessage != nil {
@@ -125,6 +126,7 @@ extension MessageRowView {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .hoverEffect(.highlight)
             .accessibilityLabel("更多消息操作")
         }
     }
@@ -151,16 +153,23 @@ extension MessageRowView {
                                          icon: copiedToastText == nil ? "doc.on.doc" : "checkmark")
                     }
                     .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
                     .accessibilityLabel("复制纯文本")
                     .accessibilityIdentifier("reply.copy")
                 }
 
-                if prioritizesFollowUp, let quote = actions.onQuote, !message.content.isEmpty {
+                if (prioritizesFollowUp || showsPadExpandedActions), let quote = actions.onQuote, !message.content.isEmpty {
                     Button { quote(inlineSelection.text ?? message.content) } label: {
                         replyActionLabel("追问", icon: "quote.opening")
                             .foregroundStyle(preferences.accentTheme.readableText)
                     }
                     .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .onDrag {
+                        let snippet = inlineSelection.text ?? message.content
+                        let speaker = message.modelDisplayName.isEmpty ? nil : message.modelDisplayName
+                        return CrossWindowDragPayload.quotedReply(text: snippet, speaker: speaker).makeItemProvider()
+                    }
                     .accessibilityLabel("引用追问")
                     .accessibilityIdentifier("reply.followUp")
                     .contextMenu {
@@ -169,6 +178,21 @@ extension MessageRowView {
                 }
                 if !prioritizesFollowUp, let retry = actions.onRegenerate {
                     regenerateMenu(retry, groupPersona: groupPersona)
+                        .hoverEffect(.highlight)
+                }
+
+                if showsPadExpandedActions, let onToggleBookmark = actions.onToggleBookmark {
+                    Button(action: onToggleBookmark) {
+                        Image(systemName: meta.isBookmarked ? "bookmark.fill" : "bookmark")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(meta.isBookmarked ? DS.StatusText.warning : .secondary)
+                            .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .accessibilityLabel(meta.isBookmarked ? String(localized: "取消收藏") : String(localized: "收藏消息"))
+                    .accessibilityIdentifier("reply.bookmark")
                 }
 
                 let hasSecondaryActions = !message.content.isEmpty || actions.onQuote != nil || actions.onToggleBookmark != nil || actions.onForkConversation != nil || actions.onToggleExcludeFromContext != nil || actions.onDeleteMessage != nil
@@ -293,6 +317,7 @@ extension MessageRowView {
                     } label: {
                         replyActionLabel("更多", icon: "ellipsis")
                     }
+                    .hoverEffect(.highlight)
                     .accessibilityLabel("更多消息操作")
                     .accessibilityIdentifier("reply.more")
                 }
@@ -326,12 +351,20 @@ extension MessageRowView {
         .padding(.top, 2)
     }
 
+    var supportsInlineFollowUp: Bool {
+        !isCompactCard && message.conversation?.isArenaMode != true && message.conversation?.isGroupMode != true
+    }
+
     var prioritizesFollowUp: Bool {
-        usesPhoneWorkspace && !isCompactCard && message.conversation?.isArenaMode != true && message.conversation?.isGroupMode != true
+        usesPhoneWorkspace && supportsInlineFollowUp
+    }
+
+    var showsPadExpandedActions: Bool {
+        !usesPhoneWorkspace && !dynamicTypeSize.isAccessibilitySize && !isCompactCard
     }
 
     var replySelectionContext: ReplySelectionContext? {
-        guard prioritizesFollowUp, !message.isStreaming, let quote = actions.onQuote else { return nil }
+        guard supportsInlineFollowUp, !message.isStreaming, let quote = actions.onQuote else { return nil }
         return ReplySelectionContext(selection: inlineSelection, quote: quote)
     }
 
@@ -414,6 +447,7 @@ extension MessageRowView {
                     .font(.system(size: 10, weight: .bold))
             }
             .buttonStyle(.plain)
+            .hoverEffect(.highlight)
             .disabled(current <= 0)
 
             Text("\(current + 1)/\(total)")
@@ -424,6 +458,7 @@ extension MessageRowView {
                     .font(.system(size: 10, weight: .bold))
             }
             .buttonStyle(.plain)
+            .hoverEffect(.highlight)
             .disabled(current + 1 >= total)
         }
         .foregroundStyle(.secondary)
@@ -477,5 +512,6 @@ extension MessageRowView {
             }
         }
         .buttonStyle(.plain)
+        .hoverEffect(.highlight)
     }
 }

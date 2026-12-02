@@ -83,12 +83,26 @@ enum DocumentOCRService {
         }
     }
 
+    /// Suspend the calling task while Vision schedules recognition on its own compute resources.
+    static func recognizePageImage(_ image: CGImage) async throws -> String {
+        try Task.checkCancellation()
+        var request = RecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = true
+        request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US", "ja-JP"].map { Locale.Language(identifier: $0) }
+        let observations = try await request.perform(on: image)
+        try Task.checkCancellation()
+        return observations.compactMap { $0.topCandidates(1).first?.string }
+            .joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     static func recognizeText(from images: [UIImage]) async -> String {
-        guard !images.isEmpty else { return "" }
-        return await Task.detached(priority: .userInitiated) {
-            let pages = images.map { recognizeText(in: $0) }
-            return DocumentOCRFormatter.combinePages(pages)
-        }.value
+        var pages: [String] = []
+        for image in images {
+            guard !Task.isCancelled else { return "" }
+            if let pixels = normalizedCGImage(from: image), let text = try? await recognizePageImage(pixels) { pages.append(text) }
+        }
+        return DocumentOCRFormatter.combinePages(pages)
     }
 
     static func makeOCRDocumentAttachment(
@@ -127,8 +141,7 @@ enum DocumentOCRService {
                 })() else {
                     continue
                 }
-                let text = recognizeText(in: uiImage)
-                if !text.isEmpty {
+                if let pixels = normalizedCGImage(from: uiImage), let text = try? await recognizePageImage(pixels), !text.isEmpty {
                     pageTexts.append(text)
                     processedIDs.append(item.id)
                 }

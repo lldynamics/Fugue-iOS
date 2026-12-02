@@ -2,6 +2,7 @@ import Foundation
 
 public struct SearchIndexerBatch: Sendable {
     public var dirtyConversations = Set<UUID>()
+    public var changedMessages: [UUID: Set<UUID>] = [:]
     public var removedConversations = Set<UUID>()
     public var dirtyBooks = Set<UUID>()
     public var removedBooks = Set<UUID>()
@@ -10,6 +11,7 @@ public struct SearchIndexerBatch: Sendable {
     public var isEmpty: Bool {
         !fullRebuild
             && dirtyConversations.isEmpty
+            && changedMessages.isEmpty
             && removedConversations.isEmpty
             && dirtyBooks.isEmpty
             && removedBooks.isEmpty
@@ -43,14 +45,23 @@ public actor SearchIndexerCoalescer {
     }
 
     public func markConversationDirty(_ id: UUID) {
+        pending.changedMessages.removeValue(forKey: id)
         pending.removedConversations.remove(id)
         pending.dirtyConversations.insert(id)
         scheduleFlush()
     }
 
     public func markConversationRemoved(_ id: UUID) {
+        pending.changedMessages.removeValue(forKey: id)
         pending.dirtyConversations.remove(id)
         pending.removedConversations.insert(id)
+        scheduleFlush()
+    }
+
+    public func markMessagesChanged(_ ids: Set<UUID>, conversationID: UUID) {
+        guard !pending.removedConversations.contains(conversationID),
+              !pending.dirtyConversations.contains(conversationID) else { return }
+        pending.changedMessages[conversationID, default: []].formUnion(ids)
         scheduleFlush()
     }
 
@@ -75,6 +86,7 @@ public actor SearchIndexerCoalescer {
         flushTask?.cancel()
         flushTask = nil
         await drainPending()
+        await waitUntilIdle()
     }
 
     public func waitUntilIdle() async {

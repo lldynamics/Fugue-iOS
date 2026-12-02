@@ -66,7 +66,9 @@ extension ChatEngine {
         conversation: Conversation,
         providers: [ProviderConfig],
         context: ModelContext,
-        expectedTitleForAutoGenerate: AutoTitleApproval? = nil
+        expectedTitleForAutoGenerate: AutoTitleApproval? = nil,
+        appendedReply: ChatMessage? = nil,
+        automaticAIPlan: AutomaticAIRecipientPlan? = nil
     ) {
         let convID = conversation.id
         let token = UUID()
@@ -90,6 +92,10 @@ extension ChatEngine {
             }
         }
         let approvedRecipients = checks
+        let backgroundRecipients = automaticAIPlan ?? automaticAIRecipientPlan(
+            in: conversation, providers: providers, answerTargets: slots.flatMap(\.candidates),
+            omitMemory: slots.allSatisfy { $0.message.assistanceMetadata.omittedMemory }
+        )
         let masterTask = Task { @MainActor in
             var workingHistory = historySnapshot
 
@@ -280,7 +286,7 @@ extension ChatEngine {
             }
 
             if Self.isAlive(conversation) {
-                self.jobScheduler.finishTurnLifecycle(conversation: conversation, context: context)
+                self.jobScheduler.finishTurnLifecycle(conversation: conversation, context: context, appendedReply: appendedReply)
             }
             self.finishGeneration(conversationID: convID, token: token, statuses: slots.map { Self.outcomeStatus(of: $0.message) })
 
@@ -294,8 +300,10 @@ extension ChatEngine {
                 )
             }
             if Self.isAlive(conversation) {
-                self.scheduleRollingSummaryIfNeeded(for: conversation, providers: providers, context: context)
-                self.scheduleFriendMemoryExtractionIfNeeded(for: conversation, providers: providers, context: context)
+                self.scheduleRollingSummaryIfNeeded(for: conversation, providers: providers, context: context,
+                                                    automaticAIPlan: backgroundRecipients)
+                self.scheduleFriendMemoryExtractionIfNeeded(for: conversation, providers: providers, context: context,
+                                                           automaticAIPlan: backgroundRecipients)
             }
         }
 
@@ -686,11 +694,9 @@ extension ChatEngine {
             searchHandler: { @MainActor [weak self, weak message, weak conversation] query in
                 guard let self, let message, let conversation, Self.isAlive(message), Self.isAlive(conversation),
                       conversation.assistanceSettings.enableAgentTools else { throw LLMError.unavailableTool }
-                if query != message.assistanceMetadata.requestedSearchQuery {
-                    guard let recipient = URL(string: "https://api.tavily.com/search"),
-                          await self.requestWebpageApproval(for: recipient, conversationID: conversationID, searchQuery: query) == .allow else {
-                        throw LLMError.unavailableTool
-                    }
+                guard let recipient = URL(string: "https://api.tavily.com/search"),
+                      await self.requestWebpageApproval(for: recipient, conversationID: conversationID, searchQuery: query) == .allow else {
+                    throw LLMError.unavailableTool
                 }
                 try Task.checkCancellation()
                 guard Self.isAlive(conversation), Self.isAlive(message), conversation.assistanceSettings.enableAgentTools else {
@@ -709,19 +715,6 @@ extension ChatEngine {
     private enum CandidateStreamResult {
         case completed(toolTurn: LLMPromptMessage?, groupDirective: GroupTurnDirective?)
         case failed(error: Error, receivedOutput: Bool, abnormalFinish: Bool)
-    }
-
-    /// Adapts streaming UI flush cadence to message length so short replies feel instant
-    /// while 6K–20K+ character long-form responses avoid starving SwiftUI layout & TextKit.
-    nonisolated static func streamingFlushInterval(forContentLength length: Int) -> Duration {
-        switch length {
-        case ..<1_500:
-            return .milliseconds(35)
-        case 1_500..<6_000:
-            return .milliseconds(60)
-        default:
-            return .milliseconds(95)
-        }
     }
 
     private func runCandidateStream(
@@ -764,6 +757,7 @@ extension ChatEngine {
         for conversation: Conversation,
         providers: [ProviderConfig],
         context: ModelContext? = nil,
+        automaticAIPlan: AutomaticAIRecipientPlan? = nil,
         drainThrough: UUID? = nil
     ) {
         guard Self.isAlive(conversation), AppPreferences.shared.autoRollingSummaryEnabled,
@@ -772,9 +766,18 @@ extension ChatEngine {
               !conversation.isGroupMode else { return }
 
         let convID = conversation.id
+        let plan = automaticAIPlan ?? automaticAIRecipientPlan(
+            in: conversation, providers: providers, answerTargets: [conversation.primaryTarget].compactMap { $0 }
+        )
+        guard let recipient = plan.recipient(for: .rollingSummary, in: convID),
+              let target = rollingSummaryTarget(in: conversation, providers: providers),
+              let provider = providers.first(where: { $0.id == target.providerID && $0.hasConfiguredChatAPI }),
+              let spec = provider.enabledModels.first(where: { $0.id == target.modelID }),
+              recipient.authorizes(target, provider: provider) else { return }
         if let job = activeSummaryJobs[convID] {
             job.queued = { [weak self] endID in
-                self?.scheduleRollingSummaryIfNeeded(for: conversation, providers: providers, context: context, drainThrough: endID)
+                self?.scheduleRollingSummaryIfNeeded(for: conversation, providers: providers, context: context,
+                                                     automaticAIPlan: plan, drainThrough: endID)
             }
             return
         }
@@ -804,15 +807,6 @@ extension ChatEngine {
         guard pending.count >= minimum || finishingBatch else { return }
         let batch = RollingContextSummaryStore.nextBatch(previousSummary: validExisting?.summaryText, messages: pending)
         guard batch.count > 0 else { return }
-
-        let configuredUtilityID = AppPreferences.shared.defaultUtilityTargetID
-        let utilityTarget = AppPreferences.shared.resolvedUtilityTarget(in: providers)
-        guard let target = utilityTarget ?? conversation.primaryTarget,
-              let provider = providers.first(where: { $0.id == target.providerID && $0.isEnabled && !$0.isDeleted }),
-              let spec = provider.enabledModels.first(where: { $0.id == target.modelID }),
-              provider.hasAuthentication || NetworkLocation.isLocalOrPrivate(baseURL: provider.baseURL) else {
-            return
-        }
 
         let resolvedTarget = provider.makeTarget(for: spec)
         let contextLimit = conversation.contextMessageLimit
@@ -848,8 +842,8 @@ extension ChatEngine {
             guard let self, let conversation, Self.isAlive(conversation),
                   AppPreferences.shared.autoRollingSummaryEnabled,
                   conversation.contextMessageLimit == contextLimit,
-                  AppPreferences.shared.defaultUtilityTargetID == configuredUtilityID,
-                  (AppPreferences.shared.resolvedUtilityTarget(in: providers) ?? conversation.primaryTarget)?.id == target.id,
+                  let currentTarget = self.rollingSummaryTarget(in: conversation, providers: providers),
+                  recipient.authorizes(currentTarget, provider: provider),
                   !conversation.isArenaMode, !conversation.isGroupMode else {
                 throw AppCompliance.RequestChanged()
             }
@@ -877,7 +871,8 @@ extension ChatEngine {
                     if let queued = job.queued {
                         queued(saved ? remainingEnd : nil)
                     } else if saved, let remainingEnd {
-                        self.scheduleRollingSummaryIfNeeded(for: conversation, providers: providers, context: context, drainThrough: remainingEnd)
+                        self.scheduleRollingSummaryIfNeeded(for: conversation, providers: providers, context: context,
+                                                           automaticAIPlan: plan, drainThrough: remainingEnd)
                     }
                     self.updateBackgroundExecution()
                 }

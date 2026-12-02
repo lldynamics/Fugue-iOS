@@ -273,7 +273,6 @@ struct ModelPricingSheet: View {
             error = String(localized: "模型已被删除，请关闭后重试。")
             return
         }
-        let old = provider.models
         let inVal = price(input)
         let outVal = (isTTSModel && inVal != nil && output.trimmingCharacters(in: .whitespaces).isEmpty) ? 0.0 : price(output)
         models[index].inputPricePerMillion = inVal
@@ -310,18 +309,11 @@ struct ModelPricingSheet: View {
         models[index].longContextOutputPricePerMillion = nextLongOut
         models[index].longContextCachedInputPricePerMillion = nextLongCached
         models[index].priceSource = source
-        provider.models = models
-        if backfillUnpriced && hasAnyPricingInput {
-            _ = RequestLedger.backfillUnpricedRecords(
-                in: allRecords,
-                providerID: provider.id,
-                modelID: modelID,
-                spec: models[index]
-            )
-        }
-        do { try context.save(); dismiss() }
-        catch {
-            provider.models = old
+        do {
+            let backfill = backfillUnpriced && hasAnyPricingInput ? [models[index]] : []
+            try RequestLedger.savePricing([.init(provider: provider, models: models, backfill: backfill)], in: context)
+            dismiss()
+        } catch {
             self.error = String(localized: "保存失败，请保留输入并重试。")
         }
     }

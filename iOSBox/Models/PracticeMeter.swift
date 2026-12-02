@@ -24,6 +24,12 @@ extension PracticeMeter {
     }
 
     static func find(_ id: UUID, in context: ModelContext) throws -> PracticeMeterRecord? {
+        guard let row = try lookup(id, in: context) else { return nil }
+        if let journal = try row.priceJournal(), !journal.sharesAudioMeter { return nil }
+        return row
+    }
+
+    static func lookup(_ id: UUID, in context: ModelContext) throws -> PracticeMeterRecord? {
         var query = FetchDescriptor<PracticeMeterRecord>(predicate: #Predicate { $0.requestID == id })
         query.fetchLimit = 1
         return try context.fetch(query).first

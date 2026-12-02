@@ -195,15 +195,58 @@ enum RequestLedger {
         String(format: "%.2f s", Double(milliseconds) / 1000)
     }
 
-    /// Backfills missing pricing on historical records for a specific provider + model without overwriting records that already had prices.
+    struct PricingChange {
+        let provider: ProviderConfig
+        let models: [ModelSpec]
+        let backfill: [ModelSpec]
+    }
+
+    /// All SwiftData changes commit together. Supplemental rates become visible only after commit.
     @MainActor
     @discardableResult
-    static func backfillUnpricedRecords(
-        in records: [RequestRecord],
-        providerID: UUID,
-        modelID: String,
-        spec: ModelSpec
-    ) -> Int {
+    static func savePricing(_ changes: [PricingChange], in context: ModelContext,
+                            priceStore: CachePriceSnapshotStore = .shared,
+                            save: (ModelContext) throws -> Void = { try $0.save() }) throws -> Int {
+        guard !changes.isEmpty else { return 0 }
+        if context.hasChanges { try context.save() }
+        try LedgerPriceRecovery.prepareForRead(in: context.container, store: priceStore)
+        let providers = changes.filter { !$0.backfill.isEmpty }.map { $0.provider.id }
+        let records = providers.isEmpty ? [] : try context.fetch(FetchDescriptor<RequestRecord>(
+            predicate: #Predicate { providers.contains($0.providerID) }
+        ))
+        let grouped = Dictionary(grouping: records, by: \.providerID)
+        var count = 0
+        var supplemental: [UUID: CachePriceSnapshotStore.Pair] = [:]
+        do {
+            for change in changes {
+                change.provider.models = change.models
+                let byModel = Dictionary(grouping: grouped[change.provider.id] ?? [], by: \.modelID)
+                for spec in change.backfill {
+                    count += try backfillUnpricedRecords(in: byModel[spec.id] ?? [], providerID: change.provider.id,
+                                                         modelID: spec.id, spec: spec) { staged in
+                        supplemental.merge(staged) { _, new in new }
+                    }
+                }
+            }
+            try LedgerPriceRecovery.stage(supplemental, in: context)
+            try save(context)
+        } catch {
+            context.rollback()
+            throw error
+        }
+        if !supplemental.isEmpty {
+            try? LedgerPriceRecovery.publish(in: context.container, store: priceStore, notify: false)
+        }
+        NotificationCenter.default.post(name: .fugueLedgerPricesCommitted, object: context.container)
+        return count
+    }
+
+    @MainActor
+    @discardableResult
+    static func backfillUnpricedRecords(in records: [RequestRecord], providerID: UUID, modelID: String,
+                                        spec: ModelSpec, applySupplemental: ([UUID: CachePriceSnapshotStore.Pair]) -> Void
+                                            = CachePriceSnapshotStore.shared.setBatch) throws -> Int {
+        var cacheBatch: [UUID: CachePriceSnapshotStore.Pair] = [:]
         guard let currency = spec.priceCurrency,
               RequestRecord.currencies.contains(currency) else { return 0 }
         let inPrice = RequestRecord.validPrice(spec.inputPricePerMillion)
@@ -218,22 +261,16 @@ enum RequestLedger {
         let lcOut = RequestRecord.validPrice(spec.longContextOutputPricePerMillion)
         let lcCached = RequestRecord.validPrice(spec.longContextCachedInputPricePerMillion)
         let decoder = JSONDecoder()
-        let encoder = JSONEncoder()
         var updatedCount = 0
-        var cacheBatch: [UUID: CachePriceSnapshotStore.Pair] = [:]
 
         for record in records where record.providerID == providerID && record.modelID == modelID && record.kind != .webSearch && !record.hasModelPricing {
             if record.kind.usesAudioPricing {
                 guard let context = record.modelContext,
-                      let meterRow = try? PracticeMeterRecord.find(record.id, in: context),
-                      var meter = try? decoder.decode(PracticeMeter.self, from: meterRow.data) else {
-                    continue
-                }
+                      let meterRow = try PracticeMeterRecord.find(record.id, in: context) else { continue }
+                var meter = try decoder.decode(PracticeMeter.self, from: meterRow.data)
                 if meter.rates == nil, let rates = spec.audioRates {
                     meter.rates = rates
-                    if let encoded = try? encoder.encode(meter) {
-                        meterRow.data = encoded
-                    }
+                    try meterRow.setMeter(meter)
                 }
                 record.currency = currency
                 if let inPrice { record.inputPricePerMillion = inPrice }
@@ -248,10 +285,11 @@ enum RequestLedger {
                         longContextCachedInput: lcCached
                     )
                     cacheBatch[record.id] = pair
-                    CachePriceSnapshotStore.shared.setBatch([record.id: pair])
                 }
                 // Only count as backfilled when the record actually becomes priceable now.
-                if record.hasModelPricing {
+                if meter.cost(currency: currency, inputPricePerMillion: record.inputPricePerMillion,
+                              outputPricePerMillion: record.outputPricePerMillion,
+                              cacheReadPricePerMillion: readPrice ?? record.cacheReadPricePerMillion) != nil {
                     updatedCount += 1
                 }
             } else if let inPrice, let outPrice {
@@ -271,67 +309,8 @@ enum RequestLedger {
                 updatedCount += 1
             }
         }
-        if !cacheBatch.isEmpty {
-            CachePriceSnapshotStore.shared.setBatch(cacheBatch)
-        }
+        applySupplemental(cacheBatch)
         return updatedCount
     }
 
-    static func summaryOverviewText(from snapshot: UsageSummarySnapshot) -> String? {
-        let totals = snapshot.monthlyCostByCurrency
-        if !sortedCurrencies(totals).isEmpty {
-            return costOverviewText(totals: totals, modelRecords: [], requestCount: snapshot.monthlyRequestCount)
-        }
-        guard snapshot.monthlyRequestCount > 0 else { return nil }
-        return String(localized: "未定价")
-    }
-
-    static func bootstrapUsageSummaryIfNeeded(
-        in container: ModelContainer,
-        store: UsageSummaryStore = .shared
-    ) async {
-        guard !store.currentSnapshot().isBootstrapped else { return }
-        let context = ModelContext(container)
-        context.autosaveEnabled = false
-        guard let records = try? context.fetch(FetchDescriptor<RequestRecord>(sortBy: [SortDescriptor(\.startedAt)])) else { return }
-        let nowMonth = UsageSummaryStore.currentMonthIdentifier()
-        var snapshot = UsageSummarySnapshot(monthIdentifier: nowMonth, isBootstrapped: true)
-        for record in records where record.kind != .webSearch {
-            snapshot.allTimeRequestCount += 1
-            let safeIn = max(0, record.promptTokens ?? 0)
-            let safeOut = max(0, record.completionTokens ?? 0)
-            snapshot.allTimeInputTokens += safeIn
-            snapshot.allTimeOutputTokens += safeOut
-            let recordMonth = UsageSummaryStore.currentMonthIdentifier(date: record.startedAt)
-            if let cost = record.estimatedCost, cost.isFinite, cost >= 0, let currency = record.currency, !currency.isEmpty {
-                snapshot.allTimeCostByCurrency[currency, default: 0] += cost
-                if recordMonth == nowMonth {
-                    snapshot.monthlyCostByCurrency[currency, default: 0] += cost
-                    var providerMap = snapshot.perProviderMonthlyCost[record.providerID.uuidString] ?? [:]
-                    providerMap[currency, default: 0] += cost
-                    snapshot.perProviderMonthlyCost[record.providerID.uuidString] = providerMap
-                }
-            }
-            if recordMonth == nowMonth {
-                snapshot.monthlyRequestCount += 1
-                snapshot.monthlyInputTokens += safeIn
-                snapshot.monthlyOutputTokens += safeOut
-            }
-            if record.status == .succeeded {
-                if let firstOut = record.firstOutputMs, firstOut > 0 {
-                    snapshot.recentFirstOutputMsSample.append(Double(firstOut))
-                    if snapshot.recentFirstOutputMsSample.count > 200 {
-                        snapshot.recentFirstOutputMsSample.removeFirst(snapshot.recentFirstOutputMsSample.count - 200)
-                    }
-                }
-                if let tps = record.tokensPerSecond, tps.isFinite, tps > 0 {
-                    snapshot.recentTPSSample.append(tps)
-                    if snapshot.recentTPSSample.count > 200 {
-                        snapshot.recentTPSSample.removeFirst(snapshot.recentTPSSample.count - 200)
-                    }
-                }
-            }
-        }
-        store.replaceSummary(snapshot)
-    }
 }

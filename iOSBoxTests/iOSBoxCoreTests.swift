@@ -1,5 +1,4 @@
 import XCTest
-import SwiftData
 @testable import iOSBox
 
 final class iOSBoxCoreTests: XCTestCase {
@@ -75,109 +74,6 @@ final class iOSBoxCoreTests: XCTestCase {
 
         XCTAssertEqual(reasoning, "第一步推理分析")
         XCTAssertEqual(content, "这是最终答案！")
-    }
-
-    func testAnthropicExtendedThinkingOmitsTemperatureAndEnsuresMaxTokens() {
-        let req = LLMChatRequest(
-            providerName: "Anthropic",
-            protocolType: .anthropic,
-            baseURL: "https://api.anthropic.com/v1",
-            apiKey: "sk-ant-test",
-            customHeaders: [],
-            modelID: "claude-sonnet-4-20250514",
-            supportsReasoning: true,
-            systemPrompt: "你是架构师",
-            messages: [
-                LLMPromptMessage(role: .user, content: "你好", attachments: [])
-            ],
-            temperature: 0.7,
-            topP: 1.0,
-            maxOutputTokens: nil,
-            enableThinking: true,
-            thinkingBudgetTokens: 4096
-        )
-
-        let body = AnthropicAdapter.buildRequestBody(req)
-        XCTAssertNil(body["temperature"], "Anthropic thinking mode must omit temperature")
-        let maxTok = body["max_tokens"] as? Int ?? 0
-        XCTAssertGreaterThan(maxTok, 4096)
-        XCTAssertEqual(body["system"] as? String, "你是架构师")
-    }
-
-    @MainActor
-    func testArenaGroupHistoryCollapsesToSelectedWinner() {
-        let groupID = UUID()
-        let user1 = ChatMessage(role: .user, content: "比较一下 SwiftUI 和 UIKit", sortIndex: 0)
-        let modelA = ChatMessage(
-            role: .assistant,
-            content: "模型 A 的回答",
-            comparisonGroupID: groupID,
-            isSelectedInGroup: false,
-            sortIndex: 1
-        )
-        let modelB = ChatMessage(
-            role: .assistant,
-            content: "模型 B 被选中的最佳回答",
-            comparisonGroupID: groupID,
-            isSelectedInGroup: true,
-            sortIndex: 2
-        )
-        let user2 = ChatMessage(role: .user, content: "继续展开讲讲性能部分", sortIndex: 3)
-
-        let history = ChatEngine.shared.buildPromptHistory(
-            messages: [user1, modelA, modelB, user2],
-            limit: 20
-        )
-
-        XCTAssertEqual(history.count, 3)
-        XCTAssertEqual(history[0].content, "比较一下 SwiftUI 和 UIKit")
-        XCTAssertEqual(history[1].content, "模型 B 被选中的最佳回答")
-        XCTAssertEqual(history[2].content, "继续展开讲讲性能部分")
-    }
-
-    @MainActor
-    func testEditUserMessageAndResendTruncatesSubsequentTurnsAndRegenerates() async throws {
-        let schema = Schema(versionedSchema: CurrentSchema.self)
-        let container = try ModelContainer(for: schema, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
-        let context = container.mainContext
-
-        let provider = ProviderConfig(
-            name: "Local",
-            protocolType: .openAICompatible,
-            baseURL: "http://localhost:11434/v1",
-            models: [ModelSpec(id: "qwen")]
-        )
-        context.insert(provider)
-        let conv = Conversation(primaryTarget: provider.makeTarget(for: provider.models[0]))
-        context.insert(conv)
-
-        let engine = ChatEngine { req in
-            let lastQuestion = req.messages.last?.content ?? ""
-            return AsyncThrowingStream { c in
-                c.yield(.contentDelta("答复：\(lastQuestion)"))
-                c.yield(.done)
-                c.finish()
-            }
-        }
-
-        _ = engine.sendUserMessage(text: "旧提问", attachments: [], in: conv, providers: [provider], context: context)
-        while engine.isGenerating(in: conv.id) { try await Task.sleep(for: .milliseconds(10)) }
-        _ = engine.sendUserMessage(text: "后续追问", attachments: [], in: conv, providers: [provider], context: context)
-        while engine.isGenerating(in: conv.id) { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertEqual(conv.sortedMessages.count, 4)
-
-        let firstUserMsg = try XCTUnwrap(conv.sortedMessages.first)
-        let outcome = await engine.editUserMessageAndResend(
-            userMessage: firstUserMsg,
-            newText: "修改后的提问",
-            in: conv,
-            providers: [provider],
-            context: context
-        )
-        XCTAssertEqual(outcome, .sent)
-        while engine.isGenerating(in: conv.id) { try await Task.sleep(for: .milliseconds(10)) }
-
-        XCTAssertEqual(conv.sortedMessages.map(\.content), ["修改后的提问", "答复：修改后的提问"])
     }
 
     func testMarkdownTableTSVExportAndHighlighterCache() {

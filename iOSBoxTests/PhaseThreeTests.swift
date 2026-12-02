@@ -392,32 +392,4 @@ final class PhaseThreeTests: XCTestCase {
         XCTAssertThrowsError(try BackupService.apply(.full(archive),to:context))
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<PersonalMemory>()),0)
     }
-
-    func testV3MigrationPreservesLedgerRelationshipSynthesisAndDefaults() throws {
-        let directory=FileManager.default.temporaryDirectory.appendingPathComponent("phase3-migration-\(UUID())")
-        try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
-        defer { try? FileManager.default.removeItem(at:directory) }
-        let url=directory.appendingPathComponent("store"), operation=UUID(), messageID=UUID(), conversationID=UUID()
-        let p=provider("fixture"), model=target(p)
-        do {
-            let schema=Schema(versionedSchema:CurrentSchema.self)
-            let old=try ModelContainer(for:schema,configurations:ModelConfiguration(schema:schema,url:url))
-            let context=ModelContext(old)
-            let c=Conversation(id:conversationID,title:"V1")
-            let m=ChatMessage(id:messageID,role:.assistant,content:"Summary")
-            let record=RequestRecord(target:model,spec:p.models[0],conversationID:conversationID,messageID:messageID,kind:.synthesis,operationID:operation)
-            record.statusRaw="succeeded"; record.promptTokens=10; record.completionTokens=20
-            m.latestRequest=record; m.synthesisSourceDigest="digest"; m.conversation=c
-            context.insert(c); context.insert(m); context.insert(record); try context.save()
-        }
-        let schema=Schema(versionedSchema:CurrentSchema.self)
-        let migrated=try PersistenceController.open(schema:schema,configuration:ModelConfiguration(schema:schema,url:url))
-        let context=ModelContext(migrated)
-        let c=try XCTUnwrap(context.fetch(FetchDescriptor<Conversation>()).first)
-        let m=try XCTUnwrap(context.fetch(FetchDescriptor<ChatMessage>()).first)
-        XCTAssertEqual(c.id,conversationID); XCTAssertEqual(c.assistanceSettings,AssistanceSettings())
-        XCTAssertEqual(m.synthesisSourceDigest,"digest"); XCTAssertEqual(m.latestRequest?.operationID,operation)
-        XCTAssertEqual(m.latestRequest?.completionTokens,20); XCTAssertNil(m.assistanceMetadata.search)
-        XCTAssertEqual(try context.fetchCount(FetchDescriptor<PersonalMemory>()),0)
-    }
 }

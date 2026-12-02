@@ -4,12 +4,12 @@ import FugueCore
 import FuguePersistence
 import SwiftData
 
-/// V11 used an externally stored manuscript. Keep it readable while generating
+/// V9–V11 used an externally stored manuscript. Keep it readable while generating
 /// the new manifest so an interrupted conversion can be retried from the same bytes.
 enum ManuscriptBridgeSchema: VersionedSchema {
     static let versionIdentifier = Schema.Version(12, 0, 0)
     static var models: [any PersistentModel.Type] {
-        CurrentSchema.models.filter { $0 != iOSBox.BookVolume.self } + [BookVolume.self]
+        SchemaV13.models.filter { $0 != iOSBox.BookVolume.self } + [BookVolume.self]
     }
 
     @Model final class BookVolume {
@@ -31,13 +31,28 @@ enum ManuscriptBridgeSchema: VersionedSchema {
     }
 }
 
-enum CurrentSchema: VersionedSchema {
+enum SchemaV13: VersionedSchema {
     static let versionIdentifier = Schema.Version(13, 0, 0)
     static var models: [any PersistentModel.Type] {
         [ProviderConfig.self, AssistantPreset.self, Conversation.self, ChatMessage.self,
          RequestRecord.self, PersonalMemory.self, BookVolume.self, PersonaProfile.self,
          ShelfReadingState.self, ReadingAnnotation.self, PracticeMeterRecord.self]
     }
+}
+
+enum SchemaV14: VersionedSchema {
+    static let versionIdentifier = Schema.Version(14, 0, 0)
+    static var models: [any PersistentModel.Type] { SchemaV13.models + [PendingConversationDeletion.self] }
+}
+
+enum SchemaV15: VersionedSchema {
+    static let versionIdentifier = Schema.Version(15, 0, 0)
+    static var models: [any PersistentModel.Type] { SchemaV14.models + [PendingMemoryDeletion.self] }
+}
+
+enum CurrentSchema: VersionedSchema {
+    static let versionIdentifier = Schema.Version(16, 0, 0)
+    static var models: [any PersistentModel.Type] { SchemaV15.models + [PendingSyncEntityDeletion.self, PendingProviderActivation.self] }
 }
 
 enum LegacyStoreMigration {
@@ -49,14 +64,17 @@ enum LegacyStoreMigration {
         guard !configuration.isStoredInMemoryOnly, FileManager.default.fileExists(atPath: configuration.url.path) else { return }
         let metadata = try NSPersistentStoreCoordinator.metadataForPersistentStore(ofType: NSSQLiteStoreType, at: configuration.url)
         let versions = metadata[NSStoreModelVersionIdentifiersKey] as? [String]
-        if versions == [CurrentSchema.versionIdentifier.description] { return }
+        if versions == [CurrentSchema.versionIdentifier.description] ||
+            versions == [SchemaV15.versionIdentifier.description] ||
+            versions == [SchemaV14.versionIdentifier.description] || versions == [SchemaV13.versionIdentifier.description] { return }
         if versions == ["1.0.0"],
            let entities = metadata[NSStoreModelVersionHashesKey] as? [String: Data],
            entities["BookVolume"] != nil, entities["PracticeMeterRecord"] != nil {
             // Both CAS releases used 1.0.0. The original four-entity V1 had no books.
             return
         }
-        guard versions == ["11.0.0"] || versions == [ManuscriptBridgeSchema.versionIdentifier.description] else {
+        let manuscriptVersions = ["9.0.0", "10.0.0", "11.0.0", ManuscriptBridgeSchema.versionIdentifier.description]
+        guard let versions, versions.count == 1, manuscriptVersions.contains(versions[0]) else {
             throw Failure.unsupportedLayout
         }
         guard configuration.allowsSave else { throw Failure.readOnlyStore }

@@ -420,6 +420,94 @@ final class PhaseOneTests: XCTestCase {
         XCTAssertEqual(RollingContextSummaryStore.shared.summary(for: c.id)?.coveredMessageCount, count)
     }
 
+    func testAutomaticRecipientConsentIsScopedAndChecksForRealChanges() throws {
+        let answer = provider(), chat = conversation(provider: answer)
+        let utility = ProviderConfig(name: "Auxiliary", protocolType: .openAICompatible,
+                                     baseURL: "http://127.0.0.1:8962/v1", models: [ModelSpec(id: "assistant")])
+        context.insert(utility)
+        let target = utility.makeTarget(for: utility.models[0])
+        chat.contextMessageLimit = 1
+        let prefs = AppPreferences.shared
+        let saved = (prefs.autoRollingSummaryEnabled, prefs.defaultUtilityTargetID)
+        defer { (prefs.autoRollingSummaryEnabled, prefs.defaultUtilityTargetID) = saved }
+        prefs.autoRollingSummaryEnabled = true
+        prefs.defaultUtilityTargetID = target.id
+        let engine = ChatEngine()
+        let defaultsName = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        defer { defaults.removePersistentDomain(forName: defaultsName) }
+        AppCompliance.setAcceptedAIDisclosure(true, defaults: defaults)
+        let gate = AIConsentGate(defaults: defaults)
+        let answerTarget = try XCTUnwrap(chat.primaryTarget)
+        func currentPlan() -> AutomaticAIRecipientPlan {
+            engine.automaticAIRecipientPlan(in: chat, providers: [answer, utility], answerTargets: [answerTarget])
+        }
+        let plan = currentPlan()
+        let entry = try XCTUnwrap(plan.recipient(for: .rollingSummary, in: chat.id))
+        XCTAssertTrue(entry.requiresConsent)
+        XCTAssertFalse(entry.authorizes(target, provider: utility, defaults: defaults))
+        var sent = 0
+        func perform(_ plan: AutomaticAIRecipientPlan) {
+            gate.perform(recipients: [answer.name], automaticRecipients: plan.disclosures,
+                         automaticScopes: plan.supplementaryScopes, isCurrent: { plan == currentPlan() }) {
+                sent += 1
+            }
+        }
+
+        perform(plan)
+        XCTAssertEqual(sent, 0)
+        let pending = try XCTUnwrap(gate.pending)
+        XCTAssertEqual(pending.recipients, answer.name)
+        XCTAssertTrue(pending.automaticRecipients.contains { $0.contains(utility.name) })
+        gate.approve(pending.id)
+        XCTAssertEqual(sent, 1)
+        XCTAssertTrue(entry.authorizes(target, provider: utility, defaults: defaults))
+        perform(plan)
+        XCTAssertNil(gate.pending)
+        XCTAssertEqual(sent, 2)
+
+        utility.baseURL = "http://127.0.0.1:8963/v1"
+        XCTAssertFalse(entry.authorizes(target, provider: utility, defaults: defaults))
+        perform(currentPlan())
+        let changed = try XCTUnwrap(gate.pending)
+        utility.baseURL = "http://127.0.0.1:8964/v1"
+        gate.approve(changed.id)
+        XCTAssertTrue(gate.requestChanged)
+        XCTAssertEqual(sent, 2)
+        AppCompliance.setAcceptedAIDisclosure(false, defaults: defaults)
+        XCTAssertFalse(AppCompliance.hasAcceptedAutomaticRecipients(plan.supplementaryScopes, defaults: defaults))
+    }
+
+    func testUnreviewedRollingSummarySkipsDifferentProviderAndDoesNotReroute() throws {
+        let restoreSettings = useStandardTokenSavingsForTest()
+        defer { restoreSettings() }
+        let answer = provider(), chat = conversation(provider: answer)
+        let utility = ProviderConfig(name: "Auxiliary", protocolType: .openAICompatible,
+                                     baseURL: "http://127.0.0.1:8965/v1", models: [ModelSpec(id: "assistant")])
+        context.insert(utility)
+        chat.contextMessageLimit = 1
+        append(ChatMessage(role: .user, content: "Older question", sortIndex: 1), to: chat)
+        append(ChatMessage(role: .assistant, content: "Older reply", sortIndex: 2), to: chat)
+        append(ChatMessage(role: .user, content: "Recent question", sortIndex: 3), to: chat)
+        try context.save()
+        let prefs = AppPreferences.shared
+        let saved = (prefs.autoRollingSummaryEnabled, prefs.defaultUtilityTargetID)
+        defer { (prefs.autoRollingSummaryEnabled, prefs.defaultUtilityTargetID) = saved }
+        prefs.autoRollingSummaryEnabled = true
+        prefs.defaultUtilityTargetID = utility.makeTarget(for: utility.models[0]).id
+        let engine = ChatEngine { _ in XCTFail("An unreviewed recipient must never be sent conversation history")
+            return AsyncThrowingStream { $0.finish() }
+        }
+        let answerTarget = try XCTUnwrap(chat.primaryTarget)
+        let plan = engine.automaticAIRecipientPlan(in: chat, providers: [answer, utility], answerTargets: [answerTarget])
+        XCTAssertFalse(plan.supplementaryScopes.isEmpty)
+        engine.scheduleRollingSummaryIfNeeded(for: chat, providers: [answer, utility], context: context, automaticAIPlan: plan)
+        XCTAssertNil(engine.activeSummaryTasks[chat.id])
+        prefs.defaultUtilityTargetID = nil
+        engine.scheduleRollingSummaryIfNeeded(for: chat, providers: [answer, utility], context: context, automaticAIPlan: plan)
+        XCTAssertNil(engine.activeSummaryTasks[chat.id])
+    }
+
     func testReviewSelectionPricesOnlyScopedMemoryForEachModel() throws {
         let p = provider(), c = conversation(provider: p)
         let selected = PersonalMemory(content: "记住这次走访的日期。"), other = PersonalMemory(content: "不在此对话范围")
@@ -542,48 +630,6 @@ final class PhaseOneTests: XCTestCase {
         XCTAssertEqual(RequestLedger.median([1, 3, 5, 7]), 4)
     }
 
-    func testV2StoreMigratesPreservingBlobsAndSelectionWithoutCreatingHistoricalCharges() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("phase1-migration-\(UUID())")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let url = directory.appendingPathComponent("old.store")
-        let blob = Data(repeating: 42, count: 320_000)
-        let groupID = UUID()
-        do {
-            let schema = Schema(versionedSchema: CurrentSchema.self)
-            let old = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, url: url))
-            let context = ModelContext(old)
-            let c = Conversation(title: "V1 history")
-            let m = ChatMessage(role: .assistant, content: "kept", comparisonGroupID: groupID)
-            m.attachments = [
-                MessageAttachment(
-                    kind: .document,
-                    fileName: "data.bin",
-                    mimeType: "application/octet-stream",
-                    dataBase64: blob.base64EncodedString(),
-                    byteSize: blob.count
-                )
-            ]
-            m.promptTokens = 123
-            m.conversation = c
-            context.insert(c)
-            context.insert(m)
-            try context.save()
-        }
-        let schema = Schema(versionedSchema: CurrentSchema.self)
-        let migrated = try PersistenceController.open(schema: schema, configuration: ModelConfiguration(schema: schema, url: url))
-        let verify = ModelContext(migrated)
-        let message = try XCTUnwrap(verify.fetch(FetchDescriptor<ChatMessage>()).first)
-        XCTAssertEqual(message.content, "kept")
-        XCTAssertEqual(message.attachments.first?.hydratedData(from: .shared), blob)
-        XCTAssertEqual(message.comparisonGroupID, groupID)
-        XCTAssertTrue(message.isSelectedInGroup)
-        XCTAssertEqual(message.promptTokens, 123)
-        XCTAssertNil(message.latestRequest)
-        XCTAssertFalse(message.isSynthesis)
-        XCTAssertEqual(try verify.fetchCount(FetchDescriptor<RequestRecord>()), 0)
-    }
-
     func testSynthesisRequiresImmediatelyPrecedingUserMessage() async throws {
         let p = provider(), c = conversation(provider: p)
         append(ChatMessage(role: .user, content: "Earlier question", sortIndex: 1), to: c)
@@ -603,7 +649,7 @@ final class PhaseOneTests: XCTestCase {
         XCTAssertFalse(c.messages.contains(where: \.isSynthesis))
     }
 
-    func testEditUserMessageAndResendPreservesSearchQueryAndOmittedMemory() async throws {
+    func testEditUserMessageAndResendPreservesOmittedMemoryWithoutRepeatingSavedSearch() async throws {
         let p = provider(), c = conversation(provider: p)
         c.assistanceSettings.usePersonalMemory = true
         context.insert(PersonalMemory(content: "SECRET_MEMORY"))
@@ -653,15 +699,15 @@ final class PhaseOneTests: XCTestCase {
         XCTAssertEqual(editOutcome, .sent)
         try await waitForCompletion(engine, c)
 
-        XCTAssertEqual(recordedQueries, ["swift query", "swift query"])
+        XCTAssertEqual(recordedQueries, ["swift query"])
         XCTAssertEqual(capture.requests.count, 2)
         let resentReq = try XCTUnwrap(capture.requests.last)
         XCTAssertFalse(resentReq.systemPrompt.contains("SECRET_MEMORY"))
         XCTAssertTrue(resentReq.messages.last?.content.contains("Edited prompt") == true)
-        XCTAssertTrue(resentReq.messages.last?.content.contains("https://example.com/ref") == true)
+        XCTAssertFalse(resentReq.messages.last?.content.contains("https://example.com/ref") == true)
 
         let regenerated = try XCTUnwrap(c.sortedMessages.last(where: { $0.role == .assistant }))
         XCTAssertTrue(regenerated.assistanceMetadata.omittedMemory)
-        XCTAssertEqual(regenerated.assistanceMetadata.requestedSearchQuery, "swift query")
+        XCTAssertNil(regenerated.assistanceMetadata.requestedSearchQuery)
     }
 }

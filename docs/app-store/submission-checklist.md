@@ -22,7 +22,7 @@
 Base URL: https://openrouter.ai/api/v1
 Protocol: openai_compatible
 Model ID: openai/gpt-4.1-mini
-API Key: sk-or-v1-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+API Key: <dedicated App Review key from your secret store>
 ```
 
 ### 提审前自测 3 步核验

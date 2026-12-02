@@ -52,7 +52,8 @@ enum PromptAssembler {
         return collapsed
     }
 
-    static func buildPromptHistory(messages: [ChatMessage], limit: Int, conversation: Conversation? = nil) -> [LLMPromptMessage] {
+    static func buildPromptHistory(messages: [ChatMessage], limit: Int, conversation: Conversation? = nil,
+                                   loadBinaryPayloads: Bool = true) -> [LLMPromptMessage] {
         let collapsed = eligiblePromptContext(messages)
         let sliced = PromptHistoryWindow.messages(
             collapsed,
@@ -61,7 +62,7 @@ enum PromptAssembler {
             dividerID: messages.last(where: { $0.assistanceMetadata.isContextDivider })?.id
         )
 
-        var attachmentWindow = PromptHistoryAttachments(contextLimit: limit)
+        var attachmentWindow = PromptHistoryAttachments(contextLimit: limit, loadBinaryPayloads: loadBinaryPayloads)
         var history: [LLMPromptMessage] = []
         for msg in sliced.reversed() {
             let attachments = attachmentWindow.attachments(for: msg)
@@ -74,7 +75,7 @@ enum PromptAssembler {
         return history.reversed()
     }
 
-    static func textOnlyVersion(of attachment: MessageAttachment) -> MessageAttachment {
+    static func textOnlyVersion(of attachment: MessageAttachment, from store: CASBlobStore = .shared) -> MessageAttachment {
         var copy = attachment
         copy.dataBase64 = nil
         copy.blobDigest = nil
@@ -84,7 +85,7 @@ enum PromptAssembler {
             copy.extractedText = nil
             copy.extractedTextDigest = nil
         } else if copy.extractedText == nil, let digest = copy.extractedTextDigest {
-            copy.extractedText = CASBlobStore.shared.loadText(forDigest: digest)
+            copy.extractedText = store.loadText(forDigest: digest)
             copy.extractedTextDigest = nil
         }
         return copy

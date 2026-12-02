@@ -76,13 +76,10 @@ struct ReasoningCardView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .hoverEffect(.highlight)
 
             if effectiveExpanded {
-                HStack(alignment: .top, spacing: DS.Spacing.sm) {
-                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                        .fill(theme.solidFill.opacity(0.55))
-                        .frame(width: 2)
-
+                Group {
                     if isActivelyThinking && !hasUserToggled {
                         ScrollViewReader { proxy in
                             ScrollView {
@@ -91,6 +88,7 @@ struct ReasoningCardView: View {
                                     .foregroundStyle(.secondary)
                                     .lineSpacing(4.5)
                                     .textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 Color.clear
                                     .frame(height: 1)
@@ -107,8 +105,15 @@ struct ReasoningCardView: View {
                             .foregroundStyle(.secondary)
                             .lineSpacing(4.5)
                             .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                }
+                .padding(.leading, DS.Spacing.sm + 2)
+                .overlay(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                        .fill(theme.solidFill.opacity(0.55))
+                        .frame(width: 2)
                 }
                 .padding(.leading, DS.Spacing.sm)
                 .padding(.vertical, 2)

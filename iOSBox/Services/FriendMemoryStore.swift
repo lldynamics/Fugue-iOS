@@ -156,6 +156,7 @@ final class FriendMemoryStore {
     static let maximumEntriesPerFriend = 25
     static let maximumEntryCharacters = 280
     static let maximumSummaryCharacters = 420
+    private static let maximumImportBytes = 16 * 1024 * 1024
     static let autoExtractMinNewMessages = 4
 
     struct PersistedState: Codable, Equatable, Sendable {
@@ -212,19 +213,30 @@ final class FriendMemoryStore {
         if markSyncDirty && notifySyncChanges {
             WebDAVAutoSyncCoordinator.shared.markLocalDataChanged()
         }
-        guard let fileURL else { return }
         do {
-            let dir = fileURL.deletingLastPathComponent()
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let encoder = JSONEncoder()
-            encoder.dateEncodingStrategy = .iso8601
-            encoder.outputFormatting = [.sortedKeys]
-            let data = try encoder.encode(PersistedState(records: records))
-            try data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-            self.storageError = nil
+            if fileURL != nil { try persist(Self.encode(PersistedState(records: records))) }
         } catch {
             self.storageError = error.localizedDescription
         }
+    }
+
+    private static func encode(_ state: PersistedState) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.sortedKeys]
+        return try encoder.encode(state)
+    }
+
+    private func persist(_ data: Data) throws {
+        guard let fileURL else { return }
+        try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        storageError = nil
+    }
+
+    static func validateImported(_ state: PersistedState) throws {
+        guard state.records.values.allSatisfy({ $0.entries.count <= maximumEntriesPerFriend }),
+              try encode(state).count <= maximumImportBytes else { throw BackupError.fileTooLarge }
     }
 
     // MARK: - Spoiler & Visibility Gating
@@ -607,7 +619,9 @@ final class FriendMemoryStore {
         deletedPersonaIDs: Set<UUID> = [],
         deletedBookIDs: Set<UUID> = [],
         enforcingTombstones: Bool = false
-    ) {
+    ) throws {
+        try Self.validateImported(incoming)
+        let previous = records
         var mutated = false
         let now = Date()
 
@@ -762,7 +776,14 @@ final class FriendMemoryStore {
         }
 
         if mutated {
-            save(markSyncDirty: false)
+            do {
+                let data = try Self.encode(PersistedState(records: records))
+                guard data.count <= Self.maximumImportBytes else { throw BackupError.fileTooLarge }
+                try persist(data)
+            } catch {
+                records = previous
+                throw error
+            }
         }
     }
 

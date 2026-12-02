@@ -124,11 +124,11 @@ extension ChatDetailView {
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, DS.Spacing.lg)
                     .padding(.top, DS.Spacing.md)
-                    .padding(.bottom, 10)
+                    .padding(.bottom, usesPhoneWorkspace ? 10 : 24)
                 }
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
                 .defaultScrollAnchor(isPinnedToBottom ? .bottom : nil, for: .sizeChanges)
-                .defaultScrollAnchor(voice == nil && usesPhoneWorkspace ? .top : .bottom, for: .alignment)
+                .defaultScrollAnchor(voice == nil ? .top : .bottom, for: .alignment)
                 .accessibilityIdentifier("chat.timeline")
                 .scrollDismissesKeyboard(.interactively)
                 .onChange(of: voice?.lines.last?.text, initial: true) {
@@ -216,6 +216,7 @@ extension ChatDetailView {
                         .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
                     }
                     .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
                     .accessibilityLabel("最新输出")
                     .accessibilityIdentifier("chat.latest")
                     .padding(.trailing, DS.Spacing.lg)
@@ -232,7 +233,21 @@ extension ChatDetailView {
                         .overlay(alignment: .top) { Divider().accessibilityHidden(true) }
                 }
             } else {
-                timeline.safeAreaInset(edge: .bottom) { timelineFooter }
+                timeline.safeAreaInset(edge: .bottom, spacing: 0) {
+                    timelineFooter
+                        .background(alignment: .bottom) {
+                            LinearGradient(
+                                stops: [
+                                    .init(color: DS.Surface.canvas.opacity(0), location: 0),
+                                    .init(color: DS.Surface.canvas.opacity(0.88), location: 0.28),
+                                    .init(color: DS.Surface.canvas, location: 1)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                            .allowsHitTesting(false)
+                        }
+                }
             }
         }
     }
@@ -410,6 +425,7 @@ extension ChatDetailView {
             )
         }
         .buttonStyle(.plain)
+        .hoverEffect(.highlight)
     }
 }
 

@@ -111,6 +111,8 @@ final class Conversation {
     @Transient private var cachedPrimaryDecoded: ResolvedModelTarget??
     @Transient private var cachedArenaSource: Data?
     @Transient private var cachedArenaDecoded: [ResolvedModelTarget]?
+    @Transient private var linearSummarySourceCount: Int?
+    @Transient private var appendedSummaryReplyID: UUID?
 
     /// Localized placeholder title; replaced by the first message once the user sends one.
     static var defaultTitle: String { String(localized: "新对话") }
@@ -217,7 +219,13 @@ final class Conversation {
         var edits = backupState.organizationEdits ?? .init()
         edits[keyPath: field] = Date().timeIntervalSince1970
         backupState.organizationEdits = edits
-        if let modelContext { SearchIndexer.shared.markConversationDirty(id, in: modelContext.container) }
+        if let modelContext {
+            if field == \.tag {
+                SearchIndexer.shared.markConversationDirty(id, in: modelContext.container)
+            } else {
+                SearchIndexer.shared.markMessagesChanged([], conversationID: id, in: modelContext.container)
+            }
+        }
     }
 
     var readingVolumeID: UUID? {
@@ -359,6 +367,8 @@ final class Conversation {
     }
 
     func recomputeSummary() {
+        appendedSummaryReplyID = nil
+        linearSummarySourceCount = messages.count
         let active = ConversationTree.usesTree(self) ? ConversationTree.activeMessages(in: self) : sortedMessages
         let eligible = active.filter { !$0.isContextDivider }
         messageCount = eligible.count
@@ -373,11 +383,42 @@ final class Conversation {
         bookmarkedCount = bookmarks
         attachmentCount = attachments
         modeRaw = isGroupMode ? "group" : (isArenaMode ? "arena" : "single")
-        if let tail = eligible.last(where: { !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || $0.attachmentCount > 0 || !$0.attachments.isEmpty }) ?? eligible.last {
+        updateSummaryPreview(eligible.last(where: Self.hasPreview) ?? eligible.last)
+    }
+
+    /// The normal send path creates exactly one user message and one empty reply.
+    /// A count mismatch (for example a legacy store) takes the full reconciliation path.
+    func summarizeLinearAppend(user: ChatMessage, reply: ChatMessage, previousCount: Int) -> Bool {
+        guard (linearSummarySourceCount ?? messageCount) == previousCount else { return false }
+        linearSummarySourceCount = previousCount + 2
+        appendedSummaryReplyID = reply.id
+        messageCount += 2
+        attachmentCount += user.attachmentCount
+        modeRaw = "single"
+        updateSummaryPreview(user)
+        return true
+    }
+
+    func finishLinearAppend(reply: ChatMessage) -> Bool {
+        guard appendedSummaryReplyID == reply.id, reply.conversation?.id == id,
+              activeLeafMessageID == nil, !isArenaMode, !isGroupMode else { return false }
+        appendedSummaryReplyID = nil
+        attachmentCount += reply.attachmentCount
+        if Self.hasPreview(reply) { updateSummaryPreview(reply) }
+        return true
+    }
+
+    private static func hasPreview(_ message: ChatMessage) -> Bool {
+        !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || message.attachmentCount > 0 || !message.attachments.isEmpty
+    }
+
+    private func updateSummaryPreview(_ tail: ChatMessage?) {
+        if let tail {
             lastMessageRoleRaw = tail.roleRaw
             let line = tail.content
                 .split(whereSeparator: \.isNewline)
-                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .lazy.map { $0.trimmingCharacters(in: .whitespaces) }
                 .first { !$0.isEmpty } ?? ""
             if !line.isEmpty {
                 let speaker = tail.assistanceMetadataData != nil ? tail.assistanceMetadata.groupMemberName?.trimmingCharacters(in: .whitespacesAndNewlines) : nil

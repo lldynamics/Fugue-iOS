@@ -66,9 +66,9 @@ struct PersonaDirectorySection: View {
                 do {
                     let deletedProfileID = profile.id
                     try context.save()
-                    try context.transaction { context.delete(profile); try context.save() }
+                    try PendingSyncDeletions.delete(profile, kind: .personaProfile, id: deletedProfileID, in: context)
                     if !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
-                        SyncTombstoneStore.shared.recordDeletion(kind: .personaProfile, id: deletedProfileID)
+                        try? PendingSyncDeletions.flush(in: context.container, to: .shared)
                         FriendMemoryStore.shared.removeMemoriesForPersona(profileID: deletedProfileID)
                     }
                 } catch { context.rollback(); self.error = error.localizedDescription }
@@ -157,7 +157,7 @@ struct PersonaProfileEditor: View {
                         Text(verbatim: "\(target.providerName) · \(target.modelDisplayName)").tag(target)
                     }
                 }
-                NavigationLink("人物资料与订阅来源") { PersonaEditorView(member: $draft, isProfile: true) }
+                NavigationLink("人物参考资料") { PersonaEditorView(member: $draft, isProfile: true) }
                 if let error { Text(verbatim: error).foregroundStyle(DS.StatusText.error) }
             }
             .navigationTitle("人物档案")

@@ -8,9 +8,10 @@ import UniformTypeIdentifiers
 enum ShareInputLoader {
     nonisolated private static let maximumSharedImageFileBytes = 24 * 1024 * 1024
     nonisolated static let maximumSharedPDFBytes = 16 * 1024 * 1024
+    nonisolated private static let maximumURLLength = 8_192
 
     static func load(_ items: [NSExtensionItem]) async throws -> ReadingInput {
-        let providers = items.flatMap { $0.attachments ?? [] }
+        let providers = items.lazy.flatMap { $0.attachments ?? [] }
         var fallbackText = ""
         var fallbackURL: URL?
         var safariInput: ReadingInput?
@@ -75,8 +76,12 @@ enum ShareInputLoader {
         }
         if let fallbackURL { return ReadingInput(url: fallbackURL) }
         // Some hosts supply text directly on NSExtensionItem instead of an attachment.
-        if let text = items.compactMap(\.attributedContentText?.string).first, !text.isEmpty {
-            return ReadingInput.from(text: text)
+        for item in items.prefix(12) {
+            guard let text = item.attributedContentText, text.length > 0,
+                  text.length <= URLReader.maximumBytes else { continue }
+            let value = text.string
+            guard value.utf8.count <= URLReader.maximumBytes else { continue }
+            return ReadingInput.from(text: value)
         }
         throw SystemEntryError.invalidInput
     }
@@ -184,15 +189,23 @@ enum ShareInputLoader {
                     continuation.resume(throwing: error)
                     return
                 }
-                guard let value = item as? [String: Any],
-                      let data = value[NSExtensionJavaScriptPreprocessingResultsKey] as? [String: Any] else {
+                guard let value = item as? NSDictionary, value.count <= 8,
+                      let data = value[NSExtensionJavaScriptPreprocessingResultsKey] as? NSDictionary, data.count <= 8 else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                let rawText = data["text"] as? NSString
+                let rawURL = data["url"] as? NSString
+                let rawTitle = data["title"] as? NSString
+                guard (rawText?.length ?? 0) <= URLReader.maximumCharacters * 2,
+                      (rawTitle?.length ?? 0) <= 600 else {
                     continuation.resume(returning: nil)
                     return
                 }
                 let result = SafariPageResult(
-                    text: data["text"] as? String ?? "",
-                    urlString: data["url"] as? String,
-                    title: data["title"] as? String ?? "",
+                    text: rawText.map { $0 as String } ?? "",
+                    urlString: rawURL.flatMap { $0.length <= maximumURLLength ? $0 as String : nil },
+                    title: rawTitle.map { $0 as String } ?? "",
                     isTruncated: data["truncated"] as? Bool == true
                 )
                 continuation.resume(returning: result)
@@ -205,10 +218,10 @@ enum ShareInputLoader {
             provider.loadItem(forTypeIdentifier: type, options: nil) { item, error in
                 if let error {
                     continuation.resume(throwing: error)
-                } else if let url = item as? URL {
+                } else if let url = item as? URL, url.absoluteString.utf8.count <= maximumURLLength {
                     continuation.resume(returning: url)
-                } else if let text = item as? String {
-                    continuation.resume(returning: URL(string: text))
+                } else if let text = item as? NSString, text.length <= maximumURLLength {
+                    continuation.resume(returning: URL(string: text as String))
                 } else {
                     continuation.resume(returning: nil)
                 }
@@ -216,17 +229,24 @@ enum ShareInputLoader {
         }
     }
 
-    private static func loadPlainText(_ provider: NSItemProvider, type: String) async throws -> String? {
+    static func loadPlainText(_ provider: NSItemProvider, type: String) async throws -> String? {
         try await withCheckedThrowingContinuation { continuation in
-            provider.loadItem(forTypeIdentifier: type, options: nil) { item, error in
-                if let error {
+            _ = provider.loadFileRepresentation(forTypeIdentifier: type) { url, error in
+                do {
+                    if let error { throw error }
+                    guard let url, url.isFileURL else { throw SystemEntryError.invalidInput }
+                    let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+                    guard info.isRegularFile == true, info.isSymbolicLink == false,
+                          let size = info.fileSize, size <= URLReader.maximumBytes else { throw SystemEntryError.invalidInput }
+                    let handle = try FileHandle(forReadingFrom: url)
+                    defer { try? handle.close() }
+                    let data = try handle.read(upToCount: URLReader.maximumBytes + 1) ?? Data()
+                    guard data.count <= URLReader.maximumBytes else { throw SystemEntryError.invalidInput }
+                    let encoding: String.Encoding = data.starts(with: [0xff, 0xfe]) || data.starts(with: [0xfe, 0xff])
+                        ? .utf16 : .utf8
+                    continuation.resume(returning: String(data: data, encoding: encoding))
+                } catch {
                     continuation.resume(throwing: error)
-                } else if let text = item as? String {
-                    continuation.resume(returning: String(text.prefix(URLReader.maximumCharacters + 1)))
-                } else if let data = item as? Data, data.count <= URLReader.maximumBytes {
-                    continuation.resume(returning: String(data: data, encoding: .utf8))
-                } else {
-                    continuation.resume(returning: nil)
                 }
             }
         }

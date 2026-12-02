@@ -249,6 +249,8 @@ struct AuditP0SecurityExportAndPrivacyTests {
         )
         #expect(!lockedSnapshot.showRecentTitles)
         #expect(lockedSnapshot.recentConversations.isEmpty)
+        #expect(lockedSnapshot.bookmarkedCount == 0)
+        #expect(unlockedSnapshot.bookmarkedCount == 3)
         #expect(!WidgetSnapshotService.shared.showsRecentTitles)
 
         // Verify fast UTF-8 + 1-field JSON bookmark probe accuracy

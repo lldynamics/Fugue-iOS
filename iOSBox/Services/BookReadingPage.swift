@@ -136,11 +136,25 @@ struct BookReadingPage: Sendable {
     /// Old backups contain titles and quotes only. An ambiguous match must never jump to
     /// an arbitrary occurrence, and the caller supplies only chapters within the reading scope.
     static func make(chapters: [BookChapter], preferred: Int, citation: ReadingCitation?, paragraph requested: Int = 0) throws -> Self {
-        guard !chapters.isEmpty else { throw BookImportError.invalidBook }
-        var index = min(max(0, preferred), chapters.count - 1)
-        let match = try citation.flatMap { try locate($0, in: chapters) }
-        if let match { index = match.chapter }
-        let source = chapters[index].text
+        try make(titles: chapters.map(\.title), preferred: preferred, citation: citation, paragraph: requested) {
+            chapters[$0].text
+        }
+    }
+
+    static func make(manifest: [BookChapterMeta], preferred: Int, citation: ReadingCitation?, paragraph: Int = 0,
+                     store: CASBlobStore = .shared) throws -> Self {
+        try make(titles: manifest.map(\.title), preferred: preferred, citation: citation, paragraph: paragraph) { index in
+            guard let text = store.loadText(forDigest: manifest[index].blobDigest) else { throw BookImportError.unavailable }
+            return text
+        }
+    }
+
+    private static func make(titles: [String], preferred: Int, citation: ReadingCitation?, paragraph requested: Int,
+                             loadText: (Int) throws -> String) throws -> Self {
+        guard !titles.isEmpty else { throw BookImportError.invalidBook }
+        let match = try citation.flatMap { try locate($0, titles: titles, loadText: loadText) }
+        let index = match?.chapter ?? min(max(0, preferred), titles.count - 1)
+        let source = try match?.text ?? loadText(index)
         var paragraphs: [Paragraph] = []
         var previousEnd = source.startIndex
         var utf16End = 0
@@ -171,32 +185,32 @@ struct BookReadingPage: Sendable {
         return Self(chapterIndex: index, paragraphs: paragraphs, located: match != nil)
     }
 
-    private static func locate(_ citation: ReadingCitation, in chapters: [BookChapter]) throws -> (chapter: Int, range: NSRange)? {
+    private static func locate(_ citation: ReadingCitation, titles: [String], loadText: (Int) throws -> String) throws -> (chapter: Int, range: NSRange, text: String)? {
         let pieces = citation.excerpt.split(whereSeparator: \.isWhitespace)
         guard !pieces.isEmpty else { return nil }
         let pattern = pieces.map { NSRegularExpression.escapedPattern(for: String($0)) }.joined(separator: #"\s+"#)
         let regex = try NSRegularExpression(pattern: pattern)
-        var found: (Int, NSRange)?
-        for i in chapters.indices where chapters[i].title == citation.chapter {
+        var found: (Int, NSRange, String)?
+        for i in titles.indices where titles[i] == citation.chapter {
             try Task.checkCancellation()
             if let exact = citation.chapterIndex, exact != i { continue }
-            let text = chapters[i].text
+            let text = try loadText(i)
             let length = text.utf16.count
             if let offset = citation.utf16Offset {
                 guard (0..<length).contains(offset) else { continue }
                 let exactRange = NSRange(location: offset, length: citation.excerpt.utf16.count)
                 if exactRange.length <= length - offset,
                    (text as NSString).substring(with: exactRange) == citation.excerpt {
-                    return (i, exactRange)
+                    return (i, exactRange, text)
                 }
                 guard let result = regex.firstMatch(in: text, options: .anchored, range: NSRange(location: offset, length: length - offset)) else { continue }
-                return (i, result.range)
+                return (i, result.range, text)
             }
             var ambiguous = false
             regex.enumerateMatches(in: text, range: NSRange(location: 0, length: length)) { result, _, stop in
                 guard let result else { return }
                 if found != nil { ambiguous = true; stop.pointee = true }
-                else { found = (i, result.range) }
+                else { found = (i, result.range, text) }
             }
             if ambiguous { return nil }
         }

@@ -6,6 +6,12 @@ struct SlashCommandPopover: View {
     let onSelectCommand: (SlashPromptCommand) -> Void
     let onSelectPreset: (AssistantPreset) -> Void
 
+    private var theme: DS.AccentTheme { AppPreferences.shared.accentTheme }
+
+    private var highlightsFirstMatch: Bool {
+        !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     private var filteredCommands: [SlashPromptCommand] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let bare = q.hasPrefix("/") ? String(q.dropFirst()) : q
@@ -26,9 +32,13 @@ struct SlashCommandPopover: View {
 
     var body: some View {
         if !filteredCommands.isEmpty || !filteredPresets.isEmpty {
+            let firstCommandID = highlightsFirstMatch ? filteredCommands.first?.id : nil
+            let firstPresetID = (highlightsFirstMatch && filteredCommands.isEmpty) ? filteredPresets.first?.id : nil
+
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(filteredCommands) { cmd in
+                        let isHighlighted = cmd.id == firstCommandID
                         Button {
                             onSelectCommand(cmd)
                         } label: {
@@ -55,14 +65,22 @@ struct SlashCommandPopover: View {
                             }
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
+                            .background(
+                                isHighlighted ? theme.softFill : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            )
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .hoverEffect(.highlight)
                     }
 
                     if !filteredPresets.isEmpty {
-                        Divider().padding(.horizontal, 10)
+                        if !filteredCommands.isEmpty {
+                            Divider().padding(.horizontal, 10)
+                        }
                         ForEach(filteredPresets) { preset in
+                            let isHighlighted = preset.id == firstPresetID
                             Button {
                                 onSelectPreset(preset)
                             } label: {
@@ -85,21 +103,29 @@ struct SlashCommandPopover: View {
                                 }
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 7)
+                                .background(
+                                    isHighlighted ? theme.softFill : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                )
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .hoverEffect(.highlight)
                         }
                     }
                 }
+                .padding(4)
             }
             .frame(maxHeight: 220)
+            .frame(maxWidth: 520, alignment: .leading)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
             )
-            .padding(.horizontal, 12)
             .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
         }
     }
 }

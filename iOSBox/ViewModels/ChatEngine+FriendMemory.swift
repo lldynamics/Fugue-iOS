@@ -75,7 +75,8 @@ extension ChatEngine {
         speakerKeysFilter: Set<String>? = nil,
         providers: [ProviderConfig],
         context: ModelContext?,
-        store: FriendMemoryStore? = nil
+        store: FriendMemoryStore? = nil,
+        automaticAIPlan: AutomaticAIRecipientPlan? = nil
     ) {
         let store = store ?? self.friendMemoryStore
         if store === FriendMemoryStore.shared,
@@ -91,9 +92,19 @@ extension ChatEngine {
         }
         guard !subjects.isEmpty else { return }
 
+        let answerTargets = conversation.isGroupMode
+            ? conversation.activeGroupMembers.map(\.target)
+            : [conversation.primaryTarget].compactMap { $0 }
+        let plan = automaticAIPlan ?? automaticAIRecipientPlan(
+            in: conversation, providers: providers, answerTargets: answerTargets, memoryStore: store
+        )
         for subject in subjects {
             let rec = store.record(for: subject)
             guard rec.isEnabled && rec.autoExtractEnabled else { continue }
+            guard let recipient = plan.recipient(for: .friendMemory, friendKey: subject.friendKey, in: conversation.id),
+                  let target = resolveFriendTarget(for: subject, in: conversation, providers: providers),
+                  let provider = providers.first(where: { $0.id == target.providerID }),
+                  recipient.authorizes(target, provider: provider) else { continue }
             let relevant = relevantMessagesForFriendMemory(subject: subject, in: conversation)
             let hasAssistantTurn = relevant.contains { $0.role == .assistant }
             let hasUserTurn = relevant.contains { $0.role == .user }
@@ -133,7 +144,8 @@ extension ChatEngine {
                     force: false,
                     providers: providers,
                     context: context,
-                    store: store
+                    store: store,
+                    automaticRecipient: recipient
                 )
             }
             activeFriendMemoryTasks[taskKey] = task
@@ -197,7 +209,8 @@ extension ChatEngine {
         force: Bool,
         providers: [ProviderConfig],
         context: ModelContext?,
-        store: FriendMemoryStore
+        store: FriendMemoryStore,
+        automaticRecipient: AutomaticAIRecipientPlan.Entry? = nil
     ) async throws -> Bool {
         guard Self.isAlive(conversation) else { return false }
         guard let resolvedTarget = resolveFriendTarget(for: subject, in: conversation, providers: providers),
@@ -206,6 +219,7 @@ extension ChatEngine {
             return false
         }
         let isLocalHost = NetworkLocation.isLocalOrPrivate(baseURL: provider.baseURL)
+        guard force || automaticRecipient?.authorizes(resolvedTarget, provider: provider) == true else { return false }
         guard provider.hasAuthentication || isLocalHost else {
             if force { throw LLMError.missingAPIKey(provider.name) }
             return false
@@ -309,14 +323,16 @@ extension ChatEngine {
         let relevantSnapshot = RollingContextSummaryStore.prefixDigest(for: relevantMessages)
         request.validateBeforeSending = { [weak self, weak conversation] in
             try validateRecipient()
+            guard let self, let conversation, Self.isAlive(conversation) else { throw AppCompliance.RequestChanged() }
             if !force {
                 let current = store.record(for: subject)
-                guard current.isEnabled, current.autoExtractEnabled, AppPreferences.shared.friendMemoryInterval > 0 else {
+                guard current.isEnabled, current.autoExtractEnabled, AppPreferences.shared.friendMemoryInterval > 0,
+                      let currentTarget = self.resolveFriendTarget(for: subject, in: conversation, providers: providers),
+                      automaticRecipient?.authorizes(currentTarget, provider: provider) == true else {
                     throw AppCompliance.RequestChanged()
                 }
             }
-            guard let self, let conversation, Self.isAlive(conversation),
-                  store.records[subject.friendKey] == originalRecord,
+            guard store.records[subject.friendKey] == originalRecord,
                   RollingContextSummaryStore.prefixDigest(for: self.relevantMessagesForFriendMemory(subject: subject, in: conversation)) == relevantSnapshot else {
                 throw AppCompliance.RequestChanged()
             }

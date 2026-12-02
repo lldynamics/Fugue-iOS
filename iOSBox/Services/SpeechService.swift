@@ -457,14 +457,15 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
     }
 
     private func startRecognition(_ recognizer: SFSpeechRecognizer, token: UUID) {
+        guard !AppLockController.shared.effectiveIsLocked() else { stopDictation(); return }
         do {
             let engine = AVAudioEngine()
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.shouldReportPartialResults = true
             if recognizer.supportsOnDeviceRecognition {
                 request.requiresOnDeviceRecognition = true
-            } else if !AppCompliance.hasAcceptedAIDisclosure() {
-                speechError = String(localized: "当前设备尚未下载离线语音识别模型，联网识别需先完成隐私授权。")
+            } else if !AppCompliance.allowsAppleSpeechNetwork() {
+                speechError = String(localized: "离线语音识别不可用。请在隐私设置中单独授权 Apple 联网语音识别，或使用键盘。")
                 stopDictation()
                 return
             }

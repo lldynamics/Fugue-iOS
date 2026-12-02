@@ -212,6 +212,13 @@ public final class CachePriceSnapshotStore: Sendable {
             self.longContextCachedInput = longContextCachedInput
         }
 
+        public func fillingMissing(from other: Pair) -> Pair {
+            Pair(read: read ?? other.read, write: write ?? other.write,
+                 reportedCostUSD: reportedCostUSD ?? other.reportedCostUSD, priceSource: priceSource ?? other.priceSource,
+                 longContextInput: longContextInput ?? other.longContextInput, longContextOutput: longContextOutput ?? other.longContextOutput,
+                 longContextCachedInput: longContextCachedInput ?? other.longContextCachedInput)
+        }
+
         public var hasAnyValue: Bool {
             read != nil || write != nil || reportedCostUSD != nil || priceSource != nil
                 || longContextInput != nil || longContextOutput != nil || longContextCachedInput != nil
@@ -221,6 +228,7 @@ public final class CachePriceSnapshotStore: Sendable {
     private struct State: Sendable {
         var cache: [String: Pair]
         var writeScheduled = false
+        var needsInitialRead = false
     }
 
     public static let shared = CachePriceSnapshotStore()
@@ -229,18 +237,24 @@ public final class CachePriceSnapshotStore: Sendable {
     private let fileURL: URL?
     private let writeQueue = DispatchQueue(label: "com.iosbox.cache-price-snapshots", qos: .utility)
 
-    private init() {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-        let url = base?.appendingPathComponent("cache-price-snapshots.json")
-        self.fileURL = url
-        let initial: [String: Pair]
-        if let url, let data = try? Data(contentsOf: url),
-           let decoded = try? JSONDecoder().decode([String: Pair].self, from: data) {
-            initial = decoded
-        } else {
-            initial = [:]
+    private convenience init() {
+        self.init(fileURL: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("cache-price-snapshots.json"))
+    }
+
+    public init(fileURL: URL?) {
+        self.fileURL = fileURL
+        var loaded = State(cache: [:])
+        if let fileURL {
+            do { loaded.cache = try Self.read(fileURL) }
+            catch { loaded.needsInitialRead = true }
         }
-        self.state = Mutex(State(cache: initial))
+        state = Mutex(loaded)
+    }
+
+    private static func read(_ url: URL) throws -> [String: Pair] {
+        do { return try JSONDecoder().decode([String: Pair].self, from: Data(contentsOf: url)) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return [:] }
     }
 
     public func entry(for id: UUID) -> Pair? {
@@ -266,22 +280,7 @@ public final class CachePriceSnapshotStore: Sendable {
             longContextOutput: longContextOutput,
             longContextCachedInput: longContextCachedInput
         )
-        guard incoming.hasAnyValue else { return }
-        let shouldSchedule = state.withLock { s -> Bool in
-            var merged = s.cache[id.uuidString] ?? Pair()
-            if let read { merged.read = read }
-            if let write { merged.write = write }
-            if let reportedCostUSD { merged.reportedCostUSD = reportedCostUSD }
-            if let priceSource { merged.priceSource = priceSource }
-            if let longContextInput { merged.longContextInput = longContextInput }
-            if let longContextOutput { merged.longContextOutput = longContextOutput }
-            if let longContextCachedInput { merged.longContextCachedInput = longContextCachedInput }
-            s.cache[id.uuidString] = merged
-            guard fileURL != nil, !s.writeScheduled else { return false }
-            s.writeScheduled = true
-            return true
-        }
-        if shouldSchedule { schedulePersist() }
+        setBatch([id: incoming])
     }
 
     public func setReportedCost(_ costUSD: Double, for id: UUID) {
@@ -293,16 +292,12 @@ public final class CachePriceSnapshotStore: Sendable {
         let shouldSchedule = state.withLock { s -> Bool in
             var mutated = false
             for (id, pair) in entries where pair.hasAnyValue {
-                var merged = s.cache[id.uuidString] ?? Pair()
-                if let read = pair.read { merged.read = read }
-                if let write = pair.write { merged.write = write }
-                if let reported = pair.reportedCostUSD { merged.reportedCostUSD = reported }
-                if let source = pair.priceSource { merged.priceSource = source }
-                if let lcIn = pair.longContextInput { merged.longContextInput = lcIn }
-                if let lcOut = pair.longContextOutput { merged.longContextOutput = lcOut }
-                if let lcCached = pair.longContextCachedInput { merged.longContextCachedInput = lcCached }
-                s.cache[id.uuidString] = merged
-                mutated = true
+                let existing = s.cache[id.uuidString] ?? Pair()
+                let merged = pair.fillingMissing(from: existing)
+                if merged != existing {
+                    s.cache[id.uuidString] = merged
+                    mutated = true
+                }
             }
             guard mutated, fileURL != nil, !s.writeScheduled else { return false }
             s.writeScheduled = true
@@ -311,18 +306,39 @@ public final class CachePriceSnapshotStore: Sendable {
         if shouldSchedule { schedulePersist() }
     }
 
-    private func schedulePersist() {
+    /// Acknowledge database price receipts only after this atomic file write succeeds.
+    public func persistBatch(_ entries: [UUID: Pair]) throws {
+        guard !entries.isEmpty else { return }
+        try writeQueue.sync {
+            state.withLock { s in
+                for (id, pair) in entries where pair.hasAnyValue {
+                    s.cache[id.uuidString] = pair.fillingMissing(from: s.cache[id.uuidString] ?? Pair())
+                }
+            }
+            try persist()
+        }
+    }
+
+    private func persist() throws {
         guard let fileURL else { return }
+        if state.withLock({ $0.needsInitialRead }) {
+            let disk = try Self.read(fileURL)
+            state.withLock { s in
+                s.cache = s.cache.merging(disk) { edited, saved in edited.fillingMissing(from: saved) }
+                s.needsInitialRead = false
+            }
+        }
+        let snapshot = state.withLock { $0.cache }
+        let data = try JSONEncoder().encode(snapshot)
+        try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    private func schedulePersist() {
         writeQueue.async { [weak self] in
             guard let self else { return }
-            let snapshot = self.state.withLock { s -> [String: Pair] in
-                s.writeScheduled = false
-                return s.cache
-            }
-            if let data = try? JSONEncoder().encode(snapshot) {
-                try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try? data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-            }
+            self.state.withLock { $0.writeScheduled = false }
+            try? self.persist()
         }
     }
 }

@@ -22,8 +22,8 @@ struct ConversationExportSheet: View {
         }
     }
 
-    private var selectedIDs: Set<UUID> {
-        Set(messages.filter { !selectsMessages || selected.contains($0.id) }.map(\.id))
+    private var selectedIDs: Set<UUID>? {
+        selectsMessages ? selected.intersection(messages.map(\.id)) : nil
     }
 
     var body: some View {
@@ -81,7 +81,7 @@ struct ConversationExportSheet: View {
                     } label: {
                         if preparing { ProgressView() } else { Label("预览导出文件", systemImage: "doc.text.magnifyingglass") }
                     }
-                    .disabled(messages.isEmpty || (selectsMessages && !messages.contains { selected.contains($0.id) }))
+                    .disabled(messages.isEmpty || selectedIDs?.isEmpty == true)
                     if let error { Text(error).foregroundStyle(DS.StatusText.error) }
                 }
             }
@@ -101,9 +101,9 @@ struct ConversationExportSheet: View {
         defer { preparing = false }
         error = nil
         let ids = selectedIDs
-        guard !ids.isEmpty else { return }
+        guard !messages.isEmpty, ids?.isEmpty != true else { return }
         var selection = options
-        selection.messageIDs = selectsMessages ? ids : nil
+        selection.messageIDs = ids
         do {
             switch format {
             case .markdown:

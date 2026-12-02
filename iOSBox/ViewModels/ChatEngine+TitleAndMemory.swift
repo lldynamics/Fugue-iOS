@@ -8,6 +8,7 @@ extension ChatEngine {
         let previousTitle: String
         let target: ResolvedModelTarget
         let validate: @MainActor @Sendable () throws -> Void
+        var recipient: AutomaticAIRecipientPlan.Entry?
     }
 
     func autoTitleApproval(for conversation: Conversation, providers: [ProviderConfig]) -> AutoTitleApproval? {
@@ -15,6 +16,20 @@ extension ChatEngine {
               let target = titleTarget(in: conversation, providers: providers),
               let provider = providers.first(where: { $0.id == target.providerID }) else { return nil }
         return AutoTitleApproval(previousTitle: conversation.title, target: target, validate: provider.transmissionCheck(for: target.modelID))
+    }
+
+    func approvedAutoTitle(for conversation: Conversation, providers: [ProviderConfig], answerTargets: [ResolvedModelTarget],
+                           plan: AutomaticAIRecipientPlan?) -> AutoTitleApproval? {
+        guard var approval = autoTitleApproval(for: conversation, providers: providers),
+              let provider = providers.first(where: { $0.id == approval.target.providerID }) else { return nil }
+        let answerProviders = Set(answerTargets.filter { target in
+            providers.contains { $0.id == target.providerID && $0.isReadyForChat && $0.enabledModels.contains { $0.id == target.modelID } }
+        }.map(\.providerID))
+        if answerProviders == [provider.id] { return approval }
+        guard let entry = plan?.recipient(for: .automaticTitle, in: conversation.id), entry.requiresConsent,
+              entry.authorizes(approval.target, provider: provider) else { return nil }
+        approval.recipient = entry
+        return approval
     }
 
     func scheduleAutoTitleGeneration(
@@ -71,6 +86,7 @@ extension ChatEngine {
         if let automaticApproval {
             guard conversation.assistanceSettings.autoGenerateTitle, automaticApproval.target == target,
                   (try? automaticApproval.validate()) != nil else { return nil }
+            if let recipient = automaticApproval.recipient, !recipient.authorizes(target, provider: provider) { return nil }
         }
         let apiKey = provider.apiKey
         let extraKeys = provider.extraAPIKeys
@@ -104,13 +120,16 @@ extension ChatEngine {
         )
 
         let validateRecipient = provider.transmissionCheck(for: target.modelID)
-        request.validateBeforeSending = { [weak self, weak conversation] in
+        request.validateBeforeSending = { [weak self, weak conversation, weak provider] in
             try validateRecipient()
             guard let self, let conversation, Self.isAlive(conversation) else { throw AppCompliance.RequestChanged() }
             if let automaticApproval {
                 try automaticApproval.validate()
                 guard conversation.assistanceSettings.autoGenerateTitle,
                       self.titleTarget(in: conversation, providers: providers) == automaticApproval.target else { throw AppCompliance.RequestChanged() }
+                if let entry = automaticApproval.recipient {
+                    guard let provider, entry.authorizes(target, provider: provider) else { throw AppCompliance.RequestChanged() }
+                }
             }
             let current = self.eligiblePromptContext(ConversationTree.activeMessages(in: conversation)).filter { !$0.content.isEmpty }
             guard current.first(where: { $0.role == .user })?.id == firstUser.id,
@@ -182,7 +201,7 @@ extension ChatEngine {
             return nil
         }
         SpotlightIndexService.shared.indexConversation(conversation)
-        SearchIndexer.shared.markConversationDirty(conversation.id, in: context.container)
+        SearchIndexer.shared.markMessagesChanged([], conversationID: conversation.id, in: context.container)
         return bounded
     }
 

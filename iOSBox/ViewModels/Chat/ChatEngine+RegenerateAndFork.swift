@@ -7,7 +7,8 @@ extension ChatEngine {
         overrideTarget: ResolvedModelTarget? = nil,
         in conversation: Conversation,
         providers: [ProviderConfig],
-        context: ModelContext
+        context: ModelContext,
+        automaticAIPlan: AutomaticAIRecipientPlan? = nil
     ) {
         guard !isGenerating(in: conversation.id),
               PersistenceController.canCommitUserData(in: context) else { return }
@@ -117,7 +118,6 @@ extension ChatEngine {
         freshMeta.omittedMemory = prevMeta.omittedMemory
         freshMeta.omittedKnowledge = prevMeta.omittedKnowledge
         freshMeta.memoryCount = memoryInfo.count
-        freshMeta.requestedSearchQuery = prevMeta.requestedSearchQuery
         freshMeta.isBookmarked = prevMeta.isBookmarked
         freshMeta.bookmarkUpdatedTimestamp = prevMeta.bookmarkUpdatedTimestamp
         freshMeta.isExcludedFromContext = prevMeta.isExcludedFromContext
@@ -181,10 +181,11 @@ extension ChatEngine {
         launchStreamingTasks(
             slots: [slot],
             historySnapshot: historySnapshot,
-            searchQuery: prevMeta.requestedSearchQuery,
+            searchQuery: nil,
             conversation: conversation,
             providers: providers,
-            context: context
+            context: context,
+            automaticAIPlan: automaticAIPlan
         )
     }
 
@@ -193,7 +194,8 @@ extension ChatEngine {
         assistantMessage: ChatMessage,
         in conversation: Conversation,
         providers: [ProviderConfig],
-        context: ModelContext
+        context: ModelContext,
+        automaticAIPlan: AutomaticAIRecipientPlan? = nil
     ) {
         guard !isGenerating(in: conversation.id),
               PersistenceController.canCommitUserData(in: context),
@@ -326,7 +328,8 @@ extension ChatEngine {
             searchQuery: nil,
             conversation: conversation,
             providers: providers,
-            context: context
+            context: context,
+            automaticAIPlan: automaticAIPlan
         )
     }
 

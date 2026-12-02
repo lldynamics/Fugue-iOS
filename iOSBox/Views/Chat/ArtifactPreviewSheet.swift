@@ -104,5 +104,6 @@ struct ArtifactPreviewSheet: View {
                 }
             }
         }
+        .presentationSizing(.page)
     }
 }

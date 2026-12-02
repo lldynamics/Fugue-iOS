@@ -580,6 +580,15 @@ public enum LLMClient {
     }
 
     private static func startStream(_ request: LLMChatRequest, session: URLSession) -> AsyncThrowingStream<LLMStreamEvent, Error> {
+        var remaining = 2 * MessageAttachment.maximumEncodedBytesPerMessage
+        for message in request.messages {
+            guard let size = MessageAttachment.encodedPayloadSize(message.attachments, in: .shared), size <= remaining else {
+                return AsyncThrowingStream {
+                    $0.finish(throwing: LLMError.apiError(String(localized: "附件总量过大，请减少附件后重试。")))
+                }
+            }
+            remaining -= size
+        }
         let hydratedRequest = hydrateCASAttachmentsIfNeeded(request)
         switch hydratedRequest.protocolType {
         case .openAICompatible:

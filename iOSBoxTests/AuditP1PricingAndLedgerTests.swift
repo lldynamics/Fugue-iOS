@@ -218,15 +218,6 @@ struct AuditP1PricingAndLedgerTests {
         #expect(abs(defaultV3.inputPerMillion - 2.0) < 1e-6)
         #expect(abs(defaultV3.outputPerMillion - 8.0) < 1e-6)
     }
-
-    @Test("OpenAI Responses template matches current OpenAI flagship models")
-    func openAIResponsesTemplateAlignedWithFlagships() throws {
-        let openAITemplate = try #require(ProviderTemplate.catalog.first { $0.id == "openai" })
-        let responsesTemplate = ProviderTemplate.openAIResponses
-
-        #expect(responsesTemplate.suggestedModels.map(\.id) == openAITemplate.suggestedModels.map(\.id))
-        #expect(responsesTemplate.suggestedModels.map(\.id) == ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna"])
-    }
 }
 
 @Suite("API Consumption Accounting & Optimization Fixes", .serialized)
@@ -307,7 +298,7 @@ struct APIConsumptionAuditFixesTests {
         var ttsSpec = ModelSpec(id: "tts-1")
         let ttsPreset = try #require(ModelPricingCatalog.match(modelID: "tts-1", baseURL: ttsProvider.baseURL))
         ModelPricingCatalog.apply(ttsPreset, to: &ttsSpec)
-        let backfilled = RequestLedger.backfillUnpricedRecords(
+        let backfilled = try RequestLedger.backfillUnpricedRecords(
             in: [ttsRecord],
             providerID: ttsProvider.id,
             modelID: "tts-1",
@@ -723,7 +714,7 @@ struct APIConsumptionAuditFixesTests {
         var pricedRealtimeSpec = ModelSpec(id: "gpt-realtime")
         let realtimePreset = try #require(ModelPricingCatalog.match(modelID: "gpt-realtime", baseURL: openAIProvider.baseURL))
         ModelPricingCatalog.apply(realtimePreset, to: &pricedRealtimeSpec)
-        let updatedCount = RequestLedger.backfillUnpricedRecords(
+        let updatedCount = try RequestLedger.backfillUnpricedRecords(
             in: [openAIRecord],
             providerID: openAIProvider.id,
             modelID: "gpt-realtime",

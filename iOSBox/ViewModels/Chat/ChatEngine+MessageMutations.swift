@@ -30,7 +30,6 @@ extension ChatEngine {
         if useTree {
             conversation.activeLeafMessageID = divider.id
         }
-        conversation.recomputeSummary()
         conversation.updatedAt = Date()
         conversation.recomputeSummary()
         try? context.save()
@@ -89,6 +88,7 @@ extension ChatEngine {
         context: ModelContext,
         keepBranch: Bool = false,
         authorizedGroupMentions: GroupDiscussionCoordinator.MentionParseResult? = nil,
+        automaticAIPlan: AutomaticAIRecipientPlan? = nil,
         authorizationIsCurrent: () -> Bool = { true }
     ) async -> SendOutcome {
         let trimmed = newText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -105,9 +105,9 @@ extension ChatEngine {
             selectedMemoryIDs: userMessage.assistanceMetadata.selectedMemoryIDs ?? nextAssistantMeta?.selectedMemoryIDs,
             omitMemory: userMessage.assistanceMetadata.omittedMemory || nextAssistantMeta?.omittedMemory == true,
             omitKnowledge: userMessage.assistanceMetadata.omittedKnowledge || nextAssistantMeta?.omittedKnowledge == true,
-            searchQuery: nextAssistantMeta?.requestedSearchQuery,
             quotedExcerpt: userMessage.assistanceMetadata.quotedExcerpt,
-            authorizedGroupMentions: authorizedGroupMentions
+            authorizedGroupMentions: authorizedGroupMentions,
+            automaticAIPlan: automaticAIPlan
         )
 
         return sendUserMessageInternal(
@@ -141,7 +141,6 @@ extension ChatEngine {
         ConversationTree.detachBeforeDeleting(message, in: conversation)
         conversation.messages.removeAll { $0.id == deletedID }
         context.delete(message)
-        conversation.recomputeSummary()
         conversation.updatedAt = Date()
         conversation.recomputeSummary()
         do { try context.save() } catch { context.rollback(); return }

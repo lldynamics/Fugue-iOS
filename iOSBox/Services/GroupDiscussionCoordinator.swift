@@ -378,6 +378,7 @@ enum GroupDiscussionCoordinator {
         limit: Int,
         trailingCueIfNeeded: String? = nil,
         preferEnglish: Bool = false,
+        loadBinaryPayloads: Bool = true,
         recordReferences: (([PersonaExcerpt]) -> Void)? = nil
     ) -> [LLMPromptMessage] {
         let afterDivider: ArraySlice<ChatMessage>
@@ -414,7 +415,7 @@ enum GroupDiscussionCoordinator {
 
         let sliced = PromptHistoryWindow.messages(filtered, limit: limit)
 
-        var attachmentWindow = PromptHistoryAttachments(contextLimit: limit)
+        var attachmentWindow = PromptHistoryAttachments(contextLimit: limit, loadBinaryPayloads: loadBinaryPayloads)
         var staged: [(isSelf: Bool, text: String, attachments: [MessageAttachment])] = []
 
         for msg in sliced.reversed() {

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import AVFoundation
 import Speech
@@ -237,19 +238,23 @@ enum EnglishShadowingEvaluator {
     }
 }
 
-// MARK: - Dedicated English TTS & STT Coach Service
+// MARK: - Dedicated Coach TTS (Cached Cloud + Enhanced Local) & Streaming STT Service
 
 @MainActor
 @Observable
-final class EnglishSpeechCoachService: NSObject, AVSpeechSynthesizerDelegate {
+final class EnglishSpeechCoachService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegate {
     static let shared = EnglishSpeechCoachService(audioSession: .shared)
 
     private(set) var isSpeaking = false
+    private(set) var isSynthesizingCloudSpeech = false
     private(set) var isRecording = false
     var speechError: String?
 
     @ObservationIgnored private let synthesizer = AVSpeechSynthesizer()
     @ObservationIgnored private var activeUtteranceID: ObjectIdentifier?
+    @ObservationIgnored private var audioPlayer: AVAudioPlayer?
+    @ObservationIgnored private var activePlayerID: ObjectIdentifier?
+    @ObservationIgnored private var cloudTask: Task<Void, Never>?
     @ObservationIgnored private var playbackToken: UUID?
     @ObservationIgnored private var captureToken: UUID?
     @ObservationIgnored private var audioEngine: AVAudioEngine?
@@ -258,9 +263,19 @@ final class EnglishSpeechCoachService: NSObject, AVSpeechSynthesizerDelegate {
     @ObservationIgnored private var interruptionObserver: NotificationObserverToken?
 
     @ObservationIgnored private let audioSession: VoiceAudioSession
+    @ObservationIgnored private let cacheDirectory: URL
+    @ObservationIgnored private let selectVoice: @MainActor (String) -> AVSpeechSynthesisVoice?
 
-    init(audioSession: VoiceAudioSession) {
+    init(
+        audioSession: VoiceAudioSession,
+        cacheDirectory: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)
+            .first!
+            .appendingPathComponent("CoachTTSCache", isDirectory: true),
+        selectVoice: @escaping @MainActor (String) -> AVSpeechSynthesisVoice? = EnglishSpeechCoachService.bestVoice(forLocaleIdentifier:)
+    ) {
         self.audioSession = audioSession
+        self.cacheDirectory = cacheDirectory
+        self.selectVoice = selectVoice
         super.init()
         synthesizer.delegate = self
         interruptionObserver = NotificationObserverToken(
@@ -275,17 +290,102 @@ final class EnglishSpeechCoachService: NSObject, AVSpeechSynthesizerDelegate {
                 if self.isRecording || self.captureToken != nil {
                     self.stopRecording()
                 }
-                if self.isSpeaking {
+                if self.isSpeaking || self.isSynthesizingCloudSpeech {
                     self.stopSpeaking()
                 }
             }
         }
     }
 
+    // MARK: - Disk-Cached Cloud TTS Helpers
+
+    nonisolated static func cacheKey(baseURL: String, model: String, voice: String, text: String) -> String {
+        let raw = [
+            baseURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            voice.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            text.trimmingCharacters(in: .whitespacesAndNewlines)
+        ].joined(separator: "|")
+        let digest = SHA256.hash(data: Data(raw.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    func cachedCloudAudio(for key: String) -> Data? {
+        let url = cacheDirectory.appendingPathComponent(key + ".mp3")
+        guard let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+        return data
+    }
+
+    func storeCachedCloudAudio(_ data: Data, for key: String, maxEntries: Int = 80) {
+        guard !data.isEmpty else { return }
+        let fm = FileManager.default
+        try? fm.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+        let target = cacheDirectory.appendingPathComponent(key + ".mp3")
+        try? data.write(to: target, options: .atomic)
+        guard let files = try? fm.contentsOfDirectory(
+            at: cacheDirectory,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ), files.count > maxEntries else {
+            return
+        }
+        let sorted = files.sorted {
+            let d0 = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let d1 = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return d0 < d1
+        }
+        for stale in sorted.prefix(files.count - maxEntries) {
+            try? fm.removeItem(at: stale)
+        }
+    }
+
+    // MARK: - Speaking (English & Multi-Language with Optional Cloud TTS + 0.75x Slow Rate)
+
     func speakEnglish(
         _ text: String,
         accent: EnglishAccentPreference = .us,
-        slow: Bool = false
+        slow: Bool = false,
+        cloudTemplate: CloudTTSRequest? = nil
+    ) {
+        speak(text, localeIdentifier: accent.localeIdentifier, slow: slow, cloudTemplate: cloudTemplate)
+    }
+
+    func speakWithPreferences(
+        _ text: String,
+        localeIdentifier: String = "en-US",
+        slow: Bool = false,
+        providers: [ProviderConfig],
+        gate: AIConsentGate
+    ) {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        let prefs = AppPreferences.shared
+        guard prefs.useCloudTTS else {
+            speak(cleaned, localeIdentifier: localeIdentifier, slow: slow, cloudTemplate: nil)
+            return
+        }
+        ChatCloudTTSCoordinator.authorizeAndBuildTemplate(
+            state: {
+                ChatCloudTTSCoordinator.Configuration(
+                    useCloudTTS: prefs.useCloudTTS,
+                    providers: providers,
+                    preferredProviderID: prefs.cloudTTSProviderID,
+                    model: prefs.cloudTTSModel,
+                    voice: prefs.cloudTTSVoice
+                )
+            },
+            gate: gate
+        ) { [weak self] template in
+            self?.speak(cleaned, localeIdentifier: localeIdentifier, slow: slow, cloudTemplate: template)
+        }
+    }
+
+    func speak(
+        _ text: String,
+        localeIdentifier: String = "en-US",
+        slow: Bool = false,
+        cloudTemplate: CloudTTSRequest? = nil
     ) {
         let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return }
@@ -295,28 +395,124 @@ final class EnglishSpeechCoachService: NSObject, AVSpeechSynthesizerDelegate {
         stopSpeaking()
         speechError = nil
 
-        let utterance = AVSpeechUtterance(string: cleaned)
-        utterance.voice = bestEnglishVoice(for: accent)
-        utterance.rate = slow ? 0.39 : 0.50
-        utterance.pitchMultiplier = 1.0
+        guard let template = cloudTemplate else {
+            speakLocally(cleaned, localeIdentifier: localeIdentifier, slow: slow)
+            return
+        }
+
+        let key = Self.cacheKey(baseURL: template.baseURL, model: template.model, voice: template.voice, text: cleaned)
+        if let cached = cachedCloudAudio(for: key) {
+            playMP3Data(cached, slow: slow, fallbackText: cleaned, localeIdentifier: localeIdentifier)
+            return
+        }
+
         let token = UUID()
         playbackToken = token
-        activeUtteranceID = ObjectIdentifier(utterance)
         isSpeaking = true
-        audioSession.activate(owner: token, category: .playback, mode: .spokenAudio,
-                                          options: [.duckOthers]) { [weak self] error in
+        isSynthesizingCloudSpeech = true
+        cloudTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let req = CloudTTSRequest(
+                    providerID: template.providerID,
+                    validateBeforeSending: template.validateBeforeSending,
+                    baseURL: template.baseURL,
+                    apiKey: template.apiKey,
+                    apiKeys: template.apiKeys,
+                    customHeaders: template.customHeaders,
+                    model: template.model,
+                    voice: template.voice,
+                    input: cleaned
+                )
+                let mp3 = try await CloudSpeechSynthesizer.synthesize(req)
+                guard !Task.isCancelled, self.playbackToken == token else { return }
+                self.isSynthesizingCloudSpeech = false
+                self.cloudTask = nil
+                self.storeCachedCloudAudio(mp3, for: key)
+                self.playMP3Data(mp3, existingToken: token, slow: slow, fallbackText: cleaned, localeIdentifier: localeIdentifier)
+            } catch is CancellationError {
+                self.finishPlayback()
+            } catch {
+                guard !Task.isCancelled, self.playbackToken == token else { return }
+                self.isSynthesizingCloudSpeech = false
+                self.cloudTask = nil
+                self.playbackToken = nil
+                self.speakLocally(cleaned, localeIdentifier: localeIdentifier, slow: slow)
+            }
+        }
+    }
+
+    private func playMP3Data(
+        _ data: Data,
+        existingToken: UUID? = nil,
+        slow: Bool,
+        fallbackText: String,
+        localeIdentifier: String
+    ) {
+        do {
+            let player = try AVAudioPlayer(data: data)
+            player.delegate = self
+            player.enableRate = true
+            player.rate = slow ? 0.75 : 1.0
+            player.prepareToPlay()
+            let pid = ObjectIdentifier(player)
+            audioPlayer = player
+            activePlayerID = pid
+            let token = existingToken ?? UUID()
+            playbackToken = token
+            isSpeaking = true
+            audioSession.activate(owner: token, category: .playback, mode: .spokenAudio, options: [.duckOthers]) { [weak self] error in
+                guard let self, self.playbackToken == token, self.activePlayerID == pid else { return }
+                if error is CancellationError {
+                    self.stopSpeaking()
+                } else if error != nil || !player.play() {
+                    self.audioPlayer?.stop()
+                    self.audioPlayer = nil
+                    self.activePlayerID = nil
+                    self.playbackToken = nil
+                    self.audioSession.release(owner: token)
+                    self.speakLocally(fallbackText, localeIdentifier: localeIdentifier, slow: slow)
+                }
+            }
+        } catch {
+            if let existingToken {
+                playbackToken = nil
+                audioSession.release(owner: existingToken)
+            }
+            speakLocally(fallbackText, localeIdentifier: localeIdentifier, slow: slow)
+        }
+    }
+
+    private func speakLocally(_ cleaned: String, localeIdentifier: String, slow: Bool) {
+        let token = UUID()
+        playbackToken = token
+        isSpeaking = true
+        audioSession.activate(owner: token, category: .playback, mode: .spokenAudio, options: [.duckOthers]) { [weak self] error in
             guard let self, self.playbackToken == token else { return }
             if let error {
                 if !(error is CancellationError) { self.speechError = error.localizedDescription }
                 self.stopSpeaking()
                 return
             }
+            let utterance = AVSpeechUtterance(string: cleaned)
+            utterance.voice = self.selectVoice(localeIdentifier)
+            utterance.rate = slow ? 0.39 : 0.50
+            utterance.pitchMultiplier = 1.0
+            self.activeUtteranceID = ObjectIdentifier(utterance)
             self.synthesizer.speak(utterance)
         }
     }
 
     func stopSpeaking() {
-        if synthesizer.isSpeaking {
+        cloudTask?.cancel()
+        cloudTask = nil
+        isSynthesizingCloudSpeech = false
+        if let player = audioPlayer {
+            player.stop()
+            audioPlayer = nil
+        }
+        activePlayerID = nil
+        if activeUtteranceID != nil {
             synthesizer.stopSpeaking(at: .immediate)
         }
         finishPlayback()
@@ -324,6 +520,8 @@ final class EnglishSpeechCoachService: NSObject, AVSpeechSynthesizerDelegate {
 
     private func finishPlayback() {
         activeUtteranceID = nil
+        activePlayerID = nil
+        isSynthesizingCloudSpeech = false
         isSpeaking = false
         if let token = playbackToken {
             playbackToken = nil
@@ -339,6 +537,15 @@ final class EnglishSpeechCoachService: NSObject, AVSpeechSynthesizerDelegate {
         handleUtteranceEnd(ObjectIdentifier(utterance))
     }
 
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        let pid = ObjectIdentifier(player)
+        Task { @MainActor in
+            guard self.activePlayerID == pid else { return }
+            self.audioPlayer = nil
+            self.finishPlayback()
+        }
+    }
+
     private nonisolated func handleUtteranceEnd(_ id: ObjectIdentifier) {
         Task { @MainActor in
             guard self.activeUtteranceID == id else { return }
@@ -346,20 +553,47 @@ final class EnglishSpeechCoachService: NSObject, AVSpeechSynthesizerDelegate {
         }
     }
 
-    private func bestEnglishVoice(for accent: EnglishAccentPreference) -> AVSpeechSynthesisVoice? {
-        let targetLang = accent.localeIdentifier.lowercased()
-        let candidates = AVSpeechSynthesisVoice.speechVoices().filter {
-            $0.language.lowercased() == targetLang
-        }
-        if let premium = candidates.max(by: { $0.quality.rawValue < $1.quality.rawValue }) {
+    private static func bestVoice(forLocaleIdentifier rawLocale: String) -> AVSpeechSynthesisVoice? {
+        let mappedLocale = Self.speechLocaleIdentifier(for: rawLocale)
+        let targetLang = mappedLocale.lowercased()
+        let prefix = String(targetLang.prefix(2))
+        let allVoices = AVSpeechSynthesisVoice.speechVoices()
+        let exact = allVoices.filter { $0.language.lowercased() == targetLang }
+        if let premium = exact.max(by: { $0.quality.rawValue < $1.quality.rawValue }) {
             return premium
         }
-        return AVSpeechSynthesisVoice(language: accent.localeIdentifier)
-            ?? AVSpeechSynthesisVoice(language: "en-US")
+        let regional = allVoices.filter { $0.language.lowercased().hasPrefix(prefix) }
+        if let regionalBest = regional.max(by: { $0.quality.rawValue < $1.quality.rawValue }) {
+            return regionalBest
+        }
+        return AVSpeechSynthesisVoice(language: mappedLocale) ?? AVSpeechSynthesisVoice(language: "en-US")
     }
+
+    nonisolated static func speechLocaleIdentifier(for languageOrLocale: String) -> String {
+        switch languageOrLocale {
+        case "en": return "en-US"
+        case "ja": return "ja-JP"
+        case "es": return "es-ES"
+        case "fr": return "fr-FR"
+        case "de": return "de-DE"
+        case "ko": return "ko-KR"
+        case "it": return "it-IT"
+        case "zh-Hans", "zh": return "zh-CN"
+        default: return languageOrLocale
+        }
+    }
+
+    // MARK: - Streaming Speech Recognition (English Shadowing & 8-Language Turn Input)
 
     func startEnglishRecording(
         accent: EnglishAccentPreference = .us,
+        onLiveUpdate: @escaping @MainActor (_ transcript: String, _ segments: [(word: String, confidence: Float)], _ isFinal: Bool) -> Void
+    ) {
+        startLanguageRecording(localeIdentifier: accent.localeIdentifier, onLiveUpdate: onLiveUpdate)
+    }
+
+    func startLanguageRecording(
+        localeIdentifier: String,
         onLiveUpdate: @escaping @MainActor (_ transcript: String, _ segments: [(word: String, confidence: Float)], _ isFinal: Bool) -> Void
     ) {
         if isRecording || captureToken != nil {
@@ -371,6 +605,7 @@ final class EnglishSpeechCoachService: NSObject, AVSpeechSynthesizerDelegate {
         SpeechService.shared.stopSpeaking()
         speechError = nil
 
+        let resolvedLocale = Self.speechLocaleIdentifier(for: localeIdentifier)
         let token = UUID()
         captureToken = token
 
@@ -378,7 +613,7 @@ final class EnglishSpeechCoachService: NSObject, AVSpeechSynthesizerDelegate {
             Task { @MainActor in
                 guard let self, self.captureToken == token else { return }
                 guard status == .authorized else {
-                    self.speechError = String(localized: "请在系统设置中允许语音识别权限后再使用英文跟读。")
+                    self.speechError = String(localized: "请在系统设置中允许语音识别权限后再使用口语练习。")
                     self.stopRecording()
                     return
                 }
@@ -386,9 +621,9 @@ final class EnglishSpeechCoachService: NSObject, AVSpeechSynthesizerDelegate {
                     Task { @MainActor in
                         guard self.captureToken == token else { return }
                         if granted {
-                            self.beginEnglishCaptureSession(accent: accent, token: token, onLiveUpdate: onLiveUpdate)
+                            self.beginCaptureSession(localeIdentifier: resolvedLocale, token: token, onLiveUpdate: onLiveUpdate)
                         } else {
-                            self.speechError = String(localized: "请在系统设置中允许麦克风权限后再使用英文跟读。")
+                            self.speechError = String(localized: "请在系统设置中允许麦克风权限后再使用口语练习。")
                             self.stopRecording()
                         }
                     }
@@ -411,16 +646,16 @@ final class EnglishSpeechCoachService: NSObject, AVSpeechSynthesizerDelegate {
         if let token { audioSession.release(owner: token) }
     }
 
-    private func beginEnglishCaptureSession(
-        accent: EnglishAccentPreference,
+    private func beginCaptureSession(
+        localeIdentifier: String,
         token: UUID,
         onLiveUpdate: @escaping @MainActor (_ transcript: String, _ segments: [(word: String, confidence: Float)], _ isFinal: Bool) -> Void
     ) {
         guard captureToken == token else { return }
-        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: accent.localeIdentifier))
+        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier))
                 ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US")),
               recognizer.isAvailable else {
-            speechError = String(localized: "当前设备暂不支持英文语音识别，你也可以直接输入英文练习。")
+            speechError = String(localized: "当前设备暂不支持该语种语音识别，你也可以直接打字回答。")
             stopRecording()
             return
         }
@@ -429,14 +664,13 @@ final class EnglishSpeechCoachService: NSObject, AVSpeechSynthesizerDelegate {
         request.shouldReportPartialResults = true
         if recognizer.supportsOnDeviceRecognition {
             request.requiresOnDeviceRecognition = true
-        } else if !AppCompliance.hasAcceptedAIDisclosure() {
-            speechError = String(localized: "当前设备尚未下载离线英文语音模型，联网识别需先完成隐私授权。")
+        } else if !AppCompliance.allowsAppleSpeechNetwork() {
+            speechError = String(localized: "离线语音识别不可用。请在隐私设置中单独授权 Apple 联网语音识别，或使用键盘。")
             stopRecording()
             return
         }
 
-        audioSession.activate(owner: token, category: .record, mode: .measurement,
-                                          options: [.allowBluetoothHFP]) { [weak self] error in
+        audioSession.activate(owner: token, category: .record, mode: .measurement, options: [.allowBluetoothHFP]) { [weak self] error in
             guard let self, self.captureToken == token else { return }
             if let error {
                 if !(error is CancellationError) { self.speechError = error.localizedDescription }
@@ -451,6 +685,8 @@ final class EnglishSpeechCoachService: NSObject, AVSpeechSynthesizerDelegate {
         _ recognizer: SFSpeechRecognizer, request: SFSpeechAudioBufferRecognitionRequest, token: UUID,
         onLiveUpdate: @escaping @MainActor (_ transcript: String, _ segments: [(word: String, confidence: Float)], _ isFinal: Bool) -> Void
     ) {
+        guard !AppLockController.shared.effectiveIsLocked(),
+              request.requiresOnDeviceRecognition || AppCompliance.allowsAppleSpeechNetwork() else { stopRecording(); return }
         do {
             let engine = AVAudioEngine()
             let inputNode = engine.inputNode

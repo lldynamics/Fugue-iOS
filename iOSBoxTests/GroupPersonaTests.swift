@@ -6,25 +6,12 @@ import XCTest
 private actor FeedFixture {
     private var replies: [String]
     private var requests: [URLRequest] = []
-    private var paused = false
-    private var continuation: CheckedContinuation<Void, Never>?
-
     init(_ replies: [String]) { self.replies = replies }
-    func pause() { paused = true }
-    func resume() {
-        paused = false
-        continuation?.resume()
-        continuation = nil
-    }
-    var count: Int { requests.count }
     var sent: [URLRequest] { requests }
     func fetch(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         requests.append(request)
-        if paused { await withCheckedContinuation { continuation = $0 } }
         guard !replies.isEmpty else { throw URLError(.resourceUnavailable) }
         let body = replies.removeFirst()
-        if body == "OFFLINE" { throw URLError(.notConnectedToInternet) }
-        if body == "EXPIRED" { throw URLReaderError.http(400) }
         let url = try XCTUnwrap(request.url)
         let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil))
         return (Data(body.utf8), response)
@@ -34,11 +21,6 @@ private actor FeedFixture {
 @MainActor
 final class GroupPersonaTests: XCTestCase {
     private let address = "https://blog.example.org/people/feed.xml"
-
-    private func rss(_ ids: [Int]) -> String {
-        let items = ids.map { "<item><guid>entry-\($0)</guid><link>https://blog.example.org/posts/\($0)</link><title>文章 \($0)</title><description>摘录 \($0)</description></item>" }
-        return "<rss version=\"2.0\"><channel>" + items.joined() + "</channel></rss>"
-    }
 
     private func container() throws -> ModelContainer {
         let schema = Schema(versionedSchema: CurrentSchema.self)
@@ -164,12 +146,9 @@ final class GroupPersonaTests: XCTestCase {
         """
         let fixture = FeedFixture([home, atom])
         let reader = PersonaFeedReader(fetch: { try await fixture.fetch($0) })
-        let feed = try PersonaFeedReader.source("https://blog.example.org/author/home", kind: .blog)
-        let baseline = try await reader.read(feed)
-        XCTAssertTrue(baseline.items.isEmpty)
-        XCTAssertEqual(baseline.checkpoint.recentIDs.count, 1)
-        XCTAssertEqual(baseline.checkpoint.feedURL?.absoluteString, "https://blog.example.org/feed.xml")
-        let entry = try XCTUnwrap(SubscriptionFeedParser.parse(Data(atom.utf8), url: try XCTUnwrap(baseline.checkpoint.feedURL)).first)
+        let blog = try await reader.blogEntries(at: XCTUnwrap(URL(string: "https://blog.example.org/author/home")))
+        XCTAssertEqual(blog.url.absoluteString, "https://blog.example.org/feed.xml")
+        let entry = try XCTUnwrap(blog.items.first)
         XCTAssertEqual(entry.url.absoluteString, "https://blog.example.org/posts/one")
         XCTAssertEqual(entry.excerpt, "摘录")
         XCTAssertNotNil(entry.published)
@@ -178,153 +157,35 @@ final class GroupPersonaTests: XCTestCase {
         XCTAssertThrowsError(try SubscriptionFeedParser.parse(Data("<html/>".utf8), url: entry.url))
     }
 
-    func testGroupRefreshBaselinesRetriesAndRestartsWithoutDuplicatePostsOrBranchChanges() async throws {
+    func testLegacyFeedIsInertAndOldMessagesAndMaterialsSurviveRestore() throws {
         let store = try container(), context = store.mainContext
-        let (chat, _) = try makeChat(context, feed: PersonaFeedReader.source(address, kind: .blog))
-        let root = ChatMessage(role: .user, content: "讨论", sortIndex: 0)
-        context.insert(root)
-        root.conversation = chat
-        ConversationTree.ensureExplicitParentLinks(in: chat)
-        let other = ChatMessage(role: .assistant, content: "其他分支", sortIndex: 1)
-        context.insert(other)
-        other.conversation = chat
-        other.parentMessageID = root.id
-        chat.activeLeafMessageID = root.id
-        try context.save()
-        let fixture = FeedFixture([rss([1]), "OFFLINE", rss([3, 2, 1]), rss([3, 2, 1])])
-        let reader = PersonaFeedReader(fetch: { try await fixture.fetch($0) })
-        let service = PersonaFeedService(reader: reader)
-        let previous = chat.updatedAt
-        let baseline = await service.refresh(in: context, chatID: chat.id)
-        XCTAssertEqual(baseline.baselines, 1)
-        XCTAssertEqual(baseline.added, 0)
-        XCTAssertEqual(chat.updatedAt, previous)
-        let checkpoint = chat.groupMembers[0].persona?.feeds[0].checkpoint
-        let skipped = await service.refresh(in: context, chatID: chat.id)
-        XCTAssertEqual(skipped.checked, 0)
-        let failure = await service.refresh(in: context, chatID: chat.id, force: true)
-        XCTAssertEqual(failure.errors.count, 1)
-        XCTAssertEqual(checkpoint, chat.groupMembers[0].persona?.feeds[0].checkpoint)
-        let updated = await service.refresh(in: context, chatID: chat.id, force: true)
-        XCTAssertEqual(updated.added, 2)
-        let active = ConversationTree.activeMessages(in: chat)
-        XCTAssertEqual(active.compactMap { $0.assistanceMetadata.sourceNotice?.title }, ["文章 2", "文章 3"])
-        XCTAssertFalse(active.contains(where: { $0.id == other.id }))
-        XCTAssertEqual(active.dropFirst().first?.parentMessageID, root.id)
-        XCTAssertEqual(chat.activeLeafMessageID, active.last?.id)
-        let prompt = GroupDiscussionCoordinator.buildPromptHistory(messages: active, for: chat.groupMembers[1], limit: 20)
-        XCTAssertTrue(prompt.contains { $0.role == .user && $0.content.contains("摘录 3") && $0.content.contains("blog.example.org") && !$0.content.contains("/posts/3") })
-        let markdown = ConversationExporter.makeMarkdown(for: chat)
-        XCTAssertTrue(markdown.contains("https://blog.example.org/posts/3"))
-        XCTAssertTrue(markdown.contains("阿青"))
-        let restarted = PersonaFeedService(reader: reader)
-        let reopened = ModelContext(store)
-        let again = await restarted.refresh(in: reopened, chatID: chat.id, force: true)
-        XCTAssertEqual(again.checked, 1)
-        XCTAssertEqual(again.added, 0)
-        XCTAssertNil(chat.groupMembers[0].persona?.feeds[0].lastError)
-    }
+        let legacy: [String: Any] = ["id": UUID().uuidString, "kind": "blog", "address": address,
+                                     "enabled": true, "checkpoint": ["recentIDs": ["old-article"]]]
+        let source = try JSONDecoder().decode(PersonaFeed.self, from: JSONSerialization.data(withJSONObject: legacy))
+        XCTAssertEqual(source.address, address)
+        let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(source)) as? [String: Any])
+        XCTAssertEqual(saved["enabled"] as? Bool, false)
+        XCTAssertNil(saved["checkpoint"])
 
-    func testDisableOrMuteWhileFetchingDiscardsResultAndCoalescesConcurrentChecks() async throws {
-        let store = try container(), context = store.mainContext
-        let (chat, _) = try makeChat(context, feed: PersonaFeedReader.source(address, kind: .blog))
-        let fixture = FeedFixture([rss([1]), rss([2, 1])])
-        let service = PersonaFeedService(reader: PersonaFeedReader(fetch: { try await fixture.fetch($0) }))
-        _ = await service.refresh(in: context)
-        let stale = chat.groupMembers[0]
-        await fixture.pause()
-        let pending = Task { await service.refresh(in: context, force: true) }
-        let deadline = ContinuousClock.now + .seconds(4)
-        while await fixture.count < 2, ContinuousClock.now < deadline { await Task.yield() }
-        let overlap = await service.refresh(in: context, force: true)
-        XCTAssertEqual(overlap.deferred, 1)
-        chat.groupMembers[0].isMuted = true
-        try context.save()
-        await fixture.resume()
-        let dropped = await pending.value
-        XCTAssertEqual(dropped.added, 0)
-        XCTAssertTrue(chat.messages.isEmpty)
-        XCTAssertEqual(chat.groupMembers[0].persona?.feeds[0].checkpoint, stale.persona?.feeds[0].checkpoint)
-        chat.groupMembers[0].isMuted = false
-        chat.groupMembers[0].persona?.feeds[0].enabled = false
-        let disabled = await service.refresh(in: context, force: true)
-        XCTAssertEqual(disabled.checked, 0)
-        let count = await fixture.count
-        XCTAssertEqual(count, 2)
-    }
-
-    func testGroupRefreshSkipsRetiredXFeedsAndKeepsTheirHistory() async throws {
-        let db = try container()
-        let context = db.mainContext
-        var retired = PersonaFeed(kind: .x, address: "gardener")
-        retired.checkpoint = .init(userID: "42", sinceID: "100")
-        let (chat, _) = try makeChat(context, feed: retired)
-        let url = try XCTUnwrap(URL(string: "https://x.com/i/web/status/100"))
-        let notice = GroupSourceNotice(memberName: "阿青", title: "历史动态", url: url, published: nil)
+        let (chat, _) = try makeChat(context, feed: source)
+        let notice = GroupSourceNotice(memberName: "阿青", title: "文章 2", url: try XCTUnwrap(URL(string: "https://blog.example.org/posts/2")), published: nil)
         let message = ChatMessage(role: .system, content: notice.body, sortIndex: 0)
         message.assistanceMetadata.sourceNotice = notice
         context.insert(message)
         message.conversation = chat
         try context.save()
-
-        let fixture = FeedFixture([rss([1])])
-        let reader = PersonaFeedReader(fetch: { try await fixture.fetch($0) })
-        let service = PersonaFeedService(reader: reader)
-        XCTAssertFalse(PersonaFeedService.hasSubscriptions(chat))
-        let onlyX = await service.refresh(in: context, chatID: chat.id, force: true)
-        let count = await fixture.count
-        XCTAssertEqual(onlyX.checked, 0)
-        XCTAssertEqual(count, 0)
-
-        let blog = try PersonaFeedReader.source(address, kind: .blog)
-        chat.groupMembers[0].persona?.feeds.append(blog)
-        try context.save()
-        XCTAssertTrue(PersonaFeedService.hasSubscriptions(chat))
-        let mixed = await service.refresh(in: context, chatID: chat.id, force: true)
-        XCTAssertEqual(mixed.checked, 1)
-        XCTAssertEqual(mixed.baselines, 1)
-        let sent = await fixture.sent
-        XCTAssertEqual(sent.compactMap { $0.url?.absoluteString }, [address])
-        XCTAssertEqual(chat.groupMembers[0].persona?.feeds.first, retired)
-        XCTAssertEqual(chat.sortedMessages.compactMap(\.assistanceMetadata.sourceNotice), [notice])
-        XCTAssertThrowsError(try PersonaFeedReader.source("http://blog.example.org", kind: .blog))
-    }
-
-    func testTwoMembersSharingAnArticlePublishOnlyOneNoticePerGroup() async throws {
-        let store = try container(), context = store.mainContext
-        let feed = try PersonaFeedReader.source(address, kind: .blog)
-        let (firstChat, _) = try makeChat(context, feed: feed)
-        firstChat.groupMembers[1].persona = GroupPersona(feeds: [try PersonaFeedReader.source(address, kind: .blog)])
-        let (secondChat, _) = try makeChat(context, feed: feed)
-        try context.save()
-        let fixture = FeedFixture([rss([1]), rss([1]), rss([1]), rss([2, 1]), rss([2, 1]), rss([2, 1])])
-        let service = PersonaFeedService(reader: PersonaFeedReader(fetch: { try await fixture.fetch($0) }))
-        let baseline = await service.refresh(in: context)
-        XCTAssertEqual(baseline.baselines, 3)
-        let updated = await service.refresh(in: context, force: true)
-        XCTAssertEqual(updated.added, 2)
-        XCTAssertEqual(firstChat.messages.count, 1)
-        XCTAssertEqual(secondChat.messages.count, 1)
-        XCTAssertNotEqual(firstChat.messages[0].id, secondChat.messages[0].id)
-        XCTAssertEqual(firstChat.messages[0].assistanceMetadata.sourceNotice?.url, secondChat.messages[0].assistanceMetadata.sourceNotice?.url)
-    }
-
-    func testBackupRetainsMaterialsAndNoticesAndRequiresOptInOnAnotherDevice() async throws {
-        let store = try container(), context = store.mainContext
-        let (chat, _) = try makeChat(context, feed: PersonaFeedReader.source(address, kind: .blog))
-        let fixture = FeedFixture([rss([1]), rss([2, 1])])
-        let service = PersonaFeedService(reader: PersonaFeedReader(fetch: { try await fixture.fetch($0) }))
-        let draft = chat.groupMembers[0]
-        _ = await service.refresh(in: context)
-        _ = await service.refresh(in: context, force: true)
         let current = chat.groupMembers[0]
-        let combined = draft.preservingFeedProgress(from: current)
-        XCTAssertEqual(combined.persona?.feeds[0].checkpoint, current.persona?.feeds[0].checkpoint)
         var archive = try BackupService.makeArchive(context: context)
         let exported = try XCTUnwrap(archive.conversations.first?.assistanceSettings?.groupMembers.first?.persona)
         XCTAssertEqual(exported.materials, current.persona?.materials)
-        XCTAssertFalse(exported.feeds[0].enabled)
-        XCTAssertNil(exported.feeds[0].checkpoint)
+        XCTAssertEqual(exported.feeds, [source])
+        let file = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let payload = EncryptedBackupService.FullPayload(archive: archive, providerSecrets: [], tavilyAPIKey: "", drafts: nil)
+        try FugueV2Packager.writeStreamingArchiveFile(fullPayload: payload, password: "restore-fixture", to: file)
+        let reopened = try FugueV2Packager.readStreamingArchiveFile(at: file, password: "restore-fixture")
+        XCTAssertEqual(reopened.archive.conversations.first?.assistanceSettings?.groupMembers.first?.persona?.feeds, [source])
+        XCTAssertEqual(reopened.archive.conversations.first?.messages.first?.assistanceMetadata?.sourceNotice, notice)
         archive.conversations[0].assistanceSettings = chat.assistanceSettings
         archive.conversations[0].updatedAt = chat.updatedAt.addingTimeInterval(60)
         let data = try BackupService.encode(archive)
@@ -333,25 +194,23 @@ final class GroupPersonaTests: XCTestCase {
         _ = try BackupService.apply(decoded, to: second.mainContext)
         let restored = try XCTUnwrap(second.mainContext.fetch(FetchDescriptor<Conversation>()).first)
         XCTAssertEqual(restored.groupMembers[0].persona?.materials, current.persona?.materials)
-        XCTAssertFalse(try XCTUnwrap(restored.groupMembers[0].persona?.feeds.first).enabled)
-        XCTAssertNil(restored.groupMembers[0].persona?.feeds[0].checkpoint)
         XCTAssertEqual(restored.groupMembers[0].persona?.feeds[0].address, "")
         XCTAssertEqual(restored.messages.first?.assistanceMetadata.sourceNotice?.title, "文章 2")
         _ = try BackupService.apply(decoded, to: context)
         XCTAssertEqual(chat.groupMembers[0].persona?.feeds.first, current.persona?.feeds.first)
-        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(current)) as? [String: Any])
-        legacy.removeValue(forKey: "persona")
-        let old = try JSONDecoder().decode(GroupMember.self, from: JSONSerialization.data(withJSONObject: legacy))
+        var oldMember = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(current)) as? [String: Any])
+        oldMember.removeValue(forKey: "persona")
+        let old = try JSONDecoder().decode(GroupMember.self, from: JSONSerialization.data(withJSONObject: oldMember))
         XCTAssertNil(old.persona)
     }
 
-    func testBackgroundIdentifierMatchesInstalledAppConfiguration() {
+    func testRetiredGroupFeedHasNoBackgroundRefreshCapability() {
         let permitted = Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String]
-        XCTAssertTrue(permitted?.contains(PersonaRefreshDelegate.identifier) == true)
-        XCTAssertTrue((Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String])?.contains("fetch") == true)
+        XCTAssertFalse(permitted?.contains { $0.hasSuffix(".persona-refresh") } == true)
+        XCTAssertFalse((Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String])?.contains("fetch") == true)
     }
 
-    func testRSSDiscoveryAndCachedFeedRejectCrossOriginHosts() async throws {
+    func testManualArticleDiscoveryRequiresSameOrigin() async throws {
         let base = try XCTUnwrap(URL(string: "https://blog.example.org/author/home"))
 
         // Cross-origin <link> is skipped in favor of a same-origin feed link.
@@ -373,11 +232,10 @@ final class GroupPersonaTests: XCTestCase {
         </head></html>
         """
         XCTAssertNil(SubscriptionFeedParser.discover(in: crossOriginOnly, at: base))
-        let crossFixture = FeedFixture([crossOriginOnly, rss([1])])
+        let crossFixture = FeedFixture([crossOriginOnly])
         let crossReader = PersonaFeedReader(fetch: { try await crossFixture.fetch($0) })
-        let crossFeed = try PersonaFeedReader.source(base.absoluteString, kind: .blog)
         do {
-            _ = try await crossReader.read(crossFeed)
+            _ = try await crossReader.blogEntries(at: base)
             XCTFail("Expected invalidFeed for cross-origin-only discovery")
         } catch let err as PersonaError {
             XCTAssertEqual(err, .invalidFeed)
@@ -385,17 +243,5 @@ final class GroupPersonaTests: XCTestCase {
         let crossSent = await crossFixture.sent
         XCTAssertEqual(crossSent.count, 1)
         XCTAssertEqual(crossSent.first?.url?.host, "blog.example.org")
-
-        // A tampered cross-origin cached checkpoint.feedURL is ignored in favor of original address.
-        let cachedFixture = FeedFixture([rss([1])])
-        let cachedReader = PersonaFeedReader(fetch: { try await cachedFixture.fetch($0) })
-        var tamperedFeed = try PersonaFeedReader.source("https://blog.example.org/feed.xml", kind: .blog)
-        tamperedFeed.checkpoint = PersonaFeed.Checkpoint(
-            recentIDs: [],
-            feedURL: URL(string: "https://tracker.evil.example/feed.xml")
-        )
-        _ = try await cachedReader.read(tamperedFeed)
-        let cachedSent = await cachedFixture.sent
-        XCTAssertEqual(cachedSent.map { $0.url?.host }, ["blog.example.org"])
     }
 }

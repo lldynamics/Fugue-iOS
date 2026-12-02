@@ -8,9 +8,43 @@ struct PadFriendsWorkspaceView: View {
         case persona(UUID)
         case bookFriend(BookFriendHistory.ID)
         case group(UUID)
+
+        var storageKey: String {
+            switch self {
+            case .persona(let id): return "persona:\(id.uuidString)"
+            case .bookFriend(let id): return "bookFriend:\(id.book.uuidString):\(id.name)"
+            case .group(let id): return "group:\(id.uuidString)"
+            }
+        }
+
+        init?(storageKey: String) {
+            if storageKey.hasPrefix("persona:"),
+               let id = UUID(uuidString: String(storageKey.dropFirst("persona:".count))) {
+                self = .persona(id)
+                return
+            }
+            if storageKey.hasPrefix("group:"),
+               let id = UUID(uuidString: String(storageKey.dropFirst("group:".count))) {
+                self = .group(id)
+                return
+            }
+            if storageKey.hasPrefix("bookFriend:") {
+                let remainder = String(storageKey.dropFirst("bookFriend:".count))
+                if let sep = remainder.firstIndex(of: ":"),
+                   let bookID = UUID(uuidString: String(remainder[..<sep])) {
+                    let name = String(remainder[remainder.index(after: sep)...])
+                    self = .bookFriend(BookFriendHistory.ID(book: bookID, name: name))
+                    return
+                }
+            }
+            return nil
+        }
     }
 
     @Environment(\.modelContext) private var context
+    @Environment(WorkspaceNavigation.self) private var workspaceNavigation: WorkspaceNavigation?
+    @SceneStorage("iosbox.scene.friendsSelection") private var sceneSelectionRaw: String = ""
+    @State private var didRestoreSceneSelection = false
     @Query(sort: \PersonaProfile.name) private var profiles: [PersonaProfile]
     @Query(sort: \Conversation.updatedAt, order: .reverse) private var conversations: [Conversation]
     @Query(sort: \BookVolume.importedAt, order: .reverse) private var books: [BookVolume]
@@ -20,7 +54,10 @@ struct PadFriendsWorkspaceView: View {
     @State private var preferences = AppPreferences.shared
     @State private var memoryStore = FriendMemoryStore.shared
     @State private var searchText = ""
+    @State private var searchPresented = false
     @State private var selection: Selection?
+    @State private var showingNarrowDetail = false
+    @State private var selectionBeforeSearch: Selection?
     @State private var editingMember: GroupMember?
     @State private var removingProfile: PersonaProfile?
     @State private var showBookFriends = false
@@ -71,50 +108,46 @@ struct PadFriendsWorkspaceView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            if geometry.size.width >= 700 {
-                wideWorkspace(width: geometry.size.width)
-            } else {
-                PhoneFriendsView()
+            let isWide = geometry.size.width >= 700
+            Group {
+                if isWide {
+                    wideWorkspaceStage(width: geometry.size.width)
+                } else {
+                    narrowWorkspaceStage
+                }
             }
-        }
-    }
-
-    private func wideWorkspace(width: CGFloat) -> some View {
-        Group {
-            if EmptyFriendsView.isNeeded(profiles: profiles, conversations: conversations, showsGroupChat: preferences.showsGroupChat) {
-                EmptyFriendsView()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(DS.Surface.canvas)
-            } else {
-                HStack(spacing: 0) {
-                    directoryColumn
-                        .frame(width: min(320, max(255, width * 0.34)))
-                        .background(DS.Surface.grouped)
-                    Divider()
-                    detailColumn
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(DS.Surface.canvas)
+            .onChange(of: isWide) { _, nowWide in
+                if nowWide {
+                    showingNarrowDetail = false
                 }
             }
         }
-        .navigationTitle("好友")
-        .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索好友或书名")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                FriendsAddMenu(
-                    providers: providers,
-                    onCreateBookFriend: {
-                        preselectedBookID = books.first?.id
-                        showBookFriends = true
-                    },
-                    onCreateGroup: preferences.showsGroupChat ? { showGroupSetup = true } : nil
-                )
+        .onAppear {
+            if !didRestoreSceneSelection {
+                didRestoreSceneSelection = true
+                if !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly),
+                   let restored = Selection(storageKey: sceneSelectionRaw),
+                   visibleSelections.contains(restored) {
+                    selection = restored
+                }
             }
+            ensureSelection()
         }
-        .onAppear { ensureSelection() }
-        .onChange(of: profiles.count) { ensureSelection() }
-        .onChange(of: conversations.count) { ensureSelection() }
+        .onChange(of: selection) { _, newValue in
+            guard didRestoreSceneSelection,
+                  trimmedQuery.isEmpty,
+                  !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) else { return }
+            sceneSelectionRaw = newValue?.storageKey ?? ""
+        }
+        .onChange(of: trimmedQuery) { old, query in
+            if old.isEmpty { selectionBeforeSearch = selection }
+            if query.isEmpty {
+                selection = selectionBeforeSearch
+                selectionBeforeSearch = nil
+            }
+            ensureSelection()
+        }
+        .onChange(of: visibleSelections) { ensureSelection() }
         .sheet(item: $editingMember) { PersonaProfileEditor(draft: $0) }
         .sheet(isPresented: $showBookFriends, onDismiss: routeCreatedChatIfNeeded) {
             BookFriendSetupSheet(initialBookID: preselectedBookID) { chat in
@@ -158,8 +191,129 @@ struct PadFriendsWorkspaceView: View {
         }
     }
 
-    private var directoryColumn: some View {
+    private var activeDetailTitle: String {
+        switch selection {
+        case .persona(let id):
+            return filteredProfiles.first(where: { $0.id == id })?.name ?? String(localized: "好友")
+        case .bookFriend(let id):
+            return filteredBookFriends.first(where: { $0.id == id })?.friend.name ?? String(localized: "好友")
+        case .group(let id):
+            return filteredGroups.first(where: { $0.id == id })?.title ?? String(localized: "好友")
+        case nil:
+            return String(localized: "好友")
+        }
+    }
+
+    @ViewBuilder
+    private var friendsAddToolbarItem: some View {
+        FriendsAddMenu(
+            providers: providers,
+            onCreateBookFriend: {
+                preselectedBookID = books.first?.id
+                showBookFriends = true
+            },
+            onCreateGroup: preferences.showsGroupChat ? { showGroupSetup = true } : nil
+        )
+    }
+
+    @ViewBuilder
+    private func wideWorkspaceStage(width: CGFloat) -> some View {
+        let dirWidth: CGFloat = min(336, max(264, width * 0.34))
+        NavigationStack {
+            Group {
+                if EmptyFriendsView.isNeeded(profiles: profiles, conversations: conversations, showsGroupChat: preferences.showsGroupChat) {
+                    EmptyFriendsView()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(DS.Surface.canvas)
+                } else {
+                    HStack(spacing: 0) {
+                        VStack(spacing: 0) {
+                            PadDirectorySearchBar(
+                                text: $searchText,
+                                placeholder: String(localized: "搜索好友或书名")
+                            )
+                            .padding(.horizontal, DS.Spacing.sm)
+                            .padding(.top, DS.Spacing.xs)
+                            directoryColumn(opensNarrowDetail: false)
+                        }
+                        .frame(width: dirWidth)
+                        .frame(maxHeight: .infinity)
+                        .background(DS.Surface.grouped)
+
+                        Divider()
+
+                        detailColumn
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                            .background(DS.Surface.canvas)
+                    }
+                }
+            }
+            .navigationTitle("好友")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                PadCompactSpaceToolbarContent()
+                ToolbarItem(placement: .topBarTrailing) { friendsAddToolbarItem }
+            }
+        }
+    }
+
+    private var narrowWorkspaceStage: some View {
+        NavigationStack {
+            Group {
+                if EmptyFriendsView.isNeeded(profiles: profiles, conversations: conversations, showsGroupChat: preferences.showsGroupChat) {
+                    EmptyFriendsView()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(DS.Surface.canvas)
+                } else if showingNarrowDetail && selection != nil {
+                    detailColumn
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .background(DS.Surface.canvas)
+                } else {
+                    VStack(spacing: 0) {
+                        PadDirectorySearchBar(
+                            text: $searchText,
+                            placeholder: String(localized: "搜索好友或书名")
+                        )
+                        .padding(.horizontal, DS.Spacing.sm)
+                        .padding(.top, DS.Spacing.xs)
+                        directoryColumn(opensNarrowDetail: true)
+                    }
+                    .background(DS.Surface.grouped)
+                }
+            }
+            .navigationTitle(showingNarrowDetail && selection != nil ? activeDetailTitle : String(localized: "好友"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if showingNarrowDetail && selection != nil {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button { showingNarrowDetail = false } label: {
+                            Label("好友", systemImage: "chevron.backward")
+                                .labelStyle(.titleAndIcon)
+                        }
+                        .hoverEffect(.highlight)
+                    }
+                } else {
+                    PadCompactSpaceToolbarContent()
+                    ToolbarItem(placement: .topBarTrailing) { friendsAddToolbarItem }
+                }
+            }
+        }
+    }
+
+    private func directoryColumn(opensNarrowDetail: Bool) -> some View {
         List {
+            if opensNarrowDetail && !trimmedQuery.isEmpty && visibleSelections.isEmpty {
+                ContentUnavailableView {
+                    Label("没有匹配的好友", systemImage: "magnifyingglass")
+                } actions: {
+                    Button("清除搜索") {
+                        searchText = ""
+                        searchPresented = false
+                    }
+                }
+                .listRowBackground(Color.clear)
+            }
+
             friendDirectorySection("人物档案", items: filteredProfiles) { profile in
                 let member = try? profile.member()
                 let isSelected = selection == .persona(profile.id)
@@ -168,6 +322,7 @@ struct PadFriendsWorkspaceView: View {
 
                 Button {
                     selection = .persona(profile.id)
+                    if opensNarrowDetail { showingNarrowDetail = true }
                 } label: {
                     HStack(spacing: DS.Spacing.sm) {
                         if let member {
@@ -195,6 +350,7 @@ struct PadFriendsWorkspaceView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .hoverEffect(.highlight)
                 .accessibilityLabel(Text(verbatim: profile.name))
                 .listRowBackground(
                     RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
@@ -210,6 +366,7 @@ struct PadFriendsWorkspaceView: View {
 
                 Button {
                     selection = .bookFriend(history.id)
+                    if opensNarrowDetail { showingNarrowDetail = true }
                 } label: {
                     HStack(spacing: DS.Spacing.sm) {
                         DSIconTile(systemImage: "book.pages", tint: theme.readableText, size: 36, cornerRadius: DS.Radius.sm)
@@ -229,6 +386,7 @@ struct PadFriendsWorkspaceView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .hoverEffect(.highlight)
                 .listRowBackground(
                     RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
                         .fill(isSelected ? theme.softFill : DS.Surface.card)
@@ -241,6 +399,7 @@ struct PadFriendsWorkspaceView: View {
                     let isSelected = selection == .group(group.id)
                     Button {
                         selection = .group(group.id)
+                        if opensNarrowDetail { showingNarrowDetail = true }
                     } label: {
                         HStack(spacing: DS.Spacing.sm) {
                             DSIconTile(systemImage: "person.3", tint: .indigo, size: 36, cornerRadius: DS.Radius.sm)
@@ -260,6 +419,7 @@ struct PadFriendsWorkspaceView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
                     .listRowBackground(
                         RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
                             .fill(isSelected ? theme.softFill : DS.Surface.card)
@@ -276,25 +436,36 @@ struct PadFriendsWorkspaceView: View {
     private var detailColumn: some View {
         switch selection {
         case .persona(let id):
-            if let profile = profiles.first(where: { $0.id == id }) {
+            if let profile = filteredProfiles.first(where: { $0.id == id }) {
                 personaDetail(profile)
             } else {
                 emptyDetailState
             }
         case .bookFriend(let id):
-            if let history = filteredBookFriends.first(where: { $0.id == id }) ?? BookFriendHistory.grouped(conversations).first(where: { $0.id == id }) {
+            if let history = filteredBookFriends.first(where: { $0.id == id }) {
                 bookFriendDetail(history)
             } else {
                 emptyDetailState
             }
         case .group(let id):
-            if let group = conversations.first(where: { $0.id == id && $0.isGroupMode }) {
+            if let group = filteredGroups.first(where: { $0.id == id }) {
                 groupDetail(group)
             } else {
                 emptyDetailState
             }
         case nil:
-            emptyDetailState
+            if trimmedQuery.isEmpty {
+                emptyDetailState
+            } else {
+                ContentUnavailableView {
+                    Label("没有匹配的好友", systemImage: "magnifyingglass")
+                } actions: {
+                    Button("清除搜索") {
+                        searchText = ""
+                        searchPresented = false
+                    }
+                }
+            }
         }
     }
 
@@ -335,6 +506,7 @@ struct PadFriendsWorkspaceView: View {
                             .font(.title3)
                             .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
                     }
+                    .hoverEffect(.highlight)
                     .accessibilityLabel(Text("\(profile.name) 的人物操作"))
                 }
 
@@ -349,6 +521,7 @@ struct PadFriendsWorkspaceView: View {
                             .background(theme.solidFill, in: Capsule())
                     }
                     .buttonStyle(.plain)
+                    .hoverEffect(.lift)
                     .accessibilityLabel(Text("与 \(profile.name) 私聊"))
 
                     Button { activeMemorySubject = subject } label: {
@@ -358,6 +531,7 @@ struct PadFriendsWorkspaceView: View {
                         )
                     }
                     .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
                     .accessibilityLabel(Text("\(profile.name) 的好友记忆"))
 
                     if preferences.showsGroupChat {
@@ -367,6 +541,7 @@ struct PadFriendsWorkspaceView: View {
                             FriendActionLabel(title: "邀请进群", icon: "person.2.badge.plus")
                         }
                         .buttonStyle(.plain)
+                        .hoverEffect(.highlight)
                         .accessibilityLabel(Text("邀请 \(profile.name) 进群"))
                     }
                 }
@@ -386,20 +561,14 @@ struct PadFriendsWorkspaceView: View {
 
                 memoryOverviewCard(subject: subject, summary: summary, entries: entries, name: profile.name)
 
-                if let persona = member?.persona, (!persona.materials.isEmpty || !persona.feeds.isEmpty) {
+                if let persona = member?.persona, !persona.materials.isEmpty {
                     VStack(alignment: .leading, spacing: DS.Spacing.sm) {
-                        Text("参考资料与订阅来源")
+                        Text("人物参考资料")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                         ForEach(persona.materials) { material in
                             Label(material.title, systemImage: "doc.text")
                                 .font(.subheadline)
-                        }
-                        ForEach(persona.feeds) { feed in
-                            Label(feed.address, systemImage: "dot.radiowaves.up.forward")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -407,6 +576,7 @@ struct PadFriendsWorkspaceView: View {
                 }
             }
             .frame(maxWidth: 760, alignment: .leading)
+            .frame(maxWidth: .infinity)
             .padding(DS.Spacing.xl)
         }
     }
@@ -435,7 +605,7 @@ struct PadFriendsWorkspaceView: View {
 
                 HStack(spacing: DS.Spacing.sm) {
                     Button {
-                        SystemEntryRouter.shared.conversationID = chat.id
+                        openConversationInCurrentWindow(chat.id)
                     } label: {
                         Label("私聊", systemImage: "bubble.left.fill")
                             .font(.subheadline.weight(.semibold))
@@ -445,6 +615,7 @@ struct PadFriendsWorkspaceView: View {
                             .background(theme.solidFill, in: Capsule())
                     }
                     .buttonStyle(.plain)
+                    .hoverEffect(.lift)
                     .accessibilityLabel(Text("与 \(friend.name) 私聊"))
 
                     Button { activeMemorySubject = subject } label: {
@@ -454,6 +625,7 @@ struct PadFriendsWorkspaceView: View {
                         )
                     }
                     .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
                     .accessibilityLabel(Text("\(friend.name) 的好友记忆"))
 
                     if preferences.showsGroupChat {
@@ -461,6 +633,7 @@ struct PadFriendsWorkspaceView: View {
                             FriendActionLabel(title: "邀请进群", icon: "person.2.badge.plus")
                         }
                         .buttonStyle(.plain)
+                        .hoverEffect(.highlight)
                         .accessibilityLabel(Text("邀请 \(friend.name) 进群"))
                         .accessibilityIdentifier("friend.invite.\(chat.id)")
                     }
@@ -476,7 +649,7 @@ struct PadFriendsWorkspaceView: View {
                         ForEach(history.chats) { thread in
                             if let scope = thread.activeBookFriend {
                                 Button {
-                                    SystemEntryRouter.shared.conversationID = thread.id
+                                    openConversationInCurrentWindow(thread.id)
                                 } label: {
                                     HStack {
                                         Text(verbatim: scope.progressLabel(in: book))
@@ -491,6 +664,7 @@ struct PadFriendsWorkspaceView: View {
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .hoverEffect(.highlight)
                             }
                         }
                     }
@@ -498,6 +672,7 @@ struct PadFriendsWorkspaceView: View {
                 }
             }
             .frame(maxWidth: 760, alignment: .leading)
+            .frame(maxWidth: .infinity)
             .padding(DS.Spacing.xl)
         }
     }
@@ -510,13 +685,13 @@ struct PadFriendsWorkspaceView: View {
                     VStack(alignment: .leading, spacing: DS.Spacing.xs) {
                         Text(verbatim: group.title)
                             .font(.system(.title2, design: .serif).weight(.bold))
-                        Text("\(group.activeGroupMembers.count) 位活跃成员 · \(group.messages.count) 条消息")
+                        Text("\(group.activeGroupMembers.count) 位活跃成员 · \(group.messageCount) 条消息")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
                     Button {
-                        SystemEntryRouter.shared.conversationID = group.id
+                        openConversationInCurrentWindow(group.id)
                     } label: {
                         Text("进入群聊")
                             .font(.subheadline.weight(.semibold))
@@ -526,6 +701,7 @@ struct PadFriendsWorkspaceView: View {
                             .background(theme.solidFill, in: Capsule())
                     }
                     .buttonStyle(.plain)
+                    .hoverEffect(.lift)
                 }
 
                 VStack(alignment: .leading, spacing: DS.Spacing.sm) {
@@ -552,6 +728,7 @@ struct PadFriendsWorkspaceView: View {
                 .dsCard(cornerRadius: DS.Radius.lg, fill: DS.Surface.card, padding: DS.Spacing.lg)
             }
             .frame(maxWidth: 760, alignment: .leading)
+            .frame(maxWidth: .infinity)
             .padding(DS.Spacing.xl)
         }
     }
@@ -573,6 +750,7 @@ struct PadFriendsWorkspaceView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .hoverEffect(.highlight)
             }
 
             if let summary, !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -619,29 +797,30 @@ struct PadFriendsWorkspaceView: View {
         }
     }
 
+    private var visibleSelections: [Selection] {
+        filteredProfiles.map { .persona($0.id) }
+            + filteredBookFriends.map { .bookFriend($0.id) }
+            + (preferences.showsGroupChat ? filteredGroups.map { .group($0.id) } : [])
+    }
+
     private func ensureSelection() {
-        if let selection {
-            switch selection {
-            case .persona(let id) where profiles.contains(where: { $0.id == id }): return
-            case .bookFriend(let id) where BookFriendHistory.grouped(conversations).contains(where: { $0.id == id }): return
-            case .group(let id) where conversations.contains(where: { $0.id == id && $0.isGroupMode }): return
-            default: break
-            }
-        }
-        if let first = profiles.first {
-            selection = .persona(first.id)
-        } else if let firstBookFriend = BookFriendHistory.grouped(conversations).first {
-            selection = .bookFriend(firstBookFriend.id)
-        } else if let firstGroup = conversations.first(where: \.isGroupMode) {
-            selection = .group(firstGroup.id)
+        let choices = visibleSelections
+        if let selection, choices.contains(selection) { return }
+        selection = choices.first
+    }
+
+    private func openConversationInCurrentWindow(_ id: UUID) {
+        if let workspaceNavigation {
+            workspaceNavigation.openConversation(id: id)
         } else {
-            selection = nil
+            SystemEntryRouter.shared.conversationID = id
         }
     }
 
     private func openPrivateChat(_ profile: PersonaProfile) {
         do {
-            SystemEntryRouter.shared.conversationID = try PersonaLibrary.privateChat(with: profile, in: context).id
+            let chatID = try PersonaLibrary.privateChat(with: profile, in: context).id
+            openConversationInCurrentWindow(chatID)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -651,9 +830,9 @@ struct PadFriendsWorkspaceView: View {
         do {
             let deletedProfileID = profile.id
             try context.save()
-            try context.transaction { context.delete(profile); try context.save() }
+            try PendingSyncDeletions.delete(profile, kind: .personaProfile, id: deletedProfileID, in: context)
             if !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
-                SyncTombstoneStore.shared.recordDeletion(kind: .personaProfile, id: deletedProfileID)
+                try? PendingSyncDeletions.flush(in: context.container, to: .shared)
                 FriendMemoryStore.shared.removeMemoriesForPersona(profileID: deletedProfileID)
             }
             removingProfile = nil
@@ -667,6 +846,6 @@ struct PadFriendsWorkspaceView: View {
     private func routeCreatedChatIfNeeded() {
         guard let id = createdChatID else { return }
         createdChatID = nil
-        SystemEntryRouter.shared.conversationID = id
+        openConversationInCurrentWindow(id)
     }
 }

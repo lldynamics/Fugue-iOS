@@ -65,6 +65,7 @@ final class AppPreferences {
         static let codeDefaultLineNumbers = "iosbox.pref.codeDefaultLineNumbers"
         static let hapticFeedbackEnabled = "iosbox.pref.hapticFeedbackEnabled"
         static let autoCollapseReasoning = "iosbox.pref.autoCollapseReasoning"
+        static let hardwareKeyboardReturnToSend = "iosbox.pref.hardwareKeyboardReturnToSend"
         static let defaultTarget = "iosbox.pref.defaultTarget"
         static let defaultFallbackTarget = "iosbox.pref.defaultFallbackTarget"
         static let defaultUtilityTarget = "iosbox.pref.defaultUtilityTarget"
@@ -173,6 +174,10 @@ final class AppPreferences {
 
     var simpleDailyMode: Bool {
         didSet { defaults.set(simpleDailyMode, forKey: Keys.simpleDailyMode) }
+    }
+
+    var hardwareKeyboardReturnToSend: Bool {
+        didSet { defaults.set(hardwareKeyboardReturnToSend, forKey: Keys.hardwareKeyboardReturnToSend) }
     }
 
     var monthlyBudgetLimit: Double {
@@ -498,6 +503,7 @@ final class AppPreferences {
             self.customGroupTemplates = []
         }
         self.simpleDailyMode = defaults.bool(forKey: Keys.simpleDailyMode)
+        self.hardwareKeyboardReturnToSend = defaults.bool(forKey: Keys.hardwareKeyboardReturnToSend)
         let storedBudget = defaults.double(forKey: Keys.monthlyBudgetLimit)
         self.monthlyBudgetLimit = (storedBudget.isFinite && storedBudget > 0) ? storedBudget : 0
         let storedCurrency = defaults.string(forKey: Keys.monthlyBudgetCurrency)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

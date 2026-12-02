@@ -27,20 +27,6 @@ final class ChatInteractionTests: XCTestCase {
         return (chat, replies[0], replies[1])
     }
 
-    func testSelectContextReplyUpdatesFollowUpWinnerInArena() throws {
-        let db = try database(), context = db.mainContext
-        let (chat, a, b) = try arena(in: context)
-        let engine = ChatEngine.shared
-        try engine.selectContextReply(b, in: chat, context: context)
-        XCTAssertTrue(b.isSelectedInGroup)
-        XCTAssertFalse(a.isSelectedInGroup)
-        XCTAssertEqual(engine.buildPromptHistory(messages: chat.sortedMessages, limit: 0).map(\.content), ["Answer B"])
-        try engine.selectContextReply(a, in: chat, context: context)
-        XCTAssertTrue(a.isSelectedInGroup)
-        XCTAssertFalse(b.isSelectedInGroup)
-        XCTAssertEqual(engine.buildPromptHistory(messages: chat.sortedMessages, limit: 0).map(\.content), ["Answer A"])
-    }
-
     func testSearchHighlightsOriginalSpellingAndFindsEveryMatchingMessage() throws {
         let db = try database(), context = db.mainContext
         let (chat, a, b) = try arena(in: context)

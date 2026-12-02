@@ -12,6 +12,7 @@ struct ChatSendReview: Identifiable {
     var estimateSelection: ((Set<UUID>) -> Costs)?
     var adjustModels: (() -> Void)?
     var memories: [MemoryItem] = []
+    var automaticRecipients: [String] = []
     let send: (Set<UUID>?) -> Void
 
     struct MemoryItem: Identifiable, Equatable {
@@ -54,6 +55,11 @@ struct ChatSendReviewSheet: View {
                     ForEach(review.answerRecipients, id: \.self) { Text($0) }
                     if let recipient = review.titleRecipient {
                         LabeledContent("生成标题的模型", value: recipient)
+                    }
+                }
+                if !review.automaticRecipients.isEmpty {
+                    Section("自动后台请求") {
+                        ForEach(review.automaticRecipients, id: \.self) { Text($0) }
                     }
                 }
                 if review.attachmentCount > 0 || !review.memories.isEmpty || review.knowledgeCount > 0 {

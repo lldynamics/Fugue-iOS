@@ -1,3 +1,4 @@
+import CoreTransferable
 import ImageIO
 import PhotosUI
 import SwiftUI
@@ -6,6 +7,25 @@ import Vision
 import VisionKit
 
 struct QRCodeImportSheet: View {
+    private struct BoundedQRPhoto: Transferable {
+        let data: Data
+
+        static var transferRepresentation: some TransferRepresentation {
+            FileRepresentation(importedContentType: .image) { received in
+                let limit = MessageAttachment.maximumEncodedImageBytes
+                let file = received.file
+                let values = try file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                guard values.isRegularFile == true, let size = values.fileSize, (1...limit).contains(size) else {
+                    throw CocoaError(.fileReadTooLarge)
+                }
+                let handle = try FileHandle(forReadingFrom: file)
+                defer { try? handle.close() }
+                let data = try handle.read(upToCount: limit + 1) ?? Data()
+                guard data.count <= limit else { throw CocoaError(.fileReadTooLarge) }
+                return BoundedQRPhoto(data: data)
+            }
+        }
+    }
     let onDecodedPayload: (String) -> Bool
 
     @Environment(\.dismiss) private var dismiss
@@ -104,11 +124,11 @@ struct QRCodeImportSheet: View {
     @MainActor
     private func decodePhotoItem(_ item: PhotosPickerItem) async {
         defer { selectedPhotoItem = nil }
-        guard let data = try? await item.loadTransferable(type: Data.self),
-              data.count <= MessageAttachment.maximumEncodedImageBytes else {
+        guard let photo = try? await item.loadTransferable(type: BoundedQRPhoto.self) else {
             errorMessage = String(localized: "无法读取所选图片，请重试。")
             return
         }
+        let data = photo.data
         let payloads = await Task.detached(priority: .userInitiated) { () -> [String] in
             guard let source = MessageAttachment.boundedImageSource(data: data),
                   let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [

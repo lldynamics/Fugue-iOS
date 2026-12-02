@@ -123,7 +123,7 @@ import SwiftData
                 record.promptTokens = meter.input
                 record.completionTokens = meter.output
                 record.cachedTokens = meter.cached
-                row.data = try JSONEncoder().encode(meter)
+                try row.setMeter(meter)
             }
             record.finish(status, elapsedMs: max(0, Int(Date().timeIntervalSince(record.startedAt) * 1000)))
         }

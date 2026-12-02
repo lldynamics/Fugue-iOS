@@ -25,12 +25,28 @@ public enum SystemEntryLocation {
 
     public static var sharedAuthorizationNotification: CFNotificationName { CFNotificationName("com.iosbox.share.authorizationChanged" as CFString) }
     public static let authorizationEpochKey = "com.iosbox.share.authorizationEpoch"
+    private static let authorizationDeadlineKey = "com.iosbox.share.authorizationDeadline"
     public static var authorizationEpoch: String? {
         UserDefaults(suiteName: groupID)?.string(forKey: authorizationEpochKey)
     }
 
     public static func invalidateAuthorization() {
         UserDefaults(suiteName: groupID)?.set(UUID().uuidString, forKey: authorizationEpochKey)
+        notifyAuthorizationChanged()
+    }
+
+    public static var authorizationDeadline: Date? {
+        UserDefaults(suiteName: groupID)?.object(forKey: authorizationDeadlineKey) as? Date
+    }
+
+    public static func setAuthorizationDeadline(_ deadline: Date?) {
+        let defaults = UserDefaults(suiteName: groupID)
+        guard (defaults?.object(forKey: authorizationDeadlineKey) as? Date) != deadline else { return }
+        defaults?.set(deadline, forKey: authorizationDeadlineKey)
+        notifyAuthorizationChanged()
+    }
+
+    private static func notifyAuthorizationChanged() {
         CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), sharedAuthorizationNotification, nil, nil, true)
     }
 
@@ -43,6 +59,25 @@ public enum SystemEntryLocation {
             throw SystemEntryError.unavailable
         }
         return url.appendingPathComponent("SystemEntries", isDirectory: true)
+    }
+}
+
+public struct ShareAuthorizationGrant: Sendable {
+    private let epoch: String?
+    private let startedAt: Date
+    public private(set) var expiresAt: Date?
+
+    public init(epoch: String?, startedAt: Date) {
+        self.epoch = epoch
+        self.startedAt = startedAt
+    }
+
+    public mutating func isCurrent(epoch: String?, deadline: Date?, now: Date = Date()) -> Bool {
+        guard self.epoch == epoch, now >= startedAt else { return false }
+        if let deadline, deadline >= startedAt {
+            expiresAt = min(expiresAt ?? deadline, deadline)
+        }
+        return expiresAt.map { now < $0 } ?? true
     }
 }
 

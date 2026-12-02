@@ -37,15 +37,11 @@ final class PersonaProfile {
 }
 
 extension GroupMember {
-    /// A profile defines sources. Permission to poll and the last delivered item belong to a room.
     var portableProfile: Self {
         var copy = self
         copy.id = profileID ?? id
         copy.profileID = copy.id
         copy.isMuted = false
-        copy.persona?.feeds = (persona?.feeds ?? []).map {
-            PersonaFeed(id: $0.id, kind: $0.kind, address: $0.address, enabled: false)
-        }
         return copy
     }
 
@@ -53,7 +49,6 @@ extension GroupMember {
         if profileID != nil { return inRoom() }
         var copy = self
         copy.id = UUID()
-        copy.persona?.feeds = portableProfile.persona?.feeds ?? []
         return copy
     }
 
@@ -61,7 +56,7 @@ extension GroupMember {
         var copy = portableProfile
         copy.id = old?.id ?? UUID()
         copy.isMuted = old?.isMuted ?? false
-        return copy.preservingFeedProgress(from: old, keepEnabled: true)
+        return copy.preservingRedactedFeedAddresses(from: old)
     }
 }
 

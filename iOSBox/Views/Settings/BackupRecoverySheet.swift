@@ -129,8 +129,7 @@ struct BackupRecoveryPlan: Identifiable {
             return try BackupService.apply(.legacy(selected.contains(.conversations) ? chats : []), to: context, knowledgeStore: knowledgeStore)
         case .plain(.full(let archive)):
             let selectedArchive = filtered(archive)
-            try staging?.commit(archive: selectedArchive, drafts: nil)
-            return try BackupService.apply(.full(selectedArchive), to: context, knowledgeStore: knowledgeStore)
+            return try BackupService.apply(.full(selectedArchive), to: context, knowledgeStore: knowledgeStore, staging: staging)
         case .encrypted(var payload):
             payload.archive = filtered(payload.archive)
             if !selected.contains(.credentials) {
@@ -140,8 +139,7 @@ struct BackupRecoveryPlan: Identifiable {
                 payload.providerSecrets = []
             }
             if !selected.contains(.drafts) || !selected.contains(.conversations) { payload.drafts = nil }
-            try staging?.commit(archive: payload.archive, drafts: payload.drafts)
-            return try EncryptedBackupService.applyDecryptedPayload(payload, to: context, knowledgeStore: knowledgeStore)
+            return try EncryptedBackupService.applyDecryptedPayload(payload, to: context, knowledgeStore: knowledgeStore, staging: staging)
         }
     }
 }

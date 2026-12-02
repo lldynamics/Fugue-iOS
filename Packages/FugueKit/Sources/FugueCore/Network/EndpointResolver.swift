@@ -1,6 +1,51 @@
 import Foundation
 
 public enum EndpointResolver {
+    /// Provider authentication belongs in the credential store. Keep only known routing options in the URL.
+    public static func isSafeProviderAddress(_ raw: String) -> Bool {
+        let cleaned = sanitizeInput(raw)
+        let address = cleaned.hasSuffix("#") ? String(cleaned.dropLast()) : cleaned
+        guard let components = URLComponents(string: address),
+              ["http", "https"].contains(components.scheme?.lowercased() ?? ""),
+              components.host?.isEmpty == false,
+              components.user == nil, components.password == nil, components.fragment == nil else { return false }
+        for item in components.queryItems ?? [] {
+            guard let value = item.value else { return false }
+            switch item.name {
+            case "api-version":
+                guard value.range(of: #"^\d{4}-\d{2}-\d{2}(-preview)?$"#, options: .regularExpression) != nil else { return false }
+            case "alt":
+                guard ["sse", "json"].contains(value) else { return false }
+            case "pageSize":
+                guard value.count <= 4, let size = Int(value), (1...1_000).contains(size) else { return false }
+            case "workspace", "channel":
+                guard value.utf8.count <= 64 else { return false }
+                let segments = value.split(separator: "/", omittingEmptySubsequences: false)
+                guard segments.allSatisfy({
+                    $0.range(of: #"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,31}$"#, options: .regularExpression) != nil
+                        && !looksLikeProviderCredential(String($0))
+                }) else { return false }
+            default:
+                return false
+            }
+        }
+        let path = components.path.removingPercentEncoding ?? components.path
+        return !path.split(whereSeparator: { "/=;?".contains($0) }).contains { segment in
+            looksLikeProviderCredential(String(segment))
+        }
+    }
+
+    private static func looksLikeProviderCredential(_ value: String) -> Bool {
+        let normalized = value.lowercased()
+        return ["sk-", "sk_", "gsk_", "xai-", "aiza", "ghp_", "github_pat_"].contains { normalized.hasPrefix($0) }
+    }
+
+    public static func requireSafeProviderAddress(_ raw: String) throws {
+        guard isSafeProviderAddress(raw) else {
+            throw LLMError.apiError(String(localized: "服务商地址无效或含有认证信息。请将密钥填写在 API Key 或机密请求头中。"))
+        }
+    }
+
     public static func chatEndpoint(
         baseURL: String,
         protocolType: APIProtocolType,
@@ -163,6 +208,7 @@ public enum EndpointResolver {
     }
 
     private static func parseBaseComponents(_ baseURL: String) throws -> (URLComponents, String, Bool) {
+        try requireSafeProviderAddress(baseURL)
         let cleaned = sanitizeInput(baseURL)
         let forceRaw = cleaned.hasSuffix("#")
         let raw = forceRaw ? String(cleaned.dropLast()) : cleaned

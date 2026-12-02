@@ -4,6 +4,119 @@ import XCTest
 
 @MainActor
 final class SearchScopeRegressionTests: XCTestCase {
+    func testSparseTreeWithoutActiveLeafReconcilesTheOtherBranchOnPartialUpdate() async throws {
+        let schema = Schema(versionedSchema: CurrentSchema.self)
+        let container = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true))
+        let context = container.mainContext
+        let chat = Conversation()
+        context.insert(chat)
+        func add(_ text: String, sort: Int, parent: UUID?) -> ChatMessage {
+            let message = ChatMessage(role: .user, content: text, sortIndex: sort, createdAt: Date(timeIntervalSince1970: Double(sort)))
+            message.parentMessageID = parent
+            message.conversation = chat
+            context.insert(message)
+            return message
+        }
+        let root = add("root", sort: 1, parent: ConversationTree.virtualRootID)
+        _ = add("orchid", sort: 2, parent: root.id)
+        _ = add("violet", sort: 3, parent: root.id)
+        try context.save()
+        let index = FullTextSearchIndex(databaseURL: nil)
+        let driver = SearchModelDriver(modelContainer: container)
+        try await driver.extractAndIndexConversation(id: chat.id, into: index)
+        let original = try await index.search(query: "violet", entityTypes: [.message])
+        XCTAssertEqual(original.first?.isOtherBranch, false)
+        // An unlinked newer root becomes the implicit active leaf; old branch flags also change.
+        let latest = add("tulip", sort: 4, parent: nil)
+        try context.save()
+        XCTAssertNil(chat.activeLeafMessageID)
+        let refreshed = SearchModelDriver(modelContainer: container)
+        try await refreshed.indexChangedMessages([latest.id], conversationID: chat.id, into: index)
+        let previous = try await index.search(query: "violet", entityTypes: [.message])
+        let newest = try await index.search(query: "tulip", entityTypes: [.message])
+        XCTAssertEqual(previous.first?.isOtherBranch, true)
+        XCTAssertEqual(newest.first?.isOtherBranch, false)
+    }
+
+    func testFullSyncRevalidatesRenamedAndRemovedAttachmentNames() async throws {
+        let schema = Schema(versionedSchema: CurrentSchema.self)
+        let container = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true))
+        let chat = Conversation()
+        let context = container.mainContext
+        context.insert(chat)
+        let original = MessageAttachment(kind: .document, fileName: "orchid.txt", mimeType: "text/plain", byteSize: 0)
+        let message = ChatMessage(role: .user, content: "A note", attachments: [original])
+        message.conversation = chat
+        context.insert(message)
+        let index = FullTextSearchIndex(databaseURL: nil)
+        func refresh() async throws {
+            try context.save()
+            try await SearchModelDriver(modelContainer: container).fullSync(into: index, includeConversations: true, includeBooks: false)
+        }
+        try await refresh()
+        let first = try await index.search(query: "orchid", entityTypes: [.message])
+        XCTAssertEqual(first.first?.itemID, message.id.uuidString)
+        var renamed = original
+        renamed.fileName = "violet.txt" // Same UTF-8 length
+        message.attachments = [renamed]
+        try await refresh()
+        let stale = try await index.search(query: "orchid", entityTypes: [.message])
+        let updated = try await index.search(query: "violet", entityTypes: [.message])
+        XCTAssertTrue(stale.isEmpty)
+        XCTAssertEqual(updated.first?.itemID, message.id.uuidString)
+        message.attachments = []
+        try await refresh()
+        let removed = try await index.search(query: "violet", entityTypes: [.message])
+        XCTAssertTrue(removed.isEmpty)
+    }
+
+    func testMissingBookChapterDoesNotBlockSearchAndIsIndexedAfterRestore() async throws {
+        let directory = try TestStoreDirectory.make()
+        let store = CASBlobStore(rootDirectory: directory.appendingPathComponent("cas"))
+        let schema = Schema(versionedSchema: CurrentSchema.self)
+        let config = ModelConfiguration(schema: schema, url: directory.appendingPathComponent("models.store"), cloudKitDatabase: .none)
+        let container = try ModelContainer(for: schema, configurations: config)
+        let context = container.mainContext
+        let chat = Conversation(title: "orchid conversation")
+        context.insert(chat)
+        let healthy = try BookChapterCASHelper.shardChapters([BookChapter(title: "One", text: "healthy meadow")], into: store)
+        let readableBook = BookVolume(id: UUID(), title: "Guide", chapterManifest: healthy)
+        context.insert(readableBook)
+        let restoredText = "recovered sunflower"
+        let bytes = Data(restoredText.utf8)
+        let unavailable = BookChapterMeta(index: 1, title: "Two", byteSize: bytes.count, utf16Length: restoredText.utf16.count,
+                                          blobDigest: CASBlobStore.sha256Hex(of: bytes), previewSnippet: "")
+        let partialBook = BookVolume(id: UUID(), title: "Journal", chapterManifest: healthy + [unavailable])
+        context.insert(partialBook)
+        try context.save()
+        let indexURL = directory.appendingPathComponent("fts.sqlite")
+        let index = FullTextSearchIndex(databaseURL: indexURL)
+        try await index.indexBookVolume(volumeID: partialBook.id, title: partialBook.title, importedAt: partialBook.importedAt,
+                                        chapters: [BookChapter(title: "One", text: "healthy meadow"), BookChapter(title: "Two", text: "outdated saffron")])
+        let search = ConversationHistorySearch(index: index, bookStore: store)
+        let chats = try await search.searchAll(for: HistorySearchQuery(text: "orchid", scope: .conversations), in: container)
+        XCTAssertEqual(chats.conversations.map(\.id), [chat.id])
+        let books = try await search.searchAll(for: HistorySearchQuery(text: "meadow", scope: .books), in: container)
+        XCTAssertEqual(Set(books.books.map(\.volumeID)), [readableBook.id, partialBook.id])
+        let stale = try await index.search(query: "saffron", entityTypes: [.bookChunk])
+        XCTAssertTrue(stale.isEmpty)
+        let path = try store.fileURL(forDigest: unavailable.blobDigest)
+        try FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(repeating: 120, count: bytes.count).write(to: path)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 10)], ofItemAtPath: path.path)
+        let corrupt = try await search.searchAll(for: HistorySearchQuery(text: "sunflower", scope: .books), in: container)
+        XCTAssertTrue(corrupt.books.isEmpty)
+        let unchanged = try await index.booksWithAvailableMissingChapters(in: store)
+        XCTAssertTrue(unchanged.isEmpty)
+        try store.restoreData(bytes, digest: unavailable.blobDigest)
+        let restarted = ConversationHistorySearch(index: FullTextSearchIndex(databaseURL: indexURL), bookStore: store)
+        let recovered = try await restarted.searchAll(for: HistorySearchQuery(text: "sunflower", scope: .books), in: container)
+        XCTAssertEqual(recovered.books.map(\.volumeID), [partialBook.id])
+        XCTAssertEqual(recovered.books.first?.chapterIndex, 1)
+        let missing = try await index.booksWithAvailableMissingChapters(in: store)
+        XCTAssertTrue(missing.isEmpty)
+    }
+
     func testBooksOnlySearchWorksInAStoreWithoutAConversationEntity() async throws {
         let schema = Schema([BookVolume.self])
         let container = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true))
@@ -14,6 +127,27 @@ final class SearchScopeRegressionTests: XCTestCase {
         let found = try await search.searchAll(for: HistorySearchQuery(text: "Searchable", scope: .books), in: container)
         XCTAssertEqual(found.books.map(\.volumeID), [book.id])
         XCTAssertTrue(found.conversations.isEmpty)
+    }
+
+    func testFullSyncReplacesEqualLengthBookChapterContent() async throws {
+        let schema = Schema([BookVolume.self])
+        let container = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true))
+        let book = try BookLibrary.store(PreparedBook(BookManuscript(title: "Fruit", chapters: [
+            BookChapter(title: "One", text: "apple")
+        ])), in: container.mainContext)
+        let index = FullTextSearchIndex(databaseURL: nil)
+        let driver = SearchModelDriver(modelContainer: container)
+        try await driver.fullSync(into: index, includeConversations: false, includeBooks: true)
+        let initial = try await index.search(query: "apple", entityTypes: [.bookChunk])
+        XCTAssertEqual(initial.count, 1)
+        try book.setChapters([BookChapter(title: "One", text: "grape")])
+        try container.mainContext.save()
+        let refreshed = SearchModelDriver(modelContainer: container)
+        try await refreshed.fullSync(into: index, includeConversations: false, includeBooks: true)
+        let old = try await index.search(query: "apple", entityTypes: [.bookChunk])
+        let new = try await index.search(query: "grape", entityTypes: [.bookChunk])
+        XCTAssertTrue(old.isEmpty)
+        XCTAssertEqual(new.count, 1)
     }
 
     func testBookmarkFilterRunsBeforeTitleAndMessageLimits() async throws {

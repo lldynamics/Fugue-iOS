@@ -305,7 +305,7 @@ struct FullAuditComprehensiveRegressionTests {
         #expect(preset.id == "gemini-2.5-flash-native-audio")
         var spec = ModelSpec(id: modelID)
         ModelPricingCatalog.apply(preset, to: &spec)
-        let backfilled = RequestLedger.backfillUnpricedRecords(
+        let backfilled = try RequestLedger.backfillUnpricedRecords(
             in: [record],
             providerID: provider.id,
             modelID: modelID,

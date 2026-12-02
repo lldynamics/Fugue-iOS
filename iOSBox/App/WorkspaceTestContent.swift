@@ -1,12 +1,15 @@
 #if DEBUG && targetEnvironment(simulator)
 import Foundation
 import SwiftData
+import UIKit
 
 /// Content for the explicitly launched, in-memory UI test scene.
 @MainActor
 enum WorkspaceTestContent {
     static func insert(in context: ModelContext) throws {
         if ProcessInfo.processInfo.arguments.contains("-ui-test-voice-practice") {
+            AppPreferences.shared.moduleEnglishCoachEnabled = true
+            EnglishCoachStore.shared.completeOnboarding(with: EnglishLearnerProfile())
             let line = LiveVoiceSession.Line(role: .user, text: "Yesterday I go to the bookstore.")
             var profile = PracticeProfile()
             profile.scene = "Bookstore practice"
@@ -24,11 +27,24 @@ enum WorkspaceTestContent {
             charge.finish(.succeeded, elapsedMs: 500)
             context.insert(charge)
         }
-        if ProcessInfo.processInfo.arguments.contains("-ui-test-learning-journal") {
+        if ProcessInfo.processInfo.arguments.contains("-ui-test-learning-journal") &&
+            ProcessInfo.processInfo.arguments.contains("-ui-test-sample-lesson") {
+            EnglishCoachStore.shared.completeOnboarding(with: EnglishLearnerProfile())
+            EnglishCoachStore.shared.loadSampleStarterLesson()
+            if ProcessInfo.processInfo.arguments.contains("-ui-test-unfinished-lesson"),
+               var lesson = EnglishCoachStore.shared.activeLesson {
+                lesson.title = "Bookshop conversation"
+                try EnglishCoachStore.shared.setActiveLesson(lesson)
+                EnglishCoachStore.shared.appendRoleplayExchange(learnerText: "Do you have a book on local history?",
+                    grammarCorrection: nil, nativeRecast: nil, blindspotPattern: nil, tutorReply: "Yes, right here.", tutorHintZh: nil)
+            }
+        } else if ProcessInfo.processInfo.arguments.contains("-ui-test-learning-journal") &&
+                    !ProcessInfo.processInfo.arguments.contains("-ui-test-unreadable-journal") {
             let log = EnglishStudyLogEntry(lessonID: UUID(), dateKey: "2026-01-01", lessonTitle: "Archived lesson",
                 shadowingCompletedCount: 2, averagePronunciationScore: 80, spokenTurnCount: 1,
-                recastPairs: [], newChunks: [], tutorSummary: "Saved journal entry")
-            EnglishCoachStore.shared.mergeImported(.init(journalEntries: [log]))
+                recastPairs: [EnglishRecastPair(learnerSaid: "I follow up on it.", nativeVersion: "I'll follow up on it.", note: "")],
+                newChunks: ["follow up on", "keep you posted"], tutorSummary: "Saved journal entry")
+            try EnglishCoachStore.shared.mergeImported(.init(journalEntries: [log]))
         }
         let reviewsMemory = ProcessInfo.processInfo.arguments.contains("-ui-test-review-memory")
         if ProcessInfo.processInfo.arguments.contains("-ui-test-personas") {
@@ -183,6 +199,223 @@ enum WorkspaceTestContent {
             let message = ChatMessage(role: .user, content: "测试群内讨论")
             context.insert(message)
             message.conversation = staleGroup
+        }
+        if ProcessInfo.processInfo.arguments.contains("-ui-test-visual-walkthrough") {
+            AppPreferences.shared.moduleEnglishCoachEnabled = true
+            AppPreferences.shared.moduleBookFriendsEnabled = true
+            AppPreferences.shared.moduleGroupChatEnabled = true
+            AppPreferences.shared.moduleArenaEnabled = true
+            AppPreferences.shared.moduleUsageTabEnabled = true
+            EnglishCoachStore.shared.completeOnboarding(with: EnglishLearnerProfile())
+            EnglishCoachStore.shared.loadSampleStarterLesson()
+
+            for preset in AssistantPreset.defaultPresets {
+                context.insert(preset)
+            }
+            if let firstPreset = AssistantPreset.defaultPresets.first {
+                AppPreferences.shared.defaultAssistantID = firstPreset.id
+            }
+
+            // 1. 12-chapter book with companion reading chat so Typography & Searchable Chapter Popover both shine
+            let chapterSubtitles = [
+                "山川行旅与夜航灯火", "青石渡口与旧年手稿", "竹林听雨与暗河微光", "荒驿风雪与残碑拓片",
+                "峡谷晨雾与铁索浮桥", "古镇书肆与樟木书箱", "芦苇水泊与远帆孤影", "松岭晚钟与山居棋局",
+                "石窟壁画与矿物丹青", "潮汐河口与灯塔守夜", "长街夜市与旧铜星盘", "平野晴空与入海航道"
+            ]
+            let chapters = (1...12).map { idx in
+                BookChapter(
+                    title: "第\(idx)章 · \(chapterSubtitles[idx - 1])",
+                    text: """
+                    夜色沿着河谷慢慢铺开，远处的渡口只剩下一盏暖黄的风灯。行路的人把背囊靠在青石阶旁，摊开白日里记下的半页手稿。
+
+                    纸面微凉，墨迹在灯下显出清晰的层次。所谓推演，不过是在纷繁的线索之间留出呼吸的空隙，让每一段证据都能回到它原本的出处。
+
+                    风过竹林时，溪水声比白日更近了一些。明日翻过前方的山脊，便能看见整片开阔的平原与入海的航道。
+                    """
+                )
+            }
+            let readyLocalProvider = (try? context.fetch(FetchDescriptor<ProviderConfig>()))?.first {
+                NetworkLocation.isLocalOrPrivate(baseURL: $0.baseURL)
+            }
+            let defaultReadyTarget = readyLocalProvider.flatMap { prov in
+                prov.enabledModels.first.map { prov.makeTarget(for: $0) }
+            }
+            let longBook = try BookLibrary.store(PreparedBook(BookManuscript(title: "远山夜航志", chapters: chapters)), in: context)
+            let companion = try BookLibrary.companion(for: longBook, newDiscussion: false, target: defaultReadyTarget, in: context)
+            let rq = ChatMessage(role: .user, content: "这一章里「风灯」与「手稿」营造了怎样的叙事节奏？", sortIndex: 0)
+            let ra = ChatMessage(
+                role: .assistant,
+                content: "作者先以渡口孤灯收拢视线，再借摊开手稿将外部山川转入内心推演，动静交替十分克制。\n\n### 节奏层次\n- **远景收束**：河谷夜色与渡口风灯定下沉静基调\n- **近景停驻**：青石阶与微凉纸面带来触觉真实感",
+                reasoningContent: "先定位第1章首段与次段的意象切换：从河谷、渡口风灯的远景，切入青石阶、手稿纸面的近景，最后以风过竹林和明日山脊收尾。",
+                sortIndex: 1
+            )
+            ra.modelDisplayName = "Claude Sonnet 4.6"
+            ra.providerName = "Anthropic"
+            ra.promptTokens = 420
+            ra.completionTokens = 168
+            ra.cachedTokens = 256
+            ra.latencyMs = 1850
+            ra.thinkingDurationMs = 640
+            for m in [rq, ra] { context.insert(m); m.conversation = companion }
+
+            // 2. 4-Model Arena Comparison with reasoning chains
+            let fourArena = Conversation(title: "四模型架构推演对比", isArenaMode: true)
+            if let readyLocalProvider {
+                let arenaModelSpecs: [(String, String)] = [
+                    ("arena-m0", "Claude Opus 4.6"),
+                    ("arena-m1", "GPT-5.4"),
+                    ("arena-m2", "Gemini 3.1 Pro"),
+                    ("arena-m3", "DeepSeek R1")
+                ]
+                var targets: [ResolvedModelTarget] = []
+                for pair in arenaModelSpecs {
+                    var s = ModelSpec(id: pair.0, displayName: pair.1, supportsVision: true, supportsReasoning: true)
+                    s.catalogStatus = .manual
+                    readyLocalProvider.models.append(s)
+                    targets.append(readyLocalProvider.makeTarget(for: s))
+                }
+                fourArena.arenaTargets = targets
+            }
+            context.insert(fourArena)
+            let fourGroup = UUID()
+            let aq = ChatMessage(role: .user, content: "在本地优先（Local-First）iPad 应用中，如何兼顾全文检索性能与端到端加密同步？", sortIndex: 0)
+            context.insert(aq)
+            aq.conversation = fourArena
+            let arenaSpecs: [(String, String, String, String, String)] = [
+                ("Claude Opus 4.6", "Anthropic", "#D97757", "采用 SQLite FTS5 contentless-delete 索引配合 CAS 内容寻址分片。", "**分层存储架构**：\n1. 本地维护 `contentless_delete=1` 的 FTS5 倒排表；\n2. 附件与长章节按 `SHA-256` 去重落盘；\n3. 远端仅增量同步热状态加密包。"),
+                ("GPT-5.4", "OpenAI", "#10A37F", "重点隔离本地明文索引生命周期与远端 AEAD 密文块，避免全量重传。", "**增量热冷分包**：\n- 近 30 天活跃会话打入 `hot-state.enc`（几十 KB）；\n- 历史归档与二进制大对象永不重复上传；\n- 配合墓碑机制实现多端无冲突合并。"),
+                ("Gemini 3.1 Pro", "Google", "#4285F4", "结合后台并发 Actor 增量建索引与 PBKDF2 + AES-GCM 逐条目独立随机 Nonce。", "**并发与安全边界**：\n- 利用 Swift 6 `Actor` 串行化写入并异步回源切片；\n- 每个压缩条目使用独立 Nonce 与绑定 AAD，杜绝重放篡改。"),
+                ("DeepSeek R1", "DeepSeek", "#4D6BFE", "评估峰值内存预算（<25MB），采用流式 ZIP + LZFSE 边压缩边加密。", "**流式低内存管线**：\n- 备份与同步全程流式分块处理，峰值内存低于 `25 MB`；\n- 检索命中后再按偏移量读取原文段落。")
+            ]
+            for (i, item) in arenaSpecs.enumerated() {
+                let msg = ChatMessage(
+                    role: .assistant,
+                    content: item.4,
+                    reasoningContent: item.3,
+                    comparisonGroupID: fourGroup,
+                    isSelectedInGroup: i == 0,
+                    sortIndex: i + 1
+                )
+                msg.modelDisplayName = item.0
+                msg.providerName = item.1
+                msg.accentHex = item.2
+                msg.modelID = "arena-m\(i)"
+                msg.promptTokens = 512
+                msg.completionTokens = 196 + i * 24
+                msg.latencyMs = 1420 + i * 260
+                msg.thinkingDurationMs = 520 + i * 140
+                context.insert(msg)
+                msg.conversation = fourArena
+            }
+
+            // 3. SVG Artifact + Assistant Image conversation for Docked Canvas & Region Image Studio
+            let canvasChat = Conversation(title: "系统架构图与插画改图", assistantEmoji: "🎨", primaryTarget: defaultReadyTarget)
+            context.insert(canvasChat)
+            let cq = ChatMessage(role: .user, content: "帮我生成一张「夜奔同步引擎」SVG 架构图，并附一张水墨山居示意图。", sortIndex: 0)
+            let svgCode = """
+            ```svg
+            <svg viewBox="0 0 560 300" xmlns="http://www.w3.org/2000/svg">
+              <rect width="560" height="300" rx="20" fill="#FAF7F0"/>
+              <rect x="28" y="44" width="148" height="212" rx="14" fill="#FEFDFB" stroke="#D8CFC0" stroke-width="1.5"/>
+              <text x="102" y="84" text-anchor="middle" font-size="15" font-weight="bold" fill="#2B2620">SwiftData + CAS</text>
+              <text x="102" y="114" text-anchor="middle" font-size="12" fill="#6E655B">SHA-256 去重仓</text>
+              <text x="102" y="142" text-anchor="middle" font-size="12" fill="#6E655B">FTS5 毫秒检索</text>
+              <rect x="206" y="74" width="148" height="152" rx="14" fill="#F3E6E2" stroke="#AD321A" stroke-width="1.5"/>
+              <text x="280" y="118" text-anchor="middle" font-size="15" font-weight="bold" fill="#9E2A15">AES-256-GCM</text>
+              <text x="280" y="148" text-anchor="middle" font-size="12" fill="#6E453D">PBKDF2 600K</text>
+              <text x="280" y="174" text-anchor="middle" font-size="12" fill="#6E453D">LZFSE 流式压缩</text>
+              <rect x="384" y="44" width="148" height="212" rx="14" fill="#FEFDFB" stroke="#D8CFC0" stroke-width="1.5"/>
+              <text x="458" y="84" text-anchor="middle" font-size="15" font-weight="bold" fill="#2B2620">WebDAV v2</text>
+              <text x="458" y="114" text-anchor="middle" font-size="12" fill="#6E655B">hot-state.enc</text>
+              <text x="458" y="142" text-anchor="middle" font-size="12" fill="#6E655B">cold-archive.enc</text>
+              <path d="M176 150 L206 150 M354 150 L384 150" stroke="#AD321A" stroke-width="2.5" stroke-linecap="round"/>
+            </svg>
+            ```
+            """
+            let renderer = UIGraphicsImageRenderer(size: CGSize(width: 640, height: 420))
+            let pngData = renderer.pngData { ctx in
+                let cg = ctx.cgContext
+                UIColor(red: 0.965, green: 0.945, blue: 0.905, alpha: 1.0).setFill()
+                cg.fill(CGRect(x: 0, y: 0, width: 640, height: 420))
+                UIColor(red: 0.72, green: 0.23, blue: 0.14, alpha: 0.85).setFill()
+                cg.fillEllipse(in: CGRect(x: 430, y: 68, width: 92, height: 92))
+                UIColor(red: 0.22, green: 0.27, blue: 0.34, alpha: 0.55).setFill()
+                let far = UIBezierPath()
+                far.move(to: CGPoint(x: 0, y: 310))
+                far.addQuadCurve(to: CGPoint(x: 340, y: 270), controlPoint: CGPoint(x: 170, y: 150))
+                far.addQuadCurve(to: CGPoint(x: 640, y: 290), controlPoint: CGPoint(x: 490, y: 175))
+                far.addLine(to: CGPoint(x: 640, y: 420))
+                far.addLine(to: CGPoint(x: 0, y: 420))
+                far.close()
+                far.fill()
+                UIColor(red: 0.13, green: 0.16, blue: 0.21, alpha: 0.88).setFill()
+                let near = UIBezierPath()
+                near.move(to: CGPoint(x: 0, y: 350))
+                near.addQuadCurve(to: CGPoint(x: 420, y: 330), controlPoint: CGPoint(x: 210, y: 215))
+                near.addQuadCurve(to: CGPoint(x: 640, y: 360), controlPoint: CGPoint(x: 540, y: 280))
+                near.addLine(to: CGPoint(x: 640, y: 420))
+                near.addLine(to: CGPoint(x: 0, y: 420))
+                near.close()
+                near.fill()
+            }
+            let imgAttachment = MessageAttachment(
+                kind: .image,
+                fileName: "ink-mountain.png",
+                mimeType: "image/png",
+                dataBase64: pngData.base64EncodedString(),
+                extractedText: nil,
+                byteSize: pngData.count
+            )
+            let ca = ChatMessage(
+                role: .assistant,
+                content: "已为你绘制同步引擎三段式架构矢量图与水墨意境配图，可点击代码块右上角 **预览** 在右侧画布常驻查看，或点击图片下方 **选区改图** 进入双栏工作室：\n\n" + svgCode,
+                attachments: [imgAttachment],
+                sortIndex: 1
+            )
+            ca.modelDisplayName = "Gemini 3.1 Pro"
+            ca.providerName = "Google"
+            ca.promptTokens = 310
+            ca.completionTokens = 245
+            ca.latencyMs = 1620
+            for m in [cq, ca] { context.insert(m); m.conversation = canvasChat }
+
+            // 4. Rich multi-day & multi-model speed/cost ledger records
+            let ledgerProvider = ProviderConfig(name: "OpenRouter", protocolType: .openAICompatible, baseURL: "https://openrouter.ai/api/v1", isEnabled: true)
+            context.insert(ledgerProvider)
+            let ledgerModels: [(String, String, Double, Double, Int, Int, Int)] = [
+                ("claude-sonnet-4-6", "Claude Sonnet 4.6", 3.0, 15.0, 420, 2650, 195),
+                ("gpt-5.4-mini", "GPT-5.4 Mini", 0.4, 1.6, 240, 1480, 160),
+                ("gemini-3.1-flash", "Gemini 3.1 Flash", 0.15, 0.6, 180, 1120, 185),
+                ("deepseek-r1", "DeepSeek R1", 0.55, 2.19, 680, 4100, 150)
+            ]
+            for dayOffset in 0..<5 {
+                for (mIdx, m) in ledgerModels.enumerated() {
+                    var spec = ModelSpec(id: m.0, displayName: m.1, supportsVision: true, supportsReasoning: true)
+                    spec.inputPricePerMillion = m.2
+                    spec.outputPricePerMillion = m.3
+                    spec.priceCurrency = "USD"
+                    let started = Calendar.current.date(byAdding: .day, value: -dayOffset, to: Date()) ?? Date()
+                    let rec = RequestRecord(
+                        target: ledgerProvider.makeTarget(for: spec),
+                        spec: spec,
+                        conversationID: canvasChat.id,
+                        messageID: UUID(),
+                        kind: .answer,
+                        now: started
+                    )
+                    rec.promptTokens = 1_800 + dayOffset * 420 + mIdx * 310
+                    rec.completionTokens = m.6 + dayOffset * 35
+                    rec.cachedTokens = mIdx == 0 ? 1_200 : 400
+                    rec.firstContentMs = m.4
+                    rec.lastOutputMs = m.5
+                    rec.durationMs = m.5 + 40
+                    rec.outputChunkCount = 16
+                    rec.isStreamed = true
+                    rec.status = .succeeded
+                    rec.endedAt = started.addingTimeInterval(Double(m.5) / 1000.0)
+                    context.insert(rec)
+                }
+            }
         }
         if let allChats = try? context.fetch(FetchDescriptor<Conversation>()) {
             for chat in allChats {

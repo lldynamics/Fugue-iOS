@@ -33,7 +33,7 @@ extension BackupArchive {
         func redacted(_ member: GroupMember) -> GroupMember {
             var result = member
             result.persona?.feeds = (member.persona?.feeds ?? []).map {
-                PersonaFeed(id: $0.id, kind: $0.kind, address: $0.kind == .blog ? "" : $0.address, enabled: false)
+                PersonaFeed(id: $0.id, kind: $0.kind, address: $0.kind == .blog ? "" : $0.address)
             }
             return result
         }
@@ -174,7 +174,7 @@ struct ConversationBackup: Codable {
             }) else { return member }
             imported.target = member.target
             imported.bookFriend = member.bookFriend
-            return imported.preservingFeedProgress(from: member, keepEnabled: true)
+            return imported.preservingRedactedFeedAddresses(from: member)
         }
         let approvedTargets = Dictionary(localMembers.filter { !$0.isMuted }.map { ($0.target.id, $0.target) },
                                          uniquingKeysWith: { first, _ in first })
@@ -187,8 +187,6 @@ struct ConversationBackup: Codable {
                 member.isMuted = true
             }
             member.bookFriend = nil
-            let portableFeeds = member.portableProfile.persona?.feeds ?? []
-            member.persona?.feeds = portableFeeds
             settings.groupMembers.append(member)
         }
         settings.privatePersona = localSettings.privatePersona
@@ -277,27 +275,32 @@ struct LegacyExportConversation: Codable {
 }
 
 enum BackupError: LocalizedError {
+    case snapshotChanged
     case storageUnavailable
     case conflictingIDs
     case unrecognizedFormat
     case newerFormat(Int)
     case fileTooLarge
     case conversationMessageLimit
+    case personalMemoryLimit
 
     var errorDescription: String? {
         switch self {
+        case .snapshotChanged: return String(localized: "备份期间数据持续变化，请稍后重试。")
         case .storageUnavailable:
             return String(localized: "请等本地数据库恢复后再备份或导入。")
         case .conflictingIDs:
             return String(localized: "备份包含冲突的标识，未导入任何数据。")
         case .unrecognizedFormat:
-            return String(localized: "无法识别该文件，请选择由「夜奔」导出的 JSON 备份。")
+            return String(localized: "无法识别该文件，请选择由「夜奔」导出的备份（.fuguebackup 或旧版 JSON）。")
         case .newerFormat(let version):
             return String(localized: "该备份来自更新版本的「夜奔」（格式 v\(version)），请先升级 App 再导入。")
         case .fileTooLarge:
             return String(localized: "备份文件超过 256 MiB 上限。")
         case .conversationMessageLimit:
             return String(localized: "单个对话超过 50,000 条消息的导入上限。")
+        case .personalMemoryLimit:
+            return String(localized: "备份合并后的个人记忆超过 600 条上限，未导入任何数据。")
         }
     }
 }
@@ -323,13 +326,16 @@ struct ImportSummary: Equatable {
     var knowledgeRestoreFailed = false
     var memoryCollections = 0
     var memoryCollectionWriteFailed = false
+    var englishCoachWriteFailed = false
+    var friendMemoryWriteFailed = false
     var annotations = 0
     var drafts = 0
     var conflictingDrafts = 0
     var draftFailures = 0
 
     var hasWarnings: Bool {
-        !credentialConflicts.isEmpty || failedCredentialWrites > 0 || knowledgeRestoreFailed || memoryCollectionWriteFailed || draftFailures > 0
+        !credentialConflicts.isEmpty || failedCredentialWrites > 0 || knowledgeRestoreFailed || memoryCollectionWriteFailed ||
+            englishCoachWriteFailed || friendMemoryWriteFailed || draftFailures > 0
     }
     var title: String {
         if profileConflictCopies > 0 { return String(localized: "已保留 \(profileConflictCopies) 份同步冲突副本") }
@@ -368,6 +374,8 @@ struct ImportSummary: Equatable {
             lines.append(String(localized: "已导入：\(list)。"))
         }
         if memoryCollectionWriteFailed { lines.append(String(localized: "记忆集合未能写入，可重新导入备份。")) }
+        if englishCoachWriteFailed { lines.append(String(localized: "英语学习资料未能写入，可重新导入备份。")) }
+        if friendMemoryWriteFailed { lines.append(String(localized: "好友记忆未能写入，可重新导入备份。")) }
         if providers > 0 {
             lines.append(String(localized: "请在服务商设置中核对导入的连接地址，再启用服务商。"))
         }

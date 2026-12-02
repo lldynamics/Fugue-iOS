@@ -206,6 +206,14 @@ final class UIAuditRegressionTests: XCTestCase {
         XCTAssertTrue(enabled.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(enabled.label.contains("启用该服务商"), enabled.label)
         XCTAssertFalse(app.buttons["1x"].exists)
+        let nameField = app.textFields["服务商名称"]
+        XCTAssertTrue(nameField.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(nameField.value as? String, "本地模型")
+        let showKey = visibleProviderButton("显示 API Key", in: app)
+        XCTAssertGreaterThanOrEqual(showKey.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(showKey.frame.height, 44)
+        showKey.tap()
+        XCTAssertTrue(app.buttons["隐藏 API Key"].exists)
         var relatedIssues: [String] = []
         func auditVisibleControls() throws {
             let contentTop = app.navigationBars.firstMatch.frame.maxY

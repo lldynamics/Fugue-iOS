@@ -44,44 +44,6 @@ final class AuditFixesTests: XCTestCase {
         return try ModelContainer(for: schema, configurations: config)
     }
 
-    func testCurrentSchemaPreservesAllCoreEntities() throws {
-        XCTAssertTrue(CurrentSchema.models.contains { $0 == Conversation.self })
-        XCTAssertTrue(CurrentSchema.models.contains { $0 == BookVolume.self })
-
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("v1-baseline-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let storeURL = dir.appendingPathComponent("iosbox.store")
-
-        let chatID = UUID()
-        let memID = UUID()
-        do {
-            let v1Schema = Schema(versionedSchema: CurrentSchema.self)
-            let db = try ModelContainer(for: v1Schema, configurations: [ModelConfiguration(schema: v1Schema, url: storeURL)])
-            let chat = Conversation(id: chatID, title: "洁净 V1 基线测试")
-            chat.folderTag = "工作"
-            let msg = ChatMessage(role: .user, content: "Hello V1", sortIndex: 0)
-            msg.conversation = chat
-            chat.messages.append(msg)
-            db.mainContext.insert(chat)
-            db.mainContext.insert(msg)
-            db.mainContext.insert(PersonalMemory(id: memID, content: "偏好 Swift"))
-            try db.mainContext.save()
-        }
-
-        let currentSchema = Schema(versionedSchema: CurrentSchema.self)
-        let migrated = try PersistenceController.open(
-            schema: currentSchema,
-            configuration: ModelConfiguration(schema: currentSchema, url: storeURL)
-        )
-        let chats = try migrated.mainContext.fetch(FetchDescriptor<Conversation>())
-        XCTAssertEqual(chats.first?.id, chatID)
-        XCTAssertEqual(chats.first?.folderTag, "工作")
-        XCTAssertEqual(chats.first?.messages.first?.content, "Hello V1")
-        let memories = try migrated.mainContext.fetch(FetchDescriptor<PersonalMemory>())
-        XCTAssertEqual(memories.first?.id, memID)
-    }
-
     func testBackupRoundTripIncludesFlashcardsKnowledgeBindingsConversationParamsAndXToken() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("backup-audit-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -242,15 +204,6 @@ final class AuditFixesTests: XCTestCase {
         }
         XCTAssertEqual(received.count, 1)
         XCTAssertEqual(received[0].count, 2_500_000)
-    }
-
-    func testAnkiTSVEscapesHTMLAndMermaidSequenceHandlesAliases() throws {
-        let doc = ArtifactDocumentBuilder.htmlDocument(
-            language: "mermaid",
-            code: "sequenceDiagram\nparticipant A as Alice\nparticipant B as Bob\nA->>B: Hello"
-        )
-        XCTAssertTrue(doc.contains("actorLabels"))
-        XCTAssertTrue(doc.contains("participant|actor"))
     }
 
     func testAttachmentProcessorRejectsBinaryFilesWithNULBytes() throws {

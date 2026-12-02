@@ -197,7 +197,7 @@ enum AttachmentProcessor {
                 fileName: fileName,
                 mimeType: "application/pdf",
                 dataBase64: base64,
-                extractedText: truncateIfNeeded(extracted.text),
+                extractedText: extracted.text,
                 byteSize: data.count, textCoverage: extracted.coverage
             )
         }
@@ -271,35 +271,43 @@ enum AttachmentProcessor {
         }
         let maxPages = maximumPDFPages
         let maxOCRPages = 60
+        let separator = "\n\n"
+        let truncationNotice = String(localized: "…[PDF 内容较长，仅提取前 \(maxPages) 页、最多 \(maxTextCharacters) 个字符]…")
         var pages: [String] = []
-        var remaining = maxTextCharacters
+        var remaining = maxTextCharacters - truncationNotice.count - separator.count
         var truncated = document.pageCount > maxPages
         var ocrPagesUsed = 0
         for index in 0..<min(document.pageCount, maxPages) {
-            guard remaining > 0, !Task.isCancelled else { break }
+            guard !Task.isCancelled else { break }
+            guard remaining > 0 else { truncated = true; break }
             autoreleasepool {
                 if let page = document.page(at: index) {
-                    var text = page.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    if text.isEmpty && ocrPagesUsed >= maxOCRPages { truncated = true }
-                    if text.isEmpty && ocrPagesUsed < maxOCRPages {
+                    let selectable = PDFOCRService.selectableText(on: page, maximumCharacters: remaining)
+                    var text = selectable.text
+                    truncated = truncated || selectable.truncated
+                    if !selectable.truncated && text.isEmpty && ocrPagesUsed >= maxOCRPages { truncated = true }
+                    if !selectable.truncated && text.isEmpty && ocrPagesUsed < maxOCRPages {
                         ocrPagesUsed += 1
                         text = PDFOCRService.recognizeText(on: page)
                     }
                     if !text.isEmpty {
-                        let excerpt = String(text.prefix(remaining))
+                        let emptyExcerpt = ""
+                        let heading = String(localized: "--- 第 \(index + 1) 页 ---\n\(emptyExcerpt)")
+                        let overhead = heading.count + (pages.isEmpty ? 0 : separator.count)
+                        guard remaining > overhead else { remaining = 0; truncated = true; return }
+                        let excerpt = String(text.prefix(remaining - overhead))
                         if excerpt.count < text.count { truncated = true }
-                        remaining -= excerpt.count
+                        remaining -= overhead + excerpt.count
                         pages.append(String(localized: "--- 第 \(index + 1) 页 ---\n\(excerpt)"))
                     }
                 }
             }
         }
-        if remaining == 0 { truncated = true }
         let count = pages.count
-        if truncated { pages.append(String(localized: "…[PDF 内容较长，仅提取前 \(maxPages) 页、最多 \(maxTextCharacters) 个字符]…")) }
-        let text = pages.joined(separator: "\n\n")
+        if truncated { pages.append(truncationNotice) }
+        let text = pages.joined(separator: separator)
         return (text, AttachmentTextCoverage(totalPages: document.pageCount, pagesWithText: count, ocrPages: ocrPagesUsed,
-                                             isTruncated: truncated || text.count > maxTextCharacters))
+                                             isTruncated: truncated))
     }
 
     private static func truncateIfNeeded(_ text: String) -> String {

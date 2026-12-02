@@ -45,10 +45,10 @@ struct PersonalMemoryView: View {
                 Button { editor = MemoryDraft() } label: { Label("添加记忆", systemImage: "plus") }
                     .disabled(memories.count >= PersonalMemory.maximumCount)
             } header: { Text("个人长期记忆") } footer: {
-                Text("手动记录职业、技术栈或语言偏好，最多 \(PersonalMemory.maximumCount) 条，每条 \(PersonalMemory.maximumCharacters) 字。启用会话记忆后，这些内容会随请求发送给所选模型及备用服务商；可在发送前临时关闭。不会自动提取聊天内容。")
+                Text("手动添加上限为 \(PersonalMemory.maximumCount) 条，每条 \(PersonalMemory.maximumCharacters) 字。同步和恢复可以保留更多记忆。开启会话记忆后，每次请求最多使用 \(PersonalMemory.maximumCount) 条，发送给所选模型及备用服务商。可在发送前临时关闭。")
             }
             Section {
-                Text("记忆保存在本机，并包含在完整 JSON 备份中。删除记忆不会清除服务商已收到的内容，也不会改写历史回答。")
+                Text("记忆保存在本机，并随完整备份导出。删除记忆不会清除服务商已收到的内容，也不会改写历史回答。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             if let error { Text(error).foregroundStyle(DS.StatusText.error) }
@@ -63,14 +63,15 @@ struct PersonalMemoryView: View {
             let transaction = ModelContext(context.container)
             let id = memory.id
             if let item = try transaction.fetch(FetchDescriptor<PersonalMemory>(predicate: #Predicate { $0.id == id })).first {
-                transaction.delete(item)
-                try transaction.save()
+                try PendingMemoryDeletion.delete(item, in: transaction)
                 WebDAVAutoSyncCoordinator.shared.markWorkspaceChanged(in: context)
-                if !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
-                    SyncTombstoneStore.shared.recordDeletion(kind: .memory, id: id)
-                }
                 context.processPendingChanges()
-                try PresetKnowledgeStore.shared.removeFromMemoryCollections([id])
+                if context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
+                    try PresetKnowledgeStore.shared.removeFromMemoryCollections([id])
+                } else {
+                    do { try PendingSyncDeletions.flush(in: context.container, to: .shared) }
+                    catch { self.error = String(localized: "记忆已删除。同步删除记录时会重试。") + "\n" + error.localizedDescription }
+                }
             }
         } catch { self.error = error.localizedDescription }
     }

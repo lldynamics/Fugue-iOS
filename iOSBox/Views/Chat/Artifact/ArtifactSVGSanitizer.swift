@@ -146,10 +146,16 @@ enum SVGSafeAllowlistSanitizer {
                 }
 
                 guard let parsed = parseTag(chars, from: idx) else {
-                    if skipStack.isEmpty {
-                        out.append("&lt;")
+                    let next = idx + 1
+                    if next < n && (isNameStartChar(chars[next]) || chars[next] == "/") {
+                        // Discard malformed markup up to the next tag boundary.
+                        idx = next
+                        while idx < n && chars[idx] != "<" && chars[idx] != ">" { idx += 1 }
+                        if idx < n && chars[idx] == ">" { idx += 1 }
+                    } else {
+                        if skipStack.isEmpty { out.append("&lt;") }
+                        idx += 1
                     }
-                    idx += 1
                     continue
                 }
                 idx = parsed.nextIndex
@@ -396,7 +402,7 @@ enum SVGSafeAllowlistSanitizer {
             if c == "\"" || c == "'" {
                 let quote = c
                 i += 1
-                while i < n && chars[i] != quote && chars[i] != ">" {
+                while i < n && chars[i] != quote && chars[i] != ">" && chars[i] != "<" {
                     i += 1
                 }
                 if i < n && chars[i] == quote { i += 1 }
@@ -424,15 +430,16 @@ enum SVGSafeAllowlistSanitizer {
                     let quote = chars[i]
                     i += 1
                     let valStart = i
-                    while i < n && chars[i] != quote {
+                    while i < n && chars[i] != quote && chars[i] != "<" {
                         i += 1
                     }
+                    guard i < n, chars[i] == quote else { return nil }
                     let val = String(String.UnicodeScalarView(chars[valStart..<i]))
                     if i < n && chars[i] == quote { i += 1 }
                     attrs.append((attrName, val))
                 } else {
                     let valStart = i
-                    while i < n && !isXMLWhitespace(chars[i]) && chars[i] != ">" {
+                    while i < n && !isXMLWhitespace(chars[i]) && chars[i] != ">" && chars[i] != "<" {
                         if chars[i] == "/" && i + 1 < n && chars[i + 1] == ">" {
                             break
                         }

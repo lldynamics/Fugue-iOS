@@ -1,13 +1,21 @@
 import Foundation
+import FugueCore
+import FugueLLM
 import Observation
+import SwiftData
 
 @MainActor
 @Observable
 final class EnglishCoachStore {
     static let shared: EnglishCoachStore = {
         #if DEBUG && targetEnvironment(simulator)
-        if ProcessInfo.processInfo.arguments.contains("-ui-test-learning-journal") {
-            return EnglishCoachStore(fileURL: URL.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        if ProcessInfo.processInfo.arguments.contains("-ui-test-learning-journal")
+            || ProcessInfo.processInfo.arguments.contains("-ui-test-voice-practice") {
+            let fixture = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            if ProcessInfo.processInfo.arguments.contains("-ui-test-unreadable-journal") {
+                try? Data("incomplete".utf8).write(to: fixture)
+            }
+            return EnglishCoachStore(fileURL: fixture)
         }
         #endif
         return EnglishCoachStore()
@@ -18,8 +26,120 @@ final class EnglishCoachStore {
         var profile: EnglishLearnerProfile = EnglishLearnerProfile()
         var memory: EnglishLearnerMemory = EnglishLearnerMemory()
         var activeLesson: EnglishDailyLesson? = nil
+        var pausedLessons: [EnglishDailyLesson] = []
         var recentTopicTitles: [String] = []
         var journalEntries: [EnglishStudyLogEntry] = []
+        var reviewCards: [CoachReviewCard] = []
+        var removedReviewCards: [String: Date]? = nil
+        var freePracticeSessions: [CoachPracticeSession] = []
+        var deletedFreeSessionIDs: [String: Date]? = nil
+
+        enum CodingKeys: String, CodingKey {
+            case hasCompletedOnboarding, profile, memory, activeLesson, pausedLessons, recentTopicTitles, journalEntries
+            case reviewCards, removedReviewCards, freePracticeSessions, deletedFreeSessionIDs, syncDates
+        }
+
+        // Keep the original ISO-8601 fields readable by earlier clients. The extra values retain
+        // subsecond ordering between an update and a deletion after saving or syncing.
+        private struct SyncDates: Codable {
+            var cardUpdates: [TimeInterval]
+            var sessionUpdates: [TimeInterval]
+            var cardDeletions: [String: TimeInterval]?
+            var sessionDeletions: [String: TimeInterval]?
+
+            init(_ state: PersistedState) {
+                cardUpdates = state.reviewCards.map(\.updatedAt.timeIntervalSinceReferenceDate)
+                sessionUpdates = state.freePracticeSessions.map(\.updatedAt.timeIntervalSinceReferenceDate)
+                cardDeletions = state.removedReviewCards?.mapValues(\.timeIntervalSinceReferenceDate)
+                sessionDeletions = state.deletedFreeSessionIDs?.mapValues(\.timeIntervalSinceReferenceDate)
+            }
+
+            private func restored(_ original: Date, _ timestamp: TimeInterval) -> Date {
+                guard timestamp.isFinite, abs(timestamp - original.timeIntervalSinceReferenceDate) < 1 else { return original }
+                return Date(timeIntervalSinceReferenceDate: timestamp)
+            }
+
+            private func restore(_ markers: inout [String: Date]?, from timestamps: [String: TimeInterval]?) {
+                for (key, timestamp) in timestamps ?? [:] {
+                    if let original = markers?[key] { markers?[key] = restored(original, timestamp) }
+                }
+            }
+
+            func restore(in state: inout PersistedState) {
+                if state.reviewCards.count == cardUpdates.count {
+                    for index in cardUpdates.indices {
+                        state.reviewCards[index].updatedAt = restored(state.reviewCards[index].updatedAt, cardUpdates[index])
+                    }
+                }
+                if state.freePracticeSessions.count == sessionUpdates.count {
+                    for index in sessionUpdates.indices {
+                        state.freePracticeSessions[index].updatedAt = restored(state.freePracticeSessions[index].updatedAt, sessionUpdates[index])
+                    }
+                }
+                restore(&state.removedReviewCards, from: cardDeletions)
+                restore(&state.deletedFreeSessionIDs, from: sessionDeletions)
+            }
+        }
+
+        init(
+            hasCompletedOnboarding: Bool = false,
+            profile: EnglishLearnerProfile = EnglishLearnerProfile(),
+            memory: EnglishLearnerMemory = EnglishLearnerMemory(),
+            activeLesson: EnglishDailyLesson? = nil,
+            pausedLessons: [EnglishDailyLesson] = [],
+            recentTopicTitles: [String] = [],
+            journalEntries: [EnglishStudyLogEntry] = [],
+            reviewCards: [CoachReviewCard] = [],
+            removedReviewCards: [String: Date]? = nil,
+            freePracticeSessions: [CoachPracticeSession] = [],
+            deletedFreeSessionIDs: [String: Date]? = nil
+        ) {
+            self.hasCompletedOnboarding = hasCompletedOnboarding
+            self.profile = profile
+            self.memory = memory
+            self.activeLesson = activeLesson
+            self.pausedLessons = pausedLessons
+            self.recentTopicTitles = recentTopicTitles
+            self.journalEntries = journalEntries
+            self.reviewCards = reviewCards
+            self.removedReviewCards = removedReviewCards
+            self.freePracticeSessions = freePracticeSessions
+            self.deletedFreeSessionIDs = deletedFreeSessionIDs
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            hasCompletedOnboarding = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding) ?? false
+            profile = try c.decodeIfPresent(EnglishLearnerProfile.self, forKey: .profile) ?? EnglishLearnerProfile()
+            memory = try c.decodeIfPresent(EnglishLearnerMemory.self, forKey: .memory) ?? EnglishLearnerMemory()
+            activeLesson = try c.decodeIfPresent(EnglishDailyLesson.self, forKey: .activeLesson)
+            pausedLessons = try c.decodeIfPresent([EnglishDailyLesson].self, forKey: .pausedLessons) ?? []
+            recentTopicTitles = try c.decodeIfPresent([String].self, forKey: .recentTopicTitles) ?? []
+            journalEntries = try c.decodeIfPresent([EnglishStudyLogEntry].self, forKey: .journalEntries) ?? []
+            reviewCards = try c.decodeIfPresent([CoachReviewCard].self, forKey: .reviewCards) ?? []
+            removedReviewCards = try c.decodeIfPresent([String: Date].self, forKey: .removedReviewCards)
+            freePracticeSessions = try c.decodeIfPresent([CoachPracticeSession].self, forKey: .freePracticeSessions) ?? []
+            deletedFreeSessionIDs = try c.decodeIfPresent([String: Date].self, forKey: .deletedFreeSessionIDs)
+            try c.decodeIfPresent(SyncDates.self, forKey: .syncDates)?.restore(in: &self)
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(hasCompletedOnboarding, forKey: .hasCompletedOnboarding)
+            try c.encode(profile, forKey: .profile)
+            try c.encode(memory, forKey: .memory)
+            try c.encodeIfPresent(activeLesson, forKey: .activeLesson)
+            try c.encode(pausedLessons, forKey: .pausedLessons)
+            try c.encode(recentTopicTitles, forKey: .recentTopicTitles)
+            try c.encode(journalEntries, forKey: .journalEntries)
+            try c.encode(reviewCards, forKey: .reviewCards)
+            try c.encodeIfPresent(removedReviewCards, forKey: .removedReviewCards)
+            try c.encode(freePracticeSessions, forKey: .freePracticeSessions)
+            try c.encodeIfPresent(deletedFreeSessionIDs, forKey: .deletedFreeSessionIDs)
+            if !reviewCards.isEmpty || !freePracticeSessions.isEmpty || removedReviewCards?.isEmpty == false || deletedFreeSessionIDs?.isEmpty == false {
+                try c.encode(SyncDates(self), forKey: .syncDates)
+            }
+        }
     }
 
     private(set) var hasCompletedOnboarding: Bool = false
@@ -32,12 +152,20 @@ final class EnglishCoachStore {
     }
     private(set) var memory: EnglishLearnerMemory = EnglishLearnerMemory()
     private(set) var activeLesson: EnglishDailyLesson? = nil
+    private(set) var pausedLessons: [EnglishDailyLesson] = []
     private(set) var recentTopicTitles: [String] = []
     private(set) var journalEntries: [EnglishStudyLogEntry] = []
-    var storageError: String?
+    private(set) var reviewCards: [CoachReviewCard] = []
+    private(set) var removedReviewCards: [String: Date]? = nil
+    private(set) var freePracticeSessions: [CoachPracticeSession] = []
+    private(set) var deletedFreeSessionIDs: [String: Date]? = nil
+    private(set) var storageError: String?
+    private(set) var loadFailure: Error?
+    var unreadableFileURL: URL? { loadFailure == nil ? nil : fileURL }
 
     @ObservationIgnored private let fileURL: URL?
     @ObservationIgnored private var suppressAutosave = false
+    @ObservationIgnored private var didAbsorbLegacySessions = false
 
     init(fileURL: URL? = EnglishCoachStore.defaultFileURL()) {
         self.fileURL = fileURL
@@ -57,7 +185,10 @@ final class EnglishCoachStore {
     }
 
     var currentStreakDays: Int {
-        let uniqueDates = Set(journalEntries.map(\.dateKey))
+        var uniqueDates = Set(journalEntries.map(\.dateKey))
+        for session in freePracticeSessions where !session.isResumable && session.learnerTurnCount > 0 {
+            uniqueDates.insert(Self.todayDateKey(now: session.createdAt))
+        }
         guard !uniqueDates.isEmpty else { return 0 }
         let cal = Calendar(identifier: .gregorian)
         let formatter = DateFormatter()
@@ -103,35 +234,73 @@ final class EnglishCoachStore {
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
             let state = try decoder.decode(PersistedState.self, from: data)
-            self.hasCompletedOnboarding = state.hasCompletedOnboarding
-            self.profile = Self.normalized(state.profile)
-            self.memory = state.memory
-            self.activeLesson = state.activeLesson
-            self.recentTopicTitles = state.recentTopicTitles
-            self.journalEntries = state.journalEntries
+            install(state)
+            reconcileLearningFacts()
+            self.loadFailure = nil
             self.storageError = nil
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            self.loadFailure = nil
             self.storageError = nil
         } catch {
+            self.loadFailure = error
             self.storageError = error.localizedDescription
         }
     }
 
+    private func install(_ state: PersistedState) {
+        hasCompletedOnboarding = state.hasCompletedOnboarding
+        profile = Self.normalized(state.profile)
+        memory = state.memory
+        activeLesson = state.activeLesson
+        pausedLessons = state.pausedLessons
+        recentTopicTitles = state.recentTopicTitles
+        journalEntries = state.journalEntries
+        reviewCards = state.reviewCards
+        removedReviewCards = state.removedReviewCards
+        freePracticeSessions = state.freePracticeSessions
+        deletedFreeSessionIDs = state.deletedFreeSessionIDs
+    }
+
+    private var persistedState: PersistedState {
+        PersistedState(
+            hasCompletedOnboarding: hasCompletedOnboarding,
+            profile: profile,
+            memory: memory,
+            activeLesson: activeLesson,
+            pausedLessons: pausedLessons,
+            recentTopicTitles: recentTopicTitles,
+            journalEntries: journalEntries,
+            reviewCards: reviewCards,
+            removedReviewCards: removedReviewCards,
+            freePracticeSessions: freePracticeSessions,
+            deletedFreeSessionIDs: deletedFreeSessionIDs
+        )
+    }
+
     func save() {
-        guard let fileURL else { return }
+        try? persist(persistedState)
+    }
+
+    private static let maximumImportBytes = 16 * 1024 * 1024
+
+    private static func encode(_ state: PersistedState) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        return try encoder.encode(state)
+    }
+
+    static func validateImported(_ state: PersistedState) throws {
+        guard try encode(state).count <= maximumImportBytes else { throw BackupError.fileTooLarge }
+    }
+
+    private func persist(_ state: PersistedState, validatingImport: Bool = false) throws {
+        if let loadFailure { throw loadFailure }
         do {
-            let state = PersistedState(
-                hasCompletedOnboarding: hasCompletedOnboarding,
-                profile: profile,
-                memory: memory,
-                activeLesson: activeLesson,
-                recentTopicTitles: recentTopicTitles,
-                journalEntries: journalEntries
-            )
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            encoder.dateEncodingStrategy = .iso8601
-            let data = try encoder.encode(state)
+            guard validatingImport || fileURL != nil else { return }
+            let data = try Self.encode(state)
+            if validatingImport, data.count > Self.maximumImportBytes { throw BackupError.fileTooLarge }
+            guard let fileURL else { return }
             try FileManager.default.createDirectory(
                 at: fileURL.deletingLastPathComponent(),
                 withIntermediateDirectories: true
@@ -143,10 +312,25 @@ final class EnglishCoachStore {
             }
         } catch {
             storageError = error.localizedDescription
+            throw error
         }
     }
 
+    func resetAfterExport(of original: Data) throws {
+        guard let failure = loadFailure, let fileURL else { return }
+        guard try Data(contentsOf: fileURL) == original else { throw CocoaError(.fileWriteFileExists) }
+        loadFailure = nil
+        do {
+            try persist(PersistedState())
+        } catch {
+            loadFailure = failure
+            throw error
+        }
+        reload()
+    }
+
     func completeOnboarding(with updatedProfile: EnglishLearnerProfile) {
+        guard loadFailure == nil else { return }
         suppressAutosave = true
         self.profile = updatedProfile
         self.hasCompletedOnboarding = true
@@ -154,8 +338,19 @@ final class EnglishCoachStore {
         save()
     }
 
-    func setActiveLesson(_ lesson: EnglishDailyLesson) {
+    func setActiveLesson(_ lesson: EnglishDailyLesson) throws {
+        var state = persistedState
         var seeded = lesson
+        if let index = state.pausedLessons.firstIndex(where: { $0.id == seeded.id }) {
+            seeded.mergeLesson(state.pausedLessons.remove(at: index))
+        }
+        if let previous = state.activeLesson {
+            if previous.id == seeded.id {
+                seeded.mergeLesson(previous)
+            } else if previous.hasUnfinishedPractice {
+                state.pausedLessons.insert(previous, at: 0)
+            }
+        }
         if seeded.roleplayTurns.isEmpty && !seeded.tutorGreeting.isEmpty {
             seeded.roleplayTurns = [
                 EnglishRoleplayTurn(
@@ -165,17 +360,22 @@ final class EnglishCoachStore {
                 )
             ]
         }
-        self.activeLesson = seeded
-        if !recentTopicTitles.contains(seeded.title) {
-            recentTopicTitles.insert(seeded.title, at: 0)
-            if recentTopicTitles.count > 20 {
-                recentTopicTitles = Array(recentTopicTitles.prefix(20))
-            }
+        Self.reconcile(&seeded, journal: &state.journalEntries, memory: &state.memory)
+        state.activeLesson = seeded
+        if !state.recentTopicTitles.contains(seeded.title) {
+            state.recentTopicTitles.insert(seeded.title, at: 0)
+            state.recentTopicTitles = Array(state.recentTopicTitles.prefix(20))
         }
-        save()
+        try persist(state)
+        activeLesson = seeded
+        pausedLessons = state.pausedLessons
+        memory = state.memory
+        journalEntries = state.journalEntries
+        recentTopicTitles = state.recentTopicTitles
     }
 
-    func loadSampleStarterLesson() {
+    @discardableResult
+    func loadSampleStarterLesson() -> Bool {
         let sample = EnglishDailyLesson(
             dateKey: Self.todayDateKey(),
             dayNumber: nextDayNumber,
@@ -230,7 +430,12 @@ final class EnglishCoachStore {
                 )
             ]
         )
-        setActiveLesson(sample)
+        do {
+            try setActiveLesson(sample)
+            return true
+        } catch {
+            return false
+        }
     }
 
     // MARK: - Shadowing Updates & Weak Word Memory
@@ -243,9 +448,11 @@ final class EnglishCoachStore {
               let idx = lesson.drills.firstIndex(where: { $0.id == drillID }) else { return }
         let previousBest = lesson.drills[idx].bestScore ?? 0
         lesson.drills[idx].bestScore = max(previousBest, evaluation.score)
+        lesson.drills[idx].lastAttemptAt = Date()
         lesson.drills[idx].lastSpokenTranscript = evaluation.spokenTranscript
         lesson.drills[idx].lastEvaluationTokens = evaluation.tokens
         activeLesson = lesson
+        reconcileActiveLesson()
 
         for token in evaluation.tokens where token.state == .missed {
             let cleaned = EnglishShadowingEvaluator.cleanToken(token.expectedWord)
@@ -306,23 +513,19 @@ final class EnglishCoachStore {
         save()
     }
 
-    // MARK: - Roleplay Turn & Memory Updates
+    // MARK: - Roleplay Turn & Dual-Mode Sync (Active English Lesson)
 
     func appendRoleplayExchange(
         learnerText: String,
         grammarCorrection: String?,
         nativeRecast: String?,
         blindspotPattern: String?,
-        usedPhrases: [String],
         tutorReply: String,
         tutorHintZh: String?
     ) {
         guard var lesson = activeLesson else { return }
 
-        let detectedPhrases = detectUsedTargetPhrases(in: learnerText, lessonChunks: lesson.chunks, modelReported: usedPhrases)
-        for p in detectedPhrases where !lesson.activatedPhrases.contains(p) {
-            lesson.activatedPhrases.append(p)
-        }
+        let detectedPhrases = EnglishLessonPractice.phrases(in: learnerText, from: lesson.chunks.map(\.phrase))
 
         let learnerTurn = EnglishRoleplayTurn(
             speaker: .learner,
@@ -340,6 +543,7 @@ final class EnglishCoachStore {
         lesson.roleplayTurns.append(learnerTurn)
         lesson.roleplayTurns.append(tutorTurn)
         activeLesson = lesson
+        reconcileActiveLesson()
 
         if let pattern = blindspotPattern?.trimmingCharacters(in: .whitespacesAndNewlines),
            !pattern.isEmpty,
@@ -350,22 +554,66 @@ final class EnglishCoachStore {
         save()
     }
 
-    private func detectUsedTargetPhrases(
-        in text: String,
-        lessonChunks: [EnglishLessonChunk],
-        modelReported: [String]
-    ) -> [String] {
-        let lowerText = text.lowercased()
-        var matchedLower = Set(modelReported.map { $0.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) })
-        for chunk in lessonChunks {
-            let cleanPhrase = chunk.phrase.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-            if !cleanPhrase.isEmpty && lowerText.contains(cleanPhrase) {
-                matchedLower.insert(cleanPhrase)
+    /// Synchronizes finalized or interrupted lines from a Realtime call directly into the active English daily lesson.
+    func syncRealtimeLinesToActiveLesson(_ lines: [LiveVoiceSession.Line], ending: Bool = false) {
+        guard var lesson = activeLesson else { return }
+        let targets = lesson.chunks.map(\.phrase)
+        let eligible = lines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && ($0.isFinal || $0.interrupted || ending) }
+        guard !eligible.isEmpty else { return }
+
+        var byID = Dictionary(lesson.roleplayTurns.indices.map { (lesson.roleplayTurns[$0].id, $0) }, uniquingKeysWith: min)
+        for line in eligible {
+            let cleanText = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let speaker: EnglishRoleplayTurn.Speaker = line.role == .user ? .learner : .tutor
+            let detected = speaker == .learner ? EnglishLessonPractice.phrases(in: cleanText, from: targets) : []
+            if let idx = byID[line.id] {
+                lesson.roleplayTurns[idx].text = cleanText
+                lesson.roleplayTurns[idx].usedTargetPhrases = detected
+                lesson.roleplayTurns[idx].interrupted = line.interrupted ? true : nil
+            } else {
+                byID[line.id] = lesson.roleplayTurns.count
+                lesson.roleplayTurns.append(
+                    EnglishRoleplayTurn(
+                        id: line.id,
+                        speaker: speaker,
+                        text: cleanText,
+                        usedTargetPhrases: detected,
+                        interrupted: line.interrupted ? true : nil,
+                        createdAt: line.startedAt
+                    )
+                )
             }
         }
-        return lessonChunks.map(\.phrase).filter {
-            matchedLower.contains($0.lowercased().trimmingCharacters(in: .whitespacesAndNewlines))
+        activeLesson = lesson
+        reconcileActiveLesson()
+        save()
+    }
+
+    func applyTurnAnnotationsToActiveLesson(_ annotations: [RoleplayTurnAnnotation]) {
+        guard var lesson = activeLesson, !annotations.isEmpty else { return }
+        let map = Dictionary(annotations.map { ($0.turnID, $0) }, uniquingKeysWith: { first, _ in first })
+        for idx in lesson.roleplayTurns.indices where lesson.roleplayTurns[idx].speaker == .learner {
+            guard let note = map[lesson.roleplayTurns[idx].id] else { continue }
+            if let corr = note.grammarCorrection, !corr.isEmpty {
+                lesson.roleplayTurns[idx].grammarCorrection = corr
+            }
+            if let recast = note.nativeRecast, !recast.isEmpty {
+                lesson.roleplayTurns[idx].nativeRecast = recast
+            }
+            if let pattern = note.blindspotPattern, !pattern.isEmpty {
+                lesson.roleplayTurns[idx].blindspotPattern = pattern
+                if let recast = note.nativeRecast, !recast.isEmpty {
+                    recordGrammarBlindspot(
+                        pattern: pattern,
+                        userExample: lesson.roleplayTurns[idx].text,
+                        nativeFix: recast
+                    )
+                }
+            }
         }
+        activeLesson = lesson
+        reconcileActiveLesson()
+        save()
     }
 
     func recordGrammarBlindspot(pattern: String, userExample: String, nativeFix: String) {
@@ -390,63 +638,524 @@ final class EnglishCoachStore {
         }
     }
 
-    // MARK: - Complete Lesson & Archive to Study Journal
+    // MARK: - Multi-Language Free Scenario Practice Sessions
 
-    func finalizeLessonToJournal(tutorSummary: String, updatedTutorNotes: String?) {
-        guard var lesson = activeLesson else { return }
-        lesson.isCompleted = true
-        activeLesson = lesson
+    var resumableFreeSession: CoachPracticeSession? {
+        freePracticeSessions
+            .filter(\.isResumable)
+            .max { $0.updatedAt < $1.updatedAt }
+    }
 
-        for chunk in lesson.chunks {
-            if !memory.masteredChunks.contains(where: { $0.phrase.lowercased() == chunk.phrase.lowercased() }) {
-                memory.masteredChunks.insert(
-                    EnglishMasteredChunk(
-                        phrase: chunk.phrase,
-                        phonetic: chunk.phonetic,
-                        meaningZh: chunk.meaningZh,
-                        sampleSentence: chunk.nativeExample
-                    ),
-                    at: 0
+    @discardableResult
+    func createFreePracticeSession(
+        profile: PracticeProfile,
+        mode: CoachPracticeMode,
+        preferredProviderID: UUID? = nil,
+        preferredRealtimeModelID: String? = nil,
+        initialTutorGreeting: String? = nil,
+        now: Date = Date()
+    ) -> CoachPracticeSession {
+        let due = dueReviewCards(forLanguage: profile.language, limit: 2, now: now)
+        let outcomes = due.map { CoachPracticeTargetOutcome(id: $0.id, expression: $0.expression, recalled: nil) }
+        var initialTurns: [EnglishRoleplayTurn] = []
+        if let greeting = initialTutorGreeting?.trimmingCharacters(in: .whitespacesAndNewlines), !greeting.isEmpty {
+            initialTurns.append(EnglishRoleplayTurn(speaker: .tutor, text: greeting, createdAt: now))
+        }
+        let session = CoachPracticeSession(
+            profile: profile,
+            lastMode: mode,
+            turns: initialTurns,
+            targets: outcomes,
+            isResumable: true,
+            preferredProviderID: preferredProviderID,
+            preferredRealtimeModelID: preferredRealtimeModelID,
+            createdAt: now,
+            updatedAt: now
+        )
+        freePracticeSessions.insert(session, at: 0)
+        sortFreeSessions()
+        save()
+        return session
+    }
+
+    func freeSession(id: UUID) -> CoachPracticeSession? {
+        freePracticeSessions.first { $0.id == id }
+    }
+
+    func syncRealtimeLinesToFreeSession(
+        sessionID: UUID,
+        lines: [LiveVoiceSession.Line],
+        addedCallSeconds: Double = 0,
+        incomplete: Bool = false,
+        tapToTalk: Bool? = nil,
+        ending: Bool = false,
+        now: Date = Date()
+    ) {
+        guard let sIdx = freePracticeSessions.firstIndex(where: { $0.id == sessionID }) else { return }
+        var session = freePracticeSessions[sIdx]
+        session.lastMode = .realtime
+        if let tapToTalk { session.profile.tapToTalk = tapToTalk }
+        if incomplete { session.incompleteTranscript = true }
+        if addedCallSeconds > 0 {
+            session.callSeconds = max(session.callSeconds, addedCallSeconds)
+        }
+
+        let targetStrings = session.targets.map(\.expression)
+        let eligible = lines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && ($0.isFinal || $0.interrupted || ending) }
+        var byID = Dictionary(session.turns.indices.map { (session.turns[$0].id, $0) }, uniquingKeysWith: min)
+
+        for line in eligible {
+            let clean = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let speaker: EnglishRoleplayTurn.Speaker = line.role == .user ? .learner : .tutor
+            let matched = speaker == .learner ? Self.matchedTargets(in: clean, targets: targetStrings) : []
+            if let idx = byID[line.id] {
+                session.turns[idx].text = clean
+                session.turns[idx].usedTargetPhrases = matched
+                session.turns[idx].interrupted = line.interrupted ? true : nil
+            } else {
+                byID[line.id] = session.turns.count
+                session.turns.append(
+                    EnglishRoleplayTurn(
+                        id: line.id,
+                        speaker: speaker,
+                        text: clean,
+                        usedTargetPhrases: matched,
+                        interrupted: line.interrupted ? true : nil,
+                        createdAt: line.startedAt
+                    )
                 )
             }
         }
-        if memory.masteredChunks.count > 120 {
-            memory.masteredChunks = Array(memory.masteredChunks.prefix(120))
-        }
-        if let notes = updatedTutorNotes?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty {
-            memory.tutorNotes = String(notes.prefix(600))
-            memory.tutorNotesUpdatedAt = Date()
-        }
+        session.updatedAt = now
+        freePracticeSessions[sIdx] = session
+        save()
+    }
 
-        let recasts: [EnglishRecastPair] = lesson.roleplayTurns.compactMap { turn in
-            guard turn.speaker == .learner,
-                  let recast = turn.nativeRecast, !recast.isEmpty,
-                  recast.lowercased() != turn.text.lowercased() else { return nil }
-            return EnglishRecastPair(
-                learnerSaid: turn.text,
-                nativeVersion: recast,
-                note: turn.grammarCorrection ?? ""
-            )
-        }
+    func appendTurnBasedExchangeToFreeSession(
+        sessionID: UUID,
+        learnerText: String,
+        grammarCorrection: String?,
+        nativeRecast: String?,
+        blindspotPattern: String?,
+        tutorReply: String,
+        tutorHintZh: String?,
+        now: Date = Date()
+    ) {
+        guard let sIdx = freePracticeSessions.firstIndex(where: { $0.id == sessionID }) else { return }
+        var session = freePracticeSessions[sIdx]
+        session.lastMode = .turnBased
+        let matched = Self.matchedTargets(in: learnerText, targets: session.targets.map(\.expression))
 
-        let entry = EnglishStudyLogEntry(
-            lessonID: lesson.id,
-            dateKey: Self.todayDateKey(),
-            lessonTitle: lesson.title,
-            shadowingCompletedCount: lesson.completedDrillCount,
-            averagePronunciationScore: lesson.averageDrillScore,
-            spokenTurnCount: lesson.learnerTurnCount,
-            recastPairs: Array(recasts.prefix(6)),
-            newChunks: lesson.chunks.map(\.phrase),
-            tutorSummary: tutorSummary
+        let learnerTurn = EnglishRoleplayTurn(
+            speaker: .learner,
+            text: learnerText,
+            grammarCorrection: (grammarCorrection?.isEmpty == false) ? grammarCorrection : nil,
+            nativeRecast: (nativeRecast?.isEmpty == false) ? nativeRecast : nil,
+            blindspotPattern: (blindspotPattern?.isEmpty == false) ? blindspotPattern : nil,
+            usedTargetPhrases: matched,
+            createdAt: now
         )
+        let tutorTurn = EnglishRoleplayTurn(
+            speaker: .tutor,
+            text: tutorReply,
+            hintZh: (tutorHintZh?.isEmpty == false) ? tutorHintZh : nil,
+            createdAt: now.addingTimeInterval(0.01)
+        )
+        session.turns.append(learnerTurn)
+        session.turns.append(tutorTurn)
+        session.updatedAt = now
+        freePracticeSessions[sIdx] = session
 
-        if let existingIdx = journalEntries.firstIndex(where: { $0.lessonID == lesson.id }) {
-            journalEntries[existingIdx] = entry
-        } else {
-            journalEntries.insert(entry, at: 0)
+        if session.profile.language == "en",
+           let pattern = blindspotPattern?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !pattern.isEmpty,
+           let recast = nativeRecast?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !recast.isEmpty {
+            recordGrammarBlindspot(pattern: pattern, userExample: learnerText, nativeFix: recast)
         }
         save()
+    }
+
+    func applyReviewAndFinishFreeSession(
+        sessionID: UUID,
+        annotations: [RoleplayTurnAnnotation],
+        newCards: [CoachReviewCard],
+        summary: String?,
+        markCompleted: Bool = true,
+        now: Date = Date()
+    ) {
+        guard let sIdx = freePracticeSessions.firstIndex(where: { $0.id == sessionID }) else { return }
+        var session = freePracticeSessions[sIdx]
+        let map = Dictionary(annotations.map { ($0.turnID, $0) }, uniquingKeysWith: { first, _ in first })
+        for idx in session.turns.indices where session.turns[idx].speaker == .learner {
+            guard let note = map[session.turns[idx].id] else { continue }
+            if let corr = note.grammarCorrection, !corr.isEmpty {
+                session.turns[idx].grammarCorrection = corr
+            }
+            if let recast = note.nativeRecast, !recast.isEmpty {
+                session.turns[idx].nativeRecast = recast
+            }
+            if let pattern = note.blindspotPattern, !pattern.isEmpty {
+                session.turns[idx].blindspotPattern = pattern
+                if session.profile.language == "en", let recast = note.nativeRecast, !recast.isEmpty {
+                    recordGrammarBlindspot(
+                        pattern: pattern,
+                        userExample: session.turns[idx].text,
+                        nativeFix: recast
+                    )
+                }
+            }
+        }
+        if !annotations.isEmpty || !newCards.isEmpty {
+            session.reviewed = true
+        }
+        if let summary = summary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
+            session.tutorSummary = summary
+        }
+        if markCompleted {
+            session.isResumable = false
+        }
+        session.updatedAt = now
+        freePracticeSessions[sIdx] = session
+
+        for var card in newCards {
+            card.sourceSessionID = sessionID
+            upsertReviewCard(card, scheduleImmediately: false)
+        }
+        save()
+    }
+
+    func finishPausedFreeSession(sessionID: UUID, now: Date = Date()) {
+        guard let sIdx = freePracticeSessions.firstIndex(where: { $0.id == sessionID }) else { return }
+        freePracticeSessions[sIdx].isResumable = false
+        freePracticeSessions[sIdx].updatedAt = now
+        save()
+    }
+
+    func deleteFreePracticeSession(id: UUID, now: Date = Date()) {
+        if deletedFreeSessionIDs == nil { deletedFreeSessionIDs = [:] }
+        deletedFreeSessionIDs?[id.uuidString] = now
+        freePracticeSessions.removeAll { $0.id == id }
+        save()
+    }
+
+    /// Explicitly exports a practice session into a regular Chat `Conversation` only when requested by the user.
+    func exportFreeSessionToConversation(
+        _ session: CoachPracticeSession,
+        target: ResolvedModelTarget? = nil,
+        in context: ModelContext
+    ) throws -> Conversation {
+        let title = String(localized: "口语陪练 · \(session.displayTitle)")
+        let chat = Conversation(title: title, primaryTarget: target)
+        context.insert(chat)
+        var parent = ConversationTree.virtualRootID
+        for (idx, turn) in session.turns.enumerated() where turn.interrupted != true {
+            let role: MessageRole = turn.speaker == .learner ? .user : .assistant
+            var content = turn.text
+            if role == .user, let recast = turn.nativeRecast, !recast.isEmpty {
+                content += "\n\n> " + String(localized: "地道改写：\(recast)")
+            }
+            let msg = ChatMessage(
+                role: role,
+                content: content,
+                target: role == .assistant ? target : nil,
+                sortIndex: idx,
+                createdAt: turn.createdAt
+            )
+            msg.parentMessageID = parent
+            msg.conversation = chat
+            context.insert(msg)
+            parent = msg.id
+        }
+        if parent != ConversationTree.virtualRootID {
+            chat.activeLeafMessageID = parent
+        }
+        try context.save()
+        return chat
+    }
+
+    private static func matchedTargets(in text: String, targets: [String]) -> [String] {
+        let lowerText = text.lowercased()
+        let englishMatches = EnglishLessonPractice.phrases(in: text, from: targets)
+        var results = englishMatches
+        for target in targets where !target.isEmpty {
+            let lowerTarget = target.lowercased()
+            // Support CJK languages that lack ASCII whitespace word boundaries.
+            if target.unicodeScalars.contains(where: { $0.value > 0x2E80 }),
+               lowerText.contains(lowerTarget),
+               !results.contains(where: { $0.caseInsensitiveCompare(target) == .orderedSame }) {
+                results.append(target)
+            }
+        }
+        return EnglishLessonPractice.uniquePhrases(results)
+    }
+
+    private func sortFreeSessions() {
+        freePracticeSessions.sort { ($0.updatedAt, $0.id.uuidString) > ($1.updatedAt, $1.id.uuidString) }
+    }
+
+    // MARK: - Cross-Provider Language-Scoped SRS Review Pool
+
+    func dueReviewCards(forLanguage language: String? = nil, limit: Int = 2, now: Date = .now) -> [CoachReviewCard] {
+        let filtered = reviewCards.filter { card in
+            guard let due = card.due, due <= now else { return false }
+            if let language, !language.isEmpty {
+                return card.language.caseInsensitiveCompare(language) == .orderedSame
+            }
+            return true
+        }
+        let sorted = filtered.sorted { ($0.due ?? .distantPast, $0.id.uuidString) < ($1.due ?? .distantPast, $1.id.uuidString) }
+        var seen = Set<String>()
+        var out: [CoachReviewCard] = []
+        for card in sorted where seen.insert(card.dedupeKey).inserted {
+            out.append(card)
+            if out.count >= limit { break }
+        }
+        return out
+    }
+
+    func upsertReviewCard(_ card: CoachReviewCard, scheduleImmediately: Bool = false, now: Date = .now) {
+        let key = card.dedupeKey
+        guard !card.expression.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        removedReviewCards?.removeValue(forKey: key)
+        if let idx = reviewCards.firstIndex(where: { $0.dedupeKey == key }) {
+            if !card.note.isEmpty { reviewCards[idx].note = card.note }
+            if !card.quote.isEmpty { reviewCards[idx].quote = card.quote }
+            if scheduleImmediately && reviewCards[idx].due == nil {
+                reviewCards[idx].setScheduled(true, now: now)
+            }
+        } else {
+            var inserted = card
+            if scheduleImmediately && inserted.due == nil {
+                inserted.setScheduled(true, now: now)
+            }
+            reviewCards.insert(inserted, at: 0)
+        }
+        save()
+    }
+
+    func promoteChunkToReviewCard(_ chunk: EnglishLessonChunk, now: Date = .now) {
+        let card = CoachReviewCard(
+            id: chunk.id,
+            language: "en",
+            expression: chunk.phrase,
+            quote: chunk.nativeExample,
+            note: [chunk.meaningZh, chunk.usageTip].filter { !$0.isEmpty }.joined(separator: " · "),
+            sourceSessionID: activeLesson?.id,
+            due: now,
+            successes: 0,
+            updatedAt: now
+        )
+        upsertReviewCard(card, scheduleImmediately: true, now: now)
+    }
+
+    func setReviewCardScheduled(_ scheduled: Bool, cardID: UUID, now: Date = .now) {
+        guard let idx = reviewCards.firstIndex(where: { $0.id == cardID }) else { return }
+        reviewCards[idx].setScheduled(scheduled, now: now)
+        save()
+    }
+
+    func rateReviewCard(
+        cardID: UUID,
+        recalled: Bool,
+        inSessionID sessionID: UUID? = nil,
+        now: Date = .now,
+        calendar: Calendar = .current
+    ) {
+        guard let idx = reviewCards.firstIndex(where: { $0.id == cardID }) else { return }
+        if let sessionID,
+           let sIdx = freePracticeSessions.firstIndex(where: { $0.id == sessionID }),
+           let tIdx = freePracticeSessions[sIdx].targets.firstIndex(where: { $0.id == cardID }) {
+            guard freePracticeSessions[sIdx].targets[tIdx].recalled == nil else { return }
+            freePracticeSessions[sIdx].targets[tIdx].recalled = recalled
+            freePracticeSessions[sIdx].updatedAt = now
+        }
+        reviewCards[idx].rate(recalled: recalled, now: now, calendar: calendar)
+        save()
+    }
+
+    func removeReviewCard(id: UUID, now: Date = .now) {
+        guard let card = reviewCards.first(where: { $0.id == id }) else { return }
+        if removedReviewCards == nil { removedReviewCards = [:] }
+        removedReviewCards?[card.dedupeKey] = now
+        reviewCards.removeAll { $0.id == id }
+        save()
+    }
+
+    // MARK: - Non-Destructive Legacy `voicePractice` Absorption
+
+    func absorbLegacyVoicePracticeIfNeeded(in context: ModelContext, force: Bool = false) {
+        guard loadFailure == nil, force || !didAbsorbLegacySessions else { return }
+        didAbsorbLegacySessions = true
+        let descriptor = FetchDescriptor<Conversation>(
+            predicate: #Predicate { $0.assistanceSettingsData != nil },
+            sortBy: [SortDescriptor(\.updatedAt, order: .reverse)]
+        )
+        guard let legacyChats = try? context.fetch(descriptor), !legacyChats.isEmpty else { return }
+
+        var changed = false
+        let existingSessionIDs = Set(freePracticeSessions.map(\.id))
+        let deletedSessionIDs = deletedFreeSessionIDs ?? [:]
+        let removedCardKeys = removedReviewCards ?? [:]
+
+        suppressAutosave = true
+        defer {
+            suppressAutosave = false
+            if changed { save() }
+        }
+
+        for chat in legacyChats {
+            guard let legacy = chat.assistanceSettings.voicePractice else { continue }
+            let language = legacy.profile.language
+
+            // 1. Absorb legacy SRS PracticeCards into cross-provider reviewCards
+            for card in LanguagePractice.cards(in: chat) {
+                let imported = CoachReviewCard(
+                    id: card.messageID,
+                    language: language,
+                    expression: card.expression,
+                    quote: card.quote,
+                    note: card.note,
+                    sourceSessionID: chat.id,
+                    due: card.due,
+                    successes: card.successes,
+                    updatedAt: card.updatedAt
+                )
+                let key = imported.dedupeKey
+                guard (removedCardKeys[key] ?? .distantPast) < imported.updatedAt else { continue }
+                if let existingIdx = reviewCards.firstIndex(where: { $0.dedupeKey == key }) {
+                    if imported.updatedAt > reviewCards[existingIdx].updatedAt {
+                        reviewCards[existingIdx].due = imported.due
+                        reviewCards[existingIdx].successes = imported.successes
+                        reviewCards[existingIdx].updatedAt = imported.updatedAt
+                        changed = true
+                    }
+                } else {
+                    reviewCards.append(imported)
+                    changed = true
+                }
+            }
+
+            // 2. Absorb legacy session history if not already migrated or deleted
+            guard !existingSessionIDs.contains(chat.id),
+                  deletedSessionIDs[chat.id.uuidString] == nil else {
+                continue
+            }
+            let interruptedSet = legacy.interruptedTutorIDs ?? []
+            let turns: [EnglishRoleplayTurn] = chat.sortedMessages.compactMap { msg in
+                guard msg.role == .user || msg.role == .assistant else { return nil }
+                let text = msg.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { return nil }
+                let card = msg.assistanceMetadata.practiceCard
+                return EnglishRoleplayTurn(
+                    id: msg.id,
+                    speaker: msg.role == .user ? .learner : .tutor,
+                    text: text,
+                    grammarCorrection: card?.note,
+                    nativeRecast: card?.expression,
+                    interrupted: interruptedSet.contains(msg.id) ? true : nil,
+                    createdAt: msg.createdAt
+                )
+            }
+            let session = CoachPracticeSession(
+                id: chat.id,
+                profile: legacy.profile,
+                lastMode: .realtime,
+                turns: turns,
+                targets: legacy.targets.map {
+                    CoachPracticeTargetOutcome(id: $0.id, expression: $0.expression, recalled: $0.recalled)
+                },
+                callSeconds: PracticeMeter.validSeconds(legacy.callSeconds) ?? 0,
+                isResumable: legacy.isResumable == true,
+                reviewed: legacy.reviewed,
+                incompleteTranscript: legacy.incompleteTranscript == true,
+                preferredProviderID: legacy.providerID,
+                preferredRealtimeModelID: legacy.realtimeModelID,
+                createdAt: chat.createdAt,
+                updatedAt: chat.updatedAt
+            )
+            freePracticeSessions.append(session)
+            changed = true
+        }
+        if changed {
+            sortFreeSessions()
+        }
+    }
+
+    // MARK: - Complete Lesson & Archive to Study Journal
+
+    func finalizeLessonToJournal(tutorSummary: String, updatedTutorNotes: String?, now: Date = Date()) throws {
+        var state = persistedState
+        guard var lesson = state.activeLesson else { return }
+        let index = state.journalEntries.firstIndex { $0.lessonID == lesson.id }
+        var entry = index.map { state.journalEntries[$0] } ?? EnglishStudyLogEntry(
+            lessonID: lesson.id, dateKey: Self.todayDateKey(now: now), createdAt: now, lessonTitle: lesson.title,
+            shadowingCompletedCount: 0, spokenTurnCount: 0, recastPairs: [], newChunks: [], tutorSummary: tutorSummary
+        )
+        entry.tutorSummary = tutorSummary
+        entry.summaryUpdatedAt = now
+        lesson.update(&entry)
+        if let index { state.journalEntries[index] = entry } else { state.journalEntries.insert(entry, at: 0) }
+        lesson.reconcile(with: entry)
+        state.activeLesson = lesson
+        state.memory.mergeVocabulary(lesson.vocabulary, preferIncoming: true)
+        if let notes = updatedTutorNotes?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty {
+            state.memory.tutorNotes = String(notes.prefix(600))
+            state.memory.tutorNotesUpdatedAt = now
+        }
+        try persist(state)
+        activeLesson = state.activeLesson
+        memory = state.memory
+        journalEntries = state.journalEntries
+    }
+
+    private func reconcileActiveLesson() {
+        guard var lesson = activeLesson else { return }
+        Self.reconcile(&lesson, journal: &journalEntries, memory: &memory)
+        activeLesson = lesson
+    }
+
+    private static func reconcile(_ lesson: inout EnglishDailyLesson, journal: inout [EnglishStudyLogEntry], memory: inout EnglishLearnerMemory) {
+        let index = journal.firstIndex { $0.lessonID == lesson.id }
+        lesson.reconcile(with: index.map { journal[$0] })
+        if let index { lesson.update(&journal[index]) }
+        memory.mergeVocabulary(lesson.vocabulary, preferIncoming: true)
+    }
+
+    private func reconcileLearningFacts() {
+        let used = Set(journalEntries.flatMap { $0.recordedPractice.usedPhrases }.map { $0.lowercased() })
+        var known = Set(memory.seenChunks.map { $0.phrase.lowercased() })
+        for entry in journalEntries {
+            for phrase in entry.newChunks where memory.seenChunks.count < 120 && known.insert(phrase.lowercased()).inserted {
+                memory.seenChunks.append(EnglishEncounteredChunk(id: UUID(contentOf: Data(phrase.lowercased().utf8)),
+                    phrase: phrase, phonetic: "", meaningZh: "", sampleSentence: ""))
+            }
+            if memory.seenChunks.count >= 120 { break }
+        }
+        for index in memory.seenChunks.indices where used.contains(memory.seenChunks[index].phrase.lowercased()) {
+            memory.seenChunks[index].usedIndependently = true
+        }
+        reconcileActiveLesson()
+    }
+
+    var nextLessonPracticeContext: String? {
+        let drills: Int, turns: Int, used: [String]
+        if let lesson = activeLesson {
+            drills = lesson.completedDrillCount
+            turns = lesson.learnerTurnCount
+            used = lesson.activatedPhrases
+        } else if let entry = journalEntries.first {
+            drills = entry.shadowingCompletedCount
+            turns = entry.spokenTurnCount
+            used = entry.recordedPractice.usedPhrases
+        } else { return nil }
+        return "Last lesson. Shadowing drills: \(drills). Learner roleplay turns: \(turns). Independently used: \(used.isEmpty ? "none recorded" : used.joined(separator: ", "))."
+    }
+
+    var independentlyUsedPhraseCount: Int {
+        let history = journalEntries.flatMap { $0.recordedPractice.usedPhrases }
+        let remembered = memory.seenChunks.filter { $0.usedIndependently == true }.map(\.phrase)
+        return Set((history + remembered).map { $0.lowercased() }).count
     }
 
     func updateTutorNotes(_ notes: String) {
@@ -455,35 +1164,46 @@ final class EnglishCoachStore {
         save()
     }
 
-    func snapshotForBackup() -> PersistedState? {
-        guard hasCompletedOnboarding || activeLesson != nil || !journalEntries.isEmpty || memory != EnglishLearnerMemory() else {
+    func snapshotForBackup() throws -> PersistedState? {
+        if let loadFailure { throw loadFailure }
+        guard hasCompletedOnboarding
+            || activeLesson != nil
+            || !pausedLessons.isEmpty
+            || !journalEntries.isEmpty
+            || memory != EnglishLearnerMemory()
+            || !reviewCards.isEmpty
+            || removedReviewCards?.isEmpty == false
+            || deletedFreeSessionIDs?.isEmpty == false
+            || !freePracticeSessions.isEmpty else {
             return nil
         }
-        return PersistedState(
-            hasCompletedOnboarding: hasCompletedOnboarding,
-            profile: profile,
-            memory: memory,
-            activeLesson: activeLesson,
-            recentTopicTitles: recentTopicTitles,
-            journalEntries: journalEntries
-        )
+        return persistedState
     }
 
-    func mergeImported(_ incoming: PersistedState) {
+    func mergeImported(_ incoming: PersistedState) throws {
+        if let loadFailure { throw loadFailure }
+        try Self.validateImported(incoming)
+        let previous = persistedState
         suppressAutosave = true
+        defer { suppressAutosave = false }
+
         if incoming.hasCompletedOnboarding && !hasCompletedOnboarding {
             profile = Self.normalized(incoming.profile)
             hasCompletedOnboarding = true
         }
-        if activeLesson == nil, let lesson = incoming.activeLesson {
-            activeLesson = lesson
+        if let lesson = incoming.activeLesson {
+            if activeLesson == nil { activeLesson = lesson }
+            else if activeLesson?.id == lesson.id { activeLesson?.mergeLesson(lesson) }
         }
+
+        // 1. Weak words & blindspots with tombstones
         let wordDeletes = (memory.removedWeakWords ?? [:]).merging(incoming.memory.removedWeakWords ?? [:], uniquingKeysWith: max)
         let patternDeletes = (memory.removedPatterns ?? [:]).merging(incoming.memory.removedPatterns ?? [:], uniquingKeysWith: max)
         memory.removedWeakWords = wordDeletes.isEmpty ? nil : wordDeletes
         memory.removedPatterns = patternDeletes.isEmpty ? nil : patternDeletes
         memory.weakWords.removeAll { (wordDeletes[$0.word.lowercased()] ?? .distantPast) >= $0.lastMissedAt }
         memory.grammarBlindspots.removeAll { (patternDeletes[$0.pattern.lowercased()] ?? .distantPast) >= $0.updatedAt }
+
         var wordIndex = Dictionary(memory.weakWords.indices.map { (memory.weakWords[$0].word.lowercased(), $0) },
                                    uniquingKeysWith: { first, _ in first })
         for w in incoming.memory.weakWords where (wordDeletes[w.word.lowercased()] ?? .distantPast) < w.lastMissedAt {
@@ -501,6 +1221,7 @@ final class EnglishCoachStore {
         if memory.weakWords.count > 50 {
             memory.weakWords = Array(memory.weakWords.prefix(50))
         }
+
         var patternIndex = Dictionary(memory.grammarBlindspots.indices.map { (memory.grammarBlindspots[$0].pattern.lowercased(), $0) },
                                       uniquingKeysWith: { first, _ in first })
         for g in incoming.memory.grammarBlindspots where (patternDeletes[g.pattern.lowercased()] ?? .distantPast) < g.updatedAt {
@@ -520,33 +1241,95 @@ final class EnglishCoachStore {
         if memory.grammarBlindspots.count > 40 {
             memory.grammarBlindspots = Array(memory.grammarBlindspots.prefix(40))
         }
-        var phrases = Set(memory.masteredChunks.map { $0.phrase.lowercased() })
-        for c in incoming.memory.masteredChunks where memory.masteredChunks.count < 120 && phrases.insert(c.phrase.lowercased()).inserted {
-            memory.masteredChunks.append(c)
-        }
-        if memory.masteredChunks.count > 120 {
-            memory.masteredChunks = Array(memory.masteredChunks.prefix(120))
-        }
+
+        memory.mergeVocabulary(incoming.memory.seenChunks)
         if incoming.memory.tutorNotesUpdatedAt.map({ $0 > (memory.tutorNotesUpdatedAt ?? .distantPast) }) ??
             (memory.tutorNotesUpdatedAt == nil && memory.tutorNotes.isEmpty && !incoming.memory.tutorNotes.isEmpty) {
             memory.tutorNotesUpdatedAt = incoming.memory.tutorNotesUpdatedAt
             memory.tutorNotes = String(incoming.memory.tutorNotes.prefix(600))
         }
-        var existingIDs = Set(journalEntries.map(\.id))
-        var existingLessons = Set(journalEntries.map(\.lessonID))
-        for log in incoming.journalEntries where !existingIDs.contains(log.id) && !existingLessons.contains(log.lessonID) {
-            existingIDs.insert(log.id)
-            existingLessons.insert(log.lessonID)
-            journalEntries.append(log)
+
+        // 2. Journal entries
+        var byLesson = Dictionary(journalEntries.indices.map { (journalEntries[$0].lessonID, $0) }, uniquingKeysWith: min)
+        for log in incoming.journalEntries {
+            if let index = byLesson[log.lessonID] {
+                journalEntries[index].merge(log)
+            } else {
+                byLesson[log.lessonID] = journalEntries.count
+                journalEntries.append(log)
+            }
         }
-        journalEntries.sort { $0.createdAt > $1.createdAt }
+        var alternatives = pausedLessons + incoming.pausedLessons
+        if let other = incoming.activeLesson, other.id != activeLesson?.id {
+            alternatives.append(other)
+        }
+        var saved: [UUID: EnglishDailyLesson] = [:]
+        for var other in alternatives {
+            if other.id == activeLesson?.id {
+                activeLesson?.mergeLesson(other)
+                continue
+            }
+            if let existing = saved[other.id] { other.mergeLesson(existing) }
+            let index = byLesson[other.id]
+            other.reconcile(with: index.map { journalEntries[$0] })
+            if let index { other.update(&journalEntries[index]) }
+            memory.mergeVocabulary(other.vocabulary)
+            saved[other.id] = other
+        }
+        pausedLessons = saved.values.filter(\.hasUnfinishedPractice)
+            .sorted { ($0.createdAt, $0.id.uuidString) > ($1.createdAt, $1.id.uuidString) }
+        journalEntries.sort { ($0.createdAt, $0.id.uuidString) > ($1.createdAt, $1.id.uuidString) }
+        reconcileLearningFacts()
+
+        // 3. Cross-provider SRS Review Cards (with tombstones)
+        let cardDeletes = (removedReviewCards ?? [:]).merging(incoming.removedReviewCards ?? [:], uniquingKeysWith: max)
+        removedReviewCards = cardDeletes.isEmpty ? nil : cardDeletes
+        reviewCards.removeAll { (cardDeletes[$0.dedupeKey] ?? .distantPast) >= $0.updatedAt }
+        var cardIndex = Dictionary(reviewCards.indices.map { (reviewCards[$0].dedupeKey, $0) }, uniquingKeysWith: min)
+        for incomingCard in incoming.reviewCards where (cardDeletes[incomingCard.dedupeKey] ?? .distantPast) < incomingCard.updatedAt {
+            let key = incomingCard.dedupeKey
+            if let idx = cardIndex[key] {
+                if incomingCard.updatedAt > reviewCards[idx].updatedAt {
+                    reviewCards[idx] = incomingCard
+                } else if reviewCards[idx].successes < incomingCard.successes && incomingCard.updatedAt == reviewCards[idx].updatedAt {
+                    reviewCards[idx].successes = incomingCard.successes
+                    reviewCards[idx].due = incomingCard.due
+                }
+            } else {
+                cardIndex[key] = reviewCards.count
+                reviewCards.append(incomingCard)
+            }
+        }
+        reviewCards.sort { ($0.updatedAt, $0.id.uuidString) > ($1.updatedAt, $1.id.uuidString) }
+
+        // 4. Multi-language Free Practice Sessions (with tombstones)
+        let sessionDeletes = (deletedFreeSessionIDs ?? [:]).merging(incoming.deletedFreeSessionIDs ?? [:], uniquingKeysWith: max)
+        deletedFreeSessionIDs = sessionDeletes.isEmpty ? nil : sessionDeletes
+        freePracticeSessions.removeAll { (sessionDeletes[$0.id.uuidString] ?? .distantPast) >= $0.updatedAt }
+        var sessionIndex = Dictionary(freePracticeSessions.indices.map { (freePracticeSessions[$0].id, $0) }, uniquingKeysWith: min)
+        for incomingSession in incoming.freePracticeSessions where (sessionDeletes[incomingSession.id.uuidString] ?? .distantPast) < incomingSession.updatedAt {
+            if let idx = sessionIndex[incomingSession.id] {
+                freePracticeSessions[idx].mergeSession(incomingSession)
+            } else {
+                sessionIndex[incomingSession.id] = freePracticeSessions.count
+                freePracticeSessions.append(incomingSession)
+            }
+        }
+        sortFreeSessions()
+
+        // 5. Recent topics
         for title in incoming.recentTopicTitles where recentTopicTitles.count < 20 && !recentTopicTitles.contains(title) {
             recentTopicTitles.append(title)
         }
         if recentTopicTitles.count > 20 {
             recentTopicTitles = Array(recentTopicTitles.prefix(20))
         }
-        suppressAutosave = false
-        save()
+
+        do {
+            try persist(persistedState, validatingImport: true)
+        } catch {
+            install(previous)
+            throw error
+        }
     }
 }

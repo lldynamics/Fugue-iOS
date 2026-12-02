@@ -5,13 +5,12 @@ import UniformTypeIdentifiers
 /// Dual-column iPadOS Settings.app-style workspace that renders the full Provider & Settings
 /// directory on the left and displays the selected provider or setting panel live on the right.
 struct PadSettingsSplitView: View {
-    private enum Destination: Hashable {
+    enum Destination: Hashable {
         case overview
         case provider(UUID)
         case newChatDefaults
         case appearance
         case voice
-        case liveVoice
         case lab(LabMode)
         case usageLedger
         case tokenSavings
@@ -23,9 +22,60 @@ struct PadSettingsSplitView: View {
         case webDAV
         case privacyLock
         case about
+
+        var storageKey: String {
+            switch self {
+            case .overview: return "overview"
+            case .provider(let id): return "provider:\(id.uuidString)"
+            case .newChatDefaults: return "newChatDefaults"
+            case .appearance: return "appearance"
+            case .voice: return "voice"
+            case .lab(let mode): return "lab:\(mode.rawValue)"
+            case .usageLedger: return "usageLedger"
+            case .tokenSavings: return "tokenSavings"
+            case .webSearch: return "webSearch"
+            case .personalMemory: return "personalMemory"
+            case .knowledgeSearch: return "knowledgeSearch"
+            case .quickEntryGuide: return "quickEntryGuide"
+            case .backupAndPrivacy: return "backupAndPrivacy"
+            case .webDAV: return "webDAV"
+            case .privacyLock: return "privacyLock"
+            case .about: return "about"
+            }
+        }
+
+        init?(storageKey: String) {
+            if storageKey.hasPrefix("provider:"),
+               let id = UUID(uuidString: String(storageKey.dropFirst("provider:".count))) {
+                self = .provider(id)
+                return
+            }
+            if storageKey.hasPrefix("lab:"),
+               let mode = LabMode(rawValue: String(storageKey.dropFirst("lab:".count))) {
+                self = .lab(mode)
+                return
+            }
+            switch storageKey {
+            case "overview": self = .overview
+            case "newChatDefaults": self = .newChatDefaults
+            case "appearance": self = .appearance
+            case "voice": self = .voice
+            case "usageLedger": self = .usageLedger
+            case "tokenSavings": self = .tokenSavings
+            case "webSearch": self = .webSearch
+            case "personalMemory": self = .personalMemory
+            case "knowledgeSearch": self = .knowledgeSearch
+            case "quickEntryGuide": self = .quickEntryGuide
+            case "backupAndPrivacy": self = .backupAndPrivacy
+            case "webDAV": self = .webDAV
+            case "privacyLock": self = .privacyLock
+            case "about": self = .about
+            default: return nil
+            }
+        }
     }
 
-    private struct BackupAlert: Identifiable {
+    private struct ActionAlert: Identifiable {
         let id = UUID()
         let title: String
         let message: String
@@ -34,12 +84,13 @@ struct PadSettingsSplitView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
 
-    @State private var selection: Destination = .overview
+    @Binding var selection: Destination
+    @State private var searchText = ""
     @State private var showAddSheet = false
     @State private var connectionDraft: ProviderSetupDraft?
     @State private var isBatchProbing = false
     @State private var probeTimes: [UUID: Int] = [:]
-    @State private var exportedJSONURL: URL?
+    @State private var exportedBackupURL: URL?
     @State private var isExporting = false
     @State private var isImporting = false
     @State private var showImporter = false
@@ -49,12 +100,21 @@ struct PadSettingsSplitView: View {
     @State private var exportPassword = ""
     @State private var pendingEncryptedImportURL: URL?
     @State private var importPassword = ""
-    @State private var backupAlert: BackupAlert?
+    @State private var actionAlert: ActionAlert?
     @State private var providerPendingDeletion: ProviderConfig?
     @State private var preferences = AppPreferences.shared
     @State private var balanceStore = ProviderBalanceStore.shared
 
     private var theme: DS.AccentTheme { preferences.accentTheme }
+
+    private var trimmedSearch: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func matchesSearch(_ candidates: String...) -> Bool {
+        guard !trimmedSearch.isEmpty else { return true }
+        return candidates.contains { $0.localizedStandardContains(trimmedSearch) }
+    }
 
     private var accounts: [ProviderConfig] {
         providers.filter { $0.hasAuthentication || !$0.extraAPIKeys.isEmpty || NetworkLocation.isLocalOrPrivate(baseURL: $0.baseURL) }
@@ -65,27 +125,75 @@ struct PadSettingsSplitView: View {
         return providers.filter { !ids.contains($0.id) }
     }
 
+    private var filteredAccounts: [ProviderConfig] {
+        guard !trimmedSearch.isEmpty else { return accounts }
+        return accounts.filter { provider in
+            matchesSearch(provider.name, provider.baseURL)
+                || provider.models.contains { matchesSearch($0.displayName, $0.id) }
+        }
+    }
+
+    private var filteredPendingProviders: [ProviderConfig] {
+        guard !trimmedSearch.isEmpty else { return pendingProviders }
+        return pendingProviders.filter { provider in
+            matchesSearch(provider.name, provider.baseURL)
+                || provider.models.contains { matchesSearch($0.displayName, $0.id) }
+        }
+    }
+
+    private var showsProviderToolbarActions: Bool {
+        switch selection {
+        case .overview, .provider:
+            return true
+        default:
+            return false
+        }
+    }
+
     var body: some View {
         GeometryReader { geometry in
-            if geometry.size.width >= 720 {
-                NavigationStack {
-                    HStack(spacing: 0) {
-                        leftDirectory
-                            .frame(width: min(330, max(265, geometry.size.width * 0.35)))
-                            .background(DS.Surface.grouped)
-
-                        Divider()
-
-                        rightDetail
+            let wide = geometry.size.width >= 720
+            NavigationStack {
+                HStack(spacing: 0) {
+                    if wide || selection == .overview {
+                        VStack(spacing: 0) {
+                            PadDirectorySearchBar(
+                                text: $searchText,
+                                placeholder: String(localized: "搜索设置或服务商")
+                            )
+                            .padding(.horizontal, DS.Spacing.sm)
+                            .padding(.top, DS.Spacing.xs)
+                            leftDirectory
+                        }
+                        .frame(width: wide ? min(336, max(268, geometry.size.width * 0.34)) : nil)
+                        .background(DS.Surface.grouped)
+                    }
+                    if wide { Divider() }
+                    if wide || selection != .overview {
+                        constrainedRightDetail
                             .id(selection)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
-                    .navigationTitle(activeNavigationTitle)
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar { settingsToolbarItems }
                 }
-            } else {
-                ProviderListView(onClose: nil)
+                .navigationTitle(activeNavigationTitle)
+                .navigationBarTitleDisplayMode(.inline)
+                .navigationBarBackButtonHidden(!wide && selection != .overview)
+                .toolbar {
+                    if !wide && selection != .overview {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button { selection = .overview } label: {
+                                Label("设置目录", systemImage: "chevron.backward")
+                                    .labelStyle(.titleAndIcon)
+                            }
+                            .hoverEffect(.highlight)
+                        }
+                    } else {
+                        PadCompactSpaceToolbarContent()
+                    }
+                    if showsProviderToolbarActions && (wide || selection == .overview) {
+                        settingsToolbarItems
+                    }
+                }
             }
         }
         .sheet(isPresented: $showAddSheet) {
@@ -103,9 +211,9 @@ struct PadSettingsSplitView: View {
                 recoveryPlan = nil
                 do {
                     let summary = try plan.apply(selected, in: modelContext)
-                    backupAlert = BackupAlert(title: summary.title, message: summary.description)
+                    actionAlert = ActionAlert(title: summary.title, message: summary.description)
                 } catch {
-                    backupAlert = BackupAlert(title: String(localized: "导入失败"), message: error.localizedDescription)
+                    actionAlert = ActionAlert(title: String(localized: "导入失败"), message: error.localizedDescription)
                 }
             }
         }
@@ -121,10 +229,10 @@ struct PadSettingsSplitView: View {
             case .success(let url):
                 Task { await importBackup(from: url) }
             case .failure(let error):
-                backupAlert = BackupAlert(title: String(localized: "无法打开文件"), message: error.localizedDescription)
+                actionAlert = ActionAlert(title: String(localized: "无法打开文件"), message: error.localizedDescription)
             }
         }
-        .alert(item: $backupAlert) { alert in
+        .alert(item: $actionAlert) { alert in
             Alert(title: Text(alert.title), message: Text(alert.message), dismissButton: .default(Text("好")))
         }
         .alert("设置加密备份密码", isPresented: $showExportPasswordAlert) {
@@ -145,18 +253,15 @@ struct PadSettingsSplitView: View {
         ) { provider in
             Button("取消", role: .cancel) { providerPendingDeletion = nil }
             Button("删除并清除密钥", role: .destructive) {
-                let deletedID = provider.id
-                try? SystemIntegration.shared.setEnabled(false, provider: provider, context: modelContext)
-                provider.deleteAllSecrets()
-                modelContext.delete(provider)
-                try? modelContext.save()
-                if !modelContext.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
-                    SyncTombstoneStore.shared.recordDeletion(kind: .provider, id: deletedID)
-                }
-                if selection == .provider(deletedID) {
-                    selection = .overview
-                }
                 providerPendingDeletion = nil
+                do {
+                    let deletedID = try SystemIntegration.shared.deleteProvider(provider, in: modelContext)
+                    if selection == .provider(deletedID) {
+                        selection = .overview
+                    }
+                } catch {
+                    actionAlert = ActionAlert(title: String(localized: "删除服务商失败"), message: error.localizedDescription)
+                }
             }
         } message: { provider in
             Text("将移除「\(provider.name)」及其保存在本机钥匙串中的 API Key 与敏感请求头。")
@@ -217,92 +322,173 @@ struct PadSettingsSplitView: View {
         }
     }
 
+    private struct SettingNavItem: Identifiable {
+        let destination: Destination
+        let title: String
+        let keywords: String
+        let symbol: String
+        var id: Destination { destination }
+    }
+
+    private var chatAndDisplayItems: [SettingNavItem] {
+        [
+            SettingNavItem(destination: .newChatDefaults, title: String(localized: "新对话默认设置"), keywords: "默认 模型 助手 new chat default", symbol: "bubble.left.and.text.bubble.right"),
+            SettingNavItem(destination: .appearance, title: String(localized: "阅读与交互偏好"), keywords: "外观 主题 字体 衬线 极简 模块 appearance theme font", symbol: "textformat.size"),
+            SettingNavItem(destination: .voice, title: String(localized: "语音转写与自然朗读"), keywords: "语音 朗读 听写 TTS voice speech", symbol: "waveform")
+        ].filter { matchesSearch($0.title, $0.keywords) }
+    }
+
+    private var usageAndNetworkItems: [SettingNavItem] {
+        [
+            SettingNavItem(destination: .tokenSavings, title: String(localized: "Token 用量与节省"), keywords: "token 节省 缓存 摘要 cache budget", symbol: "slider.horizontal.3"),
+            SettingNavItem(destination: .usageLedger, title: String(localized: "用量与费用账本"), keywords: "用量 费用 测速 账本 usage ledger cost", symbol: "chart.bar.xaxis"),
+            SettingNavItem(destination: .webSearch, title: String(localized: "联网搜索"), keywords: "联网 搜索 tavily web search grounding", symbol: "globe")
+        ].filter { matchesSearch($0.title, $0.keywords) }
+    }
+
+    private var labItems: [LabMode] {
+        LabMode.allCases.filter { matchesSearch($0.title, "模型工具 实验室 lab workshop") }
+    }
+
+    private var advancedItems: [SettingNavItem] {
+        [
+            SettingNavItem(destination: .personalMemory, title: String(localized: "个人长期记忆"), keywords: "记忆 memory", symbol: "brain.head.profile"),
+            SettingNavItem(destination: .knowledgeSearch, title: String(localized: "全文检索与知识库索引"), keywords: "全文 检索 索引 知识库 FTS search index", symbol: "magnifyingglass.circle"),
+            SettingNavItem(destination: .quickEntryGuide, title: String(localized: "小组件、控制中心与操作按钮"), keywords: "小组件 快捷指令 控制中心 widget shortcut", symbol: "square.grid.2x2")
+        ].filter { matchesSearch($0.title, $0.keywords) }
+    }
+
+    private var securityItems: [SettingNavItem] {
+        [
+            SettingNavItem(destination: .backupAndPrivacy, title: String(localized: "导出与恢复备份"), keywords: "备份 导出 恢复 backup export import", symbol: "externaldrive.badge.timemachine"),
+            SettingNavItem(destination: .webDAV, title: String(localized: "WebDAV 加密云同步"), keywords: "webdav 云同步 sync", symbol: "icloud.and.arrow.up"),
+            SettingNavItem(destination: .privacyLock, title: String(localized: "隐私锁与防窥遮罩"), keywords: "隐私 锁 面容 faceid privacy lock", symbol: "faceid"),
+            SettingNavItem(destination: .about, title: String(localized: "关于与隐私声明"), keywords: "关于 隐私 协议 版本 about privacy", symbol: "info.circle")
+        ].filter { matchesSearch($0.title, $0.keywords) }
+    }
+
+    private var matchesLanguageButton: Bool {
+        matchesSearch(String(localized: "应用语言"), AppLanguageSettings.currentDisplayName(), "language locale")
+    }
+
+    private var hasAnyDirectorySearchMatches: Bool {
+        !filteredAccounts.isEmpty
+            || !filteredPendingProviders.isEmpty
+            || !chatAndDisplayItems.isEmpty
+            || matchesLanguageButton
+            || !usageAndNetworkItems.isEmpty
+            || !labItems.isEmpty
+            || !advancedItems.isEmpty
+            || !securityItems.isEmpty
+    }
+
     private var leftDirectory: some View {
         List {
-            Section {
-                Button {
-                    connectionDraft = ProviderSetupDraft()
-                } label: {
-                    Label {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("连接模型").font(.subheadline.weight(.semibold))
-                            Text("OpenAI 官方、OpenRouter 或其他服务商")
-                                .font(.subheadline).foregroundStyle(Color(uiColor: .label))
+            if trimmedSearch.isEmpty {
+                Section {
+                    Button {
+                        connectionDraft = ProviderSetupDraft()
+                    } label: {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("连接模型").font(.subheadline.weight(.semibold))
+                                Text("OpenAI 官方、OpenRouter 或其他服务商")
+                                    .font(.caption)
+                                    .foregroundStyle(DS.Surface.inkSecondary)
+                            }
+                        } icon: {
+                            Image(systemName: "plus.circle.fill")
+                                .foregroundStyle(theme.readableText)
                         }
-                    } icon: {
-                        Image(systemName: "plus.circle.fill")
-                            .foregroundStyle(theme.readableText)
+                        .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
-                    .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .accessibilityIdentifier("settings.connectModel")
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("settings.connectModel")
             }
 
-            if !accounts.isEmpty {
+            if !trimmedSearch.isEmpty && !hasAnyDirectorySearchMatches {
+                ContentUnavailableView.search(text: trimmedSearch)
+                    .listRowBackground(Color.clear)
+            }
+
+            if !filteredAccounts.isEmpty {
                 Section("已保存的服务商") {
-                    ForEach(accounts) { provider in
+                    ForEach(filteredAccounts) { provider in
                         providerRow(provider)
                     }
                 }
             }
 
-            if !pendingProviders.isEmpty {
-                Section("待配置的服务商（\(pendingProviders.count)）") {
-                    ForEach(pendingProviders) { provider in
+            if !filteredPendingProviders.isEmpty {
+                Section("待配置的服务商（\(filteredPendingProviders.count)）") {
+                    ForEach(filteredPendingProviders) { provider in
                         providerRow(provider)
                     }
                 }
             }
 
-            Section {
-                navRow(.newChatDefaults, title: "新对话默认设置", symbol: "bubble.left.and.text.bubble.right")
-                navRow(.appearance, title: "阅读与交互偏好", symbol: "textformat.size")
-                navRow(.voice, title: "语音转写与自然朗读", symbol: "waveform")
-                AppLanguageSettingsButton(font: .subheadline)
-                    .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
-                    .listRowBackground(
-                        RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
-                            .fill(DS.Surface.card)
-                            .padding(.vertical, 1)
-                    )
-            } header: {
-                Text("对话与显示").foregroundStyle(DS.Surface.inkSecondary)
-            }
-
-            Section {
-                navRow(.tokenSavings, title: "Token 用量与节省", symbol: "slider.horizontal.3")
-                navRow(.usageLedger, title: "用量与费用账本", symbol: "chart.bar.xaxis")
-                navRow(.webSearch, title: "联网搜索", symbol: "globe")
-            } header: {
-                Text("用量与联网").foregroundStyle(DS.Surface.inkSecondary)
-            }
-
-            Section {
-                navRow(.liveVoice, title: "实时语音", symbol: "waveform.and.mic")
-                ForEach(LabMode.allCases) { mode in
-                    navRowVerbatim(.lab(mode), title: mode.title, symbol: "wrench.and.screwdriver")
+            if !chatAndDisplayItems.isEmpty || matchesLanguageButton {
+                Section {
+                    ForEach(chatAndDisplayItems) { item in
+                        navRowVerbatim(item.destination, title: item.title, symbol: item.symbol)
+                    }
+                    if matchesLanguageButton {
+                        AppLanguageSettingsButton(font: .subheadline)
+                            .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
+                            .hoverEffect(.highlight)
+                            .listRowInsets(EdgeInsets(top: 7, leading: 14, bottom: 7, trailing: 14))
+                            .listRowBackground(
+                                RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
+                                    .fill(DS.Surface.card)
+                                    .padding(.vertical, 1)
+                            )
+                    }
+                } header: {
+                    Text("对话与显示").foregroundStyle(DS.Surface.inkSecondary)
                 }
-            } header: {
-                Text("模型工具").foregroundStyle(DS.Surface.inkSecondary)
             }
 
-            Section {
-                navRow(.personalMemory, title: "个人长期记忆", symbol: "brain.head.profile")
-                navRow(.knowledgeSearch, title: "全文检索与知识库索引", symbol: "magnifyingglass.circle")
-                navRow(.quickEntryGuide, title: "小组件、控制中心与操作按钮", symbol: "square.grid.2x2")
-            } header: {
-                Text("高级功能").foregroundStyle(DS.Surface.inkSecondary)
+            if !usageAndNetworkItems.isEmpty {
+                Section {
+                    ForEach(usageAndNetworkItems) { item in
+                        navRowVerbatim(item.destination, title: item.title, symbol: item.symbol)
+                    }
+                } header: {
+                    Text("用量与联网").foregroundStyle(DS.Surface.inkSecondary)
+                }
             }
 
-            Section {
-                navRow(.backupAndPrivacy, title: "导出与恢复备份", symbol: "externaldrive.badge.timemachine")
-                navRow(.webDAV, title: "WebDAV 加密云同步", symbol: "icloud.and.arrow.up")
-                navRow(.privacyLock, title: "隐私锁与防窥遮罩", symbol: "faceid")
-                navRow(.about, title: "关于与隐私声明", symbol: "info.circle")
-            } header: {
-                Text("数据与隐私安全").foregroundStyle(DS.Surface.inkSecondary)
+            if !labItems.isEmpty {
+                Section {
+                    ForEach(labItems) { mode in
+                        navRowVerbatim(.lab(mode), title: mode.title, symbol: "wrench.and.screwdriver")
+                    }
+                } header: {
+                    Text("模型工具").foregroundStyle(DS.Surface.inkSecondary)
+                }
+            }
+
+            if !advancedItems.isEmpty {
+                Section {
+                    ForEach(advancedItems) { item in
+                        navRowVerbatim(item.destination, title: item.title, symbol: item.symbol)
+                    }
+                } header: {
+                    Text("高级功能").foregroundStyle(DS.Surface.inkSecondary)
+                }
+            }
+
+            if !securityItems.isEmpty {
+                Section {
+                    ForEach(securityItems) { item in
+                        navRowVerbatim(item.destination, title: item.title, symbol: item.symbol)
+                    }
+                } header: {
+                    Text("数据与隐私安全").foregroundStyle(DS.Surface.inkSecondary)
+                }
             }
         }
         .listStyle(.insetGrouped)
@@ -344,6 +530,7 @@ struct PadSettingsSplitView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .hoverEffect(.highlight)
         .listRowBackground(
             RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
                 .fill(isSelected ? theme.softFill : DS.Surface.card)
@@ -358,25 +545,6 @@ struct PadSettingsSplitView: View {
         }
     }
 
-    private func navRow(_ dest: Destination, title: LocalizedStringKey, symbol: String) -> some View {
-        let isSelected = selection == dest
-        return Button {
-            selection = dest
-        } label: {
-            Label(title, systemImage: symbol)
-                .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                .foregroundStyle(isSelected ? theme.readableText : .primary)
-                .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .listRowBackground(
-            RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
-                .fill(isSelected ? theme.softFill : DS.Surface.card)
-                .padding(.vertical, 1)
-        )
-    }
-
     private func navRowVerbatim(_ dest: Destination, title: String, symbol: String) -> some View {
         let isSelected = selection == dest
         return Button {
@@ -389,6 +557,8 @@ struct PadSettingsSplitView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .listRowInsets(EdgeInsets(top: 7, leading: 14, bottom: 7, trailing: 14))
         .listRowBackground(
             RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
                 .fill(isSelected ? theme.softFill : DS.Surface.card)
@@ -408,8 +578,6 @@ struct PadSettingsSplitView: View {
             return String(localized: "阅读与交互偏好")
         case .voice:
             return String(localized: "语音转写与自然朗读")
-        case .liveVoice:
-            return String(localized: "实时语音")
         case .lab(let mode):
             return mode.title
         case .tokenSavings:
@@ -436,6 +604,18 @@ struct PadSettingsSplitView: View {
     }
 
     @ViewBuilder
+    private var constrainedRightDetail: some View {
+        if case .overview = selection {
+            rightDetail
+        } else {
+            rightDetail
+                .frame(maxWidth: 920)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(DS.Surface.grouped.ignoresSafeArea())
+        }
+    }
+
+    @ViewBuilder
     private var rightDetail: some View {
         switch selection {
         case .overview:
@@ -453,8 +633,6 @@ struct PadSettingsSplitView: View {
             AppearanceSettingsView()
         case .voice:
             VoiceSettingsView()
-        case .liveVoice:
-            LiveVoiceView()
         case .lab(let mode):
             ModelWorkshop(mode: mode)
                 .id(mode)
@@ -561,12 +739,77 @@ struct PadSettingsSplitView: View {
                         }
                     }
                 }
+
+                VStack(alignment: .leading, spacing: DS.Spacing.md) {
+                    Text("数据与隐私安全")
+                        .font(.headline)
+
+                    LazyVGrid(
+                        columns: [
+                            GridItem(.flexible(minimum: 220), spacing: DS.Spacing.md),
+                            GridItem(.flexible(minimum: 220), spacing: DS.Spacing.md)
+                        ],
+                        spacing: DS.Spacing.md
+                    ) {
+                        overviewShortcutCard(
+                            dest: .backupAndPrivacy,
+                            title: "导出与恢复备份",
+                            symbol: "externaldrive.badge.timemachine",
+                            tint: .teal
+                        )
+                        overviewShortcutCard(
+                            dest: .webDAV,
+                            title: "WebDAV 加密云同步",
+                            symbol: "icloud.and.arrow.up",
+                            tint: .blue
+                        )
+                        overviewShortcutCard(
+                            dest: .privacyLock,
+                            title: "隐私锁与防窥遮罩",
+                            symbol: "faceid",
+                            tint: theme.readableText
+                        )
+                        overviewShortcutCard(
+                            dest: .about,
+                            title: "关于与隐私声明",
+                            symbol: "info.circle",
+                            tint: .orange
+                        )
+                    }
+                }
             }
             .frame(maxWidth: 880, alignment: .leading)
             .frame(maxWidth: .infinity)
             .padding(DS.Spacing.xl)
         }
         .background(DS.Surface.canvas)
+    }
+
+    private func overviewShortcutCard(
+        dest: Destination,
+        title: LocalizedStringKey,
+        symbol: String,
+        tint: Color
+    ) -> some View {
+        Button {
+            selection = dest
+        } label: {
+            HStack(spacing: DS.Spacing.md) {
+                DSIconTile(systemImage: symbol, tint: tint, size: 36, cornerRadius: DS.Radius.sm)
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
+            .dsCard(cornerRadius: DS.Radius.lg, fill: DS.Surface.card, padding: DS.Spacing.md)
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
     }
 
     private var backupPanel: some View {
@@ -593,7 +836,7 @@ struct PadSettingsSplitView: View {
                             Text("正在生成备份…")
                         }
                     } else {
-                        Label("导出完整备份 (JSON)", systemImage: "square.and.arrow.up")
+                        Label("导出普通备份 (.fuguebackup)", systemImage: "square.and.arrow.up")
                     }
                 }
                 .disabled(isExporting || !PersistenceController.canCommitUserData(in: modelContext))
@@ -608,7 +851,7 @@ struct PadSettingsSplitView: View {
                 }
                 .disabled(isExporting || !PersistenceController.canCommitUserData(in: modelContext))
 
-                if let url = exportedJSONURL {
+                if let url = exportedBackupURL {
                     ShareLink(item: url) {
                         Label("点击分享或保存导出的备份文件", systemImage: "arrow.up.doc.fill")
                             .foregroundStyle(theme.readableText)
@@ -683,18 +926,18 @@ struct PadSettingsSplitView: View {
     }
 
     private func exportBackup() async {
-        exportedJSONURL = nil
+        exportedBackupURL = nil
         isExporting = true
         defer { isExporting = false }
         do {
-            exportedJSONURL = try await BackupService.exportPlainV2TemporaryFile(context: modelContext)
+            exportedBackupURL = try await BackupService.exportPlainV2TemporaryFile(context: modelContext)
         } catch {
-            backupAlert = BackupAlert(title: String(localized: "导出失败"), message: error.localizedDescription)
+            actionAlert = ActionAlert(title: String(localized: "导出失败"), message: error.localizedDescription)
         }
     }
 
     private func exportEncryptedBackup(password: String) async {
-        exportedJSONURL = nil
+        exportedBackupURL = nil
         isExporting = true
         defer { isExporting = false }
         do {
@@ -703,9 +946,9 @@ struct PadSettingsSplitView: View {
                 password: password,
                 includeDrafts: includeDraftsInBackup
             )
-            exportedJSONURL = url
+            exportedBackupURL = url
         } catch {
-            backupAlert = BackupAlert(title: String(localized: "导出失败"), message: error.localizedDescription)
+            actionAlert = ActionAlert(title: String(localized: "导出失败"), message: error.localizedDescription)
         }
     }
 
@@ -714,14 +957,7 @@ struct PadSettingsSplitView: View {
         defer { isImporting = false }
         do {
             let (stagedURL, isEncrypted) = try await Task.detached(priority: .userInitiated) {
-                let accessed = url.startAccessingSecurityScopedResource()
-                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-                guard values.isRegularFile == true, let fileSize = values.fileSize else { throw BackupError.unrecognizedFormat }
-                try BackupService.validateFileSize(fileSize)
-                let tempURL = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("fugue-import-\(UUID().uuidString)-\(url.lastPathComponent)")
-                try FileManager.default.copyItem(at: url, to: tempURL)
+                let tempURL = try BackupService.stageImportFile(from: url)
                 return (tempURL, EncryptedBackupService.isEncryptedBackupFile(at: tempURL))
             }.value
             if isEncrypted {
@@ -736,7 +972,7 @@ struct PadSettingsSplitView: View {
             }.value
             recoveryPlan = try BackupRecoveryPlan(.plain(decoded), in: modelContext, staging: staging)
         } catch {
-            backupAlert = BackupAlert(title: String(localized: "导入失败"), message: error.localizedDescription)
+            actionAlert = ActionAlert(title: String(localized: "导入失败"), message: error.localizedDescription)
         }
     }
 
@@ -753,7 +989,7 @@ struct PadSettingsSplitView: View {
             }.value
             recoveryPlan = try BackupRecoveryPlan(.encrypted(payload), in: modelContext, staging: staging)
         } catch {
-            backupAlert = BackupAlert(title: String(localized: "导入失败"), message: error.localizedDescription)
+            actionAlert = ActionAlert(title: String(localized: "导入失败"), message: error.localizedDescription)
         }
     }
 }

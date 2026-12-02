@@ -124,11 +124,17 @@ extension ComposerBarView {
                     }
                 }
                 TextField("写下你的问题…", text: editableText, axis: .vertical)
-                    .font(widthClass == .regular ? .title : .title3)
+                    .font(widthClass == .regular ? .title3 : .body)
                     .lineLimit(3...7)
-                    .frame(minHeight: widthClass == .regular ? 118 : nil, alignment: .topLeading)
+                    .frame(minHeight: widthClass == .regular ? 104 : nil, alignment: .topLeading)
                     .focused(inputFocus)
                     .disabled(!draft.isLoaded)
+                    .onKeyPress(keys: [.return], phases: .down) { press in
+                        handleHardwareReturnKey(press)
+                    }
+                    .onKeyPress(keys: [KeyEquivalent("v")], phases: .down) { press in
+                        handleHardwareImagePaste(press)
+                    }
                     .accessibilityIdentifier("chatComposer.input")
                 HStack {
                     attachmentButton
@@ -136,13 +142,17 @@ extension ComposerBarView {
                     microphoneButton
                 }
             }
-            .padding(widthClass == .regular ? 24 : DS.Spacing.lg)
+            .padding(widthClass == .regular ? 22 : DS.Spacing.lg)
             .background(DS.Surface.card, in: RoundedRectangle(cornerRadius: DS.Radius.island, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: DS.Radius.island, style: .continuous)
-                    .strokeBorder(DS.Surface.strongBorder, lineWidth: 1)
+                    .strokeBorder(
+                        inputFocus.wrappedValue ? theme.tintColor.opacity(0.55) : DS.Surface.strongBorder,
+                        lineWidth: inputFocus.wrappedValue ? 1.5 : 1
+                    )
                     .allowsHitTesting(false)
             }
+            .animation(.easeOut(duration: 0.16), value: inputFocus.wrappedValue)
             .shadow(color: Color.black.opacity(0.05), radius: 8, x: 0, y: 3)
 
             if widthClass == .compact || typeSize.isAccessibilitySize {
@@ -175,19 +185,70 @@ extension ComposerBarView {
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.primary)
                     Button(modelActionTitle, action: onOpenModelPicker)
+                        .hoverEffect(.highlight)
                         .accessibilityIdentifier("chatComposer.model")
                 }
             } else {
+                if widthClass == .regular {
+                    Text(verbatim: preferences.hardwareKeyboardReturnToSend ? "↩" : "⌘↩")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(DS.Surface.neutralChipFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .accessibilityHidden(true)
+                }
                 Button("发送") {
                     speech.stopDictationIfActive()
                     onSend()
                 }
-                .disabled(!canSend)
+                .keyboardShortcut(.return, modifiers: .command)
+                .hoverEffect(.highlight)
+                .disabled(!canSend || isGenerating)
             }
         }
         .buttonStyle(.borderedProminent)
         .controlSize(.large)
     }
+    func handleHardwareReturnKey(_ press: KeyPress) -> KeyPress.Result {
+        guard !usesPhoneWorkspace,
+              preferences.hardwareKeyboardReturnToSend,
+              press.modifiers.isEmpty,
+              canSend,
+              !isGenerating || conversation.isGroupMode,
+              !writingFirst || !needsModel else {
+            return .ignored
+        }
+        speech.stopDictationIfActive()
+        if isCapabilityDrawerOpen {
+            withAnimation(.snappy(duration: 0.18)) {
+                isCapabilityDrawerOpen = false
+            }
+        }
+        onSend()
+        return .handled
+    }
+
+    func handleHardwareImagePaste(_ press: KeyPress) -> KeyPress.Result {
+        guard !usesPhoneWorkspace, draft.isLoaded, draft.processingAttachments == 0 else {
+            return .ignored
+        }
+        if press.modifiers == [.command, .shift] {
+            if UIPasteboard.general.hasImages {
+                pasteImagesFromClipboard()
+                return .handled
+            }
+            return .ignored
+        }
+        if press.modifiers == .command,
+           UIPasteboard.general.hasImages,
+           !UIPasteboard.general.hasStrings {
+            pasteImagesFromClipboard()
+            return .handled
+        }
+        return .ignored
+    }
+
     var editableText: Binding<String> {
         Binding(get: { draft.text }, set: { newValue in
             guard newValue != draft.text else { return }
@@ -205,6 +266,12 @@ extension ComposerBarView {
                     .focused(inputFocus)
                     .disabled(!draft.isLoaded)
                     .lineLimit(1...6)
+                    .onKeyPress(keys: [.return], phases: .down) { press in
+                        handleHardwareReturnKey(press)
+                    }
+                    .onKeyPress(keys: [KeyEquivalent("v")], phases: .down) { press in
+                        handleHardwareImagePaste(press)
+                    }
                     .padding(.leading, 14)
                     .padding(.vertical, 10)
 
@@ -216,8 +283,13 @@ extension ComposerBarView {
                         in: RoundedRectangle(cornerRadius: DS.Radius.xl, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: DS.Radius.xl, style: .continuous)
-                    .strokeBorder(DS.Surface.hairline, lineWidth: 1)
+                    .strokeBorder(
+                        inputFocus.wrappedValue ? theme.tintColor.opacity(0.50) : DS.Surface.hairline,
+                        lineWidth: inputFocus.wrappedValue ? 1.5 : 1
+                    )
+                    .allowsHitTesting(false)
             )
+            .animation(.easeOut(duration: 0.16), value: inputFocus.wrappedValue)
 
             if isGenerating {
                 HStack(spacing: DS.Spacing.xs) {
@@ -229,6 +301,7 @@ extension ComposerBarView {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
                     .accessibilityLabel("停止生成")
 
                     if conversation.isGroupMode && canSend {
@@ -243,6 +316,7 @@ extension ComposerBarView {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .hoverEffect(.highlight)
                         .accessibilityLabel("插话发送")
                     }
                 }
@@ -263,6 +337,8 @@ extension ComposerBarView {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .keyboardShortcut(.return, modifiers: .command)
                 .disabled(!canSend)
                 .accessibilityLabel("发送")
                 .accessibilityIdentifier("chatComposer.send")

@@ -16,6 +16,19 @@ final class ChatDefaultsPeopleAndShelfTests: XCTestCase {
                        models: [ModelSpec(id: "first"), ModelSpec(id: "second")])
     }
 
+    func testDraftHeadingUsesFirstSentenceOnlyForUnsentUntitledChats() {
+        let draft = ChatDraftPreview(text: "\n  先整理走访笔记。再比较两种写法。", attachmentCount: 0, quotedText: nil)
+        let chat = Conversation()
+        XCTAssertEqual(draft.heading(for: chat), "先整理走访笔记。")
+        XCTAssertEqual(ChatDraftPreview.attachments(2).heading(for: chat), ChatDraftPreview.attachments(2).summary)
+        XCTAssertNil(ChatDraftPreview.empty.heading(for: chat))
+        chat.title = "走访手记"
+        XCTAssertNil(draft.heading(for: chat))
+        chat.title = "New Chat"
+        chat.messageCount = 1
+        XCTAssertNil(draft.heading(for: chat))
+    }
+
     func testHistoryPreviewLoadsLegacyDraftsAndReflectsEditsAttachmentsAndClears() async throws {
         let folder = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -164,7 +177,7 @@ final class ChatDefaultsPeopleAndShelfTests: XCTestCase {
         XCTAssertEqual(chat.sortedMessages.last?.assistanceMetadata.knowledgeEvidence?.passages.first?.volumeID, book.id)
     }
 
-    func testProfileInvitationsTrackIndependentSubscriptionsAndTemplateKeepsBoundModel() throws {
+    func testProfileInvitationsKeepRoomOverridesAndTemplateKeepsBoundModel() throws {
         let db = try database(), ctx = db.mainContext, p = provider()
         ctx.insert(p)
         let target = p.makeTarget(for: p.models[1]), other = p.makeTarget(for: p.models[0])
@@ -180,8 +193,7 @@ final class ChatDefaultsPeopleAndShelfTests: XCTestCase {
         XCTAssertThrowsError(try PersonaLibrary.invite(member, to: rooms[0], in: ctx))
         XCTAssertNotEqual(rooms[0].groupMembers[0].id, rooms[1].groupMembers[0].id)
         var inRoom = rooms[0].groupMembers[0]
-        inRoom.persona?.feeds[0].enabled = true
-        inRoom.persona?.feeds[0].checkpoint = .init(recentIDs: ["already-seen"])
+        inRoom.isMuted = true
         rooms[0].groupMembers = [inRoom]
         let template = GroupRoomTemplate.custom(roomTitle: "Study", roomEmoji: "", sharedTopicPrompt: "",
                                                speakingMode: .roundRobin, speechStyle: .naturalShort, members: [inRoom])
@@ -193,15 +205,12 @@ final class ChatDefaultsPeopleAndShelfTests: XCTestCase {
         let saved = try PersonaLibrary.save(updated, in: ctx)
         XCTAssertEqual(chat.title, "Lin Mei")
         XCTAssertEqual(rooms.map { $0.groupMembers[0].name }, ["Lin Mei", "Lin Mei"])
-        XCTAssertEqual(rooms[0].groupMembers[0].persona?.feeds[0].checkpoint?.recentIDs, ["already-seen"])
-        XCTAssertEqual(rooms[0].groupMembers[0].persona?.feeds[0].enabled, true)
-        XCTAssertEqual(rooms[1].groupMembers[0].persona?.feeds[0].enabled, false)
-        XCTAssertNil(rooms[1].groupMembers[0].persona?.feeds[0].checkpoint)
+        XCTAssertTrue(rooms[0].groupMembers[0].isMuted)
+        XCTAssertFalse(rooms[1].groupMembers[0].isMuted)
         let fresh = try XCTUnwrap(template.instantiate(using: [other, target], profiles: [try saved.member()]).first)
         XCTAssertEqual(fresh.name, "Lin Mei")
         XCTAssertEqual(fresh.target.id, target.id)
-        XCTAssertEqual(fresh.persona?.feeds[0].enabled, false)
-        XCTAssertNil(fresh.persona?.feeds[0].checkpoint)
+        XCTAssertEqual(fresh.persona?.feeds, member.persona?.feeds)
         ctx.delete(chat)
         try ctx.save()
         XCTAssertEqual(try ctx.fetchCount(FetchDescriptor<PersonaProfile>()), 1)
@@ -337,7 +346,7 @@ final class ChatDefaultsPeopleAndShelfTests: XCTestCase {
         XCTAssertEqual(try restore().restoredProfiles, 1)
         let restored = try XCTUnwrap(to.mainContext.fetch(FetchDescriptor<PersonaProfile>()).first)
         XCTAssertEqual(restored.id, profile.id)
-        XCTAssertEqual(try restored.member().persona?.feeds[0].enabled, false)
+        XCTAssertEqual(try restored.member().persona?.feeds.first?.address, "")
         let position = try XCTUnwrap(ShelfReadingState.find(book.id, in: to.mainContext))
         XCTAssertEqual(position.position, state.position)
         XCTAssertEqual(position.conversationID, chat.id)
@@ -356,28 +365,5 @@ final class ChatDefaultsPeopleAndShelfTests: XCTestCase {
         XCTAssertEqual(reopened.assistanceSettings.privatePersona?.persona?.materials.count, 0)
         XCTAssertEqual(position.chapter, 0)
         XCTAssertEqual(try to.mainContext.fetchCount(FetchDescriptor<ShelfReadingState>()), 1)
-    }
-
-    func testV7StoreMigratesWithIndependentProfilesAndShelfPositions() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let file = directory.appendingPathComponent("test.store"), id = UUID()
-        do {
-            let initial = Schema(versionedSchema: CurrentSchema.self)
-            let db = try ModelContainer(for: initial, configurations: [ModelConfiguration(schema: initial, url: file)])
-            let chat = Conversation(title: "Preserved")
-            chat.id = id
-            db.mainContext.insert(chat)
-            try db.mainContext.save()
-        }
-        let current = Schema(versionedSchema: CurrentSchema.self)
-        let db = try PersistenceController.open(schema: current, configuration: ModelConfiguration(schema: current, url: file))
-        XCTAssertEqual(try db.mainContext.fetch(FetchDescriptor<Conversation>()).first?.id, id)
-        let book = try volume(in: db.mainContext), p = provider()
-        _ = try PersonaLibrary.save(person(p.makeTarget(for: p.models[0])), in: db.mainContext)
-        _ = try BookLibrary.companion(for: book, target: nil, in: db.mainContext)
-        XCTAssertEqual(try db.mainContext.fetchCount(FetchDescriptor<ShelfReadingState>()), 1)
-        XCTAssertEqual(try db.mainContext.fetchCount(FetchDescriptor<PersonaProfile>()), 1)
     }
 }

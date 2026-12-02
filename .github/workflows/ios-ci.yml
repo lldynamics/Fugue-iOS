@@ -79,6 +79,7 @@ jobs:
           assert not missing, f"Empty localizations in Localizable.xcstrings: {missing[:10]}"
 
           cjk = re.compile(r"[\u4e00-\u9fff]")
+          application_name_placeholder = "${applicationName}"
           assert len(shortcuts["strings"]) >= 7, "AppShortcuts.xcstrings must cover all AppShortcut phrases"
           for key, entry in shortcuts["strings"].items():
               locs = entry.get("localizations", {})
@@ -86,7 +87,7 @@ jobs:
                   vals = locs.get(lang, {}).get("stringSet", {}).get("values", [])
                   assert vals, f"Missing {lang} stringSet values for {key!r}"
                   for phrase in vals:
-                      assert "${applicationName}" in phrase, f"Missing ${{applicationName}} in {phrase!r}"
+                      assert application_name_placeholder in phrase, f"Missing {application_name_placeholder} in {phrase!r}"
                       if lang in ("en", "en-US"):
                           assert not cjk.search(phrase), f"Chinese characters in {lang} Siri phrase: {phrase!r}"
 

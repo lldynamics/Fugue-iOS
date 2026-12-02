@@ -15,33 +15,38 @@ struct PersonaMaterial: Codable, Equatable, Identifiable, Sendable {
     var url: URL?
 }
 
+/// Read-only source addresses from older profiles and rooms. Old clients must decode these as disabled.
 struct PersonaFeed: Codable, Equatable, Identifiable, Sendable {
-    enum Kind: String, Codable, CaseIterable {
-        case blog, x
-    }
+    enum Kind: String, Codable { case blog, x }
 
-    var id = UUID()
+    let id: UUID
     let kind: Kind
     let address: String
-    var enabled = true
-    var checkpoint: Checkpoint?
-    var lastChecked: Date?
-    var lastError: String?
 
-    struct Checkpoint: Codable, Equatable, Sendable {
-        var recentIDs: [String] = []
-        var feedURL: URL?
-        var userID: String?
-        var sinceID: String?
-        var nextPage: String?
-        var pendingNewestID: String?
-        var pendingItems: [PersonaFeedItem]?
-        var truncatedBatch: Bool?
-        var startedAt: Date?
+    init(id: UUID = UUID(), kind: Kind, address: String) {
+        self.id = id
+        self.kind = kind
+        self.address = address
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, kind, address, enabled }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        kind = try values.decode(Kind.self, forKey: .kind)
+        address = try values.decode(String.self, forKey: .address)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(id, forKey: .id)
+        try values.encode(kind, forKey: .kind)
+        try values.encode(address, forKey: .address)
+        try values.encode(false, forKey: .enabled)
     }
 
     var displayName: String { kind == .x ? "@" + address : address }
-    var isRefreshable: Bool { kind == .blog && enabled }
 }
 
 // A source notice is part of the local group timeline. Its URL and publisher travel with the message.
@@ -74,39 +79,25 @@ enum PersonaError: LocalizedError {
 }
 
 extension GroupMember {
-    /// Editing a group and polling a feed can overlap. Keep the device's latest cursor for unchanged sources.
-    func preservingFeedProgress(from existing: GroupMember?, keepEnabled: Bool = false) -> GroupMember {
-        guard var persona else { return self }
-        for index in persona.feeds.indices {
-            let feed = persona.feeds[index]
-            guard let local = existing?.persona?.feeds.first(where: {
-                $0.id == feed.id && $0.kind == feed.kind && ($0.address == feed.address || (keepEnabled && feed.address.isEmpty))
-            }) else { continue }
-            if keepEnabled, feed.address.isEmpty {
-                persona.feeds[index] = local
-                continue
+    /// A public backup replaces legacy blog URLs with empty strings.
+    func preservingRedactedFeedAddresses(from existing: GroupMember?) -> Self {
+        guard var persona, let existing = existing?.persona else { return self }
+        for index in persona.feeds.indices where persona.feeds[index].address.isEmpty {
+            let source = persona.feeds[index]
+            if let original = existing.feeds.first(where: { $0.id == source.id && $0.kind == source.kind }) {
+                persona.feeds[index] = original
             }
-            persona.feeds[index].checkpoint = local.checkpoint
-            persona.feeds[index].lastChecked = local.lastChecked
-            persona.feeds[index].lastError = local.lastError
-            if keepEnabled { persona.feeds[index].enabled = local.enabled }
         }
         var copy = self
-        copy.persona = persona.isEmpty ? nil : persona
+        copy.persona = persona
         return copy
     }
 }
 
 extension AssistanceSettings {
-    /// Imported subscriptions require local opt-in. Credentials and device polling state are never portable.
     var forPersonaBackup: Self {
         var copy = self
         copy.privatePersona = copy.privatePersona?.portableProfile
-        for index in copy.groupMembers.indices {
-            guard var persona = copy.groupMembers[index].persona else { continue }
-            persona.feeds = persona.feeds.map { PersonaFeed(id: $0.id, kind: $0.kind, address: $0.address, enabled: false) }
-            copy.groupMembers[index].persona = persona
-        }
         return copy
     }
 }

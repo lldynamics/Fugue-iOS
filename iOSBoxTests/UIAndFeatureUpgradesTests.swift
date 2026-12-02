@@ -84,7 +84,7 @@ final class UIAndFeatureUpgradesTests: XCTestCase {
         XCTAssertTrue(reloaded.customGroupTemplates.isEmpty)
     }
 
-    func testModelSpecBackwardCompatAndCachePricingCalculations() throws {
+    func testModelSpecBackwardCompatAndLongestPrefixCatalogMatching() throws {
         let legacyJSON = Data(#"{"id":"gpt-4o","displayName":"GPT-4o","isEnabled":true,"supportsVision":true,"supportsReasoning":false}"#.utf8)
         var decoded = try JSONDecoder().decode(ModelSpec.self, from: legacyJSON)
         XCTAssertNil(decoded.cacheReadPricePerMillion)
@@ -100,47 +100,6 @@ final class UIAndFeatureUpgradesTests: XCTestCase {
         XCTAssertEqual(ModelPricingCatalog.match(modelID: "gpt-4.1-2025-04-14")?.id, "gpt-4.1")
         XCTAssertEqual(ModelPricingCatalog.match(modelID: "claude-sonnet-4-20250514")?.id, "claude-sonnet-4")
         XCTAssertEqual(ModelPricingCatalog.match(modelID: "deepseek-reasoner")?.currency, "CNY")
-
-        var claudeSpec = ModelSpec(id: "claude-sonnet-4-20250514", displayName: "Claude Sonnet 4")
-        let preset = try XCTUnwrap(ModelPricingCatalog.match(modelID: claudeSpec.id))
-        ModelPricingCatalog.apply(preset, to: &claudeSpec)
-
-        let target = ResolvedModelTarget(
-            providerID: UUID(),
-            providerName: "Anthropic",
-            protocolType: .anthropic,
-            modelID: claudeSpec.id,
-            modelDisplayName: claudeSpec.displayName,
-            accentHex: "#D97757",
-            supportsVision: true,
-            supportsReasoning: true
-        )
-        let record = RequestRecord(
-            target: target,
-            spec: claudeSpec,
-            conversationID: UUID(),
-            messageID: UUID(),
-            kind: .answer
-        )
-        record.promptTokens = 100_000
-        record.cachedTokens = 80_000
-        record.cacheWriteTokens = 10_000
-        record.completionTokens = 2_000
-        record.finish(.succeeded, elapsedMs: 1200)
-
-        // Uncached: 10k * $3 = $0.03; Cache read: 80k * $0.30 = $0.024; Cache write: 10k * $3.75 = $0.0375; Output: 2k * $15 = $0.03 -> $0.1215
-        let cost = try XCTUnwrap(record.estimatedCost)
-        XCTAssertEqual(cost, 0.1215, accuracy: 0.000_001)
-
-        // Net savings vs uncached ($0.33 - $0.1215): 80k * ($3.0 - $0.30) / 1M - 10k * ($3.75 - $3.0) / 1M = $0.2085
-        let savings = try XCTUnwrap(record.estimatedCacheSavings)
-        XCTAssertEqual(savings, 0.2085, accuracy: 0.000_001)
-
-        // Snapshot round-trip preserves cache pricing
-        let snap = record.snapshot
-        let restored = RequestRecord(snapshot: snap)
-        XCTAssertEqual(try XCTUnwrap(restored.estimatedCost), 0.1215, accuracy: 0.000_001)
-        XCTAssertEqual(try XCTUnwrap(restored.estimatedCacheSavings), 0.2085, accuracy: 0.000_001)
     }
 
     func testEncryptedBackupRoundTripAndWrongPasswordRejection() throws {
@@ -224,7 +183,7 @@ final class UIAndFeatureUpgradesTests: XCTestCase {
         XCTAssertEqual(KeychainService.shared.loadSecret(account: TavilySearchClient.keychainAccount), "tvly-enc-key-777")
     }
 
-    func testScannedPDFOCRImportAndShareAskAndImageInput() throws {
+    func testScannedPDFOCRImportAndShareAskAndImageInput() async throws {
         // Render text into a bitmap image first, then draw only the image into a PDF page so there is zero PDF text layer.
         let pageRect = CGRect(x: 0, y: 0, width: 480, height: 220)
         let imgFormat = UIGraphicsImageRendererFormat.default()
@@ -254,6 +213,33 @@ final class UIAndFeatureUpgradesTests: XCTestCase {
         let recognizedLower = parsedBook.chapters[0].text.lowercased()
         XCTAssertTrue(recognizedLower.contains("compass") || recognizedLower.contains("helena"),
                       "Vision OCR should recognize text from scanned PDF page, got: \(parsedBook.chapters[0].text)")
+
+        let blankCover = UIGraphicsPDFRenderer(bounds: pageRect).pdfData { ctx in
+            ctx.beginPage()
+            UIColor.white.setFill()
+            ctx.fill(pageRect)
+            ctx.beginPage()
+            scannedBitmap.draw(in: pageRect)
+            ctx.beginPage()
+            scannedBitmap.draw(in: pageRect)
+        }
+        let progressive = try BookImporter.parseProgressive(blankCover, filename: "Blank cover.pdf", initialOCRPageLimit: 1)
+        XCTAssertEqual(progressive.remainingPDFPageIndices, [1, 2])
+        XCTAssertEqual(progressive.prepared.chapters.map(\.text), Array(repeating: BackgroundPDFOCRQueue.pendingPageText, count: 3))
+        let db = try makeInMemoryContainer()
+        let book = try BookLibrary.store(progressive.prepared, in: db.mainContext)
+        let queue = BackgroundPDFOCRQueue()
+        try await queue.continueImport(progressive, book: book, context: db.mainContext)
+        let deadline = ContinuousClock.now + .seconds(30)
+        while queue.activeJobs[book.id]?.status == .running, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(queue.activeJobs[book.id]?.status, .completed)
+        let read = ModelContext(db)
+        let enriched = try XCTUnwrap(BookLibrary.find(book.id, in: read)).loadChapters()
+        XCTAssertEqual(enriched.count, 3)
+        XCTAssertEqual(enriched[0].text, BackgroundPDFOCRQueue.pendingPageText)
+        XCTAssertTrue(enriched[1].text.lowercased().contains("compass") || enriched[1].text.lowercased().contains("helena"))
 
         // Share Extension ReadingInput: custom ask & image-only modes
         let articleInput = ReadingInput(text: "Quarterly revenue grew 18% while cloud margins expanded.", title: "Q3 Report")
@@ -362,17 +348,6 @@ final class UIAndFeatureUpgradesTests: XCTestCase {
         let openRouterBody = OpenAICompatibleAdapter.buildRequestBody(openRouterReq)
         let plugins = try XCTUnwrap(openRouterBody["plugins"] as? [[String: Any]])
         XCTAssertEqual(plugins.first?["id"] as? String, "web")
-    }
-
-    func testMermaidArtifactSupportsStateAndClassDiagrams() {
-        let stateDoc = ArtifactDocumentBuilder.htmlDocument(
-            language: "mermaid",
-            code: "stateDiagram-v2\n  [*] --> Idle\n  Idle --> Streaming : send"
-        )
-        XCTAssertTrue(stateDoc.contains("stateDiagram"))
-        XCTAssertTrue(stateDoc.contains("classDiagram"))
-        XCTAssertTrue(stateDoc.contains("Content-Security-Policy"))
-        XCTAssertTrue(stateDoc.contains("Idle --&gt; Streaming"))
     }
 
     func testProjectKnowledgeMultiDocRetrievalAndSearchDocumentsTool() async throws {

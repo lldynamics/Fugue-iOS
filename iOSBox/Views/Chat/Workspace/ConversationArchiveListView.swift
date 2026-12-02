@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+import UIKit
 
 extension ConversationListView {
     @ViewBuilder
@@ -16,16 +17,27 @@ extension ConversationListView {
 
         let list = List {
             if !compact && searchQuery.text.isEmpty {
-                Section {
+                Section(isExpanded: $padWorkspaceExpanded) {
                     padSpaceSectionRows
                 } header: {
-                    Text("工作空间")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(DS.Surface.inkSecondary)
+                    HStack {
+                        Text("工作空间")
+                        if !padWorkspaceExpanded { Text(verbatim: activePadSpace.title) }
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(DS.Surface.inkSecondary)
+                    .frame(minHeight: DS.TouchTarget.minimum)
+                    .accessibilityIdentifier("pad.space.disclosure")
                 }
             }
 
-            if !searchQuery.text.isEmpty || !tags.isEmpty || showOnlyBookmarked || !bookmarkedConversationIDs.isEmpty || !conversations.isEmpty {
+            if !compact && searchQuery.text.isEmpty && !conversations.isEmpty {
+                Section {
+                    padHistoryControls(tags: tags)
+                }
+                .listRowInsets(EdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14))
+                .listRowBackground(Color.clear)
+            } else if !searchQuery.text.isEmpty || !tags.isEmpty || showOnlyBookmarked || !bookmarkedConversationIDs.isEmpty || !conversations.isEmpty {
                 Section {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
@@ -66,10 +78,7 @@ extension ConversationListView {
                                     title: isBatchSelecting ? String(localized: "完成") : String(localized: "批量管理"),
                                     selected: isBatchSelecting
                                 ) {
-                                    withAnimation(.easeInOut(duration: 0.16)) {
-                                        isBatchSelecting.toggle()
-                                        batchSelectedIDs.removeAll()
-                                    }
+                                    toggleBatchSelection()
                                 }
                             }
                         }
@@ -107,11 +116,15 @@ extension ConversationListView {
             } else {
                 ConversationSearchResults(
                     conversations: conversations,
+                    matchingDrafts: searchScope == .books ? [] : drafts.filter {
+                        store.previews[$0.id]?.matches(searchQuery.text, in: $0) == true
+                    },
                     query: searchQuery,
                     session: historySearch,
                     retry: { searchRevision += 1 },
                     onSelectConversation: { conv in
-                        openConversation(conv)
+                        historySearchPresented = false
+                        openSearchConversation(conv)
                     },
                     onSelectRoute: openSearchRoute,
                     onSelectBookHit: { hit in
@@ -138,7 +151,7 @@ extension ConversationListView {
                     placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索对话与书架")
         .safeAreaInset(edge: .bottom) {
             if isBatchSelecting {
-                batchActionBar
+                batchActionBar(compact: compact)
             }
         }
         .alert("批量设置标签", isPresented: $showBatchTagAlert) {
@@ -156,6 +169,57 @@ extension ConversationListView {
             Button("全部删除", role: .destructive) { deleteBatchSelected() }
             Button("立即永久删除", role: .destructive) { deleteBatchSelected(allowUndo: false) }
             Button("取消", role: .cancel) {}
+        }
+    }
+
+    private func toggleBatchSelection() {
+        withAnimation(.easeInOut(duration: 0.16)) {
+            isBatchSelecting.toggle()
+            batchSelectedIDs.removeAll()
+        }
+    }
+
+    private func padHistoryControls(tags: [String]) -> some View {
+        HStack {
+            Menu {
+                Button("全部对话") {
+                    selectedFilterTag = nil
+                    showOnlyBookmarked = false
+                }
+                if showOnlyBookmarked || !bookmarkedConversationIDs.isEmpty {
+                    Toggle("含收藏", isOn: $showOnlyBookmarked)
+                }
+                ForEach(tags, id: \.self) { tag in
+                    Button {
+                        selectedFilterTag = selectedFilterTag == tag ? nil : tag
+                    } label: {
+                        if selectedFilterTag == tag { Label(tag, systemImage: "checkmark") }
+                        else { Text(verbatim: tag) }
+                    }
+                }
+                Divider()
+                Button { showBookmarksHub = true } label: { Label("收藏夹", systemImage: "bookmark") }
+                if !isBatchSelecting {
+                    Button(action: toggleBatchSelection) { Label("批量管理", systemImage: "checklist") }
+                        .accessibilityIdentifier("pad.history.batch")
+                }
+            } label: {
+                HStack(spacing: DS.Spacing.xs) {
+                    Text(verbatim: selectedFilterTag ?? (showOnlyBookmarked ? String(localized: "含收藏") : String(localized: "全部对话")))
+                    if selectedFilterTag != nil && showOnlyBookmarked { Image(systemName: "bookmark.fill") }
+                    Image(systemName: "chevron.down").font(.caption2)
+                }
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier("pad.history.menu")
+            if isBatchSelecting {
+                Button("完成", action: toggleBatchSelection)
+                    .buttonStyle(.borderless)
+                    .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+            }
         }
     }
 
@@ -179,11 +243,11 @@ extension ConversationListView {
         .buttonStyle(.plain)
     }
 
-    func conversationPreview(_ conv: Conversation, font: Font = .caption) -> some View {
+    func conversationPreview(_ conv: Conversation, font: Font = .caption, showsDraftSummary: Bool = true) -> some View {
         HStack(spacing: 6) {
             if let summary = ChatDraftStore.shared.previews[conv.id]?.summary {
                 Text("草稿").fontWeight(.semibold).foregroundStyle(theme.readableText).fixedSize()
-                Text(verbatim: summary).foregroundStyle(DS.Surface.inkSecondary)
+                if showsDraftSummary { Text(verbatim: summary).foregroundStyle(DS.Surface.inkSecondary) }
             } else if conv.messageCount > 0 {
                 let preview = conv.lastMessagePreview.trimmingCharacters(in: .whitespacesAndNewlines)
                 let fallbackText: String = {
@@ -223,6 +287,7 @@ extension ConversationListView {
     @ViewBuilder
     private func conversationRow(_ conv: Conversation, compact: Bool = false) -> some View {
         let isSelected = (usesPhoneWorkspace || activePadSpace == .chat) && (splitSelection ?? landingDraft)?.id == conv.id && splitSearchRoute == nil
+        let draftHeading = compact ? nil : ChatDraftStore.shared.previews[conv.id]?.heading(for: conv)
         let rowBody = HStack(spacing: DS.Spacing.sm) {
             if compact {
                 let symbol = conv.isArenaMode ? "arrow.left.arrow.right" : (conv.isGroupMode ? "person.2" : "doc.text")
@@ -247,7 +312,7 @@ extension ConversationListView {
             }
             VStack(alignment: .leading, spacing: 2) {
                 if dynamicTypeSize.isAccessibilitySize {
-                    Text(conv.title)
+                    Text(verbatim: draftHeading ?? conv.title)
                         .font(.body.weight(isSelected ? .semibold : .medium))
                         .lineLimit(3)
                         .fixedSize(horizontal: false, vertical: true)
@@ -260,7 +325,7 @@ extension ConversationListView {
                         .foregroundStyle(DS.Surface.inkSecondary)
                 } else {
                     HStack(spacing: DS.Spacing.xs) {
-                        Text(conv.title)
+                        Text(verbatim: draftHeading ?? conv.title)
                             .font((compact ? Font.body : .subheadline).weight(isSelected ? .semibold : .medium))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
@@ -278,7 +343,7 @@ extension ConversationListView {
                     }
                 }
 
-                conversationPreview(conv)
+                conversationPreview(conv, showsDraftSummary: draftHeading == nil)
             }
             .frame(maxWidth: compact ? .infinity : nil, alignment: .leading)
             if compact && !isBatchSelecting {
@@ -311,6 +376,7 @@ extension ConversationListView {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .hoverEffect(.highlight)
             } else {
                 Button {
                     preferences.triggerSelectionHaptic()
@@ -319,6 +385,14 @@ extension ConversationListView {
                     rowBody
                 }
                 .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .onDrag {
+                    NSItemProvider(object: WorkspaceNavigation.makeSceneActivity(
+                        conversationID: conv.id,
+                        padSpace: .chat,
+                        title: conv.title
+                    ))
+                }
                 .listRowBackground(
                     RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
                         .fill(isSelected ? theme.softFill : (compact ? DS.Surface.canvas : DS.Surface.card))
@@ -330,6 +404,26 @@ extension ConversationListView {
             if scenePhase == .active { await ChatDraftStore.shared.loadPreview(for: conv.id) }
         }
         .contextMenu {
+            if UIApplication.shared.supportsMultipleScenes {
+                Button {
+                    let activity = WorkspaceNavigation.makeSceneActivity(
+                        conversationID: conv.id,
+                        padSpace: .chat,
+                        title: conv.title
+                    )
+                    UIApplication.shared.requestSceneSessionActivation(
+                        nil,
+                        userActivity: activity,
+                        options: nil,
+                        errorHandler: nil
+                    )
+                } label: {
+                    Label("在新窗口中打开", systemImage: "uiwindow.split.2x1")
+                }
+
+                Divider()
+            }
+
             Button {
                 conv.setPinned(!conv.isPinned)
                 try? modelContext.save()
@@ -390,48 +484,131 @@ extension ConversationListView {
         }
     }
 
-    private var batchActionBar: some View {
-        HStack(spacing: DS.Spacing.sm) {
-            Text("已选 \(batchSelectedIDs.count) 项")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-            Spacer()
-            Button("批量标签") {
-                batchTagDraft = ""
-                showBatchTagAlert = true
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(batchSelectedIDs.isEmpty)
-
-            Menu("批量导出") {
-                Button {
-                    exportBatchSelected(asPDF: false)
-                } label: {
-                    Label("导出为 Markdown", systemImage: "doc.text")
+    @ViewBuilder
+    private func batchActionBar(compact: Bool) -> some View {
+        if compact {
+            HStack(spacing: DS.Spacing.sm) {
+                Text("已选 \(batchSelectedIDs.count) 项")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("批量标签") {
+                    batchTagDraft = ""
+                    showBatchTagAlert = true
                 }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(batchSelectedIDs.isEmpty)
 
-                Button {
-                    exportBatchSelected(asPDF: true)
-                } label: {
-                    Label("导出为 PDF", systemImage: "doc.richtext")
+                Menu("批量导出") {
+                    Button {
+                        exportBatchSelected(asPDF: false)
+                    } label: {
+                        Label("导出为 Markdown", systemImage: "doc.text")
+                    }
+
+                    Button {
+                        exportBatchSelected(asPDF: true)
+                    } label: {
+                        Label("导出为 PDF", systemImage: "doc.richtext")
+                    }
                 }
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(batchSelectedIDs.isEmpty)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(batchSelectedIDs.isEmpty)
 
-            Button("删除 (\(batchSelectedIDs.count))", role: .destructive) {
-                showBatchDeleteConfirm = true
+                Button("删除 (\(batchSelectedIDs.count))", role: .destructive) {
+                    showBatchDeleteConfirm = true
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+                .controlSize(.small)
+                .disabled(batchSelectedIDs.isEmpty)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(.red)
-            .controlSize(.small)
-            .disabled(batchSelectedIDs.isEmpty)
+            .padding(.horizontal, DS.Spacing.lg)
+            .padding(.vertical, DS.Spacing.sm)
+            .background(DS.Surface.drawer)
+        } else {
+            let visibleIDs = Set(filteredConversations.map(\.id))
+            let allSelected = !visibleIDs.isEmpty && visibleIDs.isSubset(of: batchSelectedIDs)
+            VStack(spacing: DS.Spacing.xs) {
+                Divider().overlay(DS.Surface.hairline)
+
+                HStack {
+                    Text("已选 \(batchSelectedIDs.count) 项")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(DS.Surface.inkSecondary)
+                    Spacer()
+                    Button(allSelected ? String(localized: "取消全选") : String(localized: "全选")) {
+                        if allSelected {
+                            batchSelectedIDs.subtract(visibleIDs)
+                        } else {
+                            batchSelectedIDs.formUnion(visibleIDs)
+                        }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(theme.readableText)
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .disabled(visibleIDs.isEmpty)
+                }
+                .padding(.horizontal, DS.Spacing.md)
+                .padding(.top, DS.Spacing.xxs)
+
+                HStack(spacing: DS.Spacing.xs) {
+                    Button {
+                        batchTagDraft = ""
+                        showBatchTagAlert = true
+                    } label: {
+                        Label("标签", systemImage: "tag")
+                            .font(.caption.weight(.medium))
+                            .frame(maxWidth: .infinity, minHeight: 34)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .hoverEffect(.highlight)
+                    .disabled(batchSelectedIDs.isEmpty)
+
+                    Menu {
+                        Button {
+                            exportBatchSelected(asPDF: false)
+                        } label: {
+                            Label("导出为 Markdown", systemImage: "doc.text")
+                        }
+
+                        Button {
+                            exportBatchSelected(asPDF: true)
+                        } label: {
+                            Label("导出为 PDF", systemImage: "doc.richtext")
+                        }
+                    } label: {
+                        Label("导出", systemImage: "square.and.arrow.up")
+                            .font(.caption.weight(.medium))
+                            .frame(maxWidth: .infinity, minHeight: 34)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .hoverEffect(.highlight)
+                    .disabled(batchSelectedIDs.isEmpty)
+
+                    Button(role: .destructive) {
+                        showBatchDeleteConfirm = true
+                    } label: {
+                        Label("删除", systemImage: "trash")
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 34)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                    .controlSize(.small)
+                    .hoverEffect(.highlight)
+                    .disabled(batchSelectedIDs.isEmpty)
+                }
+                .padding(.horizontal, DS.Spacing.md)
+                .padding(.bottom, DS.Spacing.sm)
+            }
+            .background(DS.Surface.drawer)
         }
-        .padding(.horizontal, DS.Spacing.lg)
-        .padding(.vertical, DS.Spacing.sm)
-        .background(DS.Surface.drawer)
     }
 
     private func exportBatchSelected(asPDF: Bool) {

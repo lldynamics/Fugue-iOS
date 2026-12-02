@@ -30,14 +30,24 @@ final class ActiveInlineWebViewLimiter {
     }
 }
 @MainActor
-private enum ArtifactContentRuleListProvider {
-    private static let identifier = "iOSBoxOfflineArtifactRules"
+enum ArtifactContentRuleListProvider {
+    private static let identifier = "iOSBoxOfflineArtifactRulesV2"
     private static let blockRules = """
-    [{"trigger":{"url-filter":"^(https?|wss?|ftp)://"},"action":{"type":"block"}}]
+    [
+      {"trigger":{"url-filter":"^https?://"},"action":{"type":"block"}},
+      {"trigger":{"url-filter":"^wss?://"},"action":{"type":"block"}},
+      {"trigger":{"url-filter":"^ftp://"},"action":{"type":"block"}}
+    ]
     """
     private static var cached: WKContentRuleList?
     private static var waiters: [(WKContentRuleList?) -> Void] = []
     private static var isLoading = false
+
+    static var cachedList: WKContentRuleList? { cached }
+
+    static func prewarm() {
+        load { _ in }
+    }
 
     static func load(completion: @escaping @MainActor (WKContentRuleList?) -> Void) {
         if let cached {
@@ -91,30 +101,44 @@ struct SandboxedArtifactWebView: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.defaultWebpagePreferences.allowsContentJavaScript = allowsJavaScript
-        config.userContentController.addUserScript(WKUserScript(
-            source: ArtifactDocumentBuilder.webrtcGuardJS,
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: false
-        ))
+        if allowsJavaScript {
+            config.userContentController.addUserScript(WKUserScript(
+                source: ArtifactDocumentBuilder.webrtcGuardJS,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: false
+            ))
+        }
+        let coordinator = context.coordinator
+        if let precompiled = ArtifactContentRuleListProvider.cachedList {
+            config.userContentController.add(precompiled)
+            coordinator.ruleListInstalled = true
+        }
 
-        let webView = WKWebView(frame: .zero, configuration: config)
-        webView.navigationDelegate = context.coordinator
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 380, height: 480), configuration: config)
+        webView.navigationDelegate = coordinator
         webView.allowsLinkPreview = false
         webView.isOpaque = false
         webView.backgroundColor = .clear
+        webView.scrollView.backgroundColor = .clear
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
         exportHandle?.attach(webView)
 
-        let coordinator = context.coordinator
         let initialHTML = html
-        ArtifactContentRuleListProvider.load { list in
-            // Fail closed: never load untrusted markup without the network-blocking rule list.
-            guard let list else { return }
-            webView.configuration.userContentController.add(list)
-            coordinator.ruleListInstalled = true
-            let targetHTML = coordinator.pendingHTML ?? initialHTML
-            coordinator.loadedHTML = targetHTML
+        if coordinator.ruleListInstalled {
+            coordinator.loadedHTML = initialHTML
             coordinator.allowNextLoadHTML = true
-            webView.loadHTMLString(targetHTML, baseURL: nil)
+            webView.loadHTMLString(initialHTML, baseURL: URL(string: "about:blank"))
+        } else {
+            ArtifactContentRuleListProvider.load { list in
+                // Fail closed: never load untrusted markup without the network-blocking rule list.
+                guard let list else { return }
+                webView.configuration.userContentController.add(list)
+                coordinator.ruleListInstalled = true
+                let targetHTML = coordinator.pendingHTML ?? initialHTML
+                coordinator.loadedHTML = targetHTML
+                coordinator.allowNextLoadHTML = true
+                webView.loadHTMLString(targetHTML, baseURL: URL(string: "about:blank"))
+            }
         }
         return webView
     }
@@ -128,7 +152,7 @@ struct SandboxedArtifactWebView: UIViewRepresentable {
             if context.coordinator.loadedHTML != html {
                 context.coordinator.loadedHTML = html
                 context.coordinator.allowNextLoadHTML = true
-                uiView.loadHTMLString(html, baseURL: nil)
+                uiView.loadHTMLString(html, baseURL: URL(string: "about:blank"))
             }
         } else {
             context.coordinator.pendingHTML = html

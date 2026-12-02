@@ -66,7 +66,7 @@ final class WidgetSnapshotService {
         return WidgetSnapshot(
             updatedAt: now,
             readyModelCount: readyCount,
-            bookmarkedCount: max(0, bookmarkedCount),
+            bookmarkedCount: isAppLocked ? 0 : max(0, bookmarkedCount),
             showRecentTitles: effectiveShowRecent,
             recentConversations: recent
         )

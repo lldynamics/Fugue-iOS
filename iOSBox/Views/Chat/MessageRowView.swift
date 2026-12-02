@@ -41,6 +41,9 @@ struct MessageRowView: View {
     @State var preferences = AppPreferences.shared
     @Environment(\.colorScheme) var colorScheme
     @Environment(\.usesPhoneWorkspace) var usesPhoneWorkspace
+    @Environment(\.dynamicTypeSize) var dynamicTypeSize
+    @Environment(\.arenaReasoningExpanded) var arenaReasoningExpanded
+    @Environment(\.onToggleArenaReasoning) var onToggleArenaReasoning
     @ScaledMetric(relativeTo: .body) var baseBodySize: CGFloat = 17
 
     var body: some View {

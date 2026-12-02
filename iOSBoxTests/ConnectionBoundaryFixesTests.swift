@@ -307,11 +307,11 @@ final class ConnectionBoundaryFixesTests: XCTestCase {
             return .init(statusCode: 200, contentType: "text/event-stream", body: "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n", keepOpen: false)
         }
 
-        let secretBaseURL = "https://\(openAIHost)/secret-team-token/v1?gw_key=super-secret-query"
+        let relayURL = "https://\(openAIHost)/v1?channel=alpha"
         let openAIReq = LLMChatRequest(
             providerName: "Relay",
             protocolType: .openAICompatible,
-            baseURL: secretBaseURL,
+            baseURL: relayURL,
             apiKey: "sk-1",
             customHeaders: [],
             modelID: "deepseek-chat",
@@ -340,6 +340,8 @@ final class ConnectionBoundaryFixesTests: XCTestCase {
         XCTAssertEqual(BoundaryMockURLProtocol.count(for: openAIHost), 3, "Turn 2 skips stream_options immediately without a wasted 400 request")
 
         // Persisted UserDefaults payload must never contain raw host, path token, or query secret
+        let legacyURL = "https://\(openAIHost)/secret-team-token/v1?gw_key=super-secret-query"
+        cache.markUnsupported([.streamOptions], protocolType: .openAICompatible, baseURL: legacyURL, modelID: "legacy")
         let rawStored = try XCTUnwrap(defaults.data(forKey: GatewayCapabilityCache.storageKey))
         let storedText = String(decoding: rawStored, as: UTF8.self)
         XCTAssertFalse(storedText.contains(openAIHost))
@@ -414,12 +416,12 @@ final class ConnectionBoundaryFixesTests: XCTestCase {
         )
 
         // 3d. TTL expiry re-enables probing
-        XCTAssertTrue(cache.isUnsupported(.streamOptions, protocolType: .openAICompatible, baseURL: secretBaseURL, modelID: "deepseek-chat"))
+        XCTAssertTrue(cache.isUnsupported(.streamOptions, protocolType: .openAICompatible, baseURL: relayURL, modelID: "deepseek-chat"))
         XCTAssertFalse(
             cache.isUnsupported(
                 .streamOptions,
                 protocolType: .openAICompatible,
-                baseURL: secretBaseURL,
+                baseURL: relayURL,
                 modelID: "deepseek-chat",
                 now: Date().addingTimeInterval(3601)
             )
@@ -447,11 +449,11 @@ final class ConnectionBoundaryFixesTests: XCTestCase {
             "https://contoso.openai.azure.com/openai/deployments/gpt-4o/models?api-version=2024-10-21"
         )
 
-        // Custom raw gateway with trailing # and percent-encoded query parameter
-        let rawGateway = "https://proxy.example.com/custom?sig=ab%2Bcd#"
+        // Custom raw gateway with a trailing # and a percent-encoded routing option.
+        let rawGateway = "https://proxy.example.com/custom?channel=ab%2Dcd#"
         XCTAssertEqual(
             try EndpointResolver.chatEndpoint(baseURL: rawGateway, protocolType: .openAICompatible).absoluteString,
-            "https://proxy.example.com/custom/chat/completions?sig=ab%2Bcd"
+            "https://proxy.example.com/custom/chat/completions?channel=ab%2Dcd"
         )
 
         // Anthropic gateway with query parameter
@@ -471,6 +473,19 @@ final class ConnectionBoundaryFixesTests: XCTestCase {
             try EndpointResolver.modelsEndpoint(baseURL: geminiGateway, protocolType: .gemini).absoluteString,
             "https://gemini-proxy.example.com/v1beta/models?channel=alpha&pageSize=200"
         )
+    }
+
+    func testProviderAddressesRejectEmbeddedCredentials() {
+        for address in [
+            "https://user:fake@example.com/v1",
+            "https://example.com/v1?sig=fixture",
+            "https://example.com/v1?%61pi_key=fixture",
+            "https://example.com/%73k-fixture/v1",
+            "https://example.com/v1#private"
+        ] {
+            XCTAssertFalse(EndpointResolver.isSafeProviderAddress(address))
+            XCTAssertThrowsError(try EndpointResolver.chatEndpoint(baseURL: address, protocolType: .openAICompatible))
+        }
     }
 
     // MARK: - 5. ShortcutService Rejects Unready Seeded / Plain-HTTP Public Providers

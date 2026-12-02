@@ -4,6 +4,22 @@ import XCTest
 final class BookReadingPageTests: XCTestCase {
     private let volume = UUID()
 
+    func testOpeningOneChapterDoesNotNeedUnrelatedChapterBlobs() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = CASBlobStore(rootDirectory: root)
+        var manifest = try BookChapterCASHelper.shardChapters([
+            BookChapter(title: "First", text: "A readable paragraph."),
+            BookChapter(title: "Later", text: "Only needed if selected.")
+        ], into: store)
+        manifest[1].blobDigest = String(repeating: "0", count: 64)
+        let page = try BookReadingPage.make(manifest: manifest, preferred: 0, citation: nil, store: store)
+        XCTAssertEqual(page.paragraphs.map(\.text), ["A readable paragraph."])
+        let legacy = ReadingCitation(BookExcerpt(id: 0, chapter: "First", text: "readable"), in: volume, number: 1)
+        XCTAssertTrue(try BookReadingPage.make(manifest: manifest, preferred: 1, citation: legacy, store: store).located)
+        XCTAssertThrowsError(try BookReadingPage.make(manifest: manifest, preferred: 1, citation: nil, store: store))
+    }
+
     func testDenselyLinedChapterIsPagedWithoutLosingLastParagraph() throws {
         let chapter = BookChapter(title: "A", text: (0...600).map(String.init).joined(separator: "\n"))
         let first = try BookReadingPage.make(chapters: [chapter], preferred: 0, citation: nil)

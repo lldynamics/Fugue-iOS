@@ -74,6 +74,22 @@ enum ChatDraftPreview: Equatable, Decodable, Sendable {
         case .quotation(let line): String(localized: "引用：\(line)")
         }
     }
+
+    func matches(_ query: String, in conversation: Conversation) -> Bool {
+        guard let summary else { return false }
+        return summary.localizedStandardContains(query) || conversation.title.localizedStandardContains(query)
+    }
+
+    func heading(for conversation: Conversation) -> String? {
+        guard conversation.messageCount == 0, Conversation.isDefaultTitle(conversation.title) else { return nil }
+        guard case .text(let line) = self else { return summary }
+        var heading = line
+        line.enumerateSubstrings(in: line.startIndex..<line.endIndex, options: .bySentences) { sentence, _, _, stop in
+            if let sentence { heading = sentence.trimmingCharacters(in: .whitespacesAndNewlines) }
+            stop = true
+        }
+        return heading
+    }
 }
 
 @Observable @MainActor
@@ -195,15 +211,44 @@ final class ChatDraftStore {
         return try JSONDecoder().decode(ChatDraft.self, from: Data(contentsOf: url))
     }
 
-    func hasDraftFile(for id: UUID) -> Bool {
-        hasPendingWrite(for: id) || FileManager.default.fileExists(atPath: fileURL(id).path)
+    func backupDraftPresence() -> @Sendable (UUID) -> Bool {
+        let pending = Set(unsaved.keys)
+        let folder = directory
+        return { id in
+            pending.contains(id) || FileManager.default.fileExists(atPath: folder.appendingPathComponent(id.uuidString + ".json").path)
+        }
     }
 
     func snapshots(for conversationIDs: [UUID]) throws -> [UUID: ChatDraft] {
+        try Self.collectSnapshots(ids: conversationIDs, load: draftForRecovery)
+    }
+
+    func archiveSnapshots(for conversationIDs: [UUID]) async throws -> [UUID: ChatDraft] {
+        // Capture loaded and pending editor state at the same point as enqueuing the disk read.
+        // Later saves and removals run after the read on this same serial queue.
+        let active = states.compactMapValues { $0.value?.currentDraft }
+        let captured = unsaved.merging(active, uniquingKeysWith: { _, editor in editor })
+        let folder = directory
+        return try await withCheckedThrowingContinuation { continuation in
+            ioQueue.async {
+                do {
+                    let saved = try Self.collectSnapshots(ids: conversationIDs) { id in
+                        if let value = captured[id] { return value }
+                        let path = folder.appendingPathComponent(id.uuidString + ".json")
+                        guard FileManager.default.fileExists(atPath: path.path) else { return ChatDraft() }
+                        return try JSONDecoder().decode(ChatDraft.self, from: Data(contentsOf: path))
+                    }
+                    continuation.resume(returning: saved)
+                } catch { continuation.resume(throwing: error) }
+            }
+        }
+    }
+
+    private nonisolated static func collectSnapshots(ids: [UUID], load: (UUID) throws -> ChatDraft) throws -> [UUID: ChatDraft] {
         var result: [UUID: ChatDraft] = [:]
         var remaining = BackupService.maximumFileBytes / 4 * 3
-        for id in conversationIDs {
-            let draft = try draftForRecovery(id)
+        for id in ids {
+            let draft = try load(id)
             guard !draft.isEmpty else { continue }
             remaining -= draft.text.utf8.count + (draft.quotedText?.utf8.count ?? 0)
             for attachment in draft.attachments {
@@ -348,7 +393,7 @@ final class ChatDraftState {
     private(set) var isDeleted = false
     private let id: UUID
     private let store: ChatDraftStore
-    @ObservationIgnored private var lastSavedDraft: ChatDraft?
+    private var lastSavedDraft: ChatDraft?
     @ObservationIgnored private var autosaveTask: Task<Void, Never>?
     @ObservationIgnored private var unlockObserver: NotificationObserverToken?
 
@@ -370,8 +415,18 @@ final class ChatDraftState {
             && (!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
     }
 
+    var hasContent: Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty || quotedText?.isEmpty == false
+    }
+
     var isSaved: Bool {
         isLoaded && !isDeleted && persistenceError == nil && currentDraft == lastSavedDraft
+    }
+
+    func savedHeading(for conversation: Conversation) -> String? {
+        guard let saved = lastSavedDraft else { return nil }
+        return ChatDraftPreview(text: saved.text, attachmentCount: saved.attachments.count, quotedText: saved.quotedText)
+            .heading(for: conversation)
     }
 
     fileprivate var currentDraft: ChatDraft? {

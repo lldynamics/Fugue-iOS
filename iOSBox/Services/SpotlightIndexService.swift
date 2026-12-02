@@ -16,6 +16,9 @@ final class SpotlightIndexService {
     private static let pendingDeletesKey = "com.iosbox.spotlightPendingDeletes"
     private let conversationsAwaitingPurge = NSHashTable<Conversation>.weakObjects()
     private var purging = false
+    private var indexWrites: Task<Void, Never>?
+    private var purgeRetry: Task<Void, Never>?
+    private var purgeRetrySeconds = 2
     private var deleting = false
     var hasPendingCleanup: Bool {
         defaults.bool(forKey: Self.pendingPurgeKey) || !(defaults.stringArray(forKey: Self.pendingDeletesKey) ?? []).isEmpty
@@ -92,12 +95,16 @@ final class SpotlightIndexService {
 
     private func retryPurge() {
         guard !purging, CSSearchableIndex.isIndexingAvailable() else { return }
+        purgeRetry?.cancel()
+        purgeRetry = nil
         purging = true
         Task { @MainActor in
             defer { purging = false }
             do {
+                await indexWrites?.value
                 try await CSSearchableIndex.default().deleteAllSearchableItems()
                 defaults.removeObject(forKey: Self.pendingPurgeKey)
+                purgeRetrySeconds = 2
                 if isEnabled {
                     let waiting = conversationsAwaitingPurge.allObjects
                     conversationsAwaitingPurge.removeAllObjects()
@@ -106,7 +113,23 @@ final class SpotlightIndexService {
                         indexConversation(conversation)
                     }
                 }
-            } catch { return }
+            } catch {
+                let delay = purgeRetrySeconds
+                purgeRetrySeconds = min(delay * 2, 60)
+                purgeRetry = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                    self?.retryPurge()
+                }
+            }
+        }
+    }
+
+    private func enqueueIndexWrite(_ items: [CSSearchableItem]) {
+        let previous = indexWrites
+        indexWrites = Task { @MainActor in
+            await previous?.value
+            guard isEnabled, !defaults.bool(forKey: Self.pendingPurgeKey) else { return }
+            try? await CSSearchableIndex.default().indexSearchableItems(items)
         }
     }
 
@@ -116,7 +139,9 @@ final class SpotlightIndexService {
         defaults.set(Array(pending), forKey: Self.pendingDeletesKey)
         guard !deleting, CSSearchableIndex.isIndexingAvailable() else { return }
         deleting = true
-        Task { @MainActor in
+        let previous = indexWrites
+        indexWrites = Task { @MainActor in
+            await previous?.value
             do {
                 try await CSSearchableIndex.default().deleteSearchableItems(withIdentifiers: Array(pending))
                 let remaining = Set(defaults.stringArray(forKey: Self.pendingDeletesKey) ?? []).subtracting(pending)
@@ -127,7 +152,7 @@ final class SpotlightIndexService {
         }
     }
 
-    func indexConversation(_ conversation: Conversation) {
+    func indexConversation(_ conversation: Conversation, changedMessages: [ChatMessage]? = nil) {
         if isAppLockActive {
             if !persistedIdentifiers.isEmpty || !recentIndexedEntries.isEmpty {
                 clearAllIndexedItems()
@@ -135,7 +160,7 @@ final class SpotlightIndexService {
             return
         }
         guard isEnabled else { return }
-        let (items, staleMessageKeys) = buildSearchableItems(for: conversation)
+        let (items, staleMessageKeys) = buildSearchableItems(for: conversation, changedMessages: changedMessages)
         if !staleMessageKeys.isEmpty {
             lastDeletedIdentifiers = staleMessageKeys
         }
@@ -148,7 +173,7 @@ final class SpotlightIndexService {
         deleteIdentifiers(staleMessageKeys)
         guard CSSearchableIndex.isIndexingAvailable() else { return }
         if !items.isEmpty {
-            CSSearchableIndex.default().indexSearchableItems(items, completionHandler: nil)
+            enqueueIndexWrite(items)
         }
     }
 
@@ -229,7 +254,7 @@ final class SpotlightIndexService {
         deleteIdentifiers(staleKeys)
         guard CSSearchableIndex.isIndexingAvailable() else { return }
         if !batchItems.isEmpty {
-            CSSearchableIndex.default().indexSearchableItems(batchItems, completionHandler: nil)
+            enqueueIndexWrite(batchItems)
         }
     }
 
@@ -250,7 +275,7 @@ final class SpotlightIndexService {
         }
     }
 
-    private func buildSearchableItems(for conversation: Conversation) -> (items: [CSSearchableItem], staleMessageKeys: [String]) {
+    private func buildSearchableItems(for conversation: Conversation, changedMessages: [ChatMessage]? = nil) -> (items: [CSSearchableItem], staleMessageKeys: [String]) {
         guard !conversation.isDeleted else { return ([], []) }
         let convID = conversation.id.uuidString
         var keywords: [String] = ["AI", "夜奔", "Fugue"]
@@ -282,7 +307,7 @@ final class SpotlightIndexService {
 
         // 2. Index bookmarked highlight answers inside the conversation for direct deep-linking
         var activeBookmarkKeys = Set<String>()
-        for msg in conversation.messages where msg.assistanceMetadataData != nil && !msg.content.isEmpty && msg.assistanceMetadata.isBookmarked {
+        for msg in changedMessages ?? conversation.messages where msg.assistanceMetadataData != nil && !msg.content.isEmpty && msg.assistanceMetadata.isBookmarked {
             let msgIdentifier = Self.makeIdentifier(conversationID: conversation.id, messageID: msg.id)
             activeBookmarkKeys.insert(msgIdentifier)
             let speakerLabel = msg.modelDisplayName
@@ -310,7 +335,13 @@ final class SpotlightIndexService {
 
         // Prune previously indexed message bookmarks that were un-bookmarked or deleted (including across restarts)
         let prefix = "msg:\(convID):"
-        let knownKeys = Set(recentIndexedEntries.keys).union(persistedIdentifiers)
+        let knownKeys: Set<String>
+        if let changedMessages {
+            knownKeys = Set(changedMessages.map { Self.makeIdentifier(conversationID: conversation.id, messageID: $0.id) })
+                .intersection(persistedIdentifiers)
+        } else {
+            knownKeys = Set(recentIndexedEntries.keys).union(persistedIdentifiers)
+        }
         let staleKeys = knownKeys.filter { $0.hasPrefix(prefix) && !activeBookmarkKeys.contains($0) }.sorted()
         for stale in staleKeys {
             recentIndexedEntries.removeValue(forKey: stale)

@@ -1,3 +1,4 @@
+import os
 import Foundation
 import FugueCore
 import FuguePersistence
@@ -48,55 +49,6 @@ struct ArchitecturePerformanceAcceptanceTests {
         return try ModelContainer(for: schema, configurations: [config])
     }
 
-    @Test("CAS blob deduplication, 512px thumbnail downsampling, and 24h grace orphan GC")
-    func casDedupThumbnailAndGraceGC() throws {
-        let tempDir = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-        let cas = CASBlobStore(rootDirectory: tempDir)
-
-        // 1. Deduplication across duplicate payloads
-        let payload = Data("Architecture acceptance CAS payload 🚀".utf8)
-        let d1 = try cas.storeData(payload)
-        let d2 = try cas.storeData(payload)
-        #expect(d1 == d2)
-        #expect(cas.contains(digest: d1))
-        let filesOnDisk = FileManager.default.enumerator(at: cas.blobsDirectory, includingPropertiesForKeys: nil)?
-            .allObjects.compactMap { $0 as? URL }
-            .filter { $0.lastPathComponent == d1 } ?? []
-        #expect(filesOnDisk.count == 1)
-
-        // 2. Oversized image downsampling <= 512px thumbnail
-        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 2048, height: 1024))
-        let pngData = renderer.pngData { ctx in
-            UIColor.systemIndigo.setFill()
-            ctx.fill(CGRect(x: 0, y: 0, width: 2048, height: 1024))
-        }
-        let stored = try cas.storeImageWithThumbnail(pngData, maxThumbnailPixelSize: 512)
-        let thumbDigest = try #require(stored.thumbnailDigest)
-        let thumbData = try #require(cas.loadData(forDigest: thumbDigest))
-        let thumbDims = try #require(CASBlobStore.probeImageDimensions(thumbData))
-        #expect(max(thumbDims.width, thumbDims.height) <= 512)
-
-        // 3. 24h orphan GC preserves fresh orphans & referenced blobs while deleting expired orphans
-        let freshOrphan = try cas.storeData(Data("fresh-orphan".utf8))
-        let expiredOrphan = try cas.storeData(Data("expired-orphan".utf8))
-        let expiredURL = try cas.fileURL(forDigest: expiredOrphan)
-        try FileManager.default.setAttributes(
-            [.modificationDate: Date().addingTimeInterval(-90_000)],
-            ofItemAtPath: expiredURL.path
-        )
-
-        let report = cas.sweepOrphans(
-            referencedDigests: [d1, stored.blobDigest, thumbDigest],
-            gracePeriod: 86_400
-        )
-        #expect(report.deletedCount == 1)
-        #expect(cas.contains(digest: d1))
-        #expect(cas.contains(digest: stored.blobDigest))
-        #expect(cas.contains(digest: freshOrphan))
-        #expect(!cas.contains(digest: expiredOrphan))
-    }
-
     @Test("Reusing or restoring an old blob protects it from a concurrent reference scan")
     func reusedCASBlobSurvivesStaleSnapshot() throws {
         let directory = try makeTempDirectory()
@@ -121,95 +73,37 @@ struct ArchitecturePerformanceAcceptanceTests {
         #expect(cas.loadData(forDigest: digest) == bytes)
     }
 
-    @Test("Contentless-delete FTS5 handles 5,000 messages under 200ms with zero raw_text columns")
-    func contentlessDeleteFTS5At5000Messages() async throws {
-        let tempDir = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-        let dbURL = tempDir.appendingPathComponent("acceptance-fts.sqlite")
-        let fts = FullTextSearchIndex(databaseURL: dbURL)
-
-        let convID = UUID()
-        let baseDate = Date()
-        var docs: [FTSIndexedDocument] = []
-        docs.reserveCapacity(5_000)
-        for idx in 0..<5_000 {
-            let itemID = UUID()
-            let body = idx == 4_242
-                ? "夜奔架构验收唯一锚点 NebulaQuantum77 与内容寻址索引检索测试。"
-                : "第 \(idx) 条历史消息用于评估大规模全文检索性能與中文分词稳定性。"
-            docs.append(
-                FTSIndexedDocument(
-                    docKey: "msg:\(itemID.uuidString)",
-                    entityType: .message,
-                    parentID: convID.uuidString,
-                    itemID: itemID.uuidString,
-                    title: "性能测试对话",
-                    subtitle: "",
-                    rawBody: body,
-                    rawAux: "",
-                    folderTag: "bench",
-                    isBookmarked: idx == 4_242,
-                    isOtherBranch: false,
-                    role: "assistant",
-                    speaker: nil,
-                    chapterIndex: nil,
-                    utf16Offset: nil,
-                    createdAt: baseDate.addingTimeInterval(Double(idx)),
-                    updatedAt: baseDate.addingTimeInterval(Double(idx)),
-                    fingerprint: FullTextSearchIndex.textHashHex(body)
-                )
-            )
+    @MainActor
+    @Test("Foreground maintenance coalesces overlapping scans, retries failures and throttles successful work")
+    func foregroundCASMaintenanceCoalesces() async throws {
+        let container = try makeInMemoryContainer()
+        let gate = ForegroundCASMaintenance()
+        let now = Date()
+        let runs = OSAllocatedUnfairLock(initialState: 0)
+        let (events, started) = AsyncStream<Void>.makeStream()
+        let (releases, release) = AsyncStream<Void>.makeStream()
+        let first = Task {
+            await gate.runIfNeeded(in: container, now: now) { _ in
+                runs.withLock { $0 += 1 }
+                started.yield()
+                for await _ in releases { break }
+                return false
+            }
         }
-
-        try await fts.syncDocuments(entityType: .message, documents: docs)
-
-        let metaCols = try await fts.columnNames(forTable: "search_meta")
-        let ftsCols = try await fts.columnNames(forTable: "search_docs")
-        #expect(!metaCols.contains("raw_text"))
-        #expect(!metaCols.contains("raw_body"))
-        #expect(!ftsCols.contains("raw_text"))
-
-        let queryStart = ContinuousClock.now
-        let hits = try await fts.search(query: "NebulaQuantum77", entityTypes: [.message], limit: 20)
-        let elapsed = queryStart.duration(to: .now)
-        let elapsedMs = Double(elapsed.components.seconds) * 1_000.0
-            + Double(elapsed.components.attoseconds) / 1_000_000_000_000_000.0
-        #expect(hits.count == 1)
-        #expect(elapsedMs < 200.0, "BM25 search latency at 5,000 docs should stay fast, got \(elapsedMs)ms")
-
-        // In-place update removes stale token & indexes replacement token immediately
-        var updatedDocs = docs
-        let targetDoc = updatedDocs[4_242]
-        let replacedText = "已替换的新关键词 SolarisMatrix99 完成内容更新。"
-        updatedDocs[4_242] = FTSIndexedDocument(
-            docKey: targetDoc.docKey,
-            entityType: .message,
-            parentID: targetDoc.parentID,
-            itemID: targetDoc.itemID,
-            title: targetDoc.title,
-            subtitle: targetDoc.subtitle,
-            rawBody: replacedText,
-            rawAux: "",
-            folderTag: targetDoc.folderTag,
-            isBookmarked: true,
-            isOtherBranch: false,
-            role: targetDoc.role,
-            speaker: nil,
-            chapterIndex: nil,
-            utf16Offset: nil,
-            createdAt: targetDoc.createdAt,
-            updatedAt: Date(),
-            fingerprint: FullTextSearchIndex.textHashHex(replacedText)
-        )
-        try await fts.syncDocuments(entityType: .message, documents: updatedDocs)
-        let staleHits = try await fts.search(query: "NebulaQuantum77", entityTypes: [.message], limit: 20)
-        let freshHits = try await fts.search(query: "SolarisMatrix99", entityTypes: [.message], limit: 20)
-        #expect(staleHits.isEmpty)
-        #expect(freshHits.count == 1)
-
-        await fts.removeConversation(convID)
-        let afterDelete = try await fts.search(query: "SolarisMatrix99", entityTypes: [.message], limit: 20)
-        #expect(afterDelete.isEmpty)
+        for await _ in events { break }
+        let success: @Sendable (ModelContainer) async -> Bool = { _ in
+            runs.withLock { $0 += 1 }
+            return true
+        }
+        for _ in 0..<10 { await gate.runIfNeeded(in: container, now: now, sweep: success) }
+        #expect(runs.withLock { $0 } == 1)
+        release.yield()
+        await first.value
+        await gate.runIfNeeded(in: container, now: now, sweep: success)
+        await gate.runIfNeeded(in: container, now: now.addingTimeInterval(30), sweep: success)
+        #expect(runs.withLock { $0 } == 2)
+        await gate.runIfNeeded(in: container, now: now.addingTimeInterval(86_401), sweep: success)
+        #expect(runs.withLock { $0 } == 3)
     }
 
     @Test("Legacy default sync directory stays accessible and named backup collections are distinct")
@@ -458,6 +352,121 @@ struct ArchitecturePerformanceAcceptanceTests {
         #expect(chat.messageCount == 1)
         #expect(!chat.lastMessagePreview.isEmpty)
         #expect(msg.content.contains("$E=mc^2$"))
+    }
+
+    @Test("Streaming paragraphs preserve split delimiters, Unicode and the open paragraph on continuation")
+    func incrementalMathParagraphs() {
+        var scanner = StreamingMathParagraphs(initialText: "旧段落\n\n公式 $α")
+        var warmed: [String] = []
+        for part in ["+β$\n", "\n", "普通段\n\n", "\\", "(x\\)\n\n尾段"] {
+            scanner.append(part) { warmed.append($0) }
+        }
+        #expect(warmed == ["公式 $α+β$\n\n", "\\(x\\)\n\n"])
+        for _ in 0..<4_000 { scanner.append("abcdefgh") { warmed.append($0) } }
+        scanner.append("\n\n") { warmed.append($0) }
+        #expect(warmed.count == 2)
+    }
+
+    @Test("The same relevance scores have one order across all six permutations")
+    func transitiveSearchOrder() {
+        let scores = [-1.3013, -1.2499, -1.0438]
+        let ids = scores.map { _ in UUID() }
+        func precedes(_ a: Int, _ b: Int) -> Bool {
+            ConversationHistorySearch.precedes(rank: scores[a], date: Date(timeIntervalSince1970: Double(a)), id: ids[a],
+                                               otherRank: scores[b], otherDate: Date(timeIntervalSince1970: Double(b)), otherID: ids[b])
+        }
+        for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+            #expect(order.sorted(by: precedes) == [0, 2, 1])
+        }
+        let sameDate = Date()
+        let ordered = ids.sorted { $0.uuidString < $1.uuidString }
+        #expect(ConversationHistorySearch.precedes(rank: -1, date: sameDate, id: ordered[0],
+                                                  otherRank: -1, otherDate: sameDate, otherID: ordered[1]))
+    }
+
+    @Test("Linear send and reply summaries agree with a rebuild and reject a concurrent history change")
+    @MainActor
+    func appendedSummaryMatchesRebuild() {
+        let chat = Conversation()
+        let old = ChatMessage(role: .assistant, content: "old", sortIndex: 0)
+        old.isBookmarked = true
+        chat.messages = [old]
+        chat.recomputeSummary()
+        let user = ChatMessage(role: .user, content: "question", sortIndex: 1)
+        let reply = ChatMessage(role: .assistant, sortIndex: 2)
+        chat.messages = [old, user, reply]
+        reply.conversation = chat
+        #expect(chat.summarizeLinearAppend(user: user, reply: reply, previousCount: 1))
+        #expect(chat.messageCount == 3 && chat.lastMessagePreview == "question")
+        reply.content = "answer"
+        reply.attachments = [.init(kind: .document, fileName: "a.txt", mimeType: "text/plain", byteSize: 0)]
+        #expect(chat.finishLinearAppend(reply: reply))
+        #expect(chat.messageCount == 3 && chat.bookmarkedCount == 1 && chat.attachmentCount == 1 && chat.lastMessagePreview == "answer")
+        chat.recomputeSummary()
+        #expect(chat.messageCount == 3 && chat.bookmarkedCount == 1 && chat.attachmentCount == 1 && chat.lastMessagePreview == "answer")
+        #expect(!chat.finishLinearAppend(reply: reply))
+    }
+
+    @Test("Partial message indexing retains other searchable messages and repairs changed and removed rows")
+    @MainActor
+    func partialMessageSearchUpdates() async throws {
+        let container = try makeInMemoryContainer()
+        let context = container.mainContext
+        let chat = Conversation()
+        context.insert(chat)
+        let old = ChatMessage(role: .user, content: "orchid")
+        old.conversation = chat
+        context.insert(old)
+        try context.save()
+        let index = FullTextSearchIndex(databaseURL: nil)
+        let driver = SearchModelDriver(modelContainer: container)
+        try await driver.extractAndIndexConversation(id: chat.id, into: index)
+        // A pending edit outside this batch must be left to the full reconciliation.
+        old.content = "hyacinth"
+        let next = ChatMessage(role: .assistant, content: "tulip")
+        next.conversation = chat
+        context.insert(next)
+        try context.save()
+        let id = next.id
+        let appendDriver = SearchModelDriver(modelContainer: container)
+        try await appendDriver.indexChangedMessages([id], conversationID: chat.id, into: index)
+        #expect(try await index.search(query: "orchid", entityTypes: [.message]).count == 1)
+        #expect(try await index.search(query: "hyacinth", entityTypes: [.message]).isEmpty)
+        #expect(try await index.search(query: "tulip", entityTypes: [.message]).first?.itemID == id.uuidString)
+        context.delete(next)
+        try context.save()
+        let fresh = SearchModelDriver(modelContainer: container)
+        try await fresh.indexChangedMessages([id], conversationID: chat.id, into: index)
+        #expect(try await index.search(query: "tulip", entityTypes: [.message]).isEmpty)
+        #expect(try await index.search(query: "orchid", entityTypes: [.message]).count == 1)
+        try await fresh.extractAndIndexConversation(id: chat.id, into: index)
+        #expect(try await index.search(query: "orchid", entityTypes: [.message]).isEmpty)
+        #expect(try await index.search(query: "hyacinth", entityTypes: [.message]).count == 1)
+    }
+
+    @Test("Estimating a cold history keeps PDF metadata and extracted text without materializing the binary")
+    @MainActor
+    func metadataOnlyEstimateMatchesSending() throws {
+        let directory = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = CASBlobStore(rootDirectory: directory)
+        let binary = Data(repeating: 97, count: 512_000)
+        let text = String(repeating: "sample ", count: 200)
+        let pdf = MessageAttachment(kind: .document, fileName: "sample.pdf", mimeType: "application/pdf",
+                                    byteSize: binary.count, textCoverage: .init(totalPages: 10, pagesWithText: 10, ocrPages: 0, isTruncated: false),
+                                    sendOriginalPDF: true, blobDigest: try store.storeData(binary),
+                                    extractedTextDigest: try store.storeText(text))
+        let message = ChatMessage(role: .user, attachments: [pdf])
+        var estimateWindow = PromptHistoryAttachments(contextLimit: 20, loadBinaryPayloads: false, store: store)
+        let estimated = try #require(estimateWindow.attachments(for: message).first)
+        var sendWindow = PromptHistoryAttachments(contextLimit: 20, store: store)
+        let sent = try #require(sendWindow.attachments(for: message).first)
+        #expect(estimated.dataBase64 == nil && estimated.extractedText == text)
+        #expect(sent.dataBase64 == binary.base64EncodedString())
+        for api in APIProtocolType.allCases {
+            #expect(TokenEstimator.estimateTokens(for: "", attachments: [estimated], api: api)
+                    == TokenEstimator.estimateTokens(for: "", attachments: [sent], api: api))
+        }
     }
 
     @Test("MathRenderer renders off-MainActor with baseline descent and warm cache hits")

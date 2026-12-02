@@ -242,6 +242,48 @@ struct FriendPersistentMemoryTests {
         #expect(privateFollowUp.systemPrompt.contains("十五万以内"))
     }
 
+    @Test("Automatic friend memory will not switch to an unapproved utility account")
+    func skipsUnapprovedFriendMemoryRecipient() async throws {
+        let container = try makeInMemoryContainer()
+        let context = container.mainContext
+        let answer = makeLocalProvider(name: "Regular", modelID: "regular-friend")
+        let utility = makeLocalProvider(name: "Auxiliary", modelID: "auxiliary-friend")
+        context.insert(answer)
+        context.insert(utility)
+        let answerTarget = answer.makeTarget(for: answer.models[0])
+        let utilityTarget = utility.makeTarget(for: utility.models[0])
+        let member = GroupMember(name: "Friend", title: "", avatarEmoji: "🎭", rolePrompt: "", target: answerTarget)
+        let profile = try PersonaLibrary.save(member, in: context)
+        let chat = try PersonaLibrary.privateChat(with: profile, in: context)
+        let prefs = AppPreferences.shared
+        let saved = (prefs.friendMemoryInterval, prefs.defaultUtilityTargetID)
+        defer { (prefs.friendMemoryInterval, prefs.defaultUtilityTargetID) = saved }
+        prefs.friendMemoryInterval = 4
+        prefs.defaultUtilityTargetID = utilityTarget.id
+
+        let recorder = FriendMemoryRequestRecorder()
+        let engine = ChatEngine { request in
+            recorder.record(request)
+            return AsyncThrowingStream { stream in
+                stream.yield(.contentDelta("Reply."))
+                stream.finish()
+            }
+        }
+        engine.friendMemoryStore = FriendMemoryStore(fileURL: nil, notifySyncChanges: false)
+        let providers = [answer, utility]
+        let plan = engine.automaticAIRecipientPlan(in: chat, providers: providers, answerTargets: [answerTarget])
+        let subject = FriendMemorySubject.persona(profile)
+        let entry = try #require(plan.recipient(for: .friendMemory, friendKey: subject.friendKey, in: chat.id))
+        #expect(entry.requiresConsent)
+        #expect(entry.targetID == utilityTarget.id)
+        for question in ["Remember this plan", "How does that fit the plan?"] {
+            #expect(engine.sendUserMessage(text: question, attachments: [], in: chat, providers: providers, context: context) == .sent)
+            await waitUntilIdle(engine, conversationID: chat.id)
+        }
+        #expect(engine.relevantMessagesForFriendMemory(subject: subject, in: chat).count == 4)
+        #expect(recorder.requests.map(\.modelID) == [answerTarget.modelID, answerTarget.modelID])
+    }
+
     @Test("BackupArchive and WebDAV tombstone sync merge FriendMemory entries and cascade Persona/Book deletions")
     func backupMergeWebDAVTombstoneAndCascadeDeletion() throws {
         let containerA = try makeInMemoryContainer()

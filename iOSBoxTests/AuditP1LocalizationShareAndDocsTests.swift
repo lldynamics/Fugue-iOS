@@ -1,6 +1,5 @@
 import Foundation
 import JavaScriptCore
-import SwiftUI
 import Testing
 import UIKit
 @testable import iOSBox
@@ -72,10 +71,10 @@ struct AuditP1LocalizationShareAndDocsTests {
         #expect(textInput.displayPrompt(action: .ask, language: "English", question: "Key risks?").hasPrefix("Key risks?"))
     }
 
-    // MARK: - 2. DocumentOCRService Localized Errors & DSBadge Overloads
+    // MARK: - 2. DocumentOCRService Localized Errors
 
-    @Test("DocumentOCRError provides non-empty localized error descriptions and DSBadge accepts both literals and runtime strings")
-    func documentOCRErrorDescriptionsAndDSBadgeOverloads() {
+    @Test("DocumentOCRError provides non-empty localized error descriptions")
+    func documentOCRErrorDescriptions() {
         for err in DocumentOCRError.allCases {
             let desc = err.errorDescription ?? ""
             #expect(!desc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -85,12 +84,6 @@ struct AuditP1LocalizationShareAndDocsTests {
         #expect(throws: DocumentOCRError.invalidImage) {
             _ = try DocumentOCRService.recognizeRequiredText(in: UIImage())
         }
-
-        // Compile-time & runtime verification that DSBadge supports both LocalizedStringKey literals and String values
-        let literalBadge = DSBadge(text: "命中目标短语", icon: "sparkles", style: .accent(.teal))
-        let runtimeText = String("v1.0")
-        let verbatimBadge = DSBadge(text: runtimeText, style: .neutral)
-        _ = (literalBadge, verbatimBadge)
     }
 
     // MARK: - 3. ExtractPage.js Hidden/Tiny Article Fallback & Code Indentation
@@ -289,57 +282,5 @@ struct AuditP1LocalizationShareAndDocsTests {
         #expect(text.contains("Normal prose collapses spaces, while inline   code keeps them."))
         #expect(text.contains("    if node is None:\n        return \"empty   leaf\""))
         #expect(text.contains("\n\n    for child in node.children:\n        \tprint(child)"))
-    }
-
-    // MARK: - 4. Documentation & Ternary Localization Consistency Checks
-
-    @Test("App Store docs and data interoperability spec match onboarding button labels, formats, and v8 memoryCollections")
-    func documentationAndLocalizationConsistency() throws {
-        let listing = try String(
-            contentsOf: repoRoot.appendingPathComponent("docs/app-store/app-store-listing.md"),
-            encoding: .utf8
-        )
-        let support = try String(
-            contentsOf: repoRoot.appendingPathComponent("docs/app-store/support.md"),
-            encoding: .utf8
-        )
-        let checklist = try String(
-            contentsOf: repoRoot.appendingPathComponent("docs/app-store/submission-checklist.md"),
-            encoding: .utf8
-        )
-        let interop = try String(
-            contentsOf: repoRoot.appendingPathComponent("docs/data-interoperability.md"),
-            encoding: .utf8
-        )
-
-        for (name, doc) in [("app-store-listing.md", listing), ("support.md", support), ("submission-checklist.md", checklist)] {
-            #expect(!doc.contains("使用此模型"), "\(name) still references stale button label 使用此模型")
-            #expect(!doc.contains("Use this model"), "\(name) still references stale button label Use this model")
-            #expect(doc.contains("保存并继续"), "\(name) must reference 保存并继续")
-        }
-
-        #expect(listing.contains("Save and Continue"))
-        #expect(support.contains("Save and Continue"))
-        #expect(support.contains("资料库 → 书架"))
-        #expect(support.contains("Library → Bookshelf"))
-        #expect(listing.contains("DOCX") && listing.contains("XLSX") && listing.contains("PPTX"))
-        #expect(support.contains("DOCX") && support.contains("XLSX") && support.contains("PPTX"))
-
-        #expect(interop.contains("`memoryCollections`"))
-        #expect(interop.contains("WebDAV"))
-        #expect(interop.contains("restoreMemoryCollections") || interop.contains("主动省略 `memoryCollections`"))
-
-        // Guard against unlocalized SwiftUI ternary string literals regressing in the three audited sheets
-        let auditedSheets = [
-            "iOSBox/Views/Chat/AudioTranscriptionSheet.swift",
-            "iOSBox/Views/Chat/BookmarksHubSheet.swift",
-            "iOSBox/Views/English/EnglishRoleplaySheetView.swift"
-        ]
-        let rawTernaryPattern = try NSRegularExpression(pattern: #"\?\s*"[^"]*[\u4e00-\u9fff][^"]*"\s*:\s*"[^"]*[\u4e00-\u9fff][^"]*""#)
-        for relPath in auditedSheets {
-            let source = try String(contentsOf: repoRoot.appendingPathComponent(relPath), encoding: .utf8)
-            let range = NSRange(source.startIndex..., in: source)
-            #expect(rawTernaryPattern.firstMatch(in: source, range: range) == nil, "Found raw unlocalized Chinese ternary in \(relPath)")
-        }
     }
 }

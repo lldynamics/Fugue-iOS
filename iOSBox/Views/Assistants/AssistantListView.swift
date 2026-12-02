@@ -25,9 +25,11 @@ struct AssistantListView: View {
 
     @Binding var activeSection: WorkshopSection
     var onClose: (() -> Void)? = nil
+    var onOpenSpace: ((WorkspaceNavigation.PadSpace) -> Void)? = nil
     var onStartChatWithPreset: (AssistantPreset) -> Void
 
     @Environment(\.modelContext) private var modelContext
+    @Environment(WorkspaceNavigation.self) private var workspaceNavigation: WorkspaceNavigation?
     @Query(sort: \AssistantPreset.sortOrder) private var presets: [AssistantPreset]
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
     @Query(sort: \Conversation.updatedAt, order: .reverse) private var conversations: [Conversation]
@@ -35,7 +37,10 @@ struct AssistantListView: View {
     @Query(sort: \BookVolume.importedAt, order: .reverse) private var books: [BookVolume]
     @Query private var readingStates: [ShelfReadingState]
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.editMode) private var editMode
 
+    @State private var internalEditMode: EditMode = .inactive
     @State private var inviting: Conversation?
     @State private var invitedProfile: GroupMember?
     @State private var showBookFriends = false
@@ -58,14 +63,30 @@ struct AssistantListView: View {
     private var visibleSections: [WorkshopSection] {
         let sections = WorkshopSection.allCases.filter { section in
             switch section {
-            case .friends: return preferences.showsBookFriends
-            case .books: return true
+            case .friends: return onOpenSpace == nil && preferences.showsBookFriends
+            case .books: return onOpenSpace == nil
             case .presets: return true
             case .roundtables: return preferences.showsGroupChat
             case .study: return preferences.showsEnglishCoach
             }
         }
         return sections.isEmpty ? [.presets, .books] : sections
+    }
+
+    private var effectiveEditMode: Binding<EditMode> {
+        editMode ?? $internalEditMode
+    }
+
+    private var usesPadCardStage: Bool {
+        onOpenSpace != nil
+            && horizontalSizeClass == .regular
+            && effectiveEditMode.wrappedValue.isEditing != true
+            && !dynamicTypeSize.isAccessibilitySize
+            && (activeSection == .presets || activeSection == .roundtables)
+    }
+
+    private var padGridColumns: [GridItem] {
+        [GridItem(.adaptive(minimum: 290, maximum: 420), spacing: DS.Spacing.lg, alignment: .top)]
     }
 
     private func reconcileVisibleSection() {
@@ -76,102 +97,126 @@ struct AssistantListView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    Group {
-                        if dynamicTypeSize.isAccessibilitySize {
-                            sectionPicker.pickerStyle(.menu)
-                        } else {
-                            ViewThatFits(in: .horizontal) {
-                                sectionPicker.pickerStyle(.segmented).fixedSize(horizontal: true, vertical: false)
+            Group {
+                if activeSection == .study && preferences.showsEnglishCoach {
+                    VStack(spacing: 0) {
+                        Group {
+                            if dynamicTypeSize.isAccessibilitySize {
                                 sectionPicker.pickerStyle(.menu)
+                            } else {
+                                ViewThatFits(in: .horizontal) {
+                                    sectionPicker.pickerStyle(.segmented).fixedSize(horizontal: true, vertical: false)
+                                    sectionPicker.pickerStyle(.menu)
+                                }
                             }
                         }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-                    .listRowBackground(Color.clear)
-                }
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, DS.Spacing.lg)
+                        .padding(.vertical, DS.Spacing.xs)
+                        .background(DS.Surface.grouped)
 
-                if preferences.showsArena {
-                    NavigationLink { ArenaDecisionLibrary() } label: { Label("模型对比记录", systemImage: "checkmark.bubble") }
-                }
-                switch activeSection {
-                case .friends:
-                    if EmptyFriendsView.isNeeded(profiles: profiles, conversations: conversations, showsGroupChat: false) {
-                        EmptyFriendsView()
-                            .listRowBackground(Color.clear)
+                        EnglishCoachHubView(embeddedInSplitWorkspace: true)
                     }
-                    PersonaDirectorySection(
-                        profiles: profiles,
-                        invite: { invitedProfile = $0 },
-                        allowsGroupInvitations: preferences.showsGroupChat,
-                        onOpenMemory: { activeMemorySubject = $0 }
-                    )
-                    bookFriendsSection
-                case .presets:
-                    presetsSection
-                case .roundtables:
-                    roundtablesSection
-                case .books:
-                    bookshelfSection
-                case .study:
-                    if preferences.showsEnglishCoach {
+                } else if usesPadCardStage {
+                    padWorkshopStage
+                } else {
+                    List {
                         Section {
-                            Button { showEnglishCoach = true } label: {
-                                Label("AI 英语私教", systemImage: "waveform.and.mic")
+                            Group {
+                                if dynamicTypeSize.isAccessibilitySize {
+                                    sectionPicker.pickerStyle(.menu)
+                                } else {
+                                    ViewThatFits(in: .horizontal) {
+                                        sectionPicker.pickerStyle(.segmented).fixedSize(horizontal: true, vertical: false)
+                                        sectionPicker.pickerStyle(.menu)
+                                    }
+                                }
                             }
+                            .frame(maxWidth: .infinity)
+                            .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                            .listRowBackground(Color.clear)
+                        }
+
+                        if preferences.showsArena && onOpenSpace == nil {
+                            NavigationLink { ArenaDecisionLibrary() } label: { Label("模型对比记录", systemImage: "checkmark.bubble") }
+                        }
+                        switch activeSection {
+                        case .friends:
+                            if EmptyFriendsView.isNeeded(profiles: profiles, conversations: conversations, showsGroupChat: false) {
+                                EmptyFriendsView()
+                                    .listRowBackground(Color.clear)
+                            }
+                            PersonaDirectorySection(
+                                profiles: profiles,
+                                invite: { invitedProfile = $0 },
+                                allowsGroupInvitations: preferences.showsGroupChat,
+                                onOpenMemory: { activeMemorySubject = $0 }
+                            )
+                            bookFriendsSection
+                        case .presets:
+                            presetsSection
+                        case .roundtables:
+                            roundtablesSection
+                        case .books:
+                            bookshelfSection
+                        case .study:
+                            EmptyView()
                         }
                     }
+                    .scrollContentBackground(.hidden)
                 }
             }
-            .scrollContentBackground(.hidden)
             .background(DS.Surface.grouped)
             .onAppear { reconcileVisibleSection() }
             .onChange(of: visibleSections) { _, _ in reconcileVisibleSection() }
-            .safeAreaInset(edge: .bottom) {
-                if UIDevice.current.userInterfaceIdiom != .phone { OptionalModuleControls() }
+            .onChange(of: activeSection) { _, next in
+                if next != .presets && effectiveEditMode.wrappedValue.isEditing {
+                    effectiveEditMode.wrappedValue = .inactive
+                }
             }
             .navigationTitle(UIDevice.current.userInterfaceIdiom == .phone ? activeSection.title : String(localized: "工作台"))
+            .navigationBarTitleDisplayMode(UIDevice.current.userInterfaceIdiom == .pad ? .inline : .automatic)
             .toolbar {
+                PadCompactSpaceToolbarContent()
+                if UIDevice.current.userInterfaceIdiom == .pad {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        OptionalModuleControls(compact: true)
+                    }
+                }
                 if let onClose {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("完成", action: onClose)
                             .tint(.primary)
                     }
-                } else if activeSection == .presets {
-                    ToolbarItem(placement: .topBarLeading) {
-                        EditButton()
-                            .accessibilityIdentifier("assistants.editPresets")
-                    }
                 }
-                if onClose != nil && activeSection == .presets {
+                if activeSection == .presets {
                     ToolbarItem(placement: .topBarTrailing) {
                         EditButton()
                             .accessibilityIdentifier("assistants.editPresets")
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    switch activeSection {
-                    case .friends:
-                        FriendsAddMenu(
-                            providers: providers,
-                            onCreateBookFriend: {
-                                preselectedBookID = books.first?.id
-                                showBookFriends = true
-                            },
-                            onCreateGroup: preferences.showsGroupChat ? { showGroupSetup = true } : nil
-                        )
-                    case .presets:
-                        Button { showCreateSheet = true } label: { Label("新建助手", systemImage: "plus") }
-                    case .books:
-                        Button { pickingBookFile = true } label: { Label("从文件导入书籍", systemImage: "plus") }
-                            .disabled(importingBook)
-                    case .roundtables, .study:
-                        EmptyView()
+                    if let onOpenSpace {
+                        Menu {
+                            Button { showCreateSheet = true } label: { Label("新建助手", systemImage: "plus") }
+                            Button { startingLibraryDiscussion = true } label: { Label("用一组资料新建对话", systemImage: "books.vertical") }
+                                .disabled(books.isEmpty)
+                            if preferences.showsGroupChat {
+                                Button { showGroupSetup = true } label: { Label("发起圆桌群聊", systemImage: "person.3") }
+                            }
+                            Divider()
+                            Button { onOpenSpace(.bookshelf) } label: { Label("书架", systemImage: "books.vertical") }
+                            if preferences.showsBookFriends {
+                                Button { onOpenSpace(.friends) } label: { Label("好友", systemImage: "person.2") }
+                            }
+                        } label: { Label("工作台操作", systemImage: "ellipsis.circle") }
+                        .accessibilityIdentifier("workshop.actions")
+                    } else {
+                        workshopCreationButton
                     }
                 }
             }
+            .environment(\.editMode, effectiveEditMode)
             .sheet(isPresented: $showingReadingNotes, onDismiss: routeCreatedLibraryChatIfNeeded) {
                 ShelfReadingNotesSheet { citation in
                     do {
@@ -259,9 +304,350 @@ struct AssistantListView: View {
         }
     }
 
+    @ViewBuilder
+    private var workshopCreationButton: some View {
+        switch activeSection {
+        case .friends:
+            FriendsAddMenu(
+                providers: providers,
+                onCreateBookFriend: {
+                    preselectedBookID = books.first?.id
+                    showBookFriends = true
+                },
+                onCreateGroup: preferences.showsGroupChat ? { showGroupSetup = true } : nil
+            )
+        case .presets:
+            Button { showCreateSheet = true } label: { Label("新建助手", systemImage: "plus") }
+        case .books:
+            Button { pickingBookFile = true } label: { Label("从文件导入书籍", systemImage: "plus") }
+                .disabled(importingBook)
+        case .roundtables, .study:
+            EmptyView()
+        }
+    }
+
     private var sectionPicker: some View {
         Picker("分类", selection: $activeSection) {
             ForEach(visibleSections) { section in Text(section.title).tag(section) }
+        }
+    }
+
+    // MARK: - iPad Editorial Card Stage
+
+    private var padWorkshopStage: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: DS.Spacing.xl) {
+                HStack {
+                    Spacer(minLength: 0)
+                    ViewThatFits(in: .horizontal) {
+                        sectionPicker.pickerStyle(.segmented).fixedSize(horizontal: true, vertical: false)
+                        sectionPicker.pickerStyle(.menu)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.top, DS.Spacing.xs)
+
+                switch activeSection {
+                case .presets:
+                    padPresetsStage
+                case .roundtables:
+                    padRoundtablesStage
+                default:
+                    EmptyView()
+                }
+            }
+            .padding(.horizontal, DS.Spacing.xl)
+            .padding(.vertical, DS.Spacing.lg)
+            .frame(maxWidth: 1120, alignment: .leading)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    @ViewBuilder
+    private var padPresetsStage: some View {
+        if presets.isEmpty {
+            VStack(alignment: .leading, spacing: DS.Spacing.sm) {
+                Label("暂无助手预设", systemImage: "sparkles")
+                    .font(.headline)
+                Text("创建助手预设后，可以从这里开始对话。")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Button("新建助手") { showCreateSheet = true }
+                    .buttonStyle(.borderedProminent)
+                    .tint(theme.solidFill)
+                    .hoverEffect(.highlight)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .dsCard(cornerRadius: DS.Radius.lg, fill: DS.Surface.card, padding: DS.Spacing.xl)
+            .accessibilityIdentifier("assistants.emptyPresets")
+        } else {
+            VStack(alignment: .leading, spacing: DS.Spacing.md) {
+                Text("点击卡片可编辑提示词与采样参数，点击「对话」立即创建专属会话")
+                    .font(.footnote)
+                    .foregroundStyle(DS.Surface.inkSecondary)
+
+                LazyVGrid(columns: padGridColumns, spacing: DS.Spacing.lg) {
+                    ForEach(presets) { preset in
+                        padPresetCard(preset)
+                    }
+                }
+            }
+        }
+    }
+
+    private func padPresetCard(_ preset: AssistantPreset) -> some View {
+        let isDefault = preferences.defaultAssistantID == preset.id
+        let previewText: String = {
+            if !preset.subtitle.isEmpty && !preset.systemPrompt.isEmpty {
+                return "\(preset.subtitle) — \(preset.systemPrompt)"
+            }
+            return preset.subtitle.isEmpty ? preset.systemPrompt : preset.subtitle
+        }()
+
+        return VStack(alignment: .leading, spacing: DS.Spacing.md) {
+            Button {
+                editingPreset = preset
+            } label: {
+                VStack(alignment: .leading, spacing: DS.Spacing.md) {
+                    HStack(alignment: .top, spacing: DS.Spacing.md) {
+                        AssistantEmojiIcon(emoji: preset.iconEmoji, font: .system(size: 28))
+                            .frame(width: 48, height: 48)
+                            .background(theme.softFill, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+
+                        VStack(alignment: .leading, spacing: DS.Spacing.xs) {
+                            Text(preset.name)
+                                .font(.headline)
+                                .foregroundStyle(.primary)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+
+                            if isDefault || preset.enableThinking {
+                                HStack(spacing: DS.Spacing.xs) {
+                                    if isDefault {
+                                        DSBadge(text: "默认", icon: "star.fill", style: .accent(theme))
+                                    }
+                                    if preset.enableThinking {
+                                        DSBadge(text: String(localized: "思考"), icon: "brain", style: .accent(theme))
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(minLength: 0)
+                    }
+
+                    Text(previewText)
+                        .font(.caption)
+                        .foregroundStyle(DS.Surface.inkSecondary)
+                        .lineLimit(3)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, minHeight: 46, alignment: .topLeading)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .hoverEffect(.highlight)
+            .accessibilityHint(Text("编辑角色"))
+
+            Divider().overlay(DS.Surface.hairline)
+
+            HStack(spacing: DS.Spacing.sm) {
+                if preset.useCustomTemperature {
+                    Text(verbatim: "T \(preset.temperature.formatted(.number.precision(.fractionLength(1))))")
+                        .font(.caption2.monospacedDigit().weight(.medium))
+                        .foregroundStyle(DS.Surface.inkSecondary)
+                }
+
+                Spacer(minLength: 0)
+
+                Button {
+                    onStartChatWithPreset(preset)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "bubble.left.and.bubble.right.fill")
+                            .font(.caption2)
+                        Text("对话")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .padding(.horizontal, DS.Spacing.md)
+                    .padding(.vertical, 8)
+                    .foregroundStyle(.primary)
+                    .background(theme.softFill, in: Capsule())
+                    .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .accessibilityLabel(Text("与\(preset.name)对话"))
+            }
+        }
+        .dsCard(
+            cornerRadius: DS.Radius.lg,
+            fill: DS.Surface.card,
+            borderColor: isDefault ? theme.tintColor.opacity(0.38) : DS.Surface.hairline,
+            padding: DS.Spacing.lg
+        )
+        .contextMenu {
+            Button {
+                editingPreset = preset
+            } label: {
+                Label("编辑", systemImage: "slider.horizontal.3")
+            }
+            if isDefault {
+                Button {
+                    preferences.defaultAssistantID = nil
+                } label: {
+                    Label("取消默认助手", systemImage: "star.slash")
+                }
+            } else {
+                Button {
+                    preferences.defaultAssistantID = preset.id
+                } label: {
+                    Label("设为默认助手", systemImage: "star")
+                }
+            }
+            Divider()
+            Button(role: .destructive) {
+                deletePreset(preset)
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var padRoundtablesStage: some View {
+        if !preferences.customGroupTemplates.isEmpty {
+            VStack(alignment: .leading, spacing: DS.Spacing.md) {
+                Text("我的圆桌阵容")
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+
+                LazyVGrid(columns: padGridColumns, spacing: DS.Spacing.lg) {
+                    ForEach(preferences.customGroupTemplates) { template in
+                        padRoundtableCard(template)
+                            .contextMenu {
+                                Button(role: .destructive) {
+                                    preferences.removeCustomGroupTemplate(id: template.id)
+                                } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
+                            }
+                    }
+                }
+            }
+        }
+
+        VStack(alignment: .leading, spacing: DS.Spacing.md) {
+            Text("精选圆桌阵容")
+                .font(.headline)
+                .foregroundStyle(.primary)
+
+            LazyVGrid(columns: padGridColumns, spacing: DS.Spacing.lg) {
+                ForEach(GroupRoomTemplate.builtInTemplates) { template in
+                    padRoundtableCard(template)
+                }
+            }
+
+            Text("在任意圆桌群聊的设置页点击「保存为我的圆桌模板」，即可在此一键复用自定义角色组合。")
+                .font(.footnote)
+                .foregroundStyle(DS.Surface.inkSecondary)
+                .padding(.top, DS.Spacing.xxs)
+        }
+    }
+
+    private func padRoundtableCard(_ template: GroupRoomTemplate) -> some View {
+        VStack(alignment: .leading, spacing: DS.Spacing.md) {
+            HStack(alignment: .top, spacing: DS.Spacing.md) {
+                AssistantEmojiIcon(emoji: template.roomEmoji, font: .system(size: 28))
+                    .frame(width: 48, height: 48)
+                    .background(theme.softFill, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+
+                VStack(alignment: .leading, spacing: DS.Spacing.xs) {
+                    Text(template.roomTitle)
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                    DSBadge(text: String(localized: "\(template.seats.count) 人 · \(template.speakingMode.shortBadge)"), style: .neutral)
+                }
+
+                Spacer(minLength: 0)
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: DS.Spacing.xs) {
+                    ForEach(Array(template.seats.enumerated()), id: \.offset) { _, seat in
+                        HStack(spacing: 5) {
+                            AssistantEmojiIcon(emoji: seat.emoji, font: .system(size: 14))
+                                .frame(width: 24, height: 24)
+                                .background(Color(hex: seat.accentHex).opacity(0.18), in: Circle())
+                            Text(verbatim: seat.title.isEmpty ? seat.name : seat.title)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                        }
+                        .padding(.leading, 3)
+                        .padding(.trailing, 8)
+                        .padding(.vertical, 3)
+                        .background(DS.Surface.subtle, in: Capsule())
+                    }
+                }
+            }
+
+            Text(template.subtitle)
+                .font(.caption)
+                .foregroundStyle(DS.Surface.inkSecondary)
+                .lineLimit(3)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .topLeading)
+
+            Divider().overlay(DS.Surface.hairline)
+
+            HStack(spacing: DS.Spacing.sm) {
+                Text(template.speechStyle.displayName)
+                    .font(.caption2)
+                    .foregroundStyle(DS.Surface.inkSecondary)
+
+                Spacer(minLength: 0)
+
+                Button {
+                    startGroupChat(from: template)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "person.3.fill")
+                            .font(.caption2)
+                        Text("开聊")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .padding(.horizontal, DS.Spacing.md)
+                    .padding(.vertical, 8)
+                    .foregroundStyle(.primary)
+                    .background(theme.softFill, in: Capsule())
+                    .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .accessibilityLabel(Text("开始 \(template.roomTitle) 圆桌对话"))
+            }
+        }
+        .dsCard(cornerRadius: DS.Radius.lg, fill: DS.Surface.card, padding: DS.Spacing.lg)
+    }
+
+    private func deletePreset(_ preset: AssistantPreset) {
+        let deletedPresetID = preset.id
+        do {
+            try modelContext.save()
+            try PresetKnowledgeStore.shared.setBindings(volumes: [], memories: nil, for: deletedPresetID) {
+                try PendingSyncDeletions.delete(preset, kind: .preset, id: deletedPresetID, in: modelContext)
+            }
+            if !modelContext.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
+                try? PendingSyncDeletions.flush(in: modelContext.container, to: .shared)
+            }
+        } catch {
+            modelContext.rollback()
+            bookError = error.localizedDescription
         }
     }
 
@@ -297,6 +683,9 @@ struct AssistantListView: View {
                                 HStack(spacing: DS.Spacing.xs) {
                                     Text(preset.name)
                                         .font(.body.weight(.semibold))
+                                    if preferences.defaultAssistantID == preset.id {
+                                        DSBadge(text: "默认", icon: "star.fill", style: .accent(theme))
+                                    }
                                     if preset.enableThinking {
                                         DSBadge(text: String(localized: "思考"), style: .accent(theme))
                                     }
@@ -334,19 +723,7 @@ struct AssistantListView: View {
                 }
                 .swipeActions(edge: .trailing) {
                     Button(role: .destructive) {
-                        let deletedPresetID = preset.id
-                        do {
-                            try modelContext.save()
-                            try PresetKnowledgeStore.shared.setBindings(volumes: [], memories: nil, for: deletedPresetID) {
-                                try modelContext.transaction { modelContext.delete(preset); try modelContext.save() }
-                            }
-                            if !modelContext.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
-                                SyncTombstoneStore.shared.recordDeletion(kind: .preset, id: deletedPresetID)
-                            }
-                        } catch {
-                            modelContext.rollback()
-                            bookError = error.localizedDescription
-                        }
+                        deletePreset(preset)
                     } label: {
                         Label("删除", systemImage: "trash")
                     }
@@ -468,7 +845,7 @@ struct AssistantListView: View {
         conv.assistanceSettings = s
         modelContext.insert(conv)
         try? modelContext.save()
-        SystemEntryRouter.shared.conversationID = conv.id
+        openConversationInCurrentWindow(conv.id)
     }
 
     // MARK: - Section 3: Book Friends & Local Bookshelf
@@ -508,32 +885,8 @@ struct AssistantListView: View {
             Button { showingReadingNotes = true } label: { Label("阅读笔记", systemImage: "book.and.pencil") }
 
             ForEach(ocrQueue.orderedJobs) { job in
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Image(systemName: job.isFinished ? "checkmark.circle.fill" : "doc.text.viewfinder")
-                            .foregroundStyle(job.isFinished ? .green : theme.readableText)
-                        Text(verbatim: job.bookTitle)
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
-                        Spacer()
-                        if job.isFinished {
-                            Button("完成") { ocrQueue.dismissFinished(bookID: job.id) }
-                                .font(.caption)
-                        } else {
-                            Button("取消") { ocrQueue.cancel(bookID: job.id) }
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    ProgressView(value: job.fractionCompleted)
-                        .tint(job.isFinished ? .green : theme.readableText)
-                    Text(job.isFinished
-                         ? String(localized: "后台 OCR 已完成，新增识别 \(job.recognizedNewPages) 页")
-                         : String(localized: "后台渐进 OCR：\(job.completedPages)/\(job.totalPages) 页（可随时开始阅读）"))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.vertical, 4)
+                PDFOCRJobRow(job: job, queue: ocrQueue, theme: theme)
+                    .padding(.vertical, 4)
             }
 
             let positions = Dictionary(readingStates.map { ($0.bookID, $0.chapter) }, uniquingKeysWith: { first, _ in first })
@@ -614,11 +967,20 @@ struct AssistantListView: View {
         .accessibilityLabel(Text("《\(book.title)》的书籍操作"))
     }
 
+    private func openConversationInCurrentWindow(_ id: UUID, openOriginal: Bool = false) {
+        if let workspaceNavigation {
+            workspaceNavigation.openConversation(id: id, openOriginal: openOriginal)
+        } else {
+            if openOriginal { SystemEntryRouter.shared.openOriginalForChatID = id }
+            SystemEntryRouter.shared.conversationID = id
+        }
+    }
+
     private func routeCreatedLibraryChatIfNeeded() {
         guard let id = createdLibraryChatID else { return }
         createdLibraryChatID = nil
         onClose?()
-        SystemEntryRouter.shared.conversationID = id
+        openConversationInCurrentWindow(id)
     }
 
     private func startKnowledgeChat(with book: BookVolume, newDiscussion: Bool = false) {
@@ -626,8 +988,7 @@ struct AssistantListView: View {
             let target = preferences.initialTarget(from: ProviderConfig.readyTargets(in: providers))
             let chat = try BookLibrary.companion(for: book, newDiscussion: newDiscussion, target: target, in: modelContext)
             onClose?()
-            SystemEntryRouter.shared.openOriginalForChatID = newDiscussion ? nil : chat.id
-            SystemEntryRouter.shared.conversationID = chat.id
+            openConversationInCurrentWindow(chat.id, openOriginal: !newDiscussion)
         } catch { bookError = error.localizedDescription }
     }
 
@@ -636,21 +997,7 @@ struct AssistantListView: View {
         Task { @MainActor in
             defer { importingBook = false }
             do {
-                let result = try await Task.detached(priority: .userInitiated) {
-                    try BookImporter.readProgressive(url)
-                }.value
-                let stored = try BookLibrary.store(result.prepared, in: modelContext)
-                preselectedBookID = stored.id
-                if let pdfData = result.pdfDataForContinuation, !result.remainingPDFPageIndices.isEmpty {
-                    ocrQueue.enqueue(
-                        bookID: stored.id,
-                        bookTitle: stored.title,
-                        pdfData: pdfData,
-                        remainingPageIndices: result.remainingPDFPageIndices,
-                        totalPDFPages: result.totalPDFPages,
-                        modelContext: modelContext
-                    )
-                }
+                preselectedBookID = try await BookImporter.importToShelf(url, in: modelContext).id
             } catch {
                 bookError = error.localizedDescription
             }

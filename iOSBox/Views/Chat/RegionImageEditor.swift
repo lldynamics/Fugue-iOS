@@ -6,6 +6,9 @@ struct RegionImageEditor: View {
     let attachmentID: UUID
     @Query private var providers: [ProviderConfig]
     @Environment(\.modelContext) private var context
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var containerWidth: CGFloat = 0
     @State private var selected: UUID?
     @State private var choice = ""
     @FocusState private var editingInstruction: Bool
@@ -17,9 +20,18 @@ struct RegionImageEditor: View {
     @State private var issue = ""
     @State private var share: ExportSharePayload?
     @State private var consent = AIConsentGate()
+
+    private var theme: DS.AccentTheme { AppPreferences.shared.accentTheme }
+    private var usesPadStudioLayout: Bool { horizontalSizeClass == .regular && containerWidth >= 680 }
     private var item: MessageAttachment? { message.attachments.first { $0.id == attachmentID } }
     private var versions: [EditedImage] { item?.editedVersions ?? [] }
     private var version: EditedImage? { versions.first { $0.id == selected } }
+    private var eligibleProviders: [ProviderConfig] {
+        providers.filter { $0.protocolType == .gemini || $0.protocolType == .openAIResponses }
+    }
+    private var hasValidSelection: Bool { selection.width >= 0.01 && selection.height >= 0.01 }
+    private var isComparingVersion: Bool { compare && selected != nil }
+
     private func picture(_ id: UUID?) -> UIImage? {
         let bytes: Data?
         if let id { bytes = versions.first(where: { $0.id == id })?.hydratedPNG(from: .shared) }
@@ -29,78 +41,343 @@ struct RegionImageEditor: View {
     }
 
     var body: some View {
-        Form {
-            Section {
-                Picker("版本", selection: $selected) {
-                    Text("原图").tag(nil as UUID?)
-                    ForEach(Array(versions.enumerated()), id: \.element.id) { i, v in
-                        Text("\(i+1) · \(v.instruction)").tag(Optional(v.id))
-                    }
-                }.disabled(task != nil)
-                if selected != nil { Toggle("与编辑前对照", isOn: $compare) }
-                if let image = picture(selected) {
-                    GeometryReader { geo in
-                        let size = geo.size
-                        ZStack(alignment: .leading) {
-                            Image(uiImage: image).resizable()
-                            if compare && selected != nil, let parent = picture(version?.parent) {
-                                Image(uiImage: parent).resizable().mask(alignment: .leading) {
-                                    Rectangle().frame(width: size.width * split)
-                                }
-                                Rectangle().fill(.white).frame(width: 2).offset(x: size.width * split)
-                            } else {
-                                Rectangle().stroke(.yellow, lineWidth: 2)
-                                    .frame(width: size.width * selection.width, height: size.height * selection.height)
-                                    .position(x: size.width * selection.midX, y: size.height * selection.midY)
-                            }
-                            RegionGestureSurface(comparing: compare, value: compare ? split.formatted(.percent) : selection.isEmpty ? "" : Double(selection.width).formatted(.percent)) { a, b in
-                                guard task == nil else { return }
-                                if compare && selected != nil {
-                                    split = min(1, max(0, b.x))
-                                } else {
-                                    let next = CGRect(x: min(a.x,b.x), y: min(a.y,b.y),
-                                                       width: abs(a.x-b.x), height: abs(a.y-b.y))
-                                        .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
-                                    if next.width >= 0.01, next.height >= 0.01 { selection = next }
-                                }
-                            }
-                        }
-                    }.aspectRatio(image.size, contentMode: .fit)
-                }
-                Button("导出当前版本") {
-                    do {
-                        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Fugue-" + UUID().uuidString + ".png")
-                        guard let image = picture(selected), let data = image.pngData() else { throw LLMError.emptyResponse }
-                        try data.write(to: url, options: [.atomic, .completeFileProtection])
-                        share = ExportSharePayload(url: url)
-                    } catch { issue = error.localizedDescription }
-                }
-                Text(compare && selected != nil ? "滑动分隔线对照两个版本" : "在图上拖出需要修改的矩形").font(.footnote)
-            }
-            let eligible = providers.filter { $0.protocolType == .gemini || $0.protocolType == .openAIResponses }
-            TaskModelPicker(providers: eligible, choice: $choice, title: "图片编辑模型")
-            TextField("描述选区内的修改", text: $instruction).focused($editingInstruction)
-            if let model = TaskModel.options(eligible).first(where: { $0.id == choice }) {
-                Button("发送选区给 \(model.recipient)") {
-                    consent.perform(recipients: [model.recipient]) {
-                        task = Task {
-                            defer { task = nil }
-                            do { try await edit(model); issue = "" } catch { issue = error.localizedDescription }
-                        }
-                    }
-                }.accessibilityIdentifier("regionEditor.send").disabled(task != nil || compare || selection.width < 0.01 || selection.height < 0.01 || instruction.isEmpty)
-            } else { Text("请选择支持图片编辑的 Gemini 模型或支持图像生成工具的 Responses 模型。") }
-            if task != nil { Button("取消") { task?.cancel() } }
-            if !issue.isEmpty { Text(issue).foregroundStyle(.red) }
-        }.navigationTitle("选区改图与版本对照").aiConsentSheet(consent)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                if editingInstruction { Button("完成") { editingInstruction = false }.accessibilityIdentifier("regionEditor.dismissKeyboard") }
+        Group {
+            if usesPadStudioLayout {
+                padStudioLayout
+            } else {
+                compactFormLayout
             }
         }
-        .onChange(of: selected) { selection = .zero; if selected == nil { compare = false } }
-        .sheet(item: $share) { payload in ReplyActivityShareSheet(items: [payload.url]) }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { containerWidth = $0 }
+        .navigationTitle("选区改图与版本对照")
+        .navigationBarTitleDisplayMode(usesPadStudioLayout ? .inline : .automatic)
+        .presentationSizing(.page)
+        .aiConsentSheet(consent)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("关闭") { dismiss() }
+                    .accessibilityIdentifier("regionEditor.close")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                if editingInstruction {
+                    Button("完成") { editingInstruction = false }
+                        .accessibilityIdentifier("regionEditor.dismissKeyboard")
+                }
+            }
+        }
+        .onChange(of: selected) {
+            selection = .zero
+            if selected == nil { compare = false }
+        }
+        .sheet(item: $share) { payload in
+            ReplyActivityShareSheet(items: [payload.url])
+        }
         .onDisappear { task?.cancel() }
+    }
+
+    private var padStudioLayout: some View {
+        HStack(spacing: 0) {
+            studioCanvasPane
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(DS.Surface.grouped)
+
+            Rectangle()
+                .fill(DS.Surface.hairline)
+                .frame(width: 1)
+
+            studioInspectorColumn
+                .frame(width: 340)
+                .background(DS.Surface.canvas)
+        }
+    }
+
+    private var studioCanvasPane: some View {
+        VStack(spacing: DS.Spacing.md) {
+            if let image = picture(selected) {
+                HStack(spacing: DS.Spacing.sm) {
+                    DSBadge(
+                        text: canvasDimensionSummary(for: image),
+                        icon: isComparingVersion
+                            ? "slider.horizontal.below.rectangle"
+                            : (hasValidSelection ? "selection.pin.in.out" : "photo"),
+                        style: hasValidSelection && !isComparingVersion ? .accent(theme) : .neutral
+                    )
+
+                    Spacer(minLength: DS.Spacing.sm)
+
+                    Button {
+                        selection = .zero
+                    } label: {
+                        Label("重置选区", systemImage: "arrow.counterclockwise")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(DS.Surface.card, in: Capsule())
+                            .overlay(Capsule().strokeBorder(DS.Surface.hairline, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .opacity((task != nil || isComparingVersion || !hasValidSelection) ? 0.42 : 1)
+                    .disabled(task != nil || isComparingVersion || !hasValidSelection)
+
+                    Button {
+                        exportCurrentVersion()
+                    } label: {
+                        Label("导出当前版本", systemImage: "square.and.arrow.up")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(DS.Surface.card, in: Capsule())
+                            .overlay(Capsule().strokeBorder(DS.Surface.hairline, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                }
+
+                Spacer(minLength: 0)
+
+                interactiveImageStage(image: image)
+                    .clipShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                            .strokeBorder(DS.Surface.strongBorder, lineWidth: 1)
+                    )
+                    .shadow(color: .black.opacity(0.10), radius: 12, x: 0, y: 4)
+                    .padding(.horizontal, DS.Spacing.sm)
+
+                Spacer(minLength: 0)
+            } else {
+                Spacer(minLength: 0)
+                Image(systemName: "photo")
+                    .font(.largeTitle)
+                    .foregroundStyle(DS.Surface.inkSecondary)
+                Spacer(minLength: 0)
+            }
+
+            Text(isComparingVersion ? "滑动分隔线对照两个版本" : "在图上拖出需要修改的矩形")
+                .font(.footnote)
+                .foregroundStyle(DS.Surface.inkSecondary)
+        }
+        .padding(DS.Spacing.lg)
+    }
+
+    private var studioInspectorColumn: some View {
+        let eligible = eligibleProviders
+        return Form {
+            Section {
+                versionPicker
+                if selected != nil {
+                    Toggle("与编辑前对照", isOn: $compare)
+                }
+            }
+
+            Section {
+                TaskModelPicker(providers: eligible, choice: $choice, title: "图片编辑模型")
+                TextField("描述选区内的修改", text: $instruction, axis: .vertical)
+                    .lineLimit(3...7)
+                    .focused($editingInstruction)
+            }
+
+            Section {
+                sendAndStatusControls(eligible: eligible)
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(DS.Surface.canvas)
+    }
+
+    private var compactFormLayout: some View {
+        let eligible = eligibleProviders
+        return Form {
+            Section {
+                versionPicker
+                if selected != nil {
+                    Toggle("与编辑前对照", isOn: $compare)
+                }
+                if let image = picture(selected) {
+                    interactiveImageStage(image: image)
+                }
+                if hasValidSelection && !isComparingVersion {
+                    Button("重置选区") { selection = .zero }
+                        .disabled(task != nil)
+                }
+                Button("导出当前版本") {
+                    exportCurrentVersion()
+                }
+                Text(isComparingVersion ? "滑动分隔线对照两个版本" : "在图上拖出需要修改的矩形")
+                    .font(.footnote)
+            }
+            TaskModelPicker(providers: eligible, choice: $choice, title: "图片编辑模型")
+            TextField("描述选区内的修改", text: $instruction, axis: .vertical)
+                .lineLimit(1...4)
+                .focused($editingInstruction)
+            sendAndStatusControls(eligible: eligible)
+        }
+    }
+
+    private var versionPicker: some View {
+        Picker("版本", selection: $selected) {
+            Text("原图").tag(nil as UUID?)
+            ForEach(Array(versions.enumerated()), id: \.element.id) { i, v in
+                Text("\(i + 1) · \(v.instruction)").tag(Optional(v.id))
+            }
+        }
+        .disabled(task != nil)
+    }
+
+    @ViewBuilder
+    private func sendAndStatusControls(eligible: [ProviderConfig]) -> some View {
+        if let model = TaskModel.options(eligible).first(where: { $0.id == choice }) {
+            Button("发送选区给 \(model.recipient)") {
+                triggerEdit(with: model)
+            }
+            .keyboardShortcut(.return, modifiers: .command)
+            .accessibilityIdentifier("regionEditor.send")
+            .disabled(task != nil || compare || !hasValidSelection || instruction.isEmpty)
+        } else {
+            Text("请选择支持图片编辑的 Gemini 模型或支持图像生成工具的 Responses 模型。")
+        }
+        if task != nil {
+            HStack(spacing: DS.Spacing.sm) {
+                ProgressView()
+                    .controlSize(.small)
+                Button("取消") { task?.cancel() }
+            }
+        }
+        if !issue.isEmpty {
+            Text(issue)
+                .foregroundStyle(.red)
+        }
+    }
+
+    @ViewBuilder
+    private func interactiveImageStage(image: UIImage) -> some View {
+        GeometryReader { geo in
+            let size = geo.size
+            ZStack(alignment: .leading) {
+                Image(uiImage: image)
+                    .resizable()
+                if isComparingVersion, let parent = picture(version?.parent) {
+                    Image(uiImage: parent)
+                        .resizable()
+                        .mask(alignment: .leading) {
+                            Rectangle().frame(width: size.width * split)
+                        }
+                    Rectangle()
+                        .fill(.white)
+                        .shadow(color: .black.opacity(0.35), radius: 2, x: 0, y: 0)
+                        .frame(width: 2)
+                        .offset(x: size.width * split - 1)
+                        .allowsHitTesting(false)
+                    Circle()
+                        .fill(.white)
+                        .frame(width: 24, height: 24)
+                        .shadow(color: .black.opacity(0.25), radius: 4, x: 0, y: 2)
+                        .overlay {
+                            Image(systemName: "arrow.left.and.right")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.black.opacity(0.75))
+                        }
+                        .position(x: size.width * split, y: size.height * 0.5)
+                        .allowsHitTesting(false)
+                } else if hasValidSelection {
+                    let rectW = size.width * selection.width
+                    let rectH = size.height * selection.height
+                    let midX = size.width * selection.midX
+                    let midY = size.height * selection.midY
+                    Rectangle()
+                        .fill(Color.yellow.opacity(0.10))
+                        .frame(width: rectW, height: rectH)
+                        .position(x: midX, y: midY)
+                        .allowsHitTesting(false)
+                    Rectangle()
+                        .stroke(.yellow, lineWidth: 2)
+                        .shadow(color: .black.opacity(0.35), radius: 1.5, x: 0, y: 0)
+                        .frame(width: rectW, height: rectH)
+                        .position(x: midX, y: midY)
+                        .allowsHitTesting(false)
+                    ForEach(0..<4, id: \.self) { corner in
+                        let x = (corner % 2 == 0 ? selection.minX : selection.maxX) * size.width
+                        let y = (corner < 2 ? selection.minY : selection.maxY) * size.height
+                        RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                            .fill(.yellow)
+                            .frame(width: 9, height: 9)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                                    .strokeBorder(.black.opacity(0.35), lineWidth: 1)
+                            )
+                            .position(x: x, y: y)
+                            .allowsHitTesting(false)
+                    }
+                }
+                RegionGestureSurface(
+                    comparing: isComparingVersion,
+                    value: isComparingVersion
+                        ? split.formatted(.percent)
+                        : (selection.isEmpty ? "" : Double(selection.width).formatted(.percent))
+                ) { a, b in
+                    guard task == nil else { return }
+                    if isComparingVersion {
+                        split = min(1, max(0, b.x))
+                    } else {
+                        let next = CGRect(
+                            x: min(a.x, b.x),
+                            y: min(a.y, b.y),
+                            width: abs(a.x - b.x),
+                            height: abs(a.y - b.y)
+                        ).intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+                        if next.width >= 0.01, next.height >= 0.01 { selection = next }
+                    }
+                }
+            }
+        }
+        .aspectRatio(image.size, contentMode: .fit)
+    }
+
+    private func canvasDimensionSummary(for image: UIImage) -> String {
+        if isComparingVersion {
+            return split.formatted(.percent)
+        }
+        let pixelSize = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
+        if hasValidSelection {
+            let rect = CGRect(
+                x: selection.minX * pixelSize.width,
+                y: selection.minY * pixelSize.height,
+                width: selection.width * pixelSize.width,
+                height: selection.height * pixelSize.height
+            ).integral.intersection(CGRect(origin: .zero, size: pixelSize))
+            if !rect.isNull, !rect.isEmpty {
+                return "\(Int(rect.width)) × \(Int(rect.height)) px"
+            }
+        }
+        return "\(Int(pixelSize.width)) × \(Int(pixelSize.height)) px"
+    }
+
+    private func exportCurrentVersion() {
+        do {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("Fugue-" + UUID().uuidString + ".png")
+            guard let image = picture(selected), let data = image.pngData() else { throw LLMError.emptyResponse }
+            try data.write(to: url, options: [.atomic, .completeFileProtection])
+            share = ExportSharePayload(url: url)
+        } catch {
+            issue = error.localizedDescription
+        }
+    }
+
+    private func triggerEdit(with model: TaskModel) {
+        consent.perform(recipients: [model.recipient]) {
+            task = Task {
+                defer { task = nil }
+                do {
+                    try await edit(model)
+                    issue = ""
+                } catch {
+                    issue = error.localizedDescription
+                }
+            }
+        }
     }
 
     static func replacingRegion(in base: UIImage, size: CGSize, rect: CGRect, with edit: UIImage) -> Data {

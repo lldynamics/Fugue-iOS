@@ -1,6 +1,7 @@
 import SwiftData
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 extension ChatDetailView {
     var writingFirst: Bool {
@@ -64,28 +65,39 @@ extension ChatDetailView {
             onSend: { handleSend() },
             onStop: { engine.stopGeneration(for: conversation.id) }
         )
+        .task(id: workspaceNavigation?.draftToFocus) {
+            guard workspaceNavigation?.draftToFocus == conversation.id else { return }
+            // Let the composer attach its focus binding after the search sheet or navigation closes.
+            await Task.yield()
+            guard !Task.isCancelled, workspaceNavigation?.draftToFocus == conversation.id else { return }
+            workspaceNavigation?.draftToFocus = nil
+            inputFocused = true
+        }
     }
 
     var writingWorkspace: some View {
-        GeometryReader { geometry in
+        let hasDraft = draft.hasContent
+        return GeometryReader { geometry in
             ScrollView {
                 VStack(alignment: .leading, spacing: DS.Spacing.lg) {
-                    HStack(spacing: DS.Spacing.md) {
-                        FugueSealMark(character: "夜", size: 42, theme: theme)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("今晚想推演什么问题？")
-                                .font(.system(.title3, design: preferences.literarySerifBody ? .serif : .default).weight(.bold))
-                                .foregroundStyle(.primary)
-                            Text("支持拖入文档与图片提问 · ⌘K 快速切换对话与书架")
-                                .font(.footnote)
-                                .foregroundStyle(.primary)
+                    if !hasDraft {
+                        HStack(spacing: DS.Spacing.md) {
+                            FugueSealMark(character: "夜", size: 42, theme: theme)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("今晚想推演什么问题？")
+                                    .font(.system(.title3, design: preferences.literarySerifBody ? .serif : .default).weight(.bold))
+                                    .foregroundStyle(.primary)
+                                Text("支持拖入文档与图片提问 · ⌘K 快速切换对话与书架")
+                                    .font(.footnote)
+                                    .foregroundStyle(DS.Surface.inkSecondary)
+                            }
                         }
+                        .padding(.top, DS.Spacing.xs)
                     }
-                    .padding(.top, DS.Spacing.xs)
 
                     composer(writingFirst: true)
 
-                    if draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    if !hasDraft {
                         if let workspaceNavigation, geometry.size.width >= 600 {
                             LazyVGrid(
                                 columns: [GridItem(.adaptive(minimum: 190), spacing: DS.Spacing.sm)],
@@ -126,8 +138,9 @@ extension ChatDetailView {
                                 .padding(.horizontal, 2)
 
                             quickSuggestionButton(String(localized: "帮我对比一下 Swift Actor 和传统锁的性能与适用场景"))
-                            quickSuggestionButton(String(localized: "用通俗生动的语言解释 Transformer 的自注意力机制"))
-                            quickSuggestionButton(String(localized: "帮我写一段高质量的 Python 异步并发请求模板"))
+                            quickSuggestionButton(String(localized: "帮我把这段学习笔记整理成三个要点"))
+                            LocalReadingSampleButton()
+                                .buttonStyle(.bordered)
                         }
                         .padding(.top, DS.Spacing.xxs)
                     }
@@ -136,7 +149,7 @@ extension ChatDetailView {
                 .padding(.horizontal, geometry.size.width >= 600 ? 36 : 16)
                 .padding(.vertical, 20)
                 .frame(maxWidth: .infinity)
-                .frame(minHeight: geometry.size.height, alignment: geometry.size.width < 600 ? .top : .center)
+                .frame(minHeight: geometry.size.height, alignment: hasDraft || geometry.size.width < 600 ? .top : .center)
             }
             .scrollDismissesKeyboard(.interactively)
         }
@@ -191,6 +204,175 @@ extension ChatDetailView {
             onOpenGroup: { presentSheet(.groupSetup) },
             onOpenOptions: { presentSheet(.options) }
         )
+    }
+
+    var stageDropOverlay: some View {
+        RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
+            .strokeBorder(theme.tintColor, style: StrokeStyle(lineWidth: 2.5, dash: [8, 6]))
+            .background(theme.softFill.opacity(0.6), in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
+            .overlay {
+                Label("松开即可加入当前提问", systemImage: "tray.and.arrow.down.fill")
+                    .font(.headline)
+                    .foregroundStyle(theme.readableText)
+                    .padding(.horizontal, DS.Spacing.lg)
+                    .padding(.vertical, DS.Spacing.md)
+                    .background(.regularMaterial, in: Capsule())
+            }
+            .padding(DS.Spacing.lg)
+            .allowsHitTesting(false)
+    }
+
+    func handleStageDrop(_ itemProviders: [NSItemProvider]) -> Bool {
+        guard draft.isLoaded, !draft.isDeleted, !itemProviders.isEmpty else { return false }
+        let targetDraft = draft
+        var remainingSlots = max(0, AttachmentProcessor.maximumAttachmentCount - targetDraft.attachments.count)
+        var handledAny = false
+
+        for provider in itemProviders.prefix(AttachmentProcessor.maximumAttachmentCount) {
+            if provider.hasItemConformingToTypeIdentifier(UTType.json.identifier),
+               !provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                handledAny = true
+                activateLandingDraft()
+                Task { @MainActor in
+                    guard let payload = await CrossWindowDragPayload.loadIfPresent(from: provider),
+                          targetDraft.isLoaded, !targetDraft.isDeleted else { return }
+                    switch payload {
+                    case .readingCitation(let citation):
+                        try? targetDraft.addReadingCitation(citation)
+                    case .quotedReply(let text, _):
+                        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty {
+                            targetDraft.quotedText = String(trimmed.prefix(1600))
+                            targetDraft.save()
+                        }
+                    }
+                    preferences.triggerLightHaptic()
+                    focusReadingComposer()
+                }
+                continue
+            }
+            if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier),
+               !provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                handledAny = true
+                _ = provider.loadObject(ofClass: NSURL.self) { item, _ in
+                    guard let url = item as? URL,
+                          url.scheme?.lowercased() == "iosbox",
+                          url.host?.lowercased() == "book",
+                          let volumeID = UUID(uuidString: url.lastPathComponent) else { return }
+                    Task { @MainActor in
+                        guard !conversation.isDeleted, conversation.activeBookFriend == nil else { return }
+                        if !conversation.assistanceSettings.knowledgeVolumeIDs.contains(volumeID) {
+                            activateLandingDraft()
+                            conversation.assistanceSettings.knowledgeVolumeIDs.append(volumeID)
+                            try? modelContext.save()
+                            preferences.triggerLightHaptic()
+                        }
+                    }
+                }
+                continue
+            }
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                guard remainingSlots > 0 else {
+                    targetDraft.attachmentError = AttachmentError.limit.localizedDescription
+                    handledAny = true
+                    continue
+                }
+                remainingSlots -= 1
+                handledAny = true
+                activateLandingDraft()
+                targetDraft.processingAttachments += 1
+                _ = provider.loadDataRepresentation(forTypeIdentifier: UTType.fileURL.identifier) { data, error in
+                    let result: Result<MessageAttachment, Error>
+                    if let data, let url = URL(dataRepresentation: data, relativeTo: nil), url.isFileURL {
+                        result = Result { try AttachmentProcessor.processFileURL(url) }
+                    } else {
+                        result = .failure(error ?? AttachmentError.unsupportedBinary)
+                    }
+                    Task { @MainActor in
+                        defer { targetDraft.processingAttachments = max(0, targetDraft.processingAttachments - 1) }
+                        switch result {
+                        case .success(let attachment):
+                            targetDraft.append(attachment)
+                        case .failure(let err):
+                            targetDraft.attachmentError = String(localized: "读取文件失败：\(err.localizedDescription)")
+                        }
+                    }
+                }
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.pdf.identifier) {
+                guard remainingSlots > 0 else {
+                    targetDraft.attachmentError = AttachmentError.limit.localizedDescription
+                    handledAny = true
+                    continue
+                }
+                remainingSlots -= 1
+                handledAny = true
+                activateLandingDraft()
+                targetDraft.processingAttachments += 1
+                let suggestedName = provider.suggestedName
+                _ = provider.loadFileRepresentation(forTypeIdentifier: UTType.pdf.identifier) { tempURL, error in
+                    let result: Result<MessageAttachment, Error>
+                    if let tempURL {
+                        result = Result {
+                            var att = try AttachmentProcessor.processFileURL(tempURL)
+                            if let suggestedName, !suggestedName.isEmpty {
+                                att.fileName = suggestedName.lowercased().hasSuffix(".pdf") ? suggestedName : "\(suggestedName).pdf"
+                            }
+                            return att
+                        }
+                    } else {
+                        result = .failure(error ?? AttachmentError.unsupportedBinary)
+                    }
+                    Task { @MainActor in
+                        defer { targetDraft.processingAttachments = max(0, targetDraft.processingAttachments - 1) }
+                        switch result {
+                        case .success(let attachment):
+                            targetDraft.append(attachment)
+                        case .failure(let err):
+                            targetDraft.attachmentError = String(localized: "读取文件失败：\(err.localizedDescription)")
+                        }
+                    }
+                }
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                guard remainingSlots > 0 else {
+                    targetDraft.attachmentError = AttachmentError.limit.localizedDescription
+                    handledAny = true
+                    continue
+                }
+                remainingSlots -= 1
+                handledAny = true
+                activateLandingDraft()
+                targetDraft.processingAttachments += 1
+                let imageType = provider.registeredTypeIdentifiers.first { UTType($0)?.conforms(to: .image) == true }
+                    ?? UTType.image.identifier
+                Task { @MainActor in
+                    defer { targetDraft.processingAttachments = max(0, targetDraft.processingAttachments - 1) }
+                    switch await ComposerBarView.loadAttachmentViaFileRepresentation(provider, typeIdentifier: imageType, imageOnly: true) {
+                    case .success(let attachment):
+                        targetDraft.append(attachment)
+                    case .failure(let error):
+                        targetDraft.attachmentError = error.localizedDescription
+                    }
+                }
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.utf8PlainText.identifier)
+                || provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
+                let typeID = provider.hasItemConformingToTypeIdentifier(UTType.utf8PlainText.identifier)
+                    ? UTType.utf8PlainText.identifier
+                    : UTType.plainText.identifier
+                handledAny = true
+                activateLandingDraft()
+                Task { @MainActor in
+                    guard let text = try? await ShareInputLoader.loadPlainText(provider, type: typeID),
+                          targetDraft.isLoaded, !targetDraft.isDeleted else { return }
+                    let available = AttachmentProcessor.maxTextCharacters - targetDraft.text.count - 1
+                    guard available > 0 else { return }
+                    let bounded = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(available))
+                    guard !bounded.isEmpty else { return }
+                    targetDraft.text = ChatDetailView.mergingComposerDraft(existing: targetDraft.text, incoming: bounded)
+                    targetDraft.save()
+                }
+            }
+        }
+        return handledAny
     }
 
     /// An untouched home has no history entry. Activate the same draft object on first use.
@@ -250,6 +432,8 @@ extension ChatDetailView {
         .onChange(of: conversation.id) { oldID, newID in
             guard oldID != newID else { return }
             SpeechService.shared.stopDictationIfActive()
+            activeDockedArtifact = nil
+            collapsedArtifactSheet = nil
             saveDraft()
             draft = ChatDraftStore.shared.state(for: newID)
             loadDraft()
@@ -390,6 +574,8 @@ extension ChatDetailView {
         let targets = candidates.map(\.target)
         guard targets.contains(where: isReady) else { beginModelSetup(); return }
         let options = engine.groupTurnOptions(in: history)
+        let automaticPlan = engine.automaticAIRecipientPlan(in: conversation, providers: providers,
+                                                            answerTargets: targets.filter(isReady), omitMemory: options.omittedMemory)
         func reviewMemories() -> [ChatSendReview.MemoryItem] {
             guard settings.usePersonalMemory, !options.omittedMemory,
                   let eligible = try? PersonalMemory.entries(in: modelContext, allowedIDs: settings.scopedMemoryIDs) else { return [] }
@@ -400,15 +586,19 @@ extension ChatDetailView {
         let estimateHistory = history + (action.hostMessage.map { [ChatMessage(role: .user, content: $0)] } ?? [])
         let budgetNotice = reviewBudgetNotice()
         let shown = recipients(for: targets)
+        let reviewedConnections = ChatEngine.groupConnectionSnapshot(for: targets, providers: providers)
         let originalSettings = conversation.assistanceSettingsData
         let timestamp = conversation.updatedAt
         let isCurrent = {
             guard conversation.updatedAt == timestamp, memoryItems == reviewMemories(), originalSettings == conversation.assistanceSettingsData,
                   !engine.isGenerating(in: conversation.id), shown == recipients(for: targets),
+                  reviewedConnections == ChatEngine.groupConnectionSnapshot(for: targets, providers: providers),
                   let latest = engine.groupOpening(.followUp(action), in: conversation, providers: providers,
                                                    prior: activeMessages, speakingMode: settings.groupSpeakingMode) else { return false }
             return latest.roster == opening.roster && latest.steps.map(\.member) == opening.steps.map(\.member)
                 && latest.maxTurns == opening.maxTurns
+                && automaticPlan == engine.automaticAIRecipientPlan(in: conversation, providers: providers,
+                                                                    answerTargets: targets.filter(isReady), omitMemory: options.omittedMemory)
         }
         var seen = Set<String>()
         sendReview = ChatSendReview(answerRecipients: shown.filter { seen.insert($0).inserted }, titleRecipient: nil,
@@ -420,20 +610,23 @@ extension ChatDetailView {
             }, adjustModels: {
                 reviewedSend = { presentSheet(.groupSetup) }
                 sendReview = nil
-            }, memories: memoryItems, send: { selected in
+            }, memories: memoryItems, automaticRecipients: automaticPlan.disclosures, send: { selected in
                 guard isCurrent() else {
                     infoAlert = ChatAlertItem(title: String(localized: "暂时无法发送"), message: AppCompliance.RequestChanged().localizedDescription)
                     return
                 }
-                authorize(targets, isCurrent: isCurrent) {
+                authorize(targets, automaticPlan: automaticPlan, isCurrent: isCurrent) {
                     let outcome: SendOutcome
                     switch action {
                     case .continueDiscussion:
-                        outcome = engine.continueGroupDiscussion(in: conversation, providers: providers, context: modelContext, selectedMemoryIDs: selected ?? [])
+                        outcome = engine.continueGroupDiscussion(in: conversation, providers: providers, context: modelContext,
+                                                                 selectedMemoryIDs: selected ?? [], automaticAIPlan: automaticPlan)
                     case .vote:
-                        outcome = engine.startGroupVote(in: conversation, providers: providers, context: modelContext, selectedMemoryIDs: selected ?? [])
+                        outcome = engine.startGroupVote(in: conversation, providers: providers, context: modelContext,
+                                                       selectedMemoryIDs: selected ?? [], automaticAIPlan: automaticPlan)
                     case .summary(let member):
-                        outcome = engine.summarizeGroupDiscussion(by: member, in: conversation, providers: providers, context: modelContext, selectedMemoryIDs: selected ?? [])
+                        outcome = engine.summarizeGroupDiscussion(by: member, in: conversation, providers: providers, context: modelContext,
+                                                                  selectedMemoryIDs: selected ?? [], automaticAIPlan: automaticPlan)
                     }
                     if outcome == .sent { isPinnedToBottom = true } else { sendBlockedReason = outcome }
                 }

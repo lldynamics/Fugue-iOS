@@ -229,7 +229,7 @@ extension ProviderDetailView {
             Button("自动匹配主流参考单价") {
                 var matchedCount = 0
                 var updatedSpecs: [ModelSpec] = []
-                provider.models = provider.models.map { spec in
+                let models = provider.models.map { spec in
                     var copy = spec
                     if copy.inputPricePerMillion == nil && copy.audioRates == nil,
                        let preset = ModelPricingCatalog.match(modelID: copy.id, baseURL: provider.baseURL) {
@@ -239,20 +239,16 @@ extension ProviderDetailView {
                     }
                     return copy
                 }
-                if !updatedSpecs.isEmpty,
-                   let existingRecords = try? modelContext.fetch(FetchDescriptor<RequestRecord>()) {
-                    for spec in updatedSpecs {
-                        _ = RequestLedger.backfillUnpricedRecords(
-                            in: existingRecords,
-                            providerID: provider.id,
-                            modelID: spec.id,
-                            spec: spec
-                        )
+                do {
+                    if !updatedSpecs.isEmpty {
+                        try RequestLedger.savePricing([.init(provider: provider, models: models, backfill: updatedSpecs)], in: modelContext)
                     }
+                    fetchBannerIsError = false
+                    fetchBannerMessage = String(localized: "已为 \(matchedCount) 个未设价模型填入参考单价。")
+                } catch {
+                    fetchBannerIsError = true
+                    fetchBannerMessage = error.localizedDescription
                 }
-                try? modelContext.save()
-                fetchBannerIsError = false
-                fetchBannerMessage = String(localized: "已为 \(matchedCount) 个未设价模型填入参考单价。")
             }
             if unlistedCount > 0 {
                 Divider()

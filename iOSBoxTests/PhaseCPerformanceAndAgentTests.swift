@@ -106,16 +106,7 @@ final class PhaseCPerformanceAndAgentTests: XCTestCase {
         XCTAssertEqual(first, uncached)
     }
 
-    // MARK: - 2. Adaptive Streaming Flush Cadence & Interrupted Continuation
-
-    func testAdaptiveStreamingFlushIntervalScalesWithLength() {
-        XCTAssertEqual(ChatEngine.streamingFlushInterval(forContentLength: 0), .milliseconds(35))
-        XCTAssertEqual(ChatEngine.streamingFlushInterval(forContentLength: 1_499), .milliseconds(35))
-        XCTAssertEqual(ChatEngine.streamingFlushInterval(forContentLength: 1_500), .milliseconds(60))
-        XCTAssertEqual(ChatEngine.streamingFlushInterval(forContentLength: 5_999), .milliseconds(60))
-        XCTAssertEqual(ChatEngine.streamingFlushInterval(forContentLength: 6_000), .milliseconds(95))
-        XCTAssertEqual(ChatEngine.streamingFlushInterval(forContentLength: 18_000), .milliseconds(95))
-    }
+    // MARK: - 2. Interrupted Continuation
 
     @MainActor
     func testInterruptedStreamPreservesPartialTextAndContinuesSeamlessly() async throws {

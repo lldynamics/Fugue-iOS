@@ -127,7 +127,9 @@ private final class PracticeSocketFixture: LiveVoiceSocket, @unchecked Sendable 
             call = created
             observeLesson(created)
         }
-        await voice.start(provider: provider, model: "fixture-realtime", practiceInstructions: instructions, practiceLanguage: "en", tapToTalk: tapToTalk, practiceCall: call)
+        let approval = LiveVoiceSession.microphoneApproval(provider: provider, model: "fixture-realtime", coaching: true)
+        AppCompliance.acceptAutomaticRecipients([approval.scope])
+        await voice.start(provider: provider, model: "fixture-realtime", approval: approval, practiceInstructions: instructions, practiceLanguage: "en", tapToTalk: tapToTalk, practiceCall: call)
         try await eventually { voice.readyForSpeech && socket.types.contains("response.create") }
         try await body(voice, socket, input.continuation)
     }
@@ -415,6 +417,43 @@ private final class PracticeSocketFixture: LiveVoiceSocket, @unchecked Sendable 
 }
 
 extension LanguagePracticeTests {
+    func testRealtimeMicrophoneApprovalIsSpecificToTheCurrentAccount() async throws {
+        let database = try container()
+        let provider = ProviderConfig(name: "Voice fixture", protocolType: .openAIResponses,
+                                      baseURL: "https://api.openai.com/v1", models: [ModelSpec(id: "voice-fixture")])
+        database.mainContext.insert(provider)
+        try database.mainContext.save()
+        let hadConsent = AppCompliance.hasAcceptedAIDisclosure()
+        AppCompliance.setAcceptedAIDisclosure(true)
+        defer {
+            KeychainService.shared.deleteAPIKey(for: provider.credentialID)
+            AppCompliance.setAcceptedAIDisclosure(hadConsent)
+        }
+        XCTAssertTrue(KeychainService.shared.saveAPIKey("fixture-account-one", for: provider.credentialID))
+        let input = AsyncStream<Data>.makeStream()
+        let socket = PracticeSocketFixture()
+        var connections = 0
+        let voice = LiveVoiceSession(pcmInput: input.stream) { _, _ in
+            connections += 1
+            return socket
+        }
+        defer { input.continuation.finish(); voice.stop() }
+        let approval = LiveVoiceSession.microphoneApproval(provider: provider, model: "voice-fixture", coaching: false)
+        await voice.start(provider: provider, model: "voice-fixture", approval: approval)
+        XCTAssertEqual(connections, 0)
+
+        AppCompliance.acceptAutomaticRecipients([approval.scope])
+        XCTAssertTrue(KeychainService.shared.saveAPIKey("fixture-account-two", for: provider.credentialID))
+        await voice.start(provider: provider, model: "voice-fixture", approval: approval)
+        XCTAssertEqual(connections, 0)
+        XCTAssertFalse(voice.running)
+
+        let newApproval = LiveVoiceSession.microphoneApproval(provider: provider, model: "voice-fixture", coaching: false)
+        AppCompliance.acceptAutomaticRecipients([newApproval.scope])
+        await voice.start(provider: provider, model: "voice-fixture", approval: newApproval)
+        XCTAssertEqual(connections, 1)
+    }
+
     func testInChatVoiceSeedsScopedHistoryInterruptsAndContinuesOriginalBranch() async throws {
         let db = try container()
         let context = db.mainContext
@@ -467,7 +506,9 @@ extension LanguagePracticeTests {
         let writer = ConversationVoiceWriter(chat: chat, target: target, context: context)
         voice.checkpoint = { lines in try writer.save(lines) }
         defer { input.continuation.finish(); voice.stop() }
-        await voice.start(provider: provider, model: target.modelID, chatContext: seed)
+        let approval = LiveVoiceSession.microphoneApproval(provider: provider, model: target.modelID, coaching: false)
+        AppCompliance.acceptAutomaticRecipients([approval.scope])
+        await voice.start(provider: provider, model: target.modelID, approval: approval, chatContext: seed)
         try await eventually { voice.readyForSpeech }
         XCTAssertEqual(socket.types.prefix(2), ["session.update", "conversation.item.create"])
         XCTAssertEqual((socket.events.first?["session"] as? [String: Any])?["instructions"] as? String, seed.instructions)
@@ -524,5 +565,128 @@ extension LanguagePracticeTests {
         XCTAssertEqual(request.modelID, textTarget.modelID)
         XCTAssertEqual(request.messages.map(\.content), history.map(\.content) + ["Now summarize."])
         XCTAssertEqual(ConversationTree.activeMessages(in: chat).last?.content, "Of course.")
+    }
+
+    func testVoiceWriterUpdatesConversationPreviewAndIncrementalSearch() async throws {
+        let db = try container()
+        let context = db.mainContext
+        let chat = Conversation()
+        context.insert(chat)
+        try context.save()
+        let provider = ProviderConfig(name: "Voice fixture", protocolType: .openAIResponses, baseURL: "https://api.openai.com/v1")
+        let target = provider.makeTarget(for: ModelSpec(id: "voice-fixture"))
+        let search = FullTextSearchIndex(databaseURL: nil)
+        let indexer = SearchIndexer(index: search)
+        let writer = ConversationVoiceWriter(chat: chat, target: target, context: context, searchIndexer: indexer)
+        let line = LiveVoiceSession.Line(role: .user, text: "The orchidturn transcript is searchable.", isFinal: true)
+        try writer.save([line], ending: true)
+        XCTAssertEqual(chat.messageCount, 1)
+        XCTAssertEqual(chat.lastMessagePreview, line.text)
+        XCTAssertEqual(chat.lastMessageRoleRaw, MessageRole.user.rawValue)
+        let deadline = ContinuousClock.now + .seconds(3)
+        var hits: [FTSHitRecord] = []
+        repeat {
+            await indexer.flushNow(in: db)
+            hits = try await search.search(query: "orchidturn", entityTypes: [.message])
+            if !hits.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(20))
+        } while ContinuousClock.now < deadline
+        XCTAssertEqual(hits.first?.itemID, line.id.uuidString)
+    }
+
+    func testGeminiLiveInChatAndManualPracticeParity() async throws {
+        // 1. Verify exact 3:2 24kHz -> 16kHz PCM16 resampling
+        let pcm24k = Data(repeating: 4, count: 2_400 * 2) // 100ms at 24kHz
+        let pcm16k = PCM16Resampler.downsample24kTo16k(pcm24k)
+        XCTAssertEqual(pcm16k.count, 1_600 * 2) // 100ms at 16kHz
+
+        // 2. Verify Gemini Live in-chat session seeds history via initialHistoryInClientContent, streams transcripts, and meters usage
+        let db = try container()
+        let context = db.mainContext
+        let provider = ProviderConfig(
+            name: "Gemini Official",
+            protocolType: .gemini,
+            baseURL: "https://generativelanguage.googleapis.com/v1beta",
+            models: [ModelSpec(id: "gemini-3.8-live"), ModelSpec(id: "gemini-2.5-flash")]
+        )
+        context.insert(provider)
+        let target = provider.makeTarget(for: ModelSpec(id: "gemini-3.8-live"))
+        let chat = Conversation(systemPrompt: "Helpful tutor", primaryTarget: target)
+        context.insert(chat)
+        let priorMsg = ChatMessage(role: .user, content: "Let's discuss Swift concurrency.", sortIndex: 0)
+        priorMsg.parentMessageID = ConversationTree.virtualRootID
+        priorMsg.conversation = chat
+        context.insert(priorMsg)
+        chat.activeLeafMessageID = priorMsg.id
+        try context.save()
+
+        let consent = AppCompliance.hasAcceptedAIDisclosure()
+        AppCompliance.setAcceptedAIDisclosure(true)
+        XCTAssertTrue(KeychainService.shared.saveAPIKey("AIzaSyntheticGeminiKey", for: provider.credentialID))
+        defer {
+            KeychainService.shared.deleteAPIKey(for: provider.credentialID)
+            AppCompliance.setAcceptedAIDisclosure(consent)
+        }
+
+        let seed = ConversationVoiceContext(chat: chat, target: target, omitMemory: true, selectedIDs: nil, context: context)
+        let input = AsyncStream<Data>.makeStream()
+        let socket = PracticeSocketFixture()
+        let voice = LiveVoiceSession(pcmInput: input.stream) { _, _ in socket }
+        let writer = ConversationVoiceWriter(chat: chat, target: target, context: context)
+        voice.checkpoint = { lines in try writer.save(lines) }
+        defer { input.continuation.finish(); voice.stop() }
+
+        let approval = LiveVoiceSession.microphoneApproval(provider: provider, model: "gemini-3.8-live", coaching: false)
+        AppCompliance.acceptAutomaticRecipients([approval.scope])
+        await voice.start(provider: provider, model: "gemini-3.8-live", approval: approval, tapToTalk: true, chatContext: seed, ledgerConversationID: chat.id)
+        try await eventually { !socket.events.isEmpty }
+        let setup = try XCTUnwrap(socket.events.first?["setup"] as? [String: Any])
+        XCTAssertEqual(setup["model"] as? String, "models/gemini-3.8-live")
+        XCTAssertEqual((setup["historyConfig"] as? [String: Bool])?["initialHistoryInClientContent"], true)
+
+        try socket.deliver(["setupComplete": [:] as [String: Any]])
+        try await eventually { voice.readyForSpeech && socket.events.count >= 2 }
+        let seededClientContent = try XCTUnwrap(socket.events[1]["clientContent"] as? [String: Any])
+        XCTAssertEqual(seededClientContent["turnComplete"] as? Bool, true)
+
+        // Manual tap-to-talk turn on Gemini Live
+        await voice.beginManualTurn()
+        var micObserved = false
+        voice.observeMicrophone = { _ in micObserved = true }
+        input.continuation.yield(Data(repeating: 2, count: 8_000))
+        try await eventually { micObserved }
+        await voice.submitManualTurn()
+        try await eventually {
+            socket.events.contains { ($0["realtimeInput"] as? [String: Any])?["activityEnd"] != nil }
+        }
+
+        try socket.deliver([
+            "serverContent": [
+                "inputTranscription": ["text": "Actors isolate state."],
+                "outputTranscription": ["text": "Exactly right!"],
+                "turnComplete": true,
+                "interactionStatus": "IDLE"
+            ],
+            "usageMetadata": [
+                "promptTokenCount": 80,
+                "responseTokenCount": 40,
+                "promptTokensDetails": [["modality": "AUDIO", "tokenCount": 60]],
+                "responseTokensDetails": [["modality": "AUDIO", "tokenCount": 40]]
+            ]
+        ])
+        try await eventually { voice.lines.count == 2 && voice.lines.allSatisfy(\.isFinal) }
+        await voice.finishWithTranscript()
+        try writer.save(voice.lines, ending: true)
+
+        let active = ConversationTree.activeMessages(in: chat)
+        XCTAssertEqual(active.map(\.content), [
+            "Let's discuss Swift concurrency.",
+            "Actors isolate state.",
+            "Exactly right!"
+        ])
+        let geminiRecords = try context.fetch(FetchDescriptor<RequestRecord>()).filter { $0.modelID == "gemini-3.8-live" }
+        XCTAssertEqual(geminiRecords.count, 1)
+        XCTAssertEqual(geminiRecords.first?.status, .succeeded)
+        XCTAssertEqual(geminiRecords.first?.practiceMeter?.audioInput, 60)
     }
 }

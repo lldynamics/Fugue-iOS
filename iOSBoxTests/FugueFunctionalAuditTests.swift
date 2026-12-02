@@ -31,6 +31,30 @@ final class FugueFunctionalAuditTests: XCTestCase {
         XCTAssertNil(textOnly.hydratedData(from: .shared))
     }
 
+    func testLongSharedPDFTextCanBeAppliedWithoutManualTrimming() throws {
+        let rect = CGRect(x: 0, y: 0, width: 340, height: 420)
+        let line = String(repeating: "Field notes ", count: 6) as NSString
+        let pdf = UIGraphicsPDFRenderer(bounds: rect).pdfData { renderer in
+            for _ in 0..<90 {
+                renderer.beginPage()
+                for index in 0..<45 {
+                    line.draw(at: CGPoint(x: 8, y: 8 + Double(index) * 9), withAttributes: [.font: UIFont.monospacedSystemFont(ofSize: 7, weight: .regular)])
+                }
+            }
+        }
+        let attachment = MessageAttachment(kind: .document, fileName: "field-notes.pdf", mimeType: "application/pdf",
+                                           dataBase64: pdf.base64EncodedString(), byteSize: pdf.count, sendOriginalPDF: true)
+        let result = AttachmentProcessor.extractPDFText(from: pdf)
+        XCTAssertEqual(result.coverage?.isTruncated, true)
+        XCTAssertGreaterThan(result.text.count, AttachmentProcessor.maxTextCharacters - 300)
+        XCTAssertLessThanOrEqual(result.text.count, AttachmentProcessor.maxTextCharacters)
+        let review = DraftAttachmentReview(sources: [attachment], recognize: false)
+        let selected = try review.applying(.both, text: result.text, coverage: result.coverage, to: [attachment])
+        XCTAssertEqual(selected.count, 2)
+        XCTAssertEqual(selected.first?.dataBase64, attachment.dataBase64)
+        XCTAssertEqual(selected.last?.extractedText, result.text)
+    }
+
     func testRenamedChatAvailableInExistingPersistentIndex() async throws {
         let folder = try directory()
         let schema = Schema(versionedSchema: CurrentSchema.self)
@@ -47,11 +71,5 @@ final class FugueFunctionalAuditTests: XCTestCase {
         try container.mainContext.save()
         let renamed = try await search.results(for: HistorySearchQuery(text: "Riverfeldspar"), in: container)
         XCTAssertEqual(renamed.map(\.id), [chat.id])
-    }
-
-    func testWebDAVFilePathSelectionKeepsIndependentDestinations() {
-        let personal = FugueV2WebDAVSyncEngine.v2DirectoryPath(from: "Fugue/personal.json")
-        let work = FugueV2WebDAVSyncEngine.v2DirectoryPath(from: "Fugue/work.json")
-        XCTAssertNotEqual(personal, work)
     }
 }

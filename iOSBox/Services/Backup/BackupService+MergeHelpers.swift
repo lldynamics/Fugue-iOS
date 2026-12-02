@@ -5,6 +5,40 @@ import SwiftData
 extension BackupService {
     // MARK: Import
 
+    static func stageImportFile(from url: URL, maximumBytes: Int = maximumFileBytes) throws -> URL {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard values.isRegularFile == true, values.isSymbolicLink == false, let size = values.fileSize else {
+            throw BackupError.unrecognizedFormat
+        }
+        guard size <= maximumBytes else { throw BackupError.fileTooLarge }
+        let staged = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fugue-import-\(UUID().uuidString).backup")
+        let input = try FileHandle(forReadingFrom: url)
+        defer { try? input.close() }
+        guard FileManager.default.createFile(atPath: staged.path, contents: nil,
+                                             attributes: [.protectionKey: FileProtectionType.complete]) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        do {
+            let output = try FileHandle(forWritingTo: staged)
+            defer { try? output.close() }
+            var remaining = maximumBytes
+            while let chunk = try input.read(upToCount: min(256 * 1024, remaining + 1)), !chunk.isEmpty {
+                try Task.checkCancellation()
+                guard chunk.count <= remaining else { throw BackupError.fileTooLarge }
+                try output.write(contentsOf: chunk)
+                remaining -= chunk.count
+            }
+            try Task.checkCancellation()
+            return staged
+        } catch {
+            try? FileManager.default.removeItem(at: staged)
+            throw error
+        }
+    }
+
     static func decodeFile(at url: URL, staging: BackupBlobStaging? = nil) throws -> DecodedBackup {
         if ZIPFoundationContainerReader.isZipFile(at: url) {
             let payload = try FugueV2Packager.readStreamingArchiveFile(at: url, password: nil, casStore: staging?.store ?? .shared)
@@ -24,6 +58,14 @@ extension BackupService {
     static func decode(_ data: Data) throws -> DecodedBackup {
         try validateFileSize(data.count)
         let decoder = makeDecoder()
+        // Count model records before JSONDecoder constructs the backup object graph.
+        do {
+            _ = try decoder.decode(JSONImportShape.self, from: data)
+        } catch let error as BackupError {
+            throw error
+        } catch {
+            throw BackupError.unrecognizedFormat
+        }
         if var archive = try? decoder.decode(BackupArchive.self, from: data) {
             guard archive.formatVersion <= BackupArchive.currentFormatVersion else {
                 throw BackupError.newerFormat(archive.formatVersion)
@@ -49,6 +91,87 @@ extension BackupService {
         let formatVersion: Int
     }
 
+    struct JSONImportShape: Decodable {
+        enum Key: String, CodingKey {
+            case archive, versionedArchive, formatVersion, conversations, hotConversations, messages, assistanceMetadata, revisions, attachments
+            case providers, presets, requests, memories, books, annotations, tombstones
+            case personaProfiles, shelfPositions, memoryCollections
+        }
+
+        let recordsUsed: Int
+        let revisionsUsed: Int
+
+        init(from decoder: Decoder) throws {
+            var records = maximumJSONImportRecords
+            var revisionsLeft = maximumArchiveRevisions
+            if let root = try? decoder.container(keyedBy: Key.self) {
+                let archive: KeyedDecodingContainer<Key>
+                if root.contains(.versionedArchive) {
+                    archive = try root.nestedContainer(keyedBy: Key.self, forKey: .versionedArchive)
+                } else if root.contains(.archive) {
+                    archive = try root.nestedContainer(keyedBy: Key.self, forKey: .archive)
+                } else {
+                    archive = root
+                }
+                let version = try archive.decode(Int.self, forKey: .formatVersion)
+                guard version <= BackupArchive.currentFormatVersion else { throw BackupError.newerFormat(version) }
+                for key in [Key.providers, .presets, .requests, .memories, .books, .annotations, .tombstones,
+                            .personaProfiles, .shelfPositions, .memoryCollections] {
+                    if archive.contains(key), try !archive.decodeNil(forKey: key) {
+                        let items = try archive.nestedUnkeyedContainer(forKey: key)
+                        try Self.count(items, limit: records, budget: &records)
+                    }
+                }
+                let key: Key = archive.contains(.hotConversations) ? .hotConversations : .conversations
+                var conversations = try archive.nestedUnkeyedContainer(forKey: key)
+                try Self.checkConversations(&conversations, records: &records, revisionsLeft: &revisionsLeft, legacy: false)
+            } else {
+                var conversations = try decoder.unkeyedContainer()
+                try Self.checkConversations(&conversations, records: &records, revisionsLeft: &revisionsLeft, legacy: true)
+            }
+            recordsUsed = maximumJSONImportRecords - records
+            revisionsUsed = maximumArchiveRevisions - revisionsLeft
+        }
+
+        private static func count(_ items: any UnkeyedDecodingContainer, limit: Int, budget: inout Int) throws {
+            guard let count = items.count, count <= limit, count <= budget else { throw BackupError.fileTooLarge }
+            budget -= count
+        }
+
+        private static func checkConversations(_ conversations: inout any UnkeyedDecodingContainer, records: inout Int,
+                                               revisionsLeft: inout Int, legacy: Bool) throws {
+            try count(conversations, limit: records, budget: &records)
+            while !conversations.isAtEnd {
+                let conversation = try conversations.nestedContainer(keyedBy: Key.self)
+                var messages = try conversation.nestedUnkeyedContainer(forKey: .messages)
+                guard (messages.count ?? Int.max) <= maximumImportedMessagesPerConversation else {
+                    throw BackupError.conversationMessageLimit
+                }
+                try count(messages, limit: records, budget: &records)
+                guard !legacy else { continue }
+                while !messages.isAtEnd {
+                    let message = try messages.nestedContainer(keyedBy: Key.self)
+                    let attachments = try message.nestedUnkeyedContainer(forKey: .attachments)
+                    try count(attachments, limit: AttachmentProcessor.maximumAttachmentCount, budget: &records)
+                    if message.contains(.assistanceMetadata), try !message.decodeNil(forKey: .assistanceMetadata) {
+                        let meta = try message.nestedContainer(keyedBy: Key.self, forKey: .assistanceMetadata)
+                        if meta.contains(.revisions), try !meta.decodeNil(forKey: .revisions) {
+                            var revisions = try meta.nestedUnkeyedContainer(forKey: .revisions)
+                            try count(revisions, limit: maximumRevisionsPerMessage, budget: &revisionsLeft)
+                            while !revisions.isAtEnd {
+                                let revision = try revisions.nestedContainer(keyedBy: Key.self)
+                                if revision.contains(.attachments), try !revision.decodeNil(forKey: .attachments) {
+                                    let items = try revision.nestedUnkeyedContainer(forKey: .attachments)
+                                    try count(items, limit: AttachmentProcessor.maximumAttachmentCount, budget: &records)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     struct PostCommitSidecarUpdates {
         var cachePrices: [UUID: CachePriceSnapshotStore.Pair] = [:]
         var presetKnowledgeBindings: [UUID: [UUID]] = [:]
@@ -59,8 +182,10 @@ extension BackupService {
         var clearedHistoryIDs: [UUID] = []
         var removedBookmarks: [(UUID, UUID)] = []
         var deletedBookIDs: [UUID] = []
+        var restoredBookDigests = Set<String>()
         var deletedPresetIDs: [UUID] = []
         var deletedMemoryIDs: [UUID] = []
+        var deletedSyncEntities = Set<SyncTombstoneKey>()
         var survivingMemoryIDs = Set<UUID>()
         var deletedKeychainAccounts: [String] = []
         var incomingTombstones: [SyncTombstone] = []
@@ -77,11 +202,27 @@ extension BackupService {
         knowledgeStore: PresetKnowledgeStore = .shared,
         tombstonePolicy: SyncTombstonePolicy = .ignore,
         friendMemoryStore: FriendMemoryStore? = nil,
-        profileScope: String = "default"
+        profileScope: String = "default",
+        staging: BackupBlobStaging? = nil,
+        stagedDrafts: [UUID: ChatDraft]? = nil,
+        providersAwaitingCredentials: Set<UUID> = []
     ) throws -> ImportSummary {
         guard PersistenceController.canCommitUserData(in: context) else { throw BackupError.storageUnavailable }
         let isPersistent = !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly)
+        if case .full(let archive) = backup {
+            if let friendMemories = archive.friendMemories { try FriendMemoryStore.validateImported(friendMemories) }
+            if let englishCoach = archive.englishCoach { try EnglishCoachStore.validateImported(englishCoach) }
+        }
+        if isPersistent, case .full(let archive) = backup, archive.englishCoach != nil,
+           let failure = EnglishCoachStore.shared.loadFailure { throw failure }
         try context.save()
+        try LedgerPriceRecovery.prepareForRead(in: context.container)
+        if isPersistent {
+            switch tombstonePolicy {
+            case .enforce(let store): try PendingSyncDeletions.flush(in: context.container, to: store, knowledgeStore: knowledgeStore)
+            case .ignore: try PendingSyncDeletions.flush(in: context.container, to: .shared, knowledgeStore: knowledgeStore)
+            }
+        }
         // All import work is synchronous on the main actor. Preserve earlier edits before
         // the transaction so a rollback affects only the incoming backup.
         var summary = ImportSummary()
@@ -97,7 +238,31 @@ extension BackupService {
         do {
             try context.transaction {
                 summary = try importData(backup, in: context, sidecars: &sidecars, tombstonePolicy: tombstonePolicy,
-                                         profileBase: profileBase, localBindings: localBindings)
+                                         profileBase: profileBase, localBindings: localBindings,
+                                         importBlobStore: staging?.store ?? .shared,
+                                         providersAwaitingCredentials: providersAwaitingCredentials, profileScope: profileScope)
+                if isPersistent {
+                    for id in sidecars.deletedConversationIDs {
+                        if let date = sidecars.mergedTombstoneMap[SyncTombstoneKey(kind: .conversation, id: id)] {
+                            context.insert(PendingConversationDeletion(conversationID: id, deletedAt: date))
+                        }
+                    }
+                    for id in sidecars.deletedMemoryIDs {
+                        if let date = sidecars.mergedTombstoneMap[SyncTombstoneKey(kind: .memory, id: id)] {
+                            context.insert(PendingMemoryDeletion(memoryID: id, deletedAt: date))
+                        }
+                    }
+                    let reintroduced = Set(sidecars.clearedTombstones)
+                    for key in sidecars.deletedSyncEntities.subtracting(reintroduced) {
+                        if let date = sidecars.mergedTombstoneMap[key] {
+                            try PendingSyncDeletions.stage(kind: key.kind, id: key.id, in: context, at: date)
+                        }
+                    }
+                }
+                try LedgerPriceRecovery.stage(sidecars.cachePrices, in: context)
+                if let staging, case .full(let archive) = backup {
+                    try staging.commit(archive: archive, drafts: stagedDrafts, bookDigests: sidecars.restoredBookDigests)
+                }
             }
         } catch {
             context.rollback()
@@ -106,7 +271,10 @@ extension BackupService {
 
         // Only mutate sidecar stores after the SwiftData transaction has committed cleanly.
         if !sidecars.cachePrices.isEmpty {
-            CachePriceSnapshotStore.shared.setBatch(sidecars.cachePrices)
+            try? LedgerPriceRecovery.publish(in: context.container, notify: false)
+        }
+        if summary.requests > 0 || !sidecars.cachePrices.isEmpty {
+            NotificationCenter.default.post(name: .fugueLedgerPricesCommitted, object: context.container)
         }
         if case .full(let archive) = backup {
             let survivingPresetIDs = archive.presets.map(\.id).filter { !sidecars.deletedPresetIDs.contains($0) }
@@ -119,7 +287,7 @@ extension BackupService {
             }
             catch { summary.knowledgeRestoreFailed = true }
             do {
-                try knowledgeStore.removeFromMemoryCollections(Set(sidecars.deletedMemoryIDs))
+                if !isPersistent { try knowledgeStore.removeFromMemoryCollections(Set(sidecars.deletedMemoryIDs)) }
                 if case .ignore = tombstonePolicy {
                     summary.memoryCollections = try knowledgeStore.restoreMemoryCollections(archive.memoryCollections ?? [],
                                                                                            survivingIDs: sidecars.survivingMemoryIDs)
@@ -133,6 +301,7 @@ extension BackupService {
             for (chat, message) in sidecars.removedBookmarks { SpotlightIndexService.shared.removeMessage(conversationID: chat, messageID: message) }
         }
         for bookID in sidecars.deletedBookIDs {
+            BackgroundPDFOCRQueue.shared.cancel(bookID: bookID, in: context.container)
             try? knowledgeStore.removeVolume(bookID)
             Task {
                 await ProjectKnowledgeSearch.shared.invalidate(volumeID: bookID)
@@ -144,11 +313,13 @@ extension BackupService {
         for id in sidecars.clearedHistoryIDs where isPersistent {
             RollingContextSummaryStore.shared.remove(for: id)
             SpotlightIndexService.shared.removeConversation(id: id)
+            LiveActivityCoordinator.shared.dismissForDeletion(id)
         }
         for convID in sidecars.deletedConversationIDs {
             try? ChatDraftStore.shared.remove(convID)
             SpotlightIndexService.shared.removeConversation(id: convID)
             if isPersistent {
+                LiveActivityCoordinator.shared.dismissForDeletion(convID)
                 RollingContextSummaryStore.shared.remove(for: convID)
                 Task {
                     await FullTextSearchIndex.shared.removeConversation(convID)
@@ -161,7 +332,8 @@ extension BackupService {
         if case .full(let archive) = backup,
            let incomingEnglish = archive.englishCoach,
            !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
-            EnglishCoachStore.shared.mergeImported(incomingEnglish)
+            do { try EnglishCoachStore.shared.mergeImported(incomingEnglish) }
+            catch { summary.englishCoachWriteFailed = true }
         }
         if case .full(let archive) = backup,
            let targetFriendStore = friendMemoryStore ?? (isPersistent ? FriendMemoryStore.shared : nil) {
@@ -179,25 +351,23 @@ extension BackupService {
                     .filter { $0.kind == .book }
                     .map(\.id)
             )
-            if let incomingFriendMemories = archive.friendMemories {
-                targetFriendStore.mergeImported(
-                    incomingFriendMemories,
-                    deletedPersonaIDs: deletedPersonaIDs,
-                    deletedBookIDs: deletedBookIDs,
-                    enforcingTombstones: enforcing
-                )
-            } else if enforcing && (!deletedPersonaIDs.isEmpty || !deletedBookIDs.isEmpty) {
-                targetFriendStore.mergeImported(
-                    FriendMemoryStore.PersistedState(),
-                    deletedPersonaIDs: deletedPersonaIDs,
-                    deletedBookIDs: deletedBookIDs,
-                    enforcingTombstones: true
-                )
+            if archive.friendMemories != nil || (enforcing && (!deletedPersonaIDs.isEmpty || !deletedBookIDs.isEmpty)) {
+                do {
+                    try targetFriendStore.mergeImported(
+                        archive.friendMemories ?? FriendMemoryStore.PersistedState(),
+                        deletedPersonaIDs: deletedPersonaIDs,
+                        deletedBookIDs: deletedBookIDs,
+                        enforcingTombstones: enforcing
+                    )
+                } catch { summary.friendMemoryWriteFailed = true }
             }
         }
 
         switch tombstonePolicy {
         case .enforce(let tombstoneStore):
+            if isPersistent, !sidecars.deletedMemoryIDs.isEmpty || !sidecars.deletedConversationIDs.isEmpty || !sidecars.deletedSyncEntities.isEmpty {
+                try PendingSyncDeletions.flush(in: context.container, to: tombstoneStore, knowledgeStore: knowledgeStore)
+            }
             tombstoneStore.merge(sidecars.incomingTombstones, removing: sidecars.clearedTombstones)
             if let incomingProfileBase {
                 guard !summary.knowledgeRestoreFailed else { throw BackupError.storageUnavailable }
@@ -365,6 +535,7 @@ extension BackupService {
 
     static func sanitizedRestoredMetadata(_ source: AssistanceMetadata) -> AssistanceMetadata {
         var metadata = source
+        metadata.requestedSearchQuery = nil
         var reactingMembers = Set<UUID>()
         metadata.groupReactions = source.groupReactions.prefix(2).filter { reactingMembers.insert($0.memberID).inserted }
         metadata.knowledgeEvidence = sanitized(source.knowledgeEvidence)

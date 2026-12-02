@@ -189,6 +189,12 @@ enum EncryptedBackupService {
             knowledgeStore: knowledgeStore,
             tombstoneStore: tombstoneStore
         )
+        var payload = try payloadWithSecrets(archive: archive, context: context)
+        payload.drafts = try draftStore?.snapshots(for: archive.conversations.map(\.id))
+        return payload
+    }
+
+    static func payloadWithSecrets(archive: BackupArchive, context: ModelContext) throws -> FullPayload {
         let providers = try context.fetch(FetchDescriptor<ProviderConfig>(sortBy: [SortDescriptor(\.sortOrder)]))
 
         let bundles: [ProviderSecretBundle] = providers.map { p in
@@ -222,8 +228,7 @@ enum EncryptedBackupService {
         return FullPayload(
             archive: archive,
             providerSecrets: bundles,
-            tavilyAPIKey: tavilyKey,
-            drafts: try draftStore?.snapshots(for: archive.conversations.map(\.id))
+            tavilyAPIKey: tavilyKey
         )
     }
 
@@ -294,11 +299,8 @@ enum EncryptedBackupService {
         includeDrafts: Bool = false
     ) async throws -> URL {
         guard isValidExportPassword(password) else { throw EncryptedBackupError.emptyPassword }
-        let payload = try makeExportPayload(
-            context: context,
-            knowledgeStore: knowledgeStore,
-            draftStore: includeDrafts ? .shared : nil
-        )
+        let payload = try await BackupService.makeV2Payload(context: context, knowledgeStore: knowledgeStore, includeSecrets: true,
+                                                          draftStore: includeDrafts ? .shared : nil)
         return try await Task.detached(priority: .userInitiated) {
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -393,6 +395,7 @@ enum EncryptedBackupService {
         var payload: FullPayload = try autoreleasepool {
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
+            _ = try decoder.decode(BackupService.JSONImportShape.self, from: plaintext)
             return try decoder.decode(FullPayload.self, from: plaintext)
         }
         var content = BackupService.InlineContent(exportStore: nil, remaining: BackupService.maximumFileBytes)
@@ -411,9 +414,11 @@ enum EncryptedBackupService {
         tombstonePolicy: SyncTombstonePolicy = .ignore,
         draftStore: ChatDraftStore? = nil,
         profileScope: String = "default",
+        staging: BackupBlobStaging? = nil,
         restoreSecret: (String, String) -> Bool = KeychainService.shared.restoreSecretIfMissing
     ) throws -> ImportSummary {
         guard PersistenceController.canCommitUserData(in: context) else { throw BackupError.storageUnavailable }
+        try BackupService.validateRestoredAttachments(archive: payload.archive, drafts: payload.drafts, store: staging?.store ?? .shared)
         guard Set(payload.providerSecrets.map(\.providerID)).count == payload.providerSecrets.count else {
             throw BackupError.conflictingIDs
         }
@@ -428,12 +433,21 @@ enum EncryptedBackupService {
             guard let bundle = bundles[archive.providers[i].id], validDestination(bundle.rawBaseURL) else { continue }
             archive.providers[i].baseURL = bundle.rawBaseURL
         }
+        let providersAwaitingCredentials: Set<UUID>
+        if case .enforce = tombstonePolicy {
+            providersAwaitingCredentials = Set(payload.providerSecrets.filter(\.isEnabled).map(\.providerID))
+        } else {
+            providersAwaitingCredentials = []
+        }
         var summary = try BackupService.apply(
             .full(archive),
             to: context,
             knowledgeStore: knowledgeStore,
             tombstonePolicy: tombstonePolicy,
-            profileScope: profileScope
+            profileScope: profileScope,
+            staging: staging,
+            stagedDrafts: payload.drafts,
+            providersAwaitingCredentials: providersAwaitingCredentials
         )
         let archived = Dictionary(uniqueKeysWithValues: archive.providers.map { ($0.id, $0) })
         let local = Dictionary(uniqueKeysWithValues: try context.fetch(FetchDescriptor<ProviderConfig>()).map { ($0.id, $0) })
@@ -462,6 +476,27 @@ enum EncryptedBackupService {
                 summary.credentialConflicts.append(local[id]?.name ?? archived[id]?.name ?? id.uuidString)
             }
             guard match.destinationMatches, let provider = local[id] else { continue }
+
+            let activation: PendingProviderActivation?
+            if case .enforce = tombstonePolicy,
+               let pending = try PendingProviderActivation.find(id, in: context), pending.profileScope == profileScope {
+                let unchanged = pending.credentialID == provider.credentialID
+                    && pending.providerUpdatedAt == (preExistingProviders[id] ?? provider.updatedAt)
+                if unchanged && bundle.isEnabled && archived[id]?.isEnabled == true {
+                    activation = pending
+                    // Keep accepting retries when a newer remote revision updated only profile metadata.
+                    if pending.providerUpdatedAt != provider.updatedAt {
+                        pending.providerUpdatedAt = provider.updatedAt
+                        mutatedProviders = true
+                    }
+                } else {
+                    context.delete(pending)
+                    mutatedProviders = true
+                    activation = nil
+                }
+            } else {
+                activation = nil
+            }
 
             var bundleSucceeded = match.skippedCount == 0
             let credentialID = provider.credentialID
@@ -505,19 +540,19 @@ enum EncryptedBackupService {
                         mutatedProviders = true
                     }
                 }
-            } else if case .enforce = tombstonePolicy, bundleSucceeded {
-                let isNew = preExistingProviders[id] == nil
-                let isNewer = (archived[id]?.updatedAt ?? .distantPast) > (preExistingProviders[id] ?? .distantPast)
-                if (isNew || isNewer) && !provider.isEnabled
-                    && (provider.hasAuthentication || NetworkLocation.isLocalOrPrivate(baseURL: provider.baseURL)) {
-                    provider.isEnabled = true
-                    if let incomingUpdated = archived[id]?.updatedAt { provider.updatedAt = incomingUpdated }
-                    mutatedProviders = true
-                }
+            } else if let activation, bundleSucceeded,
+                      provider.hasAuthentication || NetworkLocation.isLocalOrPrivate(baseURL: provider.baseURL) {
+                provider.isEnabled = true
+                context.delete(activation)
+                mutatedProviders = true
             }
         }
         if mutatedProviders {
             try context.save()
+        }
+        if case .enforce = tombstonePolicy,
+           !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
+            SystemIntegration.shared.refresh(context: context)
         }
         restore(payload.tavilyAPIKey, account: TavilySearchClient.keychainAccount)
         if case .ignore = tombstonePolicy, let drafts = payload.drafts, !drafts.isEmpty {
@@ -550,9 +585,7 @@ enum EncryptedBackupService {
     }
 
     private static func validDestination(_ raw: String) -> Bool {
-        guard let url = URLComponents(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
-              let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme) else { return false }
-        return url.host?.isEmpty == false
+        EndpointResolver.isSafeProviderAddress(raw)
     }
 
     @MainActor

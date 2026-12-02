@@ -18,6 +18,8 @@ final class PersonalMemory {
     }
 
     static let maximumCount = 60
+    // Allow offline edits to merge beyond the editor limit without letting imports grow the store without bound.
+    static let maximumMergedCount = maximumCount * 10
     static let maximumCharacters = 1_000
 
     static func allowedIDs(in scope: Set<UUID>?, selecting selected: Set<UUID>?) -> Set<UUID>? {
@@ -36,9 +38,17 @@ final class PersonalMemory {
 
     @MainActor
     static func entries(in context: ModelContext, allowedIDs: Set<UUID>? = nil, topic: String? = nil) throws -> [PersonalMemory] {
-        let enabled = try context.fetch(FetchDescriptor<PersonalMemory>(sortBy: [SortDescriptor(\.createdAt)]))
-            .filter { $0.isEnabled && (allowedIDs?.contains($0.id) ?? true) }
-            .prefix(maximumCount).map { $0 }
+        let predicate: Predicate<PersonalMemory>
+        if let allowedIDs {
+            guard !allowedIDs.isEmpty else { return [] }
+            let ids = Array(allowedIDs)
+            predicate = #Predicate { $0.isEnabled && ids.contains($0.id) }
+        } else {
+            predicate = #Predicate { $0.isEnabled }
+        }
+        var descriptor = FetchDescriptor<PersonalMemory>(predicate: predicate, sortBy: [SortDescriptor(\.createdAt)])
+        descriptor.fetchLimit = maximumCount
+        let enabled = try context.fetch(descriptor)
         return suggested(enabled, allowedIDs: allowedIDs, topic: topic)
     }
 

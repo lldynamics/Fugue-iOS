@@ -121,7 +121,7 @@ struct OptionalModuleControls: View {
                     Toggle("圆桌群聊", isOn: $preferences.moduleGroupChatEnabled)
                         .disabled(preferences.simpleDailyMode)
                         .accessibilityIdentifier("optionalModules.roundtables")
-                    if !preferences.showsEnglishCoach && !EnglishCoachStore.shared.journalEntries.isEmpty {
+                    if !preferences.showsEnglishCoach && (EnglishCoachStore.shared.loadFailure != nil || !EnglishCoachStore.shared.journalEntries.isEmpty || !EnglishCoachStore.shared.freePracticeSessions.isEmpty) {
                         NavigationLink("学习日志") { EnglishCoachHubView(journalOnly: true) }
                     }
                 }

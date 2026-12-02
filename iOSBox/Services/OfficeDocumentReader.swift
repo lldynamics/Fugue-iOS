@@ -194,6 +194,7 @@ enum OfficeDocumentReader {
 
         var chapters: [BookChapter] = []
         var totalBytes = 0
+        let cleanedSharedStrings = CleanedSharedStrings(count: sharedStrings.count)
         for (sheetName, path) in sheetTargets.prefix(maxSheets) {
             try Task.checkCancellation()
             guard let sheetBytes = try readOptional(path, xmlEntryLimit) else { continue }
@@ -206,6 +207,7 @@ enum OfficeDocumentReader {
             let sheetText = try parseWorksheetXML(
                 sheetBytes,
                 sharedStrings: sharedStrings,
+                cleanedSharedStrings: cleanedSharedStrings,
                 maxOutputBytes: remainingSheetBudget
             ).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !sheetText.isEmpty else { continue }
@@ -501,15 +503,23 @@ enum OfficeDocumentReader {
         return sheets
     }
 
+    private final class CleanedSharedStrings {
+        var values: [String?]
+
+        init(count: Int) {
+            values = [String?](repeating: nil, count: count)
+        }
+    }
+
     private static func parseWorksheetXML(
         _ data: Data,
         sharedStrings: [String],
+        cleanedSharedStrings: CleanedSharedStrings,
         maxOutputBytes: Int = BookManuscript.maximumTextBytes
     ) throws -> String {
         var rows: [String] = []
         var materializedBytes = 0
         var currentRowBytes = 0
-        var cleanedSharedStrings = [String?](repeating: nil, count: sharedStrings.count)
         var inRow = false
         var rowLimitHit = false
         var currentRow: [(Int, String)] = []
@@ -578,7 +588,7 @@ enum OfficeDocumentReader {
                         switch cellType {
                         case "s":
                             if let idx = Int(raw), sharedStrings.indices.contains(idx) {
-                                if let cached = cleanedSharedStrings[idx] {
+                                if let cached = cleanedSharedStrings.values[idx] {
                                     clean = cached
                                 } else {
                                     let rawShared = sharedStrings[idx]
@@ -587,7 +597,7 @@ enum OfficeDocumentReader {
                                         return
                                     }
                                     let normalized = rawShared.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-                                    cleanedSharedStrings[idx] = normalized
+                                    cleanedSharedStrings.values[idx] = normalized
                                     clean = normalized
                                 }
                             } else {

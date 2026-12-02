@@ -189,14 +189,9 @@ struct ReadingNotesView: View {
             Button("删除", role: .destructive) {
                 do {
                     let id = item.id
-                    try context.transaction {
-                        if let note = try context.fetch(FetchDescriptor<ReadingAnnotation>(predicate: #Predicate { $0.id == id })).first {
-                            context.delete(note)
-                            try context.save()
-                        }
-                    }
-                    if !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
-                        SyncTombstoneStore.shared.recordDeletion(kind: .readingAnnotation, id: id)
+                    if let note = try context.fetch(FetchDescriptor<ReadingAnnotation>(predicate: #Predicate { $0.id == id })).first {
+                        try PendingSyncDeletions.delete(note, kind: .readingAnnotation, id: id, in: context)
+                        try? PendingSyncDeletions.flush(in: context.container, to: .shared)
                     }
                 } catch { self.error = error.localizedDescription }
             }

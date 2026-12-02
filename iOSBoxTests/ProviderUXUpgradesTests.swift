@@ -23,6 +23,7 @@ final class ProviderUXUpgradesTests: XCTestCase {
 
         // Custom relays must never trigger false-positive issuer blocks.
         XCTAssertNil(ProviderTemplate.mismatchedIssuer(apiKey: "sk-ant-api03-1234567890abcdef", baseURL: "https://my-relay.example.org/v1"))
+        XCTAssertFalse(ModelCatalogRequest(protocolType: .openAICompatible, baseURL: routerURL, apiKey: "sk-proj-offlinefixture").canFetch)
     }
 
     func testMultiFieldSnippetDetectionAndNewTemplates() {
@@ -128,7 +129,7 @@ final class ProviderUXUpgradesTests: XCTestCase {
         newSpec.outputPricePerMillion = 0.60
         newSpec.priceCurrency = "USD"
 
-        let count = RequestLedger.backfillUnpricedRecords(
+        let count = try RequestLedger.backfillUnpricedRecords(
             in: [unpriced, alreadyPriced],
             providerID: providerID,
             modelID: "gpt-4o-mini",

@@ -1,4 +1,5 @@
 import Foundation
+import SwiftData
 
 enum SyncEntityKind: String, Codable, Hashable, CaseIterable, Sendable {
     case conversation
@@ -25,6 +26,40 @@ struct SyncTombstone: Codable, Hashable, Sendable {
     var kind: SyncEntityKind
     var id: UUID
     var deletedAt: Date
+
+    // Older clients still read deletedAt through their ISO-8601 decoder (whole seconds).
+    fileprivate struct StoredFields: Codable {
+        var kind: String
+        var id: UUID
+        var deletedAt: Date
+        var preciseDeletedAt: Double?
+
+        var date: Date {
+            guard let preciseDeletedAt, preciseDeletedAt.isFinite,
+                  abs(preciseDeletedAt - deletedAt.timeIntervalSince1970) < 1 else { return deletedAt }
+            return Date(timeIntervalSince1970: preciseDeletedAt)
+        }
+    }
+
+    init(kind: SyncEntityKind, id: UUID, deletedAt: Date) {
+        self.kind = kind
+        self.id = id
+        self.deletedAt = deletedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let fields = try StoredFields(from: decoder)
+        guard let kind = SyncEntityKind(rawValue: fields.kind) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Unknown deletion kind"))
+        }
+        self.init(kind: kind, id: fields.id, deletedAt: fields.date)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        let seconds = deletedAt.timeIntervalSince1970
+        try StoredFields(kind: kind.rawValue, id: id, deletedAt: deletedAt,
+                         preciseDeletedAt: seconds.rounded(.down) == seconds ? nil : seconds).encode(to: encoder)
+    }
 
     var key: SyncTombstoneKey {
         SyncTombstoneKey(kind: kind, id: id)
@@ -89,6 +124,18 @@ final class SyncTombstoneStore: @unchecked Sendable {
         }
     }
 
+    /// A pending database row may be acknowledged only after these bytes are on disk.
+    func persistDeletions(_ deletions: [SyncTombstone]) throws {
+        try lock.withLock {
+            var map = try readableMapLocked(now: Date())
+            for deletion in deletions {
+                map[deletion.key] = max(map[deletion.key] ?? .distantPast, deletion.deletedAt)
+            }
+            try writeFile(map)
+            inMemory = map
+        }
+    }
+
     func removeTombstone(kind: SyncEntityKind, id: UUID) {
         removeTombstones([(kind, id)])
     }
@@ -121,9 +168,12 @@ final class SyncTombstoneStore: @unchecked Sendable {
         }
     }
 
-    func allTombstones(now: Date = Date()) -> [SyncTombstone] {
-        let map = tombstoneMap(now: now)
-        return Self.sortedList(from: map)
+    func readableMap(now: Date = Date()) throws -> [SyncTombstoneKey: Date] {
+        try lock.withLock { try readableMapLocked(now: now) }
+    }
+
+    func allTombstones(now: Date = Date()) throws -> [SyncTombstone] {
+        Self.sortedList(from: try readableMap(now: now))
     }
 
     func count(now: Date = Date()) -> Int {
@@ -189,26 +239,23 @@ final class SyncTombstoneStore: @unchecked Sendable {
             }
     }
 
-    private struct RawTombstone: Decodable {
-        var kind: String
-        var id: UUID
-        var deletedAt: Date
+    private func readableMapLocked(now: Date) throws -> [SyncTombstoneKey: Date] {
+        let map = loadLocked(now: now)
+        guard fileURL == nil || hasLoadedFromDisk else { throw CocoaError(.fileReadUnknown) }
+        return map
     }
 
     private func loadLocked(now: Date) -> [SyncTombstoneKey: Date] {
         if let fileURL, !hasLoadedFromDisk {
             do {
                 let data = try Data(contentsOf: fileURL)
-                if let decoded = try? Self.makeDecoder().decode([RawTombstone].self, from: data) {
-                    inMemory = Dictionary(
-                        decoded.compactMap { raw in
-                            SyncEntityKind(rawValue: raw.kind).map { (SyncTombstoneKey(kind: $0, id: raw.id), raw.deletedAt) }
-                        },
-                        uniquingKeysWith: { max($0, $1) }
-                    )
-                } else {
-                    inMemory = [:]
-                }
+                let decoded = try Self.makeDecoder().decode([SyncTombstone.StoredFields].self, from: data)
+                inMemory = Dictionary(
+                    decoded.compactMap { raw in
+                        SyncEntityKind(rawValue: raw.kind).map { (SyncTombstoneKey(kind: $0, id: raw.id), raw.date) }
+                    },
+                    uniquingKeysWith: max
+                )
                 hasLoadedFromDisk = true
             } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
                 inMemory = [:]
@@ -244,22 +291,20 @@ final class SyncTombstoneStore: @unchecked Sendable {
     }
 
     private func persistLocked(_ map: [SyncTombstoneKey: Date]) {
-        if let fileURL, !hasLoadedFromDisk, FileManager.default.fileExists(atPath: fileURL.path) {
+        if fileURL != nil, !hasLoadedFromDisk {
             // Preserve existing on-disk tombstones while the file is temporarily unreadable; keep delta in memory.
             inMemory = map
             return
         }
         inMemory = map
         hasLoadedFromDisk = true
-        if let fileURL {
-            let list = Self.sortedList(from: map)
-            if let data = try? Self.makeEncoder().encode(list) {
-                try? FileManager.default.createDirectory(
-                    at: fileURL.deletingLastPathComponent(),
-                    withIntermediateDirectories: true
-                )
-                try? data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-            }
-        }
+        try? writeFile(map)
+    }
+
+    private func writeFile(_ map: [SyncTombstoneKey: Date]) throws {
+        guard let fileURL else { return }
+        let data = try Self.makeEncoder().encode(Self.sortedList(from: map))
+        try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 }

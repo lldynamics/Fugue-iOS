@@ -1,12 +1,13 @@
 import SwiftData
 import SwiftUI
 import PhotosUI
+import UIKit
 import UniformTypeIdentifiers
 
 extension ComposerBarView {
     // MARK: - Expandable Capability & Attachment Drawer
 
-    var capabilityDrawer: some View {
+    var capabilityDrawerBody: some View {
         let kbCount = conversation.assistanceSettings.knowledgeVolumeIDs.count
         let toolsOn = conversation.assistanceSettings.enableAgentTools
 
@@ -15,6 +16,21 @@ extension ComposerBarView {
                 Text("添加内容")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                if usesPadCapabilityPopover {
+                    Button {
+                        isCapabilityDrawerOpen = false
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .accessibilityLabel("收起工具面板")
+                }
             }
             ScrollView(.horizontal, showsIndicators: true) {
                 HStack(spacing: DS.Spacing.sm) {
@@ -45,6 +61,14 @@ extension ComposerBarView {
                         showFileImporter = true
                     }
                     .disabled(!draft.isLoaded || draft.processingAttachments > 0)
+
+                    if !usesPhoneWorkspace || UIPasteboard.general.hasImages {
+                        drawerTile(title: String(localized: "粘贴图片"), systemImage: "doc.on.clipboard") {
+                            isCapabilityDrawerOpen = false
+                            pasteImagesFromClipboard()
+                        }
+                        .disabled(!draft.isLoaded || draft.processingAttachments > 0)
+                    }
                 }
             }
 
@@ -61,6 +85,7 @@ extension ComposerBarView {
                     } label: {
                         drawerPillLabel(title: webModeTitle, systemImage: "globe", isActive: webMode != .off)
                     }
+                    .hoverEffect(.highlight)
                     .accessibilityIdentifier("chatComposer.webMode")
                     .disabled(isGenerating)
 
@@ -74,6 +99,7 @@ extension ComposerBarView {
                                 isActive: conversation.enableThinking
                             )
                         }
+                        .hoverEffect(.highlight)
                         .accessibilityIdentifier("chatComposer.thinkingMenu")
                         .disabled(isGenerating)
                     }
@@ -135,9 +161,13 @@ extension ComposerBarView {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
-        .dsCard(cornerRadius: DS.Radius.xl, fill: DS.Surface.card, borderColor: DS.Surface.strongBorder, padding: DS.Spacing.md)
-        .shadow(color: Color.black.opacity(0.10), radius: 14, x: 0, y: 4)
-        .padding(.horizontal, DS.Spacing.md)
+    }
+
+    var capabilityDrawer: some View {
+        capabilityDrawerBody
+            .dsCard(cornerRadius: DS.Radius.xl, fill: DS.Surface.card, borderColor: DS.Surface.strongBorder, padding: DS.Spacing.md)
+            .shadow(color: Color.black.opacity(0.10), radius: 14, x: 0, y: 4)
+            .padding(.horizontal, DS.Spacing.md)
     }
     var pendingAttachments: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -163,8 +193,22 @@ extension ComposerBarView {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(isCapabilityDrawerOpen ? String(localized: "收起工具面板") : String(localized: "添加附件与能力"))
+        .hoverEffect(.highlight)
+        .accessibilityLabel(isCapabilityDrawerOpen && !usesPadCapabilityPopover ? String(localized: "收起工具面板") : String(localized: "添加附件与能力"))
         .accessibilityHint("展开相册、相机、文件与联网思考等发送增强选项")
+        .popover(
+            isPresented: Binding(
+                get: { usesPadCapabilityPopover && isCapabilityDrawerOpen },
+                set: { if !$0 { isCapabilityDrawerOpen = false } }
+            ),
+            arrowEdge: .bottom
+        ) {
+            capabilityDrawerBody
+                .padding(DS.Spacing.lg)
+                .frame(width: 560)
+                .background(DS.Surface.card)
+                .presentationCompactAdaptation(.popover)
+        }
     }
     func removableChip(title: String, systemImage: String, tint: Color, onRemove: @escaping () -> Void) -> some View {
         Button(action: onRemove) {
@@ -181,9 +225,15 @@ extension ComposerBarView {
             .foregroundStyle(tint)
             .padding(.horizontal, DS.Spacing.sm)
             .padding(.vertical, 4)
-            .background(theme.softFill, in: Capsule())
+            .background {
+                Capsule()
+                    .fill(DS.Surface.card)
+                    .overlay(Capsule().fill(theme.softFill))
+                    .overlay(Capsule().strokeBorder(theme.tintColor.opacity(0.28), lineWidth: 1))
+            }
         }
         .buttonStyle(.plain)
+        .hoverEffect(.highlight)
     }
 
     func drawerTile(title: String, systemImage: String, action: @escaping () -> Void) -> some View {
@@ -207,6 +257,7 @@ extension ComposerBarView {
             )
         }
         .buttonStyle(.plain)
+        .hoverEffect(.highlight)
     }
 
     func drawerTogglePill(title: String, systemImage: String, isActive: Bool, action: @escaping () -> Void) -> some View {
@@ -214,6 +265,7 @@ extension ComposerBarView {
             drawerPillLabel(title: title, systemImage: systemImage, isActive: isActive)
         }
         .buttonStyle(.plain)
+        .hoverEffect(.highlight)
     }
 
     func drawerPillLabel(title: String, systemImage: String, isActive: Bool) -> some View {
@@ -265,6 +317,7 @@ extension ComposerBarView {
                 }
             }
             .buttonStyle(.plain)
+            .hoverEffect(.highlight)
             .accessibilityLabel("预览附件 \(item.fileName)")
 
             Button {
@@ -276,10 +329,281 @@ extension ComposerBarView {
                     .symbolRenderingMode(.palette)
                     .foregroundStyle(.white, Color.black.opacity(0.68))
             }
+            .hoverEffect(.highlight)
             .offset(x: 5, y: -5)
             .accessibilityLabel("移除附件 \(item.fileName)")
         }
         .padding(.top, 5)
         .padding(.trailing, 5)
+    }
+
+    // MARK: - Clipboard Paste & Drag-and-Drop
+
+    static let supportedDropTypes: [UTType] = [
+        .json,
+        .fileURL,
+        .pdf,
+        .image,
+        .utf8PlainText,
+        .plainText
+    ]
+
+    var dropHighlightOverlay: some View {
+        let radius: CGFloat = usesPhoneWorkspace ? DS.Radius.xl : DS.Radius.island
+        return RoundedRectangle(cornerRadius: radius, style: .continuous)
+            .fill(theme.softFill)
+            .overlay(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(theme.tintColor, style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
+            )
+            .padding(.horizontal, writingFirst ? 0 : DS.Spacing.md)
+            .padding(.bottom, writingFirst ? 0 : DS.Spacing.xs)
+            .allowsHitTesting(false)
+    }
+
+    func pasteImagesFromClipboard() {
+        guard draft.isLoaded, !draft.isDeleted else { return }
+        let remainingSlots = max(0, AttachmentProcessor.maximumAttachmentCount - draft.attachments.count)
+        guard remainingSlots > 0 else { draft.attachmentError = AttachmentError.limit.localizedDescription; return }
+        let providers = UIPasteboard.general.itemProviders.lazy.filter {
+            $0.hasItemConformingToTypeIdentifier(UTType.image.identifier)
+        }
+        let limited = Array(providers.prefix(remainingSlots))
+        guard !limited.isEmpty else {
+            draft.attachmentError = String(localized: "剪贴板中暂无可粘贴的图片。")
+            return
+        }
+        _ = handleDrop(providers: limited)
+    }
+
+    func handleDrop(providers: [NSItemProvider]) -> Bool {
+        guard draft.isLoaded, !draft.isDeleted, !providers.isEmpty else { return false }
+        var remainingSlots = max(0, AttachmentProcessor.maximumAttachmentCount - draft.attachments.count)
+        var attachmentLoaders: [@MainActor () async -> Result<MessageAttachment, Error>] = []
+        var textLoaders: [@MainActor () async -> String?] = []
+        var crossWindowQuoteProviders: [NSItemProvider] = []
+        var hitAttachmentLimit = false
+
+        for provider in providers.prefix(AttachmentProcessor.maximumAttachmentCount * 2) {
+            if provider.hasItemConformingToTypeIdentifier(UTType.json.identifier),
+               !provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                crossWindowQuoteProviders.append(provider)
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                if remainingSlots > 0 {
+                    remainingSlots -= 1
+                    attachmentLoaders.append(Self.makeFileDropLoader(provider))
+                } else {
+                    hitAttachmentLimit = true
+                }
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.pdf.identifier) {
+                if remainingSlots > 0 {
+                    remainingSlots -= 1
+                    attachmentLoaders.append(
+                        Self.makeFileRepresentationDropLoader(provider, typeIdentifier: UTType.pdf.identifier)
+                    )
+                } else {
+                    hitAttachmentLimit = true
+                }
+            } else if provider.canLoadObject(ofClass: UIImage.self)
+                || provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                if remainingSlots > 0 {
+                    remainingSlots -= 1
+                    attachmentLoaders.append(Self.makeImageDropLoader(provider))
+                } else {
+                    hitAttachmentLimit = true
+                }
+            } else if provider.canLoadObject(ofClass: String.self)
+                || provider.hasItemConformingToTypeIdentifier(UTType.utf8PlainText.identifier)
+                || provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier),
+                      textLoaders.count < AttachmentProcessor.maximumAttachmentCount {
+                textLoaders.append(Self.makeTextDropLoader(provider))
+            }
+        }
+
+        if hitAttachmentLimit {
+            draft.attachmentError = AttachmentError.limit.localizedDescription
+        }
+        guard !attachmentLoaders.isEmpty || !textLoaders.isEmpty || !crossWindowQuoteProviders.isEmpty else {
+            return hitAttachmentLimit
+        }
+
+        if !crossWindowQuoteProviders.isEmpty {
+            let targetDraft = draft
+            Task { @MainActor in
+                for provider in crossWindowQuoteProviders {
+                    if let payload = await CrossWindowDragPayload.loadIfPresent(from: provider) {
+                        guard targetDraft.isLoaded, !targetDraft.isDeleted else { return }
+                        switch payload {
+                        case .readingCitation(let citation):
+                            try? targetDraft.addReadingCitation(citation)
+                        case .quotedReply(let text, _):
+                            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !trimmed.isEmpty {
+                                targetDraft.quotedText = String(trimmed.prefix(1600))
+                                targetDraft.save()
+                            }
+                        }
+                        preferences.triggerLightHaptic()
+                        inputFocus.wrappedValue = true
+                    } else if let fallback = await Self.makeTextDropLoader(provider)() {
+                        guard targetDraft.isLoaded, !targetDraft.isDeleted else { return }
+                        let trimmed = fallback.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty {
+                            targetDraft.text = ChatDetailView.mergingComposerDraft(existing: targetDraft.text, incoming: trimmed)
+                            targetDraft.save()
+                        }
+                    }
+                }
+            }
+        }
+
+        if !attachmentLoaders.isEmpty {
+            draft.processingAttachments += 1
+        }
+
+        Task { @MainActor in
+            if !attachmentLoaders.isEmpty {
+                defer { draft.processingAttachments -= 1 }
+                for loader in attachmentLoaders {
+                    switch await loader() {
+                    case .success(let attachment):
+                        appendAttachment(attachment)
+                    case .failure(let error as AttachmentError):
+                        draft.attachmentError = error.localizedDescription
+                    case .failure(let error):
+                        draft.attachmentError = String(localized: "读取文件失败：\(error.localizedDescription)")
+                    }
+                }
+            }
+
+            if !textLoaders.isEmpty {
+                var snippets: [String] = []
+                var remaining = max(0, AttachmentProcessor.maxTextCharacters - draft.text.count)
+                for loader in textLoaders {
+                    guard remaining > 2 else { break }
+                    if let text = await loader()?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                        let part = text.prefix(remaining - 2)
+                        snippets.append(String(part))
+                        remaining -= part.count + 2
+                    }
+                }
+                if !snippets.isEmpty, draft.isLoaded, !draft.isDeleted {
+                    let currentBudget = max(0, AttachmentProcessor.maxTextCharacters - draft.text.count - 1)
+                    let combined = String(snippets.joined(separator: "\n\n").prefix(currentBudget))
+                    guard !combined.isEmpty else { return }
+                    speech.stopDictationIfActive()
+                    if draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        draft.text = combined
+                    } else if draft.text.hasSuffix("\n") || draft.text.hasSuffix(" ") {
+                        draft.text += combined
+                    } else {
+                        draft.text += "\n" + combined
+                    }
+                    draft.scheduleAutosave()
+                }
+            }
+        }
+        return true
+    }
+
+    private static func makeFileDropLoader(
+        _ provider: NSItemProvider
+    ) -> @MainActor () async -> Result<MessageAttachment, Error> {
+        let fallbackType = provider.registeredTypeIdentifiers.first { $0 != UTType.fileURL.identifier }
+        return { @MainActor in
+            let droppedURL: URL? = await withCheckedContinuation { continuation in
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                    if let url = item as? URL {
+                        continuation.resume(returning: url)
+                    } else if let data = item as? Data,
+                              let url = URL(dataRepresentation: data, relativeTo: nil) {
+                        continuation.resume(returning: url)
+                    } else if let text = item as? String,
+                              let url = URL(string: text) {
+                        continuation.resume(returning: url)
+                    } else {
+                        continuation.resume(returning: nil)
+                    }
+                }
+            }
+
+            if let url = droppedURL, url.isFileURL {
+                do {
+                    let attachment = try await Task.detached(priority: .userInitiated) {
+                        try AttachmentProcessor.processFileURL(url)
+                    }.value
+                    return .success(attachment)
+                } catch let attachmentError as AttachmentError {
+                    return .failure(attachmentError)
+                } catch {
+                    if let fallbackType {
+                        return await loadAttachmentViaFileRepresentation(provider, typeIdentifier: fallbackType)
+                    }
+                    return .failure(error)
+                }
+            }
+
+            if let fallbackType {
+                return await loadAttachmentViaFileRepresentation(provider, typeIdentifier: fallbackType)
+            }
+            return .failure(AttachmentError.unsupportedBinary)
+        }
+    }
+
+    private static func makeFileRepresentationDropLoader(
+        _ provider: NSItemProvider,
+        typeIdentifier: String
+    ) -> @MainActor () async -> Result<MessageAttachment, Error> {
+        { @MainActor in
+            await loadAttachmentViaFileRepresentation(provider, typeIdentifier: typeIdentifier)
+        }
+    }
+
+    static func loadAttachmentViaFileRepresentation(
+        _ provider: NSItemProvider,
+        typeIdentifier: String,
+        imageOnly: Bool = false
+    ) async -> Result<MessageAttachment, Error> {
+        await withCheckedContinuation { continuation in
+            _ = provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { url, error in
+                if let error {
+                    continuation.resume(returning: .failure(error))
+                    return
+                }
+                guard let url, url.isFileURL else {
+                    continuation.resume(returning: .failure(AttachmentError.unsupportedBinary))
+                    return
+                }
+                do {
+                    let attachment = try AttachmentProcessor.processFileURL(url, imageOnly: imageOnly)
+                    continuation.resume(returning: .success(attachment))
+                } catch {
+                    continuation.resume(returning: .failure(error))
+                }
+            }
+        }
+    }
+
+    private static func makeImageDropLoader(
+        _ provider: NSItemProvider
+    ) -> @MainActor () async -> Result<MessageAttachment, Error> {
+        let imageTypeID = provider.registeredTypeIdentifiers.first { UTType($0)?.conforms(to: .image) == true }
+
+        return { @MainActor in
+            if let imageTypeID {
+                return await loadAttachmentViaFileRepresentation(provider, typeIdentifier: imageTypeID, imageOnly: true)
+            }
+            return .failure(AttachmentError.unreadableImage)
+        }
+    }
+
+    private static func makeTextDropLoader(_ provider: NSItemProvider) -> @MainActor () async -> String? {
+        let hasUTF8 = provider.hasItemConformingToTypeIdentifier(UTType.utf8PlainText.identifier)
+        let hasPlain = provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier)
+        return { @MainActor in
+            let typeID = hasUTF8 ? UTType.utf8PlainText.identifier : (hasPlain ? UTType.plainText.identifier : nil)
+            guard let typeID else { return nil }
+            return try? await ShareInputLoader.loadPlainText(provider, type: typeID)
+        }
     }
 }

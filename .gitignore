@@ -1,6 +1,7 @@
 # Xcode
 build/
 DerivedData/
+/iOSBox.xcodeproj/-Xcc/
 *.xcuserstate
 xcuserdata/
 *.xcscmblueprint

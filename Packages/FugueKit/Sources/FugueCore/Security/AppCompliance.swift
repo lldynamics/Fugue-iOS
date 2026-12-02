@@ -4,6 +4,8 @@ import FugueExtensionShared
 public enum AppCompliance {
     // Only an explicit confirmation at an outgoing action sets this version.
     public static let consentKey = "com.iosbox.aiDataConsentAccepted.v2"
+    public static let appleSpeechConsentKey = "com.iosbox.appleSpeechNetworkConsent.v1"
+    private static let automaticRecipientConsentKey = "com.iosbox.automaticAIRecipientConsent.v1"
     public nonisolated(unsafe) static let consentDefaults: UserDefaults = {
         let group = WidgetSnapshotStore.groupID
         if FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) != nil,
@@ -58,6 +60,24 @@ public enum AppCompliance {
 
     public static func setAcceptedAIDisclosure(_ accepted: Bool, defaults: UserDefaults = consentDefaults) {
         defaults.set(accepted, forKey: consentKey)
+        if !accepted {
+            defaults.removeObject(forKey: automaticRecipientConsentKey)
+            defaults.removeObject(forKey: appleSpeechConsentKey)
+        }
+    }
+
+    public static func allowsAppleSpeechNetwork(defaults: UserDefaults = consentDefaults) -> Bool {
+        hasAcceptedAIDisclosure(defaults: defaults) && defaults.bool(forKey: appleSpeechConsentKey)
+    }
+
+    public static func hasAcceptedAutomaticRecipients(_ scopes: Set<String>, defaults: UserDefaults = consentDefaults) -> Bool {
+        scopes.isSubset(of: Set(defaults.stringArray(forKey: automaticRecipientConsentKey) ?? []))
+    }
+
+    public static func acceptAutomaticRecipients(_ scopes: Set<String>, defaults: UserDefaults = consentDefaults) {
+        guard !scopes.isEmpty else { return }
+        let current = Set(defaults.stringArray(forKey: automaticRecipientConsentKey) ?? [])
+        defaults.set(current.union(scopes).sorted(), forKey: automaticRecipientConsentKey)
     }
 
     public static func requireConsent(defaults: UserDefaults = consentDefaults) throws {

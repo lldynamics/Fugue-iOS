@@ -1,0 +1,239 @@
+import Foundation
+import FugueCore
+
+public enum RealtimeVoiceBackend: String, Codable, CaseIterable, Identifiable, Sendable {
+    case openAI = "openai"
+    case gemini = "gemini"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .openAI:
+            return "OpenAI Realtime"
+        case .gemini:
+            return "Google Gemini Live"
+        }
+    }
+
+    public var defaultModelID: String {
+        switch self {
+        case .openAI:
+            return RealtimeVoiceHostPolicy.defaultOpenAIModel
+        case .gemini:
+            return RealtimeVoiceHostPolicy.defaultGeminiModel
+        }
+    }
+
+    public var inputSampleRate: Int {
+        switch self {
+        case .openAI:
+            return 24_000
+        case .gemini:
+            return 16_000
+        }
+    }
+
+    public var outputSampleRate: Int {
+        24_000
+    }
+}
+
+public enum RealtimeVoiceHostPolicy {
+    public static let defaultOpenAIModel = "gpt-realtime"
+    public static let defaultGeminiModel = "gemini-3.8-live"
+    public static let openAIChatTranscriptionModel = "gpt-4o-mini-transcribe"
+    public static let openAIPracticeTranscriptionModel = "gpt-4o-transcribe"
+
+    public static func officialHost(for baseURL: String) -> String? {
+        guard let url = URLComponents(string: baseURL.trimmingCharacters(in: .whitespacesAndNewlines)),
+              url.scheme?.lowercased() == "https",
+              url.port == nil || url.port == 443 else {
+            return nil
+        }
+        return url.host?.lowercased()
+    }
+
+    public static func backend(protocolType: APIProtocolType, baseURL: String) -> RealtimeVoiceBackend? {
+        guard let host = officialHost(for: baseURL) else { return nil }
+        switch protocolType {
+        case .openAIResponses where host == "api.openai.com":
+            return .openAI
+        case .gemini where host == "generativelanguage.googleapis.com":
+            return .gemini
+        default:
+            return nil
+        }
+    }
+
+    /// Returns deduplicated candidate realtime/live model IDs from a provider's discovered models plus canonical defaults.
+    public static func suggestedModelIDs(for backend: RealtimeVoiceBackend, discoveredModelIDs: [String]) -> [String] {
+        var result: [String] = []
+        var seen = Set<String>()
+        func append(_ raw: String) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            let clean = backend == .gemini && trimmed.hasPrefix("models/")
+                ? String(trimmed.dropFirst("models/".count))
+                : trimmed
+            guard !clean.isEmpty, seen.insert(clean.lowercased()).inserted else { return }
+            result.append(clean)
+        }
+
+        switch backend {
+        case .openAI:
+            append(defaultOpenAIModel)
+            for id in discoveredModelIDs {
+                let lower = id.lowercased()
+                if lower.contains("realtime") && !lower.contains("transcribe") {
+                    append(id)
+                }
+            }
+        case .gemini:
+            append(defaultGeminiModel)
+            append("gemini-3.8-live-extended-thinking")
+            for id in discoveredModelIDs {
+                let lower = id.lowercased()
+                if (lower.contains("live") || lower.contains("native-audio"))
+                    && !lower.contains("transcribe")
+                    && !lower.contains("translate") {
+                    append(id)
+                }
+            }
+        }
+        return result
+    }
+}
+
+public struct RealtimeHistoryTurn: Equatable, Sendable {
+    public let role: MessageRole
+    public let text: String
+
+    public init(role: MessageRole, text: String) {
+        self.role = role
+        self.text = text
+    }
+}
+
+public struct RealtimeSessionConfiguration: Equatable, Sendable {
+    public var model: String
+    public var instructions: String?
+    public var history: [RealtimeHistoryTurn]
+    public var usesTapTurns: Bool
+    public var isCoaching: Bool
+    public var isInChat: Bool
+    public var practiceLanguage: String?
+    public var builtInSpeakerActive: Bool
+    public var needsInitialGreeting: Bool
+
+    public init(
+        model: String,
+        instructions: String? = nil,
+        history: [RealtimeHistoryTurn] = [],
+        usesTapTurns: Bool = false,
+        isCoaching: Bool = false,
+        isInChat: Bool = false,
+        practiceLanguage: String? = nil,
+        builtInSpeakerActive: Bool = false,
+        needsInitialGreeting: Bool = false
+    ) {
+        self.model = model
+        self.instructions = instructions
+        self.history = history
+        self.usesTapTurns = usesTapTurns
+        self.isCoaching = isCoaching
+        self.isInChat = isInChat
+        self.practiceLanguage = practiceLanguage
+        self.builtInSpeakerActive = builtInSpeakerActive
+        self.needsInitialGreeting = needsInitialGreeting
+    }
+}
+
+public enum RealtimeServerEvent: Equatable, Sendable {
+    case setupCompleted
+    case turnModeUpdated(usesTapTurns: Bool)
+    case itemRegistered(itemID: String)
+    case responseCreated(responseID: String)
+    case speechStarted(itemID: String?)
+    case speechStopped
+    case inputAudioCommitted(itemID: String?)
+    case transcriptDelta(itemID: String, role: MessageRole, text: String, isFinal: Bool)
+    case transcriptFinalized(itemID: String, role: MessageRole)
+    case transcriptFailed(itemID: String?)
+    case audioDelta(itemID: String, responseID: String?, contentIndex: Int, pcm24kMonoInt16: Data)
+    case audioDone(itemID: String)
+    case interrupted(itemID: String?)
+    case responseFinished(
+        responseID: String?,
+        status: RequestStatus,
+        rawUsageJSON: Data?,
+        meter: PracticeMeter?,
+        errorMessage: String?
+    )
+    case transcriptionFinished(
+        itemID: String,
+        status: RequestStatus,
+        rawUsageJSON: Data?,
+        meter: PracticeMeter?
+    )
+    case geminiUsageUpdated(meter: PracticeMeter)
+    case geminiTurnCompleted(status: RequestStatus)
+    case serverError(code: String?, eventID: String?, message: String)
+}
+
+public protocol RealtimeVoiceProtocolAdapter: Sendable {
+    var backend: RealtimeVoiceBackend { get }
+    var inputSampleRate: Int { get }
+    var outputSampleRate: Int { get }
+    var supportsInPlaceTurnModeSwitch: Bool { get }
+
+    func makeWebSocketRequest(
+        apiKey: String,
+        customHeaders: [CustomHeader],
+        config: RealtimeSessionConfiguration
+    ) throws -> URLRequest
+
+    /// Frames transmitted immediately after opening the WebSocket.
+    func connectFrames(for config: RealtimeSessionConfiguration) -> [[String: Any]]
+
+    /// Frames transmitted right after receiving `setupCompleted` (e.g., Gemini `clientContent` history seeding).
+    func postSetupFrames(for config: RealtimeSessionConfiguration) -> [[String: Any]]
+
+    /// Frames transmitted once local audio I/O is ready and an opening tutor greeting is requested.
+    func greetingFrames(for config: RealtimeSessionConfiguration) -> [[String: Any]]
+
+    /// Continuous audio streaming frame for hands-free VAD mode.
+    func audioAppendFrame(pcmBytes: Data) -> [String: Any]
+
+    /// Optional frames sent immediately when the user presses "Take Turn" in manual tap-to-talk mode.
+    func manualTurnBeginFrames() -> [[String: Any]]
+
+    /// Frames sent when the user finishes speaking a manual tap-to-talk turn.
+    func manualTurnSubmitFrames(pcmBytes: Data, triggerResponse: Bool) -> [[String: Any]]
+
+    /// Frames sent to flush an open hands-free VAD turn cleanly (e.g., 1s of silence).
+    func flushAutomaticTurnFrames() -> [[String: Any]]
+
+    /// Frames sent to switch from automatic VAD to manual tap-to-talk in-place (when supported).
+    func switchToTapTurnsFrames() -> [[String: Any]]
+
+    /// Targeted response cancellation frame, if supported by the protocol.
+    func cancelResponseFrame(responseID: String, eventID: String) -> [String: Any]?
+
+    /// Audio truncation frame when local barge-in cuts off assistant playback mid-utterance.
+    func truncateItemFrame(itemID: String, contentIndex: Int, playedMilliseconds: Int) -> [String: Any]?
+
+    /// Decodes a raw JSON object from the WebSocket into normalized `RealtimeServerEvent` values.
+    mutating func decodeServerFrame(_ event: [String: Any], rates: PracticeAudioRates?) -> [RealtimeServerEvent]
+}
+
+public enum RealtimeVoiceAdapterFactory {
+    public static func makeAdapter(for backend: RealtimeVoiceBackend) -> any RealtimeVoiceProtocolAdapter {
+        switch backend {
+        case .openAI:
+            return OpenAIRealtimeVoiceAdapter()
+        case .gemini:
+            return GeminiLiveVoiceAdapter()
+        }
+    }
+}

@@ -4,6 +4,15 @@ import SwiftData
 extension ChatEngine {
     // MARK: - Group Discussion Actions & Relay Orchestration
 
+    static func groupConnectionSnapshot(for targets: [ResolvedModelTarget], providers: [ProviderConfig]) -> [String: String] {
+        var result: [String: String] = [:]
+        for target in targets {
+            guard let provider = providers.first(where: { $0.id == target.providerID && $0.isEnabled && !$0.isDeleted }) else { continue }
+            result[target.id] = AutomaticAIRecipientPlan.Entry.connectionIdentity(for: provider)
+        }
+        return result
+    }
+
     enum GroupSessionRunMode {
         case afterUserMessage(
             userMessage: ChatMessage,
@@ -149,7 +158,8 @@ extension ChatEngine {
     func continueGroupDiscussion(
         in conversation: Conversation,
         providers: [ProviderConfig],
-        context: ModelContext, selectedMemoryIDs: Set<UUID>? = nil
+        context: ModelContext, selectedMemoryIDs: Set<UUID>? = nil,
+        automaticAIPlan: AutomaticAIRecipientPlan? = nil
     ) -> SendOutcome {
         guard conversation.isGroupMode else { return .noAvailableModel }
         guard !isGenerating(in: conversation.id) else { return .busy }
@@ -157,7 +167,8 @@ extension ChatEngine {
         guard sendTargets(text: "", attachments: [], in: conversation, providers: providers, forGroupAction: true) != nil else {
             return .noAvailableModel
         }
-        launchGroupRelaySession(mode: .followUp(.continueDiscussion), in: conversation, providers: providers, context: context, selectedMemoryIDs: selectedMemoryIDs)
+        launchGroupRelaySession(mode: .followUp(.continueDiscussion), in: conversation, providers: providers, context: context,
+                                selectedMemoryIDs: selectedMemoryIDs, automaticAIPlan: automaticAIPlan)
         return .sent
     }
 
@@ -165,7 +176,8 @@ extension ChatEngine {
     func startGroupVote(
         in conversation: Conversation,
         providers: [ProviderConfig],
-        context: ModelContext, selectedMemoryIDs: Set<UUID>? = nil
+        context: ModelContext, selectedMemoryIDs: Set<UUID>? = nil,
+        automaticAIPlan: AutomaticAIRecipientPlan? = nil
     ) -> SendOutcome {
         guard conversation.isGroupMode else { return .noAvailableModel }
         guard !isGenerating(in: conversation.id) else { return .busy }
@@ -174,8 +186,9 @@ extension ChatEngine {
             return .noAvailableModel
         }
         let action = GroupFollowUp.vote
-        if let text = action.hostMessage { appendHostGroupActionMessage(text, in: conversation, context: context) }
-        launchGroupRelaySession(mode: .followUp(action), in: conversation, providers: providers, context: context, selectedMemoryIDs: selectedMemoryIDs)
+        if let text = action.hostMessage, !appendHostGroupActionMessage(text, in: conversation, context: context) { return .saveFailed }
+        launchGroupRelaySession(mode: .followUp(action), in: conversation, providers: providers, context: context,
+                                selectedMemoryIDs: selectedMemoryIDs, automaticAIPlan: automaticAIPlan)
         return .sent
     }
 
@@ -184,7 +197,8 @@ extension ChatEngine {
         by member: GroupMember? = nil,
         in conversation: Conversation,
         providers: [ProviderConfig],
-        context: ModelContext, selectedMemoryIDs: Set<UUID>? = nil
+        context: ModelContext, selectedMemoryIDs: Set<UUID>? = nil,
+        automaticAIPlan: AutomaticAIRecipientPlan? = nil
     ) -> SendOutcome {
         guard conversation.isGroupMode else { return .noAvailableModel }
         guard !isGenerating(in: conversation.id) else { return .busy }
@@ -193,8 +207,9 @@ extension ChatEngine {
             return .noAvailableModel
         }
         let action = GroupFollowUp.summary(chosen)
-        if let text = action.hostMessage { appendHostGroupActionMessage(text, in: conversation, context: context) }
-        launchGroupRelaySession(mode: .followUp(action), in: conversation, providers: providers, context: context, selectedMemoryIDs: selectedMemoryIDs)
+        if let text = action.hostMessage, !appendHostGroupActionMessage(text, in: conversation, context: context) { return .saveFailed }
+        launchGroupRelaySession(mode: .followUp(action), in: conversation, providers: providers, context: context,
+                                selectedMemoryIDs: selectedMemoryIDs, automaticAIPlan: automaticAIPlan)
         return .sent
     }
 
@@ -215,8 +230,9 @@ extension ChatEngine {
         _ content: String,
         in conversation: Conversation,
         context: ModelContext
-    ) {
-        guard PersistenceController.canCommitUserData(in: context) else { return }
+    ) -> Bool {
+        do { if context.hasChanges { try context.save() } }
+        catch { return false }
         let active = ConversationTree.activeMessages(in: conversation)
         var inheritedMeta = AssistanceMetadata()
         let previous = groupTurnOptions(in: active)
@@ -240,7 +256,7 @@ extension ChatEngine {
             conversation.activeLeafMessageID = msg.id
         }
         conversation.updatedAt = Date()
-        try? context.save()
+        return saveNewTurn(in: context)
     }
 
     func groupPrompt(step: GroupOpening.Step, priorActive: [ChatMessage], conversation: Conversation, activeMembers: [GroupMember],
@@ -340,7 +356,9 @@ extension ChatEngine {
         mode: GroupSessionRunMode,
         in conversation: Conversation,
         providers: [ProviderConfig],
-        context: ModelContext, selectedMemoryIDs: Set<UUID>? = nil
+        context: ModelContext, selectedMemoryIDs: Set<UUID>? = nil,
+        automaticAIPlan: AutomaticAIRecipientPlan? = nil,
+        approvedConnections: [String: String]? = nil
     ) {
         let convID = conversation.id
         let token = UUID()
@@ -349,6 +367,17 @@ extension ChatEngine {
 
         let settings = conversation.assistanceSettings
         let limits = conversation.readingChapterLimits
+        let originalTargets = conversation.activeGroupMembers.compactMap { AssistancePolicy.resolve($0.target, providers: providers) }
+        let connections = approvedConnections ?? Self.groupConnectionSnapshot(for: originalTargets, providers: providers)
+        let recipientChecks = Dictionary(originalTargets.compactMap { target -> (String, @MainActor @Sendable () throws -> Void)? in
+            guard let provider = providers.first(where: { $0.id == target.providerID }),
+                  let original = connections[target.id],
+                  original == AutomaticAIRecipientPlan.Entry.connectionIdentity(for: provider) else { return nil }
+            return (target.id, provider.transmissionCheck(for: target.modelID))
+        }, uniquingKeysWith: { first, _ in first })
+        let backgroundRecipients = automaticAIPlan ?? automaticAIRecipientPlan(
+            in: conversation, providers: providers, answerTargets: conversation.activeGroupMembers.map(\.target)
+        )
         let masterTask = Task { @MainActor in
             var speakingMode = settings.groupSpeakingMode
             let openingAction: GroupOpeningAction
@@ -575,7 +604,7 @@ extension ChatEngine {
                     searchEvidence: searchEvidence, knowledgeEvidence: knowledgeEvidence,
                     recordReferences: { replyMsg.assistanceMetadata.personaExcerpts = $0 })
 
-                let slot = StreamSlot(
+                var slot = StreamSlot(
                     message: replyMsg,
                     candidates: [target],
                     kind: step.intent == .summarize ? .synthesis : .answer,
@@ -589,6 +618,14 @@ extension ChatEngine {
                     approvedKnowledgeIDs: omitKnowledge ? nil : Set(kbVolumeIDs),
                     knowledgeChapterLimits: kbVolumeIDs.isEmpty ? nil : limits
                 )
+                slot.approvedRecipientChecks = recipientChecks
+                let memberID = step.member.id
+                slot.validateReviewedHistory = { [weak conversation] in
+                    guard let conversation, Self.isAlive(conversation), conversation.isGroupMode,
+                          conversation.activeGroupMembers.contains(where: { $0.id == memberID && $0.target.id == target.id }) else {
+                        throw AppCompliance.RequestChanged()
+                    }
+                }
 
                 let directive = await self.runSlotWithFallback(
                     slot: slot,
@@ -813,7 +850,8 @@ extension ChatEngine {
                         for: conversation,
                         speakerKeysFilter: spokenKeys,
                         providers: providers,
-                        context: context
+                        context: context,
+                        automaticAIPlan: backgroundRecipients
                     )
                 }
             }

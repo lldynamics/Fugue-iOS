@@ -1,16 +1,18 @@
 import SwiftUI
+import UIKit
 
 /// Lightweight native footer anchored at the bottom of the iPad sidebar,
 /// replacing the legacy mobile drawer card dock.
 struct PadSidebarFooterView: View {
     let readyProviderCount: Int
-    let monthlySpendText: String?
     let showsUsage: Bool
     let activeSpace: WorkspaceNavigation.PadSpace
     let onOpenQuickKeySetup: () -> Void
     let onOpenUsage: () -> Void
     let onOpenSettings: () -> Void
+    var onOpenSpaceInNewWindow: ((WorkspaceNavigation.PadSpace) -> Void)? = nil
 
+    @State private var monthlySpend: String?
     @State private var preferences = AppPreferences.shared
     private var theme: DS.AccentTheme { preferences.accentTheme }
 
@@ -62,7 +64,17 @@ struct PadSidebarFooterView: View {
                     .buttonStyle(.plain)
                     .hoverEffect(.highlight)
                     .accessibilityLabel("用量")
+                    .accessibilityValue(monthlySpend ?? "")
                     .accessibilityIdentifier("用量")
+                    .contextMenu {
+                        if UIApplication.shared.supportsMultipleScenes, let onOpenSpaceInNewWindow {
+                            Button {
+                                onOpenSpaceInNewWindow(.usage)
+                            } label: {
+                                Label("在新窗口中打开", systemImage: "uiwindow.split.2x1")
+                            }
+                        }
+                    }
                 } else {
                     providerStatus
                 }
@@ -85,6 +97,15 @@ struct PadSidebarFooterView: View {
                 .hoverEffect(.highlight)
                 .accessibilityLabel("设置")
                 .accessibilityIdentifier("设置")
+                .contextMenu {
+                    if UIApplication.shared.supportsMultipleScenes, let onOpenSpaceInNewWindow {
+                        Button {
+                            onOpenSpaceInNewWindow(.settings)
+                        } label: {
+                            Label("在新窗口中打开", systemImage: "uiwindow.split.2x1")
+                        }
+                    }
+                }
             }
             .padding(.horizontal, DS.Spacing.sm)
             .padding(.vertical, DS.Spacing.xs)
@@ -107,12 +128,10 @@ struct PadSidebarFooterView: View {
                     .foregroundStyle(.primary)
                     .lineLimit(1)
 
-                if let monthlySpendText, !monthlySpendText.isEmpty {
-                    Text(monthlySpendText)
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(DS.Surface.inkSecondary)
-                        .lineLimit(1)
-                }
+                MonthlySpendLabel(value: $monthlySpend)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(DS.Surface.inkSecondary)
+                    .lineLimit(1)
             }
             Spacer(minLength: 0)
         }

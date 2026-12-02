@@ -2,6 +2,7 @@ import Foundation
 import os
 import SwiftData
 import UIKit
+import UniformTypeIdentifiers
 import XCTest
 import ZIPFoundation
 @testable import iOSBox
@@ -41,6 +42,40 @@ final class BookFriendTests: XCTestCase {
         let result = try await BookReferenceSearch().reference(for: friend, manuscript: book.manuscript, question: "山门")
         XCTAssertEqual(result.excerpts.map(\.chapter), ["雨夜"])
         XCTAssertTrue(result.excerpts[0].text.contains("山门打开了"))
+    }
+
+    func testShelfDropStagesFileURLAndFileRepresentationBeforeImport() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let markdown = folder.appendingPathComponent("Finder 样例.md")
+        let text = folder.appendingPathComponent("provider-copy.txt")
+        let markdownBody = "# 河畔\n这是 Finder 文件的正文。"
+        let textBody = "这是文件提供者交付的正文。"
+        try Data(markdownBody.utf8).write(to: markdown)
+        try Data(textBody.utf8).write(to: text)
+
+        let fileURL = NSItemProvider(item: markdown as NSURL, typeIdentifier: UTType.fileURL.identifier)
+        let representation = NSItemProvider()
+        representation.suggestedName = "文件提供者样例"
+        representation.registerFileRepresentation(forTypeIdentifier: UTType.plainText.identifier, fileOptions: [], visibility: .all) { completion in
+            completion(text, false, nil)
+            return nil
+        }
+
+        let db = try container()
+        for (provider, title, body) in [(fileURL, "Finder 样例", "这是 Finder 文件的正文。"), (representation, "文件提供者样例", textBody)] {
+            let staged: URL = try await withCheckedThrowingContinuation { continuation in
+                BookImporter.stageDrop(provider) { continuation.resume(with: $0) }
+            }
+            defer { try? FileManager.default.removeItem(at: staged.deletingLastPathComponent()) }
+            let book = try await BookImporter.importToShelf(staged, in: db.mainContext)
+            XCTAssertEqual(book.title, title)
+            XCTAssertTrue(try book.loadChapters().contains { $0.text.contains(body) })
+        }
+        XCTAssertEqual(try db.mainContext.fetchCount(FetchDescriptor<BookVolume>()), 2)
+        XCTAssertEqual(try Data(contentsOf: markdown), Data(markdownBody.utf8))
     }
 
     func testRetrievalUsesAliasesQuestionAndChapterCutoff() async throws {
@@ -383,23 +418,6 @@ final class BookFriendTests: XCTestCase {
         XCTAssertEqual(chat.sortedMessages.first?.content, "旧记录")
         _ = try stored(in: ctx)
         XCTAssertEqual(try BookLibrary.open(try XCTUnwrap(chat.activeBookFriend), target: nil, in: ctx).id, chat.id)
-    }
-
-    func testV5StoreOpensWithBookshelfAndRetainsExistingConversation() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("book-migration-\(UUID()).store")
-        let chatID = UUID()
-        do {
-            let schema = Schema(versionedSchema: CurrentSchema.self)
-            let db = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, url: url)])
-            db.mainContext.insert(Conversation(id: chatID, title: "保留对话"))
-            try db.mainContext.save()
-        }
-        let schema = Schema(versionedSchema: CurrentSchema.self)
-        let migrated = try PersistenceController.open(schema: schema, configuration: ModelConfiguration(schema: schema, url: url))
-        XCTAssertEqual(try migrated.mainContext.fetch(FetchDescriptor<Conversation>()).first?.id, chatID)
-        XCTAssertEqual(try migrated.mainContext.fetchCount(FetchDescriptor<BookVolume>()), 0)
-        _ = try stored(in: migrated.mainContext)
-        XCTAssertEqual(try migrated.mainContext.fetchCount(FetchDescriptor<BookVolume>()), 1)
     }
 }
 

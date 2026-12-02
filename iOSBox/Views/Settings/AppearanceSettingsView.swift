@@ -220,6 +220,9 @@ struct AppearanceSettingsView: View {
                 Toggle("代码块默认显示行号", isOn: $preferences.codeDefaultLineNumbers)
                 Toggle("思考完成后自动折叠思考链", isOn: $preferences.autoCollapseReasoning)
                 Toggle("操作与生成完成触感反馈", isOn: $preferences.hapticFeedbackEnabled)
+                if UIDevice.current.userInterfaceIdiom != .phone {
+                    Toggle("外接键盘按回车直接发送（Shift+回车换行）", isOn: $preferences.hardwareKeyboardReturnToSend)
+                }
             } header: {
                 Text("消息与交互")
             } footer: {

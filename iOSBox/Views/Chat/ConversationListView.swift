@@ -68,10 +68,16 @@ struct ConversationListView: View {
     @State var showBookmarksHub = false
     @State var showQuickKeySetup = false
     @State var readyModelCount = 0
-    @State var usageSummaryRevision = 0
     @State var bookmarkedConversationIDs: Set<UUID> = []
     @State var postSaveRefreshTask: Task<Void, Never>?
     @State var isBatchSelecting = false
+    @AppStorage("iosbox.pad.workspaceExpanded") var padWorkspaceExpanded = true
+    @SceneStorage("iosbox.scene.conversationID") var sceneConversationIDRaw: String = ""
+    @SceneStorage("iosbox.scene.columnVisibility") var sceneColumnVisibilityRaw: String = ""
+    @SceneStorage("iosbox.scene.settingsDestination") var sceneSettingsDestinationRaw: String = ""
+    @State var didRestoreSceneConversation = false
+    @State var didRestoreSceneColumnVisibility = false
+    @State var containerWidth: CGFloat = 0
     @State var batchSelectedIDs: Set<UUID> = []
     @State var showBatchDeleteConfirm = false
     @State var showBatchTagAlert = false
@@ -84,15 +90,50 @@ struct ConversationListView: View {
     @State var phoneComposeEntry: PhoneComposeEntry?
     @State var historySearchPresented = false
     @State var isPhoneKeyboardVisible = false
-    @State var hasAppliedInitialPadVisibility = false
+    @State var preferredPadColumn: NavigationSplitViewColumn = .detail
+    @State var settingsDestination: PadSettingsSplitView.Destination = .overview
     @State var localPadSpace: WorkspaceNavigation.PadSpace = .chat
     @State var localCommandPalettePresented = false
+    @State var paletteConversation: Conversation?
     @State var preferences = AppPreferences.shared
 
     var theme: DS.AccentTheme { preferences.accentTheme }
 
     var usesPhoneWorkspace: Bool {
         UIDevice.current.userInterfaceIdiom == .phone
+    }
+
+    var hasPersistentStore: Bool {
+        modelContext.container.configurations.contains { !$0.isStoredInMemoryOnly }
+    }
+
+    var isActiveCommandScene: Bool {
+        if let workspaceNavigation {
+            return workspaceNavigation.isActiveCommandTarget(fallbackScenePhase: scenePhase)
+        }
+        return WorkspaceNavigation.isFallbackActiveScene(scenePhase: scenePhase)
+    }
+
+    var activeReadingVolumeID: UUID? {
+        splitSearchRoute?.conversation.readingVolumeID ?? splitSelection?.readingVolumeID
+    }
+
+    func preferredColumnVisibility(
+        for width: CGFloat,
+        space: WorkspaceNavigation.PadSpace,
+        readingVolumeID: UUID?
+    ) -> NavigationSplitViewVisibility {
+        switch space {
+        case .settings, .friends:
+            return .detailOnly
+        case .chat:
+            if readingVolumeID != nil {
+                return width >= 1280 ? .all : .detailOnly
+            }
+            return width >= 900 ? .all : .detailOnly
+        case .bookshelf, .workshop, .usage:
+            return width >= 900 ? .all : .detailOnly
+        }
     }
 
     var activePadSpace: WorkspaceNavigation.PadSpace {
@@ -149,13 +190,6 @@ struct ConversationListView: View {
         providers.filter(\.isReadyForChat).count
     }
 
-    var monthlySpendSummary: String? {
-        _ = usageSummaryRevision
-        let snapshot = UsageSummaryStore.shared.currentSnapshot()
-        guard let overview = RequestLedger.summaryOverviewText(from: snapshot) else { return nil }
-        return String(localized: "本月 \(overview)")
-    }
-
     @discardableResult
     func refreshBookmarkedIndex() -> Int {
         bookmarkedConversationIDs = Set(conversations.filter { $0.bookmarkedCount > 0 }.map(\.id))
@@ -169,7 +203,6 @@ struct ConversationListView: View {
                 try? await Task.sleep(for: .milliseconds(350))
                 guard !Task.isCancelled else { return }
             }
-            usageSummaryRevision &+= 1
             guard ChatEngine.shared.activeConversationIDs.isEmpty else { return }
             let count = refreshBookmarkedIndex()
             WidgetSnapshotService.shared.sync(context: modelContext, bookmarkedCount: count)
@@ -177,35 +210,123 @@ struct ConversationListView: View {
         }
     }
 
-    private var baseWorkspaceView: some View {
+    private var padSplitWorkspace: some View {
+        GeometryReader { proxy in
+            NavigationSplitView(columnVisibility: $columnVisibility, preferredCompactColumn: $preferredPadColumn) {
+                padSidebarColumn
+                    .navigationSplitViewColumnWidth(min: 256, ideal: 296, max: 350)
+            } detail: {
+                padDetailColumn
+            }
+            .navigationSplitViewStyle(.balanced)
+            .onChange(of: proxy.size.width, initial: true) { oldWidth, newWidth in
+                handlePadWidthChange(oldWidth: oldWidth, newWidth: newWidth)
+            }
+            .onChange(of: columnVisibility) { _, newValue in
+                guard !usesPhoneWorkspace, hasPersistentStore, activePadSpace == .chat else { return }
+                sceneColumnVisibilityRaw = (newValue == .detailOnly) ? "detailOnly" : "all"
+            }
+            .onChange(of: settingsDestination) { _, newDest in
+                guard !usesPhoneWorkspace, hasPersistentStore else { return }
+                sceneSettingsDestinationRaw = newDest.storageKey
+            }
+            .onChange(of: activePadSpace) { _, newSpace in
+                preferredPadColumn = .detail
+                syncWorkspaceWindowRegistration(markActive: false)
+                guard containerWidth > 0 else { return }
+                columnVisibility = preferredColumnVisibility(
+                    for: containerWidth,
+                    space: newSpace,
+                    readingVolumeID: activeReadingVolumeID
+                )
+            }
+        }
+    }
+
+    private func handlePadWidthChange(oldWidth: CGFloat, newWidth: CGFloat) {
+        guard newWidth > 0 else { return }
+        containerWidth = newWidth
+        let target = preferredColumnVisibility(
+            for: newWidth,
+            space: activePadSpace,
+            readingVolumeID: activeReadingVolumeID
+        )
+        if target == .detailOnly {
+            preferredPadColumn = .detail
+        }
+        let previousTarget = oldWidth > 0
+            ? preferredColumnVisibility(
+                for: oldWidth,
+                space: activePadSpace,
+                readingVolumeID: activeReadingVolumeID
+            )
+            : nil
+        if previousTarget != target {
+            if oldWidth == 0,
+               hasPersistentStore,
+               !didRestoreSceneColumnVisibility,
+               !sceneColumnVisibilityRaw.isEmpty,
+               activePadSpace == .chat,
+               target == .all {
+                didRestoreSceneColumnVisibility = true
+                columnVisibility = sceneColumnVisibilityRaw == "detailOnly" ? .detailOnly : .all
+            } else {
+                columnVisibility = target
+            }
+        }
+    }
+
+    private var workspaceShellWithSceneTracking: some View {
         Group {
             if usesPhoneWorkspace {
                 phoneWorkspace
             } else {
-                GeometryReader { proxy in
-                    NavigationSplitView(columnVisibility: $columnVisibility) {
-                        padSidebarColumn
-                            .navigationSplitViewColumnWidth(min: 256, ideal: 296, max: 350)
-                    } detail: {
-                        padDetailColumn
-                    }
-                    .navigationSplitViewStyle(.balanced)
-                    .onAppear {
-                        if !hasAppliedInitialPadVisibility {
-                            hasAppliedInitialPadVisibility = true
-                            columnVisibility = proxy.size.width >= 900 ? .all : .detailOnly
-                        }
-                    }
-                }
+                padSplitWorkspace
             }
         }
         .background(DS.Surface.canvas.ignoresSafeArea())
-        .onChange(of: splitSearchRoute?.conversation.readingVolumeID ?? splitSelection?.readingVolumeID) { _, bookID in
-            if bookID != nil && !usesPhoneWorkspace {
-                columnVisibility = .detailOnly
+        .onChange(of: activeReadingVolumeID) { _, bookID in
+            guard !usesPhoneWorkspace, containerWidth > 0, activePadSpace == .chat else { return }
+            columnVisibility = preferredColumnVisibility(
+                for: containerWidth,
+                space: activePadSpace,
+                readingVolumeID: bookID
+            )
+        }
+        .onChange(of: splitSelection) { _, selected in
+            guard !usesPhoneWorkspace, didRestoreSceneConversation else { return }
+            if let selected, selected.modelContext != nil, !selected.isDeleted {
+                sceneConversationIDRaw = selected.id.uuidString
+            } else if selected == nil {
+                sceneConversationIDRaw = ""
+            }
+            syncWorkspaceWindowRegistration(markActive: false)
+        }
+        .onChange(of: splitSelection?.title) { _, _ in
+            syncWorkspaceWindowRegistration(markActive: false)
+        }
+        .onChange(of: splitSearchRoute?.conversation.id) { _, _ in
+            syncWorkspaceWindowRegistration(markActive: false)
+        }
+        .onChange(of: workspaceNavigation?.windowSceneRevision) { _, _ in
+            syncWorkspaceWindowRegistration(markActive: true)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard !usesPhoneWorkspace else { return }
+            if phase == .active {
+                if let key = workspaceNavigation?.sceneKey {
+                    SceneWindowCoordinator.shared.markSceneActive(key)
+                }
+                syncWorkspaceWindowRegistration(markActive: true)
             }
         }
+    }
+
+    private var baseWorkspaceView: some View {
+        workspaceShellWithSceneTracking
         .onReceive(NotificationCenter.default.publisher(for: .fugueCreateNewChat)) { _ in
+            guard !AppLockController.shared.effectiveIsLocked(),
+                  isActiveCommandScene else { return }
             if usesPhoneWorkspace {
                 startPhoneChat(.writing)
             } else {
@@ -213,15 +334,51 @@ struct ConversationListView: View {
                 createNewConversation(arenaMode: false)
             }
         }
-        .task {
-            if !UsageSummaryStore.shared.currentSnapshot().isBootstrapped {
-                await RequestLedger.bootstrapUsageSummaryIfNeeded(in: modelContext.container)
-                usageSummaryRevision &+= 1
+        .onReceive(NotificationCenter.default.publisher(for: .fugueToggleSidebar)) { _ in
+            guard !usesPhoneWorkspace,
+                  !AppLockController.shared.effectiveIsLocked(),
+                  isActiveCommandScene else { return }
+            withAnimation(.snappy(duration: 0.22)) {
+                if columnVisibility == .detailOnly {
+                    preferredPadColumn = .sidebar
+                    columnVisibility = .all
+                } else {
+                    columnVisibility = .detailOnly
+                }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .fugueFocusGlobalSearch)) { _ in
+            guard !usesPhoneWorkspace,
+                  !AppLockController.shared.effectiveIsLocked(),
+                  isActiveCommandScene else { return }
+            preferredPadColumn = .sidebar
+            columnVisibility = .all
+            historySearchPresented = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .fugueSelectAdjacentConversation)) { notification in
+            guard !usesPhoneWorkspace,
+                  !AppLockController.shared.effectiveIsLocked(),
+                  isActiveCommandScene,
+                  let delta = notification.object as? Int else { return }
+            let list = filteredConversations
+            guard !list.isEmpty else { return }
+            if let current = splitSelection, let idx = list.firstIndex(where: { $0.id == current.id }) {
+                let nextIndex = min(max(0, idx + delta), list.count - 1)
+                if nextIndex != idx {
+                    openConversation(list[nextIndex])
+                }
+            } else {
+                openConversation(list[0])
             }
         }
         .onAppear {
             updateReadiness()
             refreshBookmarkedIndex()
+            restoreSceneConversationIfNeeded()
+            if !usesPhoneWorkspace, hasPersistentStore,
+               let restoredSettings = PadSettingsSplitView.Destination(storageKey: sceneSettingsDestinationRaw) {
+                settingsDestination = restoredSettings
+            }
             if !usesPhoneWorkspace && landingDraft == nil {
                 landingDraft = conversations.first {
                     Conversation.isDefaultTitle($0.title) && $0.messageCount == 0 && !$0.isArenaMode &&
@@ -229,6 +386,7 @@ struct ConversationListView: View {
                 } ?? newDraft(arenaMode: false)
             }
             handleQuickActionIfNeeded()
+            syncWorkspaceWindowRegistration(markActive: true)
         }
         .onChange(of: SystemEntryRouter.shared.pendingQuickAction, initial: true) { _, action in
             if action != nil {
@@ -239,7 +397,6 @@ struct ConversationListView: View {
         .onReceive(NotificationCenter.default.publisher(for: ModelContext.didSave, object: modelContext)) { _ in
             if usesPhoneWorkspace && landingDraft?.modelContext != nil { landingDraft = nil }
             WebDAVAutoSyncCoordinator.shared.markLocalDataChanged()
-            usageSummaryRevision &+= 1
             if ChatEngine.shared.activeConversationIDs.isEmpty {
                 schedulePostSaveRefresh()
             }
@@ -268,18 +425,36 @@ struct ConversationListView: View {
         .sheet(isPresented: $showQuickKeySetup) {
             QuickKeySetupSheet()
         }
-        .sheet(isPresented: commandPaletteBinding) {
+        .sheet(isPresented: commandPaletteBinding, onDismiss: {
+            if let chat = paletteConversation {
+                paletteConversation = nil
+                openSearchConversation(chat)
+            }
+        }) {
             PadCommandPaletteSheet(
                 conversations: conversations,
                 books: books,
+                presets: presets,
                 onSelectSpace: { space in
                     selectPadSpace(space)
                 },
                 onSelectConversation: { conv in
-                    openConversation(conv)
+                    paletteConversation = conv
                 },
                 onOpenBook: { book in
                     openBookFromPalette(book)
+                },
+                onSelectPreset: { preset in
+                    startChatFromWorkshopPreset(preset)
+                },
+                onSelectPersona: { profile in
+                    if let chat = try? PersonaLibrary.privateChat(with: profile, in: modelContext) {
+                        paletteConversation = chat
+                    }
+                },
+                onSelectSettingsDestination: { dest in
+                    settingsDestination = dest
+                    selectPadSpace(.settings)
                 },
                 onCreateNewChat: {
                     activePadSpace = .chat
@@ -292,6 +467,9 @@ struct ConversationListView: View {
                 onToggleInspector: {
                     activePadSpace = .chat
                     NotificationCenter.default.post(name: .fugueToggleInspector, object: nil)
+                },
+                onToggleSidebar: {
+                    NotificationCenter.default.post(name: .fugueToggleSidebar, object: nil)
                 }
             )
             .tint(theme.tintColor)
@@ -304,6 +482,7 @@ struct ConversationListView: View {
                     WidgetSnapshotService.shared.sync(context: modelContext, bookmarkedCount: count)
                 }
             )
+            .presentationSizing(.page)
         }
         .sheet(item: $batchExportItem) { item in
             BatchExportPreviewSheet(selection: item)
@@ -332,28 +511,75 @@ struct ConversationListView: View {
                 selectedBookSearchHit = nil
             }
         }
-        .safeAreaInset(edge: .bottom) {
-            if let undo = deletionUndo {
-                HStack {
-                    Text("已删除 \(undo.snapshots.count) 段对话")
-                    Spacer()
-                    Button("撤销删除") {
-                        do {
-                            try undo.restore(in: modelContext, drafts: .shared, summaries: .shared)
-                            deletionUndo = nil
-                        } catch { deletionError = error.localizedDescription }
+        .overlay(alignment: .bottom) {
+            if !usesPhoneWorkspace {
+                VStack(spacing: DS.Spacing.xs) {
+                    if let undo = deletionUndo {
+                        HStack(spacing: DS.Spacing.md) {
+                            Text("已删除 \(undo.snapshots.count) 段对话")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                            Spacer(minLength: DS.Spacing.sm)
+                            Button("撤销删除") {
+                                do {
+                                    try undo.restore(in: modelContext, drafts: .shared, summaries: .shared)
+                                    deletionUndo = nil
+                                } catch { deletionError = error.localizedDescription }
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(theme.readableText)
+                            .buttonStyle(.plain)
+                            .hoverEffect(.highlight)
+                            .accessibilityIdentifier("history.undoDeletion")
+                        }
+                        .padding(.horizontal, DS.Spacing.lg)
+                        .padding(.vertical, DS.Spacing.md)
+                        .frame(maxWidth: 420)
+                        .dsFloatingIsland(cornerRadius: DS.Radius.pill)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .task(id: undo.id) {
+                            try? await Task.sleep(for: .seconds(15))
+                            if !Task.isCancelled, deletionUndo?.id == undo.id { deletionUndo = nil }
+                        }
                     }
-                    .accessibilityIdentifier("history.undoDeletion")
+                    if let error = SystemIntegration.shared.error {
+                        Text(error)
+                            .font(.caption)
+                            .foregroundStyle(DS.StatusText.warning)
+                            .padding(.horizontal, DS.Spacing.md)
+                            .padding(.vertical, DS.Spacing.xs)
+                            .background(.regularMaterial, in: Capsule())
+                    }
                 }
-                .padding()
-                .background(.regularMaterial)
-                .task(id: undo.id) {
-                    try? await Task.sleep(for: .seconds(15))
-                    if !Task.isCancelled, deletionUndo?.id == undo.id { deletionUndo = nil }
-                }
+                .padding(.horizontal, DS.Spacing.lg)
+                .padding(.bottom, DS.Spacing.lg)
+                .animation(.snappy(duration: 0.22), value: deletionUndo?.id)
             }
-            if let error = SystemIntegration.shared.error {
-                Text(error).font(.caption).foregroundStyle(DS.StatusText.warning).padding(8)
+        }
+        .safeAreaInset(edge: .bottom) {
+            if usesPhoneWorkspace {
+                if let undo = deletionUndo {
+                    HStack {
+                        Text("已删除 \(undo.snapshots.count) 段对话")
+                        Spacer()
+                        Button("撤销删除") {
+                            do {
+                                try undo.restore(in: modelContext, drafts: .shared, summaries: .shared)
+                                deletionUndo = nil
+                            } catch { deletionError = error.localizedDescription }
+                        }
+                        .accessibilityIdentifier("history.undoDeletion")
+                    }
+                    .padding()
+                    .background(.regularMaterial)
+                    .task(id: undo.id) {
+                        try? await Task.sleep(for: .seconds(15))
+                        if !Task.isCancelled, deletionUndo?.id == undo.id { deletionUndo = nil }
+                    }
+                }
+                if let error = SystemIntegration.shared.error {
+                    Text(error).font(.caption).foregroundStyle(DS.StatusText.warning).padding(8)
+                }
             }
         }
         .alert("删除这段对话？", isPresented: Binding(get: { pendingDeletion != nil }, set: { if !$0 { pendingDeletion = nil } }),
@@ -382,13 +608,13 @@ struct ConversationListView: View {
                 tagEditingConversation = nil
             }
         }
-        .onChange(of: pendingConversationToOpen) { _, newValue in
+        .onChange(of: pendingConversationToOpen, initial: true) { _, newValue in
             if let conv = newValue {
                 openConversation(conv)
                 pendingConversationToOpen = nil
             }
         }
-        .onChange(of: pendingMessageRoute) { _, route in
+        .onChange(of: pendingMessageRoute, initial: true) { _, route in
             if let route {
                 openSearchRoute(route)
                 pendingMessageRoute = nil
@@ -396,36 +622,141 @@ struct ConversationListView: View {
         }
     }
 
-    var toggleDrawer: (() -> Void)? { nil }
+    var toggleDrawer: (() -> Void)? {
+        guard !usesPhoneWorkspace, horizontalSizeClass == .compact else { return nil }
+        return {
+            preferredPadColumn = .sidebar
+            columnVisibility = .all
+        }
+    }
+
+    func restoreSceneConversationIfNeeded() {
+        guard !didRestoreSceneConversation else { return }
+        didRestoreSceneConversation = true
+        guard !usesPhoneWorkspace else { return }
+        if !hasPersistentStore {
+            if splitSelection == nil && pendingConversationToOpen == nil {
+                sceneConversationIDRaw = ""
+            }
+            return
+        }
+        guard splitSelection == nil,
+              pendingConversationToOpen == nil,
+              pendingMessageRoute == nil,
+              SystemEntryRouter.shared.conversationID == nil,
+              SystemEntryRouter.shared.pendingQuickAction == nil,
+              let restoredID = UUID(uuidString: sceneConversationIDRaw) else {
+            return
+        }
+        if let match = conversations.first(where: { $0.id == restoredID }) {
+            splitSelection = match
+        } else {
+            let descriptor = FetchDescriptor<Conversation>(predicate: #Predicate { $0.id == restoredID })
+            if let fetched = try? modelContext.fetch(descriptor).first {
+                splitSelection = fetched
+            } else {
+                sceneConversationIDRaw = ""
+            }
+        }
+    }
 
     func closeDrawerAnimated() {
         workspaceNavigation?.isDrawerPresented = false
+    }
+
+    func syncWorkspaceWindowRegistration(markActive: Bool) {
+        guard !usesPhoneWorkspace, let nav = workspaceNavigation else { return }
+        let activeChat = splitSearchRoute?.conversation ?? splitSelection
+        let windowTitle: String
+        let windowSubtitle: String?
+        switch activePadSpace {
+        case .chat:
+            if let activeChat, !activeChat.isDeleted {
+                let raw = activeChat.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                windowTitle = raw.isEmpty ? String(localized: "新对话") : raw
+                windowSubtitle = nil
+            } else {
+                windowTitle = String(localized: "夜奔")
+                windowSubtitle = nil
+            }
+        case .bookshelf:
+            windowTitle = String(localized: "书架")
+            windowSubtitle = nil
+        case .friends:
+            windowTitle = String(localized: "好友")
+            windowSubtitle = nil
+        case .workshop:
+            windowTitle = String(localized: "工作台")
+            windowSubtitle = nil
+        case .settings:
+            windowTitle = String(localized: "设置")
+            windowSubtitle = nil
+        case .usage:
+            windowTitle = String(localized: "用量与测速")
+            windowSubtitle = nil
+        }
+
+        let convID = activePadSpace == .chat ? activeChat?.id : nil
+        let boundVolumes = activePadSpace == .chat
+            ? Set(activeChat?.assistanceSettings.knowledgeVolumeIDs ?? [])
+            : Set<UUID>()
+
+        SceneWindowCoordinator.shared.registerOrUpdate(
+            sceneKey: nav.sceneKey,
+            windowScene: nav.windowScene,
+            role: .workspace,
+            activeConversationID: convID,
+            activeBookVolumeID: activePadSpace == .chat ? activeChat?.readingVolumeID : nil,
+            boundKnowledgeVolumeIDs: boundVolumes,
+            padSpace: activePadSpace,
+            title: windowTitle,
+            subtitle: windowSubtitle,
+            markActive: markActive
+        )
     }
 
     func openBookFromPalette(_ book: BookVolume) {
         do {
             let target = preferences.initialTarget(from: ProviderConfig.readyTargets(in: providers))
             let chat = try BookLibrary.companion(for: book, newDiscussion: false, target: target, in: modelContext)
-            SystemEntryRouter.shared.openOriginalForChatID = chat.id
+            if let nav = workspaceNavigation {
+                nav.openOriginalForChatID = chat.id
+            } else {
+                SystemEntryRouter.shared.openOriginalForChatID = chat.id
+            }
             openConversation(chat)
         } catch {
             deletionError = error.localizedDescription
         }
     }
 
+    func openSearchConversation(_ chat: Conversation) {
+        if !usesPhoneWorkspace && ChatDraftStore.shared.previews[chat.id]?.summary != nil {
+            workspaceNavigation?.draftToFocus = chat.id
+        }
+        openConversation(chat)
+    }
+
     func openConversation(_ conv: Conversation) {
         splitSearchRoute = nil
         splitSelection = conv
+        if !usesPhoneWorkspace, conv.modelContext != nil, !conv.isDeleted {
+            sceneConversationIDRaw = conv.id.uuidString
+        }
         presentSelectedChat()
     }
 
     func openSearchRoute(_ route: ConversationMessageRoute) {
         splitSelection = route.conversation
         splitSearchRoute = route
+        if !usesPhoneWorkspace, route.conversation.modelContext != nil, !route.conversation.isDeleted {
+            sceneConversationIDRaw = route.conversation.id.uuidString
+        }
         presentSelectedChat()
     }
 
     func presentSelectedChat() {
+        preferredPadColumn = .detail
         if usesPhoneWorkspace {
             phoneComposeEntry = nil
             selectPhoneTab(.conversation)
@@ -435,6 +766,16 @@ struct ConversationListView: View {
                 workspaceNavigation.openChat()
             } else {
                 localPadSpace = .chat
+            }
+            if containerWidth > 0 {
+                let target = preferredColumnVisibility(
+                    for: containerWidth,
+                    space: .chat,
+                    readingVolumeID: activeReadingVolumeID
+                )
+                if target == .detailOnly {
+                    columnVisibility = .detailOnly
+                }
             }
         }
     }
@@ -449,20 +790,16 @@ struct ConversationListView: View {
                 let targets = remaining.filter { ids.contains($0.id) }
                 guard !targets.isEmpty else { return }
                 let undo = allowUndo ? try ConversationDeletionUndo(chats: targets, drafts: .shared, summaries: .shared) : nil
-                if let current = splitSelection, ids.contains(current.id) {
-                    splitSelection = remaining.first { !ids.contains($0.id) }
-                }
-                if let id = splitSearchRoute?.conversation.id, ids.contains(id) { splitSearchRoute = nil }
-                if let id = landingDraft?.id, ids.contains(id) { landingDraft = newDraft(arenaMode: false) }
                 let removed = targets.map(\.id)
-                try modelContext.transaction {
-                    for chat in targets { modelContext.delete(chat) }
-                    try modelContext.save()
-                }
+                let removesSelection = splitSelection.map { ids.contains($0.id) } == true
+                let replacement = removesSelection ? remaining.first { !ids.contains($0.id) } : nil
+                let removesSearch = splitSearchRoute.map { ids.contains($0.conversation.id) } == true
+                let removesDraft = landingDraft.map { ids.contains($0.id) } == true
+                try PendingConversationDeletion.delete(targets, in: modelContext)
+                if removesSelection { splitSelection = replacement }
+                if removesSearch { splitSearchRoute = nil }
+                if removesDraft { landingDraft = newDraft(arenaMode: false) }
                 deletionUndo = undo
-                if !modelContext.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
-                    SyncTombstoneStore.shared.recordDeletions(kind: .conversation, ids: removed)
-                }
                 WebDAVAutoSyncCoordinator.shared.markWorkspaceChanged(in: modelContext)
                 WidgetSnapshotService.shared.sync(context: modelContext, forceReload: true)
                 for id in removed {
@@ -472,6 +809,8 @@ struct ConversationListView: View {
                     SpotlightIndexService.shared.removeConversation(id: id)
                     do { try ChatDraftStore.shared.remove(id, includingQuarantined: !allowUndo) } catch { deletionError = error.localizedDescription }
                 }
+                do { try PendingSyncDeletions.flush(in: modelContext.container, to: .shared) }
+                catch { deletionError = String(localized: "对话已删除。同步删除记录时会重试。") + "\n" + error.localizedDescription }
             } catch {
                 modelContext.rollback()
                 deletionError = error.localizedDescription
@@ -518,7 +857,8 @@ struct ConversationListView: View {
     }
 
     func handleQuickActionIfNeeded() {
-        guard let action = SystemEntryRouter.shared.pendingQuickAction else { return }
+        guard isActiveCommandScene,
+              let action = SystemEntryRouter.shared.pendingQuickAction else { return }
         SystemEntryRouter.shared.pendingQuickAction = nil
 
         let hadPresentedModal = workspaceNavigation?.activeModal != nil

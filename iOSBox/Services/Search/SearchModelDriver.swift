@@ -38,17 +38,20 @@ struct TopHitHydrationResult: Sendable {
 actor SearchModelDriver {
     func extractConversationDocuments(
         for chat: Conversation,
-        indexedMessageAttachmentNames: [String: String] = [:]
+        changedActiveMessages: [ChatMessage]? = nil,
+        knownTreeState: Bool? = nil,
+        indexedMessageAttachmentNames: [String: FullTextSearchIndex.IndexedConversationSyncState.AttachmentNames] = [:]
     ) -> [FTSIndexedDocument] {
         var docs: [FTSIndexedDocument] = []
         let cleanTag = chat.folderTag?.trimmingCharacters(in: .whitespacesAndNewlines)
         let memberLabels = chat.groupMembers.map(\.displayLabel).joined(separator: " ")
         let convAux = [cleanTag ?? "", memberLabels].filter { !$0.isEmpty }.joined(separator: " ")
+        let usesTree = knownTreeState ?? ConversationTree.usesTree(chat)
         let convFP = deterministicFingerprint(
             "\(chat.updatedAt.timeIntervalSince1970)",
             chat.title,
             convAux,
-            "\(chat.messages.count)"
+            "\(chat.messageCount)"
         )
         docs.append(FTSIndexedDocument(
             docKey: "chat:\(chat.id.uuidString)",
@@ -68,25 +71,24 @@ actor SearchModelDriver {
             utf16Offset: nil,
             createdAt: chat.createdAt,
             updatedAt: chat.updatedAt,
-            fingerprint: convFP
+            fingerprint: (usesTree ? "tree:" : "linear:") + convFP
         ))
 
-        let usesTree = ConversationTree.usesTree(chat)
-        let activeIDs = usesTree ? Set(ConversationTree.activeMessages(in: chat).map(\.id)) : nil
+        let activeIDs = usesTree && changedActiveMessages == nil ? Set(ConversationTree.activeMessages(in: chat).map(\.id)) : nil
 
-        for msg in chat.messages {
+        for msg in changedActiveMessages ?? chat.messages {
             let meta = msg.assistanceMetadataData != nil ? msg.assistanceMetadata : nil
             if msg.isContextDivider || meta?.isContextDivider == true { continue }
             let isBookmarked = msg.isBookmarked || (meta?.isBookmarked == true)
             let msgDocKey = "msg:\(msg.id.uuidString)"
+            let raw = msg.attachmentsData
+            let digest = raw.isEmpty ? nil : SHA256.hash(data: raw)
+            let digestText = digest.map { Data($0).base64EncodedString() } ?? "-"
             let attachmentNames: String
-            if !msg.isStreaming, let cached = indexedMessageAttachmentNames[msgDocKey] {
-                attachmentNames = cached
+            if let cached = indexedMessageAttachmentNames[msgDocKey], cached.sourceDigest == digestText {
+                attachmentNames = cached.names
             } else {
-                attachmentNames = AttachmentSearchMetadataCache.shared.joinedFileNames(
-                    for: msg.id,
-                    data: msg.attachmentsData
-                )
+                attachmentNames = AttachmentSearchMetadataCache.shared.joinedFileNames(for: msg.id, data: raw, digest: digest)
             }
             let speaker = msg.role == .user
                 ? String(localized: "提问")
@@ -119,7 +121,7 @@ actor SearchModelDriver {
                 utf16Offset: nil,
                 createdAt: msg.createdAt,
                 updatedAt: msg.createdAt,
-                fingerprint: msgFP
+                fingerprint: "\(digestText):\(msgFP)"
             ))
         }
         return docs
@@ -137,7 +139,31 @@ actor SearchModelDriver {
         try await index.syncSingleConversation(conversationID: id, documents: docs)
     }
 
-    func extractAndIndexBook(id: UUID, into index: FullTextSearchIndex) async throws {
+    /// Fast path for ordinary linear appends. Branch changes still reconcile the whole conversation.
+    func indexChangedMessages(_ ids: Set<UUID>, conversationID: UUID, into index: FullTextSearchIndex) async throws {
+        var query = FetchDescriptor<Conversation>(predicate: #Predicate { $0.id == conversationID })
+        query.fetchLimit = 1
+        guard let chat = try modelContext.fetch(query).first else {
+            try await index.removeIndexedConversation(conversationID)
+            return
+        }
+        let keys = Array(ids)
+        let messages = keys.isEmpty ? [] : try modelContext.fetch(
+            FetchDescriptor<ChatMessage>(predicate: #Predicate { keys.contains($0.id) })
+        ).filter { $0.conversation?.id == conversationID }
+        let knownTree = try await index.indexedConversationUsesTree(conversationID)
+        let usesTree = chat.activeLeafMessageID != nil || messages.contains { $0.parentMessageID != nil }
+            || (knownTree ?? ConversationTree.usesTree(chat))
+        if !ids.isEmpty, usesTree {
+            try await extractAndIndexConversation(id: conversationID, into: index)
+            return
+        }
+        let documents = extractConversationDocuments(for: chat, changedActiveMessages: messages, knownTreeState: usesTree)
+        let indexedIDs = Set(documents.filter { $0.entityType == .message }.compactMap { UUID(uuidString: $0.itemID) })
+        try await index.updateConversationDocuments(documents, removingMessageIDs: ids.subtracting(indexedIDs))
+    }
+
+    func extractAndIndexBook(id: UUID, into index: FullTextSearchIndex, store: CASBlobStore = .shared) async throws {
         guard modelContainer.schema.entities.contains(where: { $0.name == "BookVolume" }) else { return }
         var fetch = FetchDescriptor<BookVolume>(predicate: #Predicate { $0.id == id })
         fetch.fetchLimit = 1
@@ -145,19 +171,19 @@ actor SearchModelDriver {
             try await index.removeIndexedBook(id)
             return
         }
-        let chapters = (try? book.loadChapters()) ?? []
         try await index.indexBookVolume(
             volumeID: book.id,
             title: book.title,
             importedAt: book.importedAt,
-            chapters: chapters
+            manifest: book.chapterManifest, store: store
         )
     }
 
     func fullSync(
         into index: FullTextSearchIndex,
         includeConversations: Bool,
-        includeBooks: Bool
+        includeBooks: Bool,
+        bookStore: CASBlobStore = .shared
     ) async throws {
         try Task.checkCancellation()
         if includeConversations && modelContainer.schema.entities.contains(where: { $0.name == "Conversation" }) {
@@ -171,7 +197,7 @@ actor SearchModelDriver {
                 try Task.checkCancellation()
                 let docs = extractConversationDocuments(
                     for: chat,
-                    indexedMessageAttachmentNames: syncState.messageAttachmentNames
+                    indexedMessageAttachmentNames: syncState.verifiedAttachmentNames
                 )
                 for doc in docs {
                     if doc.entityType == .conversation {
@@ -190,54 +216,23 @@ actor SearchModelDriver {
             let volumes = try modelContext.fetch(
                 FetchDescriptor<BookVolume>(sortBy: [SortDescriptor(\.importedAt, order: .reverse)])
             )
-            var retainedBookIDs = Set<String>()
-            var bookDocs: [FTSIndexedDocument] = []
+            let currentIDs = Set(volumes.map { $0.id.uuidString })
             for vol in volumes {
                 try Task.checkCancellation()
-                let volKey = vol.id.uuidString
-                if let existing = indexedBooks[volKey],
-                   existing.title == vol.title,
-                   existing.chunkCount == vol.chapterTitles.count,
-                   existing.chunkCount > 0 {
-                    retainedBookIDs.insert(volKey)
-                    continue
-                }
-                let chapters = try vol.loadChapters()
-                for (chapIdx, chapter) in chapters.enumerated() {
-                    let cleanText = chapter.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !cleanText.isEmpty else { continue }
-                    let docKey = "book:\(volKey):\(chapIdx)"
-                    let fp = FullTextSearchIndex.textHashHex("\(volKey)|\(vol.title)|\(chapIdx)|\(chapter.title)|\(chapter.text.utf8.count)")
-                    bookDocs.append(FTSIndexedDocument(
-                        docKey: docKey,
-                        entityType: .bookChunk,
-                        parentID: volKey,
-                        itemID: "\(volKey):\(chapIdx)",
-                        title: vol.title,
-                        subtitle: chapter.title,
-                        rawBody: chapter.text,
-                        rawAux: chapter.title,
-                        folderTag: nil,
-                        isBookmarked: false,
-                        isOtherBranch: false,
-                        role: nil,
-                        speaker: nil,
-                        chapterIndex: chapIdx,
-                        utf16Offset: 0,
-                        createdAt: vol.importedAt,
-                        updatedAt: vol.importedAt,
-                        fingerprint: fp
-                    ))
-                }
+                try await index.indexBookVolume(volumeID: vol.id, title: vol.title, importedAt: vol.importedAt,
+                                                manifest: vol.chapterManifest, store: bookStore)
             }
-            try await index.syncBookChunks(documents: bookDocs, retainingParentIDs: retainedBookIDs)
+            for key in indexedBooks.keys where !currentIDs.contains(key) {
+                if let id = UUID(uuidString: key) { try await index.removeIndexedBook(id) }
+            }
         }
     }
 
     func hydrateTopHits(
         conversationIDs: [UUID],
         messageIDs: [UUID],
-        bookChapters: [(volumeID: UUID, chapterIndex: Int)]
+        bookChapters: [(volumeID: UUID, chapterIndex: Int)],
+        bookStore: CASBlobStore = .shared
     ) throws -> TopHitHydrationResult {
         var convUpdatedAt: [UUID: Date] = [:]
         if !conversationIDs.isEmpty && modelContainer.schema.entities.contains(where: { $0.name == "Conversation" }) {
@@ -281,7 +276,7 @@ actor SearchModelDriver {
             for pair in bookChapters {
                 let key = "\(pair.volumeID.uuidString):\(pair.chapterIndex)"
                 guard chapterTexts[key] == nil, let vol = byID[pair.volumeID],
-                      let text = vol.chapterText(at: pair.chapterIndex) else {
+                      let text = vol.chapterText(at: pair.chapterIndex, from: bookStore) else {
                     continue
                 }
                 chapterTexts[key] = text
@@ -299,6 +294,7 @@ actor SearchModelDriver {
 /// Event-driven write-behind coordinator keeping the Contentless-Delete FTS5 index fresh
 /// without keystroke-time full-database scans.
 actor SearchIndexer {
+    static let bootstrapStateKey = "bootstrapped_v4"
     static let shared = SearchIndexer()
 
     private let coalescer = SearchIndexerCoalescer(debounceDuration: .milliseconds(200))
@@ -327,6 +323,13 @@ actor SearchIndexer {
                 await self.attach(container: container)
             }
             await self.coalescer.markConversationDirty(id)
+        }
+    }
+
+    nonisolated func markMessagesChanged(_ ids: Set<UUID>, conversationID: UUID, in container: ModelContainer) {
+        Task {
+            await self.attach(container: container)
+            await self.coalescer.markMessagesChanged(ids, conversationID: conversationID)
         }
     }
 
@@ -377,12 +380,12 @@ actor SearchIndexer {
             try await driver.fullSync(into: overrideIndex, includeConversations: true, includeBooks: true)
             return
         }
-        let state = await overrideIndex.stateValue(forKey: "bootstrapped_v3")
+        let state = await overrideIndex.stateValue(forKey: Self.bootstrapStateKey)
         if needsRepair || state != "1" {
             let driver = SearchModelDriver(modelContainer: container)
             if needsRepair { try await overrideIndex.resetGlobalSearchTables() }
             try await driver.fullSync(into: overrideIndex, includeConversations: true, includeBooks: true)
-            try await overrideIndex.setStateValue("1", forKey: "bootstrapped_v3")
+            try await overrideIndex.setStateValue("1", forKey: Self.bootstrapStateKey)
             needsRepair = false
         }
     }
@@ -392,20 +395,23 @@ actor SearchIndexer {
         let driver = SearchModelDriver(modelContainer: container)
         do {
             if batch.fullRebuild || needsRepair {
-                try await index.setStateValue("0", forKey: "bootstrapped_v3")
+                try await index.setStateValue("0", forKey: Self.bootstrapStateKey)
                 try await index.resetGlobalSearchTables()
                 try await driver.fullSync(into: index, includeConversations: true, includeBooks: true)
-                try await index.setStateValue("1", forKey: "bootstrapped_v3")
+                try await index.setStateValue("1", forKey: Self.bootstrapStateKey)
                 needsRepair = false
                 return
             }
             for id in batch.removedConversations { try await index.removeIndexedConversation(id) }
             for id in batch.removedBooks { try await index.removeIndexedBook(id) }
             for id in batch.dirtyConversations { try await driver.extractAndIndexConversation(id: id, into: index) }
+            for (conversationID, ids) in batch.changedMessages {
+                try await driver.indexChangedMessages(ids, conversationID: conversationID, into: index)
+            }
             for id in batch.dirtyBooks { try await driver.extractAndIndexBook(id: id, into: index) }
         } catch {
             needsRepair = true
-            try? await index.setStateValue("0", forKey: "bootstrapped_v3")
+            try? await index.setStateValue("0", forKey: Self.bootstrapStateKey)
         }
     }
 }

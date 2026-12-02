@@ -217,6 +217,15 @@ struct ModelPickerSheet: View {
             .navigationTitle(mode == .single ? String(localized: "切换对话模型") : String(localized: "选择并发对比模型"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                if mode == .arenaMulti && !usesPhoneWorkspace {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        NavigationLink {
+                            ArenaDecisionLibrary()
+                        } label: {
+                            Label("模型对比记录", systemImage: "checkmark.bubble")
+                        }
+                    }
+                }
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
                 }

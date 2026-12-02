@@ -1,0 +1,182 @@
+import Foundation
+import XCTest
+@testable import iOSBox
+
+@MainActor
+final class EnglishCoachRetentionTests: XCTestCase {
+    private func archive(_ store: EnglishCoachStore) throws -> BackupArchive {
+        BackupArchive(formatVersion: BackupArchive.currentFormatVersion, exportedAt: Date(), appVersion: "",
+                      providers: [], presets: [], conversations: [], englishCoach: try store.snapshotForBackup())
+    }
+
+    func testSession101AndCard201PreserveOldPracticeAndSchedulesOnDiskAndImport() throws {
+        let file = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let store = EnglishCoachStore(fileURL: file)
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let profile = PracticeProfile()
+        let first = store.createFreePracticeSession(profile: profile, mode: .turnBased, now: start)
+        store.appendTurnBasedExchangeToFreeSession(
+            sessionID: first.id, learnerText: "My first answer.", grammarCorrection: nil,
+            nativeRecast: nil, blindspotPattern: nil, tutorReply: "Tell me more.", tutorHintZh: nil, now: start
+        )
+        let scheduled = CoachReviewCard(expression: "First expression", quote: "My example", note: "My note")
+        store.upsertReviewCard(scheduled, scheduleImmediately: true, now: start)
+        let sessions = (1..<100).map { index in
+            let date = start.addingTimeInterval(Double(index))
+            return CoachPracticeSession(profile: profile, createdAt: date, updatedAt: date)
+        }
+        let cards = (1..<200).map { index in
+            CoachReviewCard(expression: "Card \(index)", quote: "", note: "", updatedAt: start.addingTimeInterval(Double(index)))
+        }
+        try store.mergeImported(.init(reviewCards: cards, freePracticeSessions: sessions))
+        XCTAssertEqual(store.freePracticeSessions.count, 100)
+        XCTAssertEqual(store.reviewCards.count, 200)
+
+        let latest = store.createFreePracticeSession(profile: profile, mode: .turnBased, now: start.addingTimeInterval(100))
+        let latestCard = CoachReviewCard(expression: "Last expression", quote: "", note: "")
+        store.upsertReviewCard(latestCard)
+        let reopened = EnglishCoachStore(fileURL: file)
+        guard case let .full(decoded) = try BackupService.decode(BackupService.encode(archive(reopened))) else {
+            return XCTFail("Expected a full backup")
+        }
+        let restored = EnglishCoachStore(fileURL: nil)
+        let backup = try XCTUnwrap(decoded.englishCoach)
+        try restored.mergeImported(backup)
+        try restored.mergeImported(backup)
+        for copy in [reopened, restored] {
+            XCTAssertNil(copy.loadFailure)
+            XCTAssertEqual(copy.freePracticeSessions.count, 101)
+            XCTAssertEqual(copy.reviewCards.count, 201)
+            XCTAssertEqual(copy.freeSession(id: first.id)?.isResumable, true)
+            XCTAssertEqual(copy.freeSession(id: first.id)?.turns.first(where: { $0.speaker == .learner })?.text, "My first answer.")
+            XCTAssertNotNil(copy.freeSession(id: latest.id))
+            XCTAssertEqual(copy.dueReviewCards(now: start).map(\.id), [scheduled.id])
+            XCTAssertTrue(copy.reviewCards.contains { $0.id == latestCard.id })
+        }
+    }
+
+    func testRepeatedImportKeepsTheLearnerTurnBeforeItsSameSecondReply() throws {
+        let learnerID = try XCTUnwrap(UUID(uuidString: "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF"))
+        let replyID = try XCTUnwrap(UUID(uuidString: "00000000-0000-0000-0000-000000000001"))
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let turns = [
+            EnglishRoleplayTurn(id: learnerID, speaker: .learner, text: "Where is it?", createdAt: now),
+            EnglishRoleplayTurn(id: replyID, speaker: .tutor, text: "Over here.", createdAt: now.addingTimeInterval(0.01))
+        ]
+        let targets = [
+            CoachPracticeTargetOutcome(id: learnerID, expression: "Where is it?"),
+            CoachPracticeTargetOutcome(id: replyID, expression: "Over here.")
+        ]
+        let session = CoachPracticeSession(profile: PracticeProfile(), turns: turns, targets: targets)
+        let store = EnglishCoachStore(fileURL: nil)
+        try store.mergeImported(.init(freePracticeSessions: [session]))
+        guard case let .full(decoded) = try BackupService.decode(BackupService.encode(archive(store))) else {
+            return XCTFail("Expected a full backup")
+        }
+        let backup = try XCTUnwrap(decoded.englishCoach)
+        let restored = EnglishCoachStore(fileURL: nil)
+        try restored.mergeImported(backup)
+        try restored.mergeImported(backup)
+        let record = try XCTUnwrap(restored.freeSession(id: session.id))
+        XCTAssertEqual(record.turns.map(\.id), [learnerID, replyID])
+        XCTAssertEqual(record.targets, targets)
+    }
+
+    func testUnfinishedLessonsCanSwitchAndResumeAfterReloadAndEncryptedRestore() throws {
+        let file = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let encryptedFile = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            try? FileManager.default.removeItem(at: file)
+            try? FileManager.default.removeItem(at: encryptedFile)
+        }
+        let store = EnglishCoachStore(fileURL: file)
+        XCTAssertTrue(store.loadSampleStarterLesson())
+        let original = try XCTUnwrap(store.activeLesson)
+        let drill = try XCTUnwrap(original.drills.first)
+        store.recordShadowingEvaluation(drillID: drill.id, evaluation: .init(score: 62, spokenTranscript: "my attempt", tokens: []))
+        XCTAssertTrue(store.loadSampleStarterLesson())
+        let second = try XCTUnwrap(store.activeLesson)
+        store.appendRoleplayExchange(learnerText: "My unfinished reply.", grammarCorrection: nil, nativeRecast: nil,
+                                     blindspotPattern: nil, tutorReply: "Tell me more.", tutorHintZh: nil)
+        var generated = original
+        generated.id = UUID()
+        generated.title = "New generated lesson"
+        try store.setActiveLesson(generated)
+        let reopened = EnglishCoachStore(fileURL: file)
+        XCTAssertEqual(reopened.activeLesson?.id, generated.id)
+        XCTAssertEqual(Set(reopened.pausedLessons.map(\.id)), [original.id, second.id])
+        XCTAssertTrue(reopened.journalEntries.isEmpty)
+
+        let payload = EncryptedBackupService.FullPayload(archive: try archive(reopened), providerSecrets: [], tavilyAPIKey: "", drafts: nil)
+        let password = "Fixture-Passphrase-2026!"
+        try FugueV2Packager.writeStreamingArchiveFile(fullPayload: payload, password: password, to: encryptedFile)
+        let decoded = try FugueV2Packager.readStreamingArchiveFile(at: encryptedFile, password: password)
+        let backup = try XCTUnwrap(decoded.archive.englishCoach)
+        let restored = EnglishCoachStore(fileURL: nil)
+        try restored.mergeImported(backup)
+        try restored.mergeImported(backup)
+        let pausedDrill = try XCTUnwrap(restored.pausedLessons.first { $0.id == original.id })
+        XCTAssertEqual(pausedDrill.drills.first?.lastSpokenTranscript, "my attempt")
+        XCTAssertEqual(pausedDrill.drills.first?.bestScore, 62)
+        let pausedRoleplay = try XCTUnwrap(restored.pausedLessons.first { $0.id == second.id })
+        XCTAssertEqual(pausedRoleplay.roleplayTurns.first { $0.speaker == .learner }?.text, "My unfinished reply.")
+        try restored.setActiveLesson(pausedRoleplay)
+        try restored.mergeImported(backup)
+        XCTAssertEqual(restored.activeLesson?.learnerTurnCount, 1)
+        XCTAssertEqual(restored.pausedLessons.map(\.id), [original.id])
+        XCTAssertTrue(restored.journalEntries.isEmpty)
+        try restored.finalizeLessonToJournal(tutorSummary: "Finished", updatedTutorNotes: nil)
+        try restored.setActiveLesson(pausedDrill)
+        try restored.mergeImported(backup)
+        XCTAssertEqual(restored.activeLesson?.id, original.id)
+        XCTAssertTrue(restored.pausedLessons.isEmpty)
+        XCTAssertEqual(restored.journalEntries.map(\.lessonID), [second.id])
+        XCTAssertEqual(restored.journalEntries.first?.spokenTurnCount, 1)
+    }
+
+    func testLegacyLearningFileWithoutPausedLessonsKeepsActivePractice() throws {
+        let file = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let original = EnglishCoachStore(fileURL: file)
+        XCTAssertTrue(original.loadSampleStarterLesson())
+        original.appendRoleplayExchange(learnerText: "Legacy answer", grammarCorrection: nil, nativeRecast: nil,
+                                        blindspotPattern: nil, tutorReply: "OK", tutorHintZh: nil)
+        let lesson = try XCTUnwrap(original.activeLesson)
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        legacy.removeValue(forKey: "pausedLessons")
+        try JSONSerialization.data(withJSONObject: legacy).write(to: file)
+        let reopened = EnglishCoachStore(fileURL: file)
+        XCTAssertNil(reopened.loadFailure)
+        XCTAssertEqual(reopened.activeLesson?.id, lesson.id)
+        XCTAssertTrue(reopened.pausedLessons.isEmpty)
+        XCTAssertTrue(reopened.loadSampleStarterLesson())
+        XCTAssertEqual(reopened.pausedLessons.first?.roleplayTurns.first { $0.speaker == .learner }?.text, "Legacy answer")
+    }
+
+    func testFailedLessonReplacementLeavesPriorProgressActiveForRetry() throws {
+        let folder = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let moved = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            try? FileManager.default.removeItem(at: moved)
+        }
+        let url = folder.appendingPathComponent("learning.json")
+        let store = EnglishCoachStore(fileURL: url)
+        XCTAssertTrue(store.loadSampleStarterLesson())
+        store.appendRoleplayExchange(learnerText: "Keep this answer", grammarCorrection: nil, nativeRecast: nil,
+                                     blindspotPattern: nil, tutorReply: "OK", tutorHintZh: nil)
+        let original = try XCTUnwrap(store.activeLesson)
+        try FileManager.default.moveItem(at: folder, to: moved)
+        try Data().write(to: folder)
+        XCTAssertFalse(store.loadSampleStarterLesson())
+        XCTAssertNotNil(store.storageError)
+        XCTAssertEqual(store.activeLesson, original)
+        XCTAssertTrue(store.pausedLessons.isEmpty)
+        try FileManager.default.removeItem(at: folder)
+        try FileManager.default.moveItem(at: moved, to: folder)
+        XCTAssertEqual(EnglishCoachStore(fileURL: url).activeLesson?.id, original.id)
+        XCTAssertTrue(store.loadSampleStarterLesson())
+        XCTAssertEqual(store.pausedLessons.map(\.id), [original.id])
+    }
+}

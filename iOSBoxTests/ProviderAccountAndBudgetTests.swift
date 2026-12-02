@@ -4,6 +4,61 @@ import XCTest
 
 @MainActor
 final class ProviderAccountAndBudgetTests: XCTestCase {
+    func testProviderDeletionPreservesCredentialsAndSyncStateUntilCommit() throws {
+        let directory = try TestStoreDirectory.make()
+        let schema = Schema(versionedSchema: CurrentSchema.self)
+        let configuration = ModelConfiguration(schema: schema, url: directory.appendingPathComponent("providers.store"), cloudKitDatabase: .none)
+        let container = try ModelContainer(for: schema, configurations: configuration)
+        let context = container.mainContext
+        let provider = ProviderConfig(name: "Delete fixture", protocolType: .openAICompatible,
+                                      baseURL: "https://one.example/v1", isRestored: true)
+        let other = ProviderConfig(name: "Unrelated", protocolType: .openAICompatible, baseURL: "https://two.example/v1")
+        context.insert(provider)
+        context.insert(other)
+        let providerID = provider.id
+        let credentialID = provider.credentialID
+        let keychain = KeychainService.shared
+        XCTAssertTrue(provider.addCustomHeader(key: "Authorization", value: "test-header", isSecret: true))
+        let headerID = try XCTUnwrap(provider.customHeaders.first?.id)
+        let headerAccount = KeychainService.headerAccount(providerID: credentialID, headerID: headerID)
+        defer {
+            keychain.deleteAPIKey(for: credentialID)
+            keychain.deleteSecret(account: headerAccount)
+        }
+        XCTAssertTrue(keychain.saveAPIKey("test-primary", for: credentialID))
+        XCTAssertTrue(keychain.saveExtraAPIKeys(["test-extra"], for: credentialID))
+        try context.save()
+        other.name = "Pending unrelated edit"
+
+        let tombstones = SyncTombstoneStore(fileURL: nil)
+        let defaultsName = "fugue-provider-deletion-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        defer { defaults.removePersistentDomain(forName: defaultsName) }
+        defaults.set([credentialID.uuidString: SystemIntegration.destinationDigest(for: provider)],
+                     forKey: "systemShareProviderDestinations")
+        let integration = SystemIntegration(defaults: defaults)
+
+        XCTAssertThrowsError(try integration.deleteProvider(provider, in: context, tombstones: tombstones) { _ in
+            XCTAssertTrue(provider.isDeleted)
+            throw CocoaError(.fileWriteOutOfSpace)
+        })
+        let preserved = try XCTUnwrap(context.fetch(FetchDescriptor<ProviderConfig>()).first { $0.id == providerID })
+        XCTAssertTrue(integration.isEnabled(preserved))
+        XCTAssertEqual(keychain.loadAllAPIKeys(for: credentialID), ["test-primary", "test-extra"])
+        XCTAssertEqual(keychain.loadSecret(account: headerAccount), "test-header")
+        XCTAssertNil(tombstones.latestDeletion(kind: .provider, id: providerID))
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<PendingSyncEntityDeletion>()), 0)
+        XCTAssertEqual(try ModelContext(container).fetch(FetchDescriptor<ProviderConfig>()).map(\.name).sorted(),
+                       ["Delete fixture", "Pending unrelated edit"])
+
+        XCTAssertEqual(try integration.deleteProvider(preserved, in: context, tombstones: tombstones), providerID)
+        XCTAssertEqual(try ModelContext(container).fetch(FetchDescriptor<ProviderConfig>()).map(\.name), ["Pending unrelated edit"])
+        XCTAssertTrue(keychain.loadAllAPIKeys(for: credentialID).isEmpty)
+        XCTAssertTrue(keychain.loadSecret(account: headerAccount).isEmpty)
+        XCTAssertNotNil(tombstones.latestDeletion(kind: .provider, id: providerID))
+        XCTAssertTrue(defaults.dictionary(forKey: "systemShareProviderDestinations")?.isEmpty == true)
+    }
+
     func testChangingOriginRetiresCredentialsAndInvalidatesInFlightChecks() throws {
         let container = try ModelContainer(for: ProviderConfig.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
         defer { withExtendedLifetime(container) {} }
