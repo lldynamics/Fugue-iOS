@@ -225,6 +225,7 @@ extension ChatEngine {
             return false
         }
 
+        try store.requireReadable()
         let originalRecord = store.records[subject.friendKey]
         let rec = store.record(for: subject)
         if !rec.isEnabled || (!force && (!rec.autoExtractEnabled || AppPreferences.shared.friendMemoryInterval == 0)) {

@@ -189,7 +189,7 @@ enum BackupService {
                                includeMemoryCollections: tombstoneStore == nil,
                                tombstones: try tombstoneStore?.allTombstones() ?? [],
                                english: isPersistent ? try EnglishCoachStore.shared.snapshotForBackup() : nil,
-                               friendMemories: (friendMemoryStore ?? (isPersistent ? .shared : nil))?.exportState(),
+                               friendMemories: try (friendMemoryStore ?? (isPersistent ? .shared : nil))?.exportState(),
                                hasDraft: hasDraft)
     }
 

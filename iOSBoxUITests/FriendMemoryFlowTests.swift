@@ -199,7 +199,13 @@ final class FriendMemoryFlowTests: XCTestCase {
         XCTAssertTrue(confirmClear.waitForExistence(timeout: 5), app.debugDescription)
         confirmClear.tap()
 
-        XCTAssertFalse(app.staticTexts["每周日清晨在东山步道观鸟"].exists)
+        XCTAssertTrue(syncedEntry.waitForNonExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(clearAll.waitForNonExistence(timeout: 5), app.debugDescription)
+        app.navigationBars["好友持续记忆"].buttons["完成"].tap()
+        chatMemoryToolbarButton.tap()
+        XCTAssertTrue(sheetNav.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(syncedEntry.exists, app.debugDescription)
+        XCTAssertFalse(app.staticTexts["常交流田野观察手记"].exists, app.debugDescription)
         app.navigationBars["好友持续记忆"].buttons["完成"].tap()
     }
 

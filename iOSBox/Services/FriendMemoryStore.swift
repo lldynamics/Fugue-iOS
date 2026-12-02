@@ -177,7 +177,8 @@ final class FriendMemoryStore {
     }
 
     private(set) var records: [String: FriendMemoryRecord] = [:]
-    var storageError: String?
+    private(set) var storageError: String?
+    private(set) var loadFailure: Error?
 
     @ObservationIgnored private let fileURL: URL?
     @ObservationIgnored private let notifySyncChanges: Bool
@@ -200,21 +201,30 @@ final class FriendMemoryStore {
             decoder.dateDecodingStrategy = .iso8601
             let decoded = try decoder.decode(PersistedState.self, from: data)
             self.records = decoded.records
+            self.loadFailure = nil
             self.storageError = nil
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             self.records = [:]
+            self.loadFailure = nil
             self.storageError = nil
         } catch {
+            self.loadFailure = error
             self.storageError = error.localizedDescription
         }
     }
 
-    func save(markSyncDirty: Bool = true) {
-        if markSyncDirty && notifySyncChanges {
-            WebDAVAutoSyncCoordinator.shared.markLocalDataChanged()
-        }
+    /// Retry a failed read before deriving a replacement from the in-memory snapshot.
+    func requireReadable() throws {
+        if loadFailure != nil { reload() }
+        if let loadFailure { throw loadFailure }
+    }
+
+    private func save(markSyncDirty: Bool = true) {
         do {
             if fileURL != nil { try persist(Self.encode(PersistedState(records: records))) }
+            if markSyncDirty && notifySyncChanges {
+                WebDAVAutoSyncCoordinator.shared.markLocalDataChanged()
+            }
         } catch {
             self.storageError = error.localizedDescription
         }
@@ -301,6 +311,7 @@ final class FriendMemoryStore {
     }
 
     func promptBlock(for subject: FriendMemorySubject, preferEnglish: Bool = false) -> (text: String, entryCount: Int)? {
+        guard loadFailure == nil else { return nil }
         let rec = record(for: subject)
         guard rec.isEnabled else { return nil }
         let summary = visibleSummary(for: subject)
@@ -338,6 +349,7 @@ final class FriendMemoryStore {
         now: Date = Date(),
         _ block: (inout FriendMemoryRecord) -> Void
     ) {
+        guard (try? requireReadable()) != nil else { return }
         var rec = record(for: subject)
         rec.displayName = subject.characterName
         if let bookTitle = subject.bookTitle, !bookTitle.isEmpty {
@@ -440,6 +452,7 @@ final class FriendMemoryStore {
     }
 
     func removeMemoriesForPersona(profileID: UUID, at now: Date = Date()) {
+        guard (try? requireReadable()) != nil else { return }
         let key = "persona:\(profileID.uuidString.lowercased())"
         var rec = records[key] ?? FriendMemoryRecord(
             friendKey: key,
@@ -462,6 +475,7 @@ final class FriendMemoryStore {
     }
 
     func removeMemoriesForBook(bookID: UUID, at now: Date = Date()) {
+        guard (try? requireReadable()) != nil else { return }
         let prefix = "book:\(bookID.uuidString.lowercased()):"
         var changed = false
         for key in Array(records.keys) where key.hasPrefix(prefix) || records[key]?.bookID == bookID {
@@ -601,6 +615,7 @@ final class FriendMemoryStore {
     }
 
     func updateCheckpoint(_ checkpoint: FriendConversationCheckpoint, conversationID: UUID, for subject: FriendMemorySubject) {
+        guard (try? requireReadable()) != nil else { return }
         var rec = record(for: subject)
         rec.conversationCheckpoints[conversationID] = checkpoint
         records[subject.friendKey] = rec
@@ -609,7 +624,8 @@ final class FriendMemoryStore {
 
     // MARK: - Backup & Multi-Device Sync
 
-    func exportState() -> PersistedState? {
+    func exportState() throws -> PersistedState? {
+        try requireReadable()
         guard !records.isEmpty else { return nil }
         return PersistedState(records: records)
     }
@@ -620,6 +636,7 @@ final class FriendMemoryStore {
         deletedBookIDs: Set<UUID> = [],
         enforcingTombstones: Bool = false
     ) throws {
+        try requireReadable()
         try Self.validateImported(incoming)
         let previous = records
         var mutated = false

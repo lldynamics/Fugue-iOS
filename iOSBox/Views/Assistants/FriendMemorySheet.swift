@@ -49,7 +49,15 @@ struct FriendMemorySheet: View {
     var body: some View {
         NavigationStack {
             Group {
-                if let subject = activeSubject {
+                if let failure = store.loadFailure {
+                    ContentUnavailableView {
+                        Label("好友持续记忆", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text(verbatim: failure.localizedDescription)
+                    } actions: {
+                        Button("重试") { store.reload() }
+                    }
+                } else if let subject = activeSubject {
                     contentList(for: subject)
                 } else {
                     ContentUnavailableView(

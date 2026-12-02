@@ -421,6 +421,8 @@ enum BookLibrary {
     static func remove(_ book: BookVolume, in context: ModelContext) throws {
         guard PersistenceController.canCommitUserData(in: context) else { throw BookImportError.cannotSave }
         let removedID = book.id
+        let isPersistent = !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly)
+        if isPersistent { try FriendMemoryStore.shared.requireReadable() }
         try context.save()
         try PresetKnowledgeStore.shared.removeVolume(removedID) {
             try context.transaction {
@@ -431,7 +433,6 @@ enum BookLibrary {
             }
         }
         BackgroundPDFOCRQueue.shared.cancel(bookID: removedID, in: context.container)
-        let isPersistent = !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly)
         if isPersistent {
             try? PendingSyncDeletions.flush(in: context.container, to: .shared)
             FriendMemoryStore.shared.removeMemoriesForBook(bookID: removedID)

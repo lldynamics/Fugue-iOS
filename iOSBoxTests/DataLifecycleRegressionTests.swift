@@ -307,6 +307,35 @@ final class DataLifecycleRegressionTests: XCTestCase {
         XCTAssertFalse(remoteMsg.assistanceMetadata.isBookmarked)
     }
 
+    func testUnreadableFriendMemoriesSurviveEditsAndBlockIncompleteBackupUntilRetry() throws {
+        let database = try container()
+        let url = try TestStoreDirectory.make().appendingPathComponent("friend-memories.json")
+        let original = FriendMemoryStore(fileURL: url, notifySyncChanges: false)
+        let first = FriendMemorySubject.persona(profileID: UUID(), name: "First friend")
+        let second = FriendMemorySubject.persona(profileID: UUID(), name: "Second friend")
+        XCTAssertNotNil(original.addEntry("Keep this memory", for: first))
+        let healthy = try Data(contentsOf: url)
+        let damaged = Data("incomplete".utf8)
+        try damaged.write(to: url)
+        let store = FriendMemoryStore(fileURL: url, notifySyncChanges: false)
+        XCTAssertNotNil(store.loadFailure)
+        XCTAssertNil(store.addEntry("Unsaved edit", for: second))
+        store.setEnabled(false, for: second)
+        store.removeMemoriesForPersona(profileID: try XCTUnwrap(first.profileID))
+        XCTAssertThrowsError(try store.mergeImported(try XCTUnwrap(original.exportState())))
+        XCTAssertThrowsError(try BackupService.makeArchive(context: database.mainContext, friendMemoryStore: store))
+        XCTAssertTrue(store.records.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: url), damaged)
+
+        try healthy.write(to: url, options: .atomic)
+        XCTAssertNotNil(store.addEntry("New memory after recovery", for: second))
+        let reopened = FriendMemoryStore(fileURL: url, notifySyncChanges: false)
+        XCTAssertEqual(reopened.record(for: first).entries.map(\.content), ["Keep this memory"])
+        XCTAssertEqual(reopened.record(for: second).entries.map(\.content), ["New memory after recovery"])
+        let archive = try BackupService.makeArchive(context: database.mainContext, friendMemoryStore: reopened)
+        XCTAssertEqual(archive.friendMemories?.records.count, 2)
+    }
+
     func testFriendMemorySidecarFailureReturnsPartialSummaryAndRetries() throws {
         let database = try container()
         let directory = try TestStoreDirectory.make()
@@ -319,7 +348,7 @@ final class DataLifecycleRegressionTests: XCTestCase {
         let chat = Conversation(title: "Recovery fixture")
         let archive = BackupArchive(formatVersion: BackupArchive.currentFormatVersion, exportedAt: .now, appVersion: "",
                                     providers: [], presets: [], conversations: [BackupService.snapshot(chat)],
-                                    friendMemories: source.exportState())
+                                    friendMemories: try source.exportState())
 
         let first = try BackupService.apply(.full(archive), to: database.mainContext, friendMemoryStore: destination)
         XCTAssertTrue(first.friendMemoryWriteFailed)

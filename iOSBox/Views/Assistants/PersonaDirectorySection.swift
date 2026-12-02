@@ -65,9 +65,11 @@ struct PersonaDirectorySection: View {
             Button("删除人物档案", role: .destructive) {
                 do {
                     let deletedProfileID = profile.id
+                    let isPersistent = !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly)
+                    if isPersistent { try FriendMemoryStore.shared.requireReadable() }
                     try context.save()
                     try PendingSyncDeletions.delete(profile, kind: .personaProfile, id: deletedProfileID, in: context)
-                    if !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
+                    if isPersistent {
                         try? PendingSyncDeletions.flush(in: context.container, to: .shared)
                         FriendMemoryStore.shared.removeMemoriesForPersona(profileID: deletedProfileID)
                     }
