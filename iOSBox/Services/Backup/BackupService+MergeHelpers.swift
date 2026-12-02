@@ -211,7 +211,6 @@ extension BackupService {
         let isPersistent = !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly)
         if case .full(let archive) = backup {
             if let friendMemories = archive.friendMemories { try FriendMemoryStore.validateImported(friendMemories) }
-            if let englishCoach = archive.englishCoach { try EnglishCoachStore.validateImported(englishCoach) }
         }
         if isPersistent, case .full(let archive) = backup, archive.englishCoach != nil,
            let failure = EnglishCoachStore.shared.loadFailure { throw failure }

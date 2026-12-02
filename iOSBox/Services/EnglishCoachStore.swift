@@ -125,16 +125,20 @@ final class EnglishCoachStore {
 
         func encode(to encoder: Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
+            try encodeMetadata(into: &c)
+            try c.encode(pausedLessons, forKey: .pausedLessons)
+            try c.encode(journalEntries, forKey: .journalEntries)
+            try c.encode(reviewCards, forKey: .reviewCards)
+            try c.encode(freePracticeSessions, forKey: .freePracticeSessions)
+        }
+
+        func encodeMetadata(into c: inout KeyedEncodingContainer<CodingKeys>) throws {
             try c.encode(hasCompletedOnboarding, forKey: .hasCompletedOnboarding)
             try c.encode(profile, forKey: .profile)
             try c.encode(memory, forKey: .memory)
             try c.encodeIfPresent(activeLesson, forKey: .activeLesson)
-            try c.encode(pausedLessons, forKey: .pausedLessons)
             try c.encode(recentTopicTitles, forKey: .recentTopicTitles)
-            try c.encode(journalEntries, forKey: .journalEntries)
-            try c.encode(reviewCards, forKey: .reviewCards)
             try c.encodeIfPresent(removedReviewCards, forKey: .removedReviewCards)
-            try c.encode(freePracticeSessions, forKey: .freePracticeSessions)
             try c.encodeIfPresent(deletedFreeSessionIDs, forKey: .deletedFreeSessionIDs)
             if !reviewCards.isEmpty || !freePracticeSessions.isEmpty || removedReviewCards?.isEmpty == false || deletedFreeSessionIDs?.isEmpty == false {
                 try c.encode(SyncDates(self), forKey: .syncDates)
@@ -281,31 +285,15 @@ final class EnglishCoachStore {
         try? persist(persistedState)
     }
 
-    private static let maximumImportBytes = 16 * 1024 * 1024
-
-    private static func encode(_ state: PersistedState) throws -> Data {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        return try encoder.encode(state)
-    }
-
-    static func validateImported(_ state: PersistedState) throws {
-        guard try encode(state).count <= maximumImportBytes else { throw BackupError.fileTooLarge }
-    }
-
-    private func persist(_ state: PersistedState, validatingImport: Bool = false) throws {
+    private func persist(_ state: PersistedState) throws {
         if let loadFailure { throw loadFailure }
         do {
-            guard validatingImport || fileURL != nil else { return }
-            let data = try Self.encode(state)
-            if validatingImport, data.count > Self.maximumImportBytes { throw BackupError.fileTooLarge }
             guard let fileURL else { return }
             try FileManager.default.createDirectory(
                 at: fileURL.deletingLastPathComponent(),
                 withIntermediateDirectories: true
             )
-            try data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            try state.writeHistory(to: fileURL)
             storageError = nil
             if fileURL == Self.defaultFileURL() {
                 WebDAVAutoSyncCoordinator.shared.markLocalDataChanged()
@@ -1182,7 +1170,6 @@ final class EnglishCoachStore {
 
     func mergeImported(_ incoming: PersistedState) throws {
         if let loadFailure { throw loadFailure }
-        try Self.validateImported(incoming)
         let previous = persistedState
         suppressAutosave = true
         defer { suppressAutosave = false }
@@ -1326,7 +1313,7 @@ final class EnglishCoachStore {
         }
 
         do {
-            try persist(persistedState, validatingImport: true)
+            try persist(persistedState)
         } catch {
             install(previous)
             throw error

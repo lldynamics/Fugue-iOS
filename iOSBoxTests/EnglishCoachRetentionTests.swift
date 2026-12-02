@@ -9,6 +9,45 @@ final class EnglishCoachRetentionTests: XCTestCase {
                       providers: [], presets: [], conversations: [], englishCoach: try store.snapshotForBackup())
     }
 
+    func testLongPracticeHistoryRoundTripsThroughPlainAndEncryptedArchives() throws {
+        let directory = try TestStoreDirectory.make()
+        let sourceURL = directory.appendingPathComponent("source.json")
+        let passage = String(repeating: "A sample practice line. ", count: 90)
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        let sessions = (0..<250).map { index in
+            let turns = (0..<32).map { turn in
+                EnglishRoleplayTurn(speaker: turn.isMultiple(of: 2) ? .learner : .tutor,
+                                    text: "\(index)-\(turn) \(passage)", createdAt: date.addingTimeInterval(Double(turn)))
+            }
+            return CoachPracticeSession(profile: PracticeProfile(), turns: turns, createdAt: date, updatedAt: date)
+        }
+        let store = EnglishCoachStore(fileURL: sourceURL)
+        try store.mergeImported(.init(freePracticeSessions: sessions))
+        let size = try XCTUnwrap(sourceURL.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+        XCTAssertGreaterThan(size, 16 * 1024 * 1024)
+        let source = EnglishCoachStore(fileURL: sourceURL)
+        let payload = EncryptedBackupService.FullPayload(archive: try archive(source), providerSecrets: [], tavilyAPIKey: "")
+
+        for password in [nil, "long-history-fixture"] as [String?] {
+            let backupURL = directory.appendingPathComponent(UUID().uuidString)
+            try FugueV2Packager.writeStreamingArchiveFile(fullPayload: payload, password: password, to: backupURL)
+            let decoded = try FugueV2Packager.readStreamingArchiveFile(at: backupURL, password: password)
+            let history = try XCTUnwrap(decoded.archive.englishCoach)
+            let destinationURL = directory.appendingPathComponent(UUID().uuidString)
+            let destination = EnglishCoachStore(fileURL: destinationURL)
+            let local = destination.createFreePracticeSession(profile: PracticeProfile(), mode: .turnBased)
+            try destination.mergeImported(history)
+            try destination.mergeImported(history)
+            let reopened = EnglishCoachStore(fileURL: destinationURL)
+            XCTAssertNil(reopened.loadFailure)
+            XCTAssertEqual(reopened.freePracticeSessions.count, sessions.count + 1)
+            XCTAssertNotNil(reopened.freeSession(id: local.id))
+            for session in sessions {
+                XCTAssertEqual(reopened.freeSession(id: session.id)?.turns, session.turns)
+            }
+        }
+    }
+
     func testSession101AndCard201PreserveOldPracticeAndSchedulesOnDiskAndImport() throws {
         let file = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
