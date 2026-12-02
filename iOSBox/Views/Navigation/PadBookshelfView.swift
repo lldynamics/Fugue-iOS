@@ -7,6 +7,58 @@ import UniformTypeIdentifiers
 /// sort/filter controls, drag-and-drop import & multi-window drag out, background OCR progress,
 /// semantic search, and reading notes.
 struct PadBookshelfView: View {
+    @Query(sort: \BookVolume.importedAt, order: .reverse) private var books: [BookVolume]
+    @Query(sort: \Conversation.updatedAt, order: .reverse) private var conversations: [Conversation]
+    @Query private var readingStates: [ShelfReadingState]
+
+    fileprivate typealias ReadingSession = (book: BookVolume, chat: Conversation, chapterTitle: String?, chapterIndex: Int?)
+
+    var body: some View {
+        let chapters = savedChapterMap
+        let dates = lastReadDateMap
+        return PadBookshelfContent(books: books, conversations: conversations, chapterMap: chapters,
+                                   readDates: dates, recentSession: activeReadingSession(chapterMap: chapters))
+    }
+
+    private var savedChapterMap: [UUID: Int] {
+        Dictionary(readingStates.map { ($0.bookID, $0.chapter) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    private var lastReadDateMap: [UUID: Date] {
+        var map: [UUID: Date] = [:]
+        for chat in conversations {
+            guard let id = chat.readingVolumeID else { continue }
+            if let existing = map[id] {
+                if chat.updatedAt > existing { map[id] = chat.updatedAt }
+            } else {
+                map[id] = chat.updatedAt
+            }
+        }
+        return map
+    }
+
+    private func activeReadingSession(chapterMap: [UUID: Int]) -> ReadingSession? {
+        guard !books.isEmpty else { return nil }
+        let byID = Dictionary(books.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for chat in conversations {
+            guard let id = chat.readingVolumeID,
+                  let book = byID[id],
+                  chat.isCompanion(for: id) else { continue }
+            let index = chapterMap[id].map { min(max(0, $0), max(0, book.chapterTitles.count - 1)) }
+            let chapter = index.flatMap { book.chapterTitles.indices.contains($0) ? book.chapterTitles[$0] : nil }
+            return (book, chat, chapter, index)
+        }
+        return nil
+    }
+}
+
+private struct PadBookshelfContent: View {
+    let books: [BookVolume]
+    let conversations: [Conversation]
+    let chapterMap: [UUID: Int]
+    let readDates: [UUID: Date]
+    let recentSession: PadBookshelfView.ReadingSession?
+
     private enum SortOption: String, CaseIterable, Identifiable {
         case recentRead
         case recentImported
@@ -43,10 +95,7 @@ struct PadBookshelfView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.openWindow) private var openWindow
     @Environment(WorkspaceNavigation.self) private var workspaceNavigation: WorkspaceNavigation?
-    @Query(sort: \BookVolume.importedAt, order: .reverse) private var books: [BookVolume]
-    @Query(sort: \Conversation.updatedAt, order: .reverse) private var conversations: [Conversation]
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
-    @Query private var readingStates: [ShelfReadingState]
 
     @AppStorage("iosbox.pad.bookshelfSort") private var sortRaw: String = SortOption.recentRead.rawValue
     @AppStorage("iosbox.pad.bookshelfListStyle") private var useListLayout = false
@@ -71,26 +120,8 @@ struct PadBookshelfView: View {
         nonmutating set { sortRaw = newValue.rawValue }
     }
 
-    private var savedChapterMap: [UUID: Int] {
-        Dictionary(readingStates.map { ($0.bookID, $0.chapter) }, uniquingKeysWith: { first, _ in first })
-    }
-
-    private var lastReadDateMap: [UUID: Date] {
-        var map: [UUID: Date] = [:]
-        for chat in conversations {
-            guard let id = chat.readingVolumeID else { continue }
-            if let existing = map[id] {
-                if chat.updatedAt > existing { map[id] = chat.updatedAt }
-            } else {
-                map[id] = chat.updatedAt
-            }
-        }
-        return map
-    }
-
     private var filteredBooks: [BookVolume] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let chapterMap = savedChapterMap
         let matched = books.filter { book in
             switch filterOption {
             case .all:
@@ -105,7 +136,6 @@ struct PadBookshelfView: View {
                 || book.chapterTitles.contains(where: { $0.localizedStandardContains(query) })
         }
 
-        let readDates = lastReadDateMap
         switch sortOption {
         case .recentRead:
             return matched.sorted { lhs, rhs in
@@ -120,19 +150,6 @@ struct PadBookshelfView: View {
         }
     }
 
-    private var activeReadingSession: (book: BookVolume, chat: Conversation, chapterTitle: String?, chapterIndex: Int?)? {
-        guard !books.isEmpty else { return nil }
-        for chat in conversations {
-            guard let id = chat.readingVolumeID,
-                  let book = books.first(where: { $0.id == id }),
-                  chat.isCompanion(for: id) else { continue }
-            let index = savedChapterMap[id].map { min(max(0, $0), max(0, book.chapterTitles.count - 1)) }
-            let chapter = index.flatMap { book.chapterTitles.indices.contains($0) ? book.chapterTitles[$0] : nil }
-            return (book, chat, chapter, index)
-        }
-        return nil
-    }
-
     private static let coverAccents: [DS.AccentTheme] = [.vermilion, .teal, .cobalt, .amber, .indigo, .graphite]
 
     private func coverColor(for book: BookVolume) -> Color {
@@ -141,9 +158,11 @@ struct PadBookshelfView: View {
     }
 
     var body: some View {
-        ScrollView {
+        let filtered = filteredBooks
+        return ScrollView {
             VStack(alignment: .leading, spacing: DS.Spacing.xl) {
-                if let session = activeReadingSession, searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   let session = recentSession {
                     continueReadingBanner(session)
                 }
 
@@ -155,9 +174,9 @@ struct PadBookshelfView: View {
                     emptyShelfState
                 } else {
                     VStack(alignment: .leading, spacing: DS.Spacing.md) {
-                        shelfControlBar
+                        shelfControlBar(count: filtered.count)
 
-                        if filteredBooks.isEmpty {
+                        if filtered.isEmpty {
                             ContentUnavailableView {
                                 Label(
                                     searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -178,15 +197,15 @@ struct PadBookshelfView: View {
                             .padding(.vertical, 48)
                         } else if useListLayout {
                             LazyVStack(spacing: DS.Spacing.sm) {
-                                ForEach(filteredBooks) { book in
-                                    bookListRow(book, savedChapter: savedChapterMap[book.id])
+                                ForEach(filtered) { book in
+                                    bookListRow(book, savedChapter: chapterMap[book.id])
                                 }
                             }
                         } else {
                             let columns = [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 280 : 228, maximum: 320), spacing: DS.Spacing.lg, alignment: .top)]
                             LazyVGrid(columns: columns, spacing: DS.Spacing.lg) {
-                                ForEach(filteredBooks) { book in
-                                    bookCard(book, savedChapter: savedChapterMap[book.id])
+                                ForEach(filtered) { book in
+                                    bookCard(book, savedChapter: chapterMap[book.id])
                                 }
                             }
                         }
@@ -220,7 +239,14 @@ struct PadBookshelfView: View {
         .onDrop(of: BookImporter.dropContentTypes, isTargeted: $isDropTargeted, perform: importDroppedBooks)
         .navigationTitle("书架")
         .navigationBarTitleDisplayMode(.large)
-        .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "搜索书名或章节")
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if !books.isEmpty {
+                PadDirectorySearchBar(text: $searchText, placeholder: String(localized: "搜索书名或章节"))
+                    .frame(height: DS.TouchTarget.minimum)
+                    .padding(.horizontal, DS.Spacing.lg)
+                    .background(DS.Surface.canvas)
+            }
+        }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if !books.isEmpty {
@@ -400,10 +426,10 @@ struct PadBookshelfView: View {
         .overlay(RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous).strokeBorder(DS.Surface.hairline, lineWidth: 1))
     }
 
-    private var shelfControlBar: some View {
+    private func shelfControlBar(count: Int) -> some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: DS.Spacing.md) {
-                Text("我的书架（\(filteredBooks.count)）")
+                Text("我的书架（\(count)）")
                     .font(.headline)
                     .foregroundStyle(.primary)
                     .fixedSize()
@@ -413,7 +439,7 @@ struct PadBookshelfView: View {
             }
             VStack(alignment: .leading, spacing: DS.Spacing.sm) {
                 HStack {
-                    Text("我的书架（\(filteredBooks.count)）")
+                    Text("我的书架（\(count)）")
                         .font(.headline)
                         .foregroundStyle(.primary)
                     Spacer()

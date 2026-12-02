@@ -112,6 +112,17 @@ enum WorkspaceTestContent {
             BookChapter(title: "启程", text: "山路从村口开始。"),
             BookChapter(title: "溪边的旧路", text: "雨停之后，溪水退回石阶下。\n路边的草倒向同一侧，留下昨夜水流的方向。\n小桥尽头，老人重新挂起了晒茶的竹匾。\n\n我沿着青石小路往回走，听见屋檐最后几滴水落进木桶。")
         ])), in: context)
+        if ProcessInfo.processInfo.arguments.contains("-ui-test-large-bookshelf") {
+            let manifest = book.chapterManifest
+            for index in 1...512 {
+                let volume = BookVolume(id: UUID(), title: "Shelf fixture \(index)", chapterManifest: manifest)
+                context.insert(volume)
+                let chat = Conversation(title: volume.title, assistantEmoji: "📚")
+                chat.assistanceSettings.knowledgeVolumeIDs = [volume.id]
+                context.insert(chat)
+                context.insert(ShelfReadingState(bookID: volume.id))
+            }
+        }
         let reading = Conversation(title: "山路手记", assistantEmoji: "📚")
         reading.assistanceSettings.knowledgeVolumeIDs = [book.id]
         context.insert(reading)

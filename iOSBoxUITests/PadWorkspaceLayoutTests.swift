@@ -224,6 +224,26 @@ final class PadWorkspaceLayoutTests: XCTestCase {
         XCTAssertFalse(app.buttons["手动添加服务商"].exists)
     }
 
+    func testLargeBookshelfScrollAndSearch() {
+        launch(["-ui-test-large-bookshelf", "-iosbox.pref.simpleDailyMode", "NO"])
+        let shelf = app.buttons["pad.space.bookshelf"]
+        if !shelf.isHittable { app.expandPadWorkspacesIfNeeded() }
+        let start = ContinuousClock.now
+        shelf.tap()
+        let search = app.searchFields["搜索书名或章节"]
+        XCTAssertTrue(search.waitForExistence(timeout: 15))
+        let scrollStart = ContinuousClock.now
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.82))
+        let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.34))
+        from.press(forDuration: 0.1, thenDragTo: to)
+        to.press(forDuration: 0.1, thenDragTo: from)
+        search.tap()
+        let searchStart = ContinuousClock.now
+        search.typeText("fixture 407")
+        XCTAssertTrue(app.buttons["继续阅读《Shelf fixture 407》"].waitForExistence(timeout: 10))
+        print("Large shelf (512 books): open \(start.duration(to: scrollStart)), scroll and focus \(scrollStart.duration(to: searchStart)), search \(searchStart.duration(to: .now))")
+    }
+
     func testBookshelfFilterSortAndListLayoutToggle() {
         launch([
             "-ui-test-source-layout",
