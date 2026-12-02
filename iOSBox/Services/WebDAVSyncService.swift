@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import FugueCore
 import FuguePersistence
 
@@ -121,7 +122,36 @@ private final class WebDAVRedirectGuardDelegate: NSObject, URLSessionTaskDelegat
     }
 }
 
+/// Counts HTTP body bytes reported by URLSession, including retries and partial transfers.
+final class WebDAVTransferMeter: @unchecked Sendable {
+    @TaskLocal static var current: WebDAVTransferMeter?
+    private static let logger = Logger(subsystem: "com.iosbox.app", category: "WebDAV")
+    private let lock = NSLock()
+    private var sent: Int64 = 0
+    private var received: Int64 = 0
+
+    func record(sent: Int64 = 0, received: Int64 = 0) {
+        lock.withLock {
+            self.sent += sent
+            self.received += received
+        }
+    }
+
+    var totals: (sent: Int64, received: Int64) { lock.withLock { (sent, received) } }
+
+    @MainActor
+    static func measure<T>(_ operation: () async throws -> T) async rethrows -> T {
+        let meter = WebDAVTransferMeter()
+        defer {
+            let bytes = meter.totals
+            logger.info("WebDAV sync body bytes uploaded=\(bytes.sent) downloaded=\(bytes.received)")
+        }
+        return try await $current.withValue(meter) { try await operation() }
+    }
+}
+
 private final class WebDAVBoundedDownloadDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let meter = WebDAVTransferMeter.current
     private let maxBytes: Int
     private let validateDownload: Bool
     private let allowsRedirects: Bool
@@ -200,7 +230,13 @@ private final class WebDAVBoundedDownloadDelegate: NSObject, URLSessionDataDeleg
         completionHandler(.allow)
     }
 
+    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+                    totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+        meter?.record(sent: bytesSent)
+    }
+
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
+        meter?.record(received: Int64(chunk.count))
         let exceeded = lock.withLock { () -> Bool in
             guard terminalError == nil else { return true }
             if chunk.count > maxBytes - data.count {
@@ -447,7 +483,7 @@ enum WebDAVSyncService {
 
     /// Query the immediate children only. A missing, restricted or oversized listing falls back to HEAD.
     static func listedBlobs(serverURL: String, directoryPath: String, wanted: Set<String>, username: String,
-                            password: String, session: URLSession?) async throws -> Set<String> {
+                            password: String, session: URLSession?) async throws -> [String: WebDAVBlobListing.File] {
         let target = try resolvedTarget(serverURL: serverURL, remotePath: directoryPath).targetURL
         let directory = target.appendingPathComponent("", isDirectory: true)
         var request = URLRequest(url: directory, cachePolicy: .reloadIgnoringLocalCacheData)
@@ -457,7 +493,7 @@ enum WebDAVSyncService {
         request.setValue("application/xml; charset=utf-8", forHTTPHeaderField: "Content-Type")
         request.setValue(basicAuthHeader(username: username.trimmingCharacters(in: .whitespacesAndNewlines), password: password),
                          forHTTPHeaderField: "Authorization")
-        request.httpBody = Data(#"<propfind xmlns="DAV:"><prop><resourcetype/></prop></propfind>"#.utf8)
+        request.httpBody = Data(#"<propfind xmlns="DAV:"><prop><resourcetype/><getetag/></prop></propfind>"#.utf8)
         do {
             let (data, response) = try await boundedResponse(to: request, session: session, maxBytes: 4 * 1024 * 1024, allowsRedirects: false)
             switch response.statusCode {
@@ -465,13 +501,13 @@ enum WebDAVSyncService {
                 let files = WebDAVBlobListing.files(in: data, directory: directory, wanted: wanted)
                 try Task.checkCancellation()
                 return files
-            case 301, 302, 307, 308, 400, 403, 404, 405, 501: return []
+            case 301, 302, 307, 308, 400, 403, 404, 405, 501: return [:]
             default:
                 try validateStatusCode(response.statusCode, allow207: true)
-                return []
+                return [:]
             }
         } catch WebDAVSyncError.payloadTooLarge {
-            return []
+            return [:]
         }
     }
 

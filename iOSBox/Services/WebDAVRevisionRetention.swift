@@ -42,6 +42,8 @@ struct WebDAVRevisionRetention: Codable, Sendable {
     let scope: String
     var active: [Revision]
     var retired: [Retired]
+    // Digest -> strong ETag observed on the same verified GET, scoped to this account and directory.
+    var verifiedBlobTags: [String: String]? = nil
 
     func isValid(for manifest: FugueV2Manifest) -> Bool {
         guard manifest.usesRevisionPaths == true, CASBlobStore.isValidDigest(scope), active.count <= WebDAVRevisionKind.allCases.count,

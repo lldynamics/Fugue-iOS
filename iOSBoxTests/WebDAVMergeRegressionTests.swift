@@ -522,7 +522,7 @@ final class WebDAVMergeRegressionTests: XCTestCase {
         defer { fixture.session.invalidateAndCancel() }
         let temporary = BackupBlobStaging()
         let cas = temporary.store
-        let chapters = (1...64).map { BookChapter(title: "Chapter \($0)", text: "Saved passage \($0)") }
+        let chapters = (1...64).map { BookChapter(title: "Chapter \($0)", text: "Saved passage \($0)" + String(repeating: " example", count: 1024)) }
         let prepared = try PreparedBook(BookManuscript(title: "Book", chapters: chapters), casStore: cas)
         let book = BookVolume.Snapshot(id: prepared.id, title: prepared.title, chapterManifest: prepared.chapterManifest,
                                        importedAt: Date(), manuscriptID: prepared.id)
@@ -540,7 +540,9 @@ final class WebDAVMergeRegressionTests: XCTestCase {
         fixture.server.measureBlobReadOverlap(true)
         defer { fixture.server.measureBlobReadOverlap(false) }
         archive.conversations[0].title = "Changed title"
-        let second = try await publish()
+        let meter = WebDAVTransferMeter()
+        let second = try await WebDAVTransferMeter.$current.withValue(meter) { try await publish() }
+        XCTAssertGreaterThan(meter.totals.received, 0)
         let overlappingReads = fixture.server.peakBlobReads
         fixture.server.measureBlobReadOverlap(false)
         let requests = fixture.server.takeRequests()
@@ -552,10 +554,21 @@ final class WebDAVMergeRegressionTests: XCTestCase {
         XCTAssertEqual(initial.filter { $0.hasPrefix("MKCOL ") }.count, 3)
         XCTAssertEqual(requests.filter { $0.hasPrefix("PROPFIND ") }.count, 1)
         XCTAssertFalse(requests.contains { $0.hasPrefix("HEAD blobs/") || $0.hasPrefix("MKCOL ") })
-        XCTAssertEqual(requests.filter { $0.hasPrefix("GET blobs/") }.count, chapters.count)
-        XCTAssertGreaterThan(overlappingReads, 1)
-        XCTAssertLessThanOrEqual(overlappingReads, 4)
-        XCTAssertLessThanOrEqual(requests.count, chapters.count + 10)
+        XCTAssertFalse(requests.contains { $0.hasPrefix("GET blobs/") })
+        XCTAssertEqual(overlappingReads, 0)
+        XCTAssertLessThanOrEqual(requests.count, 10)
+
+        fixture.server.configureListing(weakTags: true)
+        fixture.server.measureBlobReadOverlap(true)
+        let fallbackMeter = WebDAVTransferMeter()
+        _ = try await WebDAVTransferMeter.$current.withValue(fallbackMeter) { try await publish() }
+        let weakChecks = fixture.server.takeRequests()
+        XCTAssertEqual(weakChecks.filter { $0.hasPrefix("GET blobs/") }.count, chapters.count)
+        XCTAssertGreaterThan(fixture.server.peakBlobReads, 1)
+        XCTAssertLessThanOrEqual(fixture.server.peakBlobReads, 4)
+        fixture.server.measureBlobReadOverlap(false)
+        XCTAssertLessThan(meter.totals.received, fallbackMeter.totals.received)
+        print("WebDAV title edit: strong ETags \(meter.totals.received) bytes received; full read \(fallbackMeter.totals.received) bytes")
 
         // A partial directory listing is not proof of absence. Verify omissions and repair only a real gap.
         var files = fixture.server.snapshot()
@@ -584,6 +597,15 @@ final class WebDAVMergeRegressionTests: XCTestCase {
             XCTAssertEqual(checks.filter { $0.hasPrefix("HEAD blobs/") }.count, chapters.count)
             XCTAssertEqual(fallback.stats.uploadedBlobCount, 0)
         }
+        fixture.server.configureListing()
+        var damaged = fixture.server.snapshot()
+        damaged[keys[1]] = Data("corrupted".utf8)
+        fixture.server.setFiles(damaged)
+        do {
+            _ = try await publish()
+            XCTFail("A changed blob must pass content verification before publication")
+        } catch WebDAVSyncError.unverifiedPublication {}
+        XCTAssertFalse(fixture.server.takeRequests().contains("PUT manifest.enc"))
     }
 
     func testDirectoryListingOnlyConfirmsDirectFilesWithSuccessfulResourceType() throws {
@@ -609,7 +631,7 @@ final class WebDAVMergeRegressionTests: XCTestCase {
         let wanted = Set(["a.enc", "b.enc", "c.enc", "d.enc", "e.enc", "f.enc", "g.enc", "h.enc"])
         let openListing = "<multistatus xmlns=\"DAV:\">" + entries.joined()
         func read(_ xml: String) -> Set<String> {
-            WebDAVBlobListing.files(in: Data(xml.utf8), directory: directory, wanted: wanted)
+            Set(WebDAVBlobListing.files(in: Data(xml.utf8), directory: directory, wanted: wanted).keys)
         }
         XCTAssertEqual(read(openListing + "</multistatus>"), ["a.enc", "b.enc"])
         XCTAssertTrue(read(openListing).isEmpty)
@@ -946,6 +968,7 @@ private final class WebDAVMergeFixtureServer: @unchecked Sendable {
     private var files: [String: Data] = [:]
     private var putConditions: [String] = []
     private var requests: [String] = []
+    private var weakListingTags = false
     private var listingStatus = 207
     private var omittedFiles: Set<String> = []
     private var legacyReads = 0
@@ -982,8 +1005,9 @@ private final class WebDAVMergeFixtureServer: @unchecked Sendable {
     func finishMeasuredBlobRead() { lock.withLock { activeBlobReads -= 1 } }
 
     func setFiles(_ files: [String: Data]) { lock.withLock { self.files = files } }
-    func configureListing(status: Int = 207, omitting files: Set<String> = []) {
+    func configureListing(status: Int = 207, omitting files: Set<String> = [], weakTags: Bool = false) {
         lock.withLock {
+            weakListingTags = weakTags
             listingStatus = status
             omittedFiles = files
         }
@@ -1042,7 +1066,8 @@ private final class WebDAVMergeFixtureServer: @unchecked Sendable {
                 guard url.lastPathComponent == "blobs", request.value(forHTTPHeaderField: "Depth") == "1" else { return result(400) }
                 let entries = files.keys.filter { $0.hasPrefix("blobs/") && !omittedFiles.contains($0) }.map { key in
                     let href = url.deletingLastPathComponent().appendingPathComponent(key).path(percentEncoded: true)
-                    return "<D:response><D:href>\(href)</D:href><D:propstat><D:prop><D:resourcetype/></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+                    let tag = (weakListingTags ? "W/" : "") + etag(files[key]!)
+                    return "<D:response><D:href>\(href)</D:href><D:propstat><D:prop><D:resourcetype/><D:getetag>\(tag)</D:getetag></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
                 }
                 return result(207, data: Data(("<D:multistatus xmlns:D=\"DAV:\">" + entries.joined() + "</D:multistatus>").utf8))
             case "MKCOL": return result(201)

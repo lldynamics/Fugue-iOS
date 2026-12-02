@@ -327,17 +327,19 @@ final class WebDAVAutoSyncCoordinator {
         defer { isSyncing = false; activeConfigurationGeneration = nil }
 
         let syncTask = Task { @MainActor in
-            await self.performSync(
-                trigger: trigger,
-                serverURL: serverURL,
-                remotePath: remotePath,
-                username: username,
-                password: password,
-                passphrase: passphrase,
-                context: context,
-                preferences: preferences,
-                session: session
-            )
+            await WebDAVTransferMeter.measure {
+                await self.performSync(
+                    trigger: trigger,
+                    serverURL: serverURL,
+                    remotePath: remotePath,
+                    username: username,
+                    password: password,
+                    passphrase: passphrase,
+                    context: context,
+                    preferences: preferences,
+                    session: session
+                )
+            }
         }
         backgroundGuard.attachTask(syncTask)
         await withTaskCancellationHandler {
@@ -631,32 +633,34 @@ final class WebDAVAutoSyncCoordinator {
         lastSyncError = nil
         defer { isSyncing = false; activeConfigurationGeneration = nil }
 
-        let pushGen = localChangeGeneration
-        let workspaceChangeID = preferences.webDAVWorkspaceChangeID
-        let payload = try await BackupService.makeV2Payload(
-            context: context,
-            tombstoneStore: .shared, includeSecrets: true
-        )
-        let pushed = try await FugueV2WebDAVSyncEngine.push(
-            fullPayload: payload,
-            serverURL: serverURL,
-            remotePath: remotePath,
-            username: username,
-            password: password,
-            passphrase: passphrase,
-            expectedManifestMeta: .missing,
-            overwriteUnconditionally: true,
-            validateConfiguration: { try self.requireCurrentConfiguration(preferences) },
-            localCheckpoint: try trustedSnapshotCode(serverURL: serverURL, remotePath: remotePath, username: username),
-            session: session
-        )
-        try requireCurrentConfiguration(preferences)
-        try recordCheckpoint(pushed.checkpoint, serverURL: serverURL, remotePath: remotePath, username: username)
-        try SyncTombstoneStore.shared.profileBaselines.record(SyncProfileBaseline(archive: payload.archive),
-                                                              scope: Self.profileScope(serverURL, remotePath, username))
-        recordSyncedRemoteMetadata(pushed.metadata, uploadedWorkspaceChangeID: workspaceChangeID, preferences: preferences)
-        syncedChangeGeneration = pushGen
-        defaults.removeObject(forKey: StorageKeys.requiresInitialPullAfterRebuild)
+        try await WebDAVTransferMeter.measure {
+            let pushGen = localChangeGeneration
+            let workspaceChangeID = preferences.webDAVWorkspaceChangeID
+            let payload = try await BackupService.makeV2Payload(
+                context: context,
+                tombstoneStore: .shared, includeSecrets: true
+            )
+            let pushed = try await FugueV2WebDAVSyncEngine.push(
+                fullPayload: payload,
+                serverURL: serverURL,
+                remotePath: remotePath,
+                username: username,
+                password: password,
+                passphrase: passphrase,
+                expectedManifestMeta: .missing,
+                overwriteUnconditionally: true,
+                validateConfiguration: { try self.requireCurrentConfiguration(preferences) },
+                localCheckpoint: try trustedSnapshotCode(serverURL: serverURL, remotePath: remotePath, username: username),
+                session: session
+            )
+            try requireCurrentConfiguration(preferences)
+            try recordCheckpoint(pushed.checkpoint, serverURL: serverURL, remotePath: remotePath, username: username)
+            try SyncTombstoneStore.shared.profileBaselines.record(SyncProfileBaseline(archive: payload.archive),
+                                                                  scope: Self.profileScope(serverURL, remotePath, username))
+            recordSyncedRemoteMetadata(pushed.metadata, uploadedWorkspaceChangeID: workspaceChangeID, preferences: preferences)
+            syncedChangeGeneration = pushGen
+            defaults.removeObject(forKey: StorageKeys.requiresInitialPullAfterRebuild)
+        }
     }
 
     func forceDownloadAndMerge(
@@ -679,38 +683,40 @@ final class WebDAVAutoSyncCoordinator {
         lastSyncError = nil
         defer { isSyncing = false; activeConfigurationGeneration = nil }
 
-        let manifestPath = "\(FugueV2WebDAVSyncEngine.v2DirectoryPath(from: remotePath))/\(FugueV2Constants.manifestEncryptedFileName)"
-        let metadata = try await WebDAVSyncService.fetchRemoteMetadata(
-            serverURL: serverURL, remotePath: manifestPath, username: username, password: password, session: session
-        )
-        try requireCurrentConfiguration(preferences)
-        if !metadata.exists {
-            guard allowLegacyRecovery,
-                  try trustedSnapshotCode(serverURL: serverURL, remotePath: remotePath, username: username) == nil else {
-                throw WebDAVSyncError.snapshotTrustRequired
+        return try await WebDAVTransferMeter.measure {
+            let manifestPath = "\(FugueV2WebDAVSyncEngine.v2DirectoryPath(from: remotePath))/\(FugueV2Constants.manifestEncryptedFileName)"
+            let metadata = try await WebDAVSyncService.fetchRemoteMetadata(
+                serverURL: serverURL, remotePath: manifestPath, username: username, password: password, session: session
+            )
+            try requireCurrentConfiguration(preferences)
+            if !metadata.exists {
+                guard allowLegacyRecovery,
+                      try trustedSnapshotCode(serverURL: serverURL, remotePath: remotePath, username: username) == nil else {
+                    throw WebDAVSyncError.snapshotTrustRequired
+                }
+                guard let summary = try await pullLegacyAndMerge(serverURL: serverURL, remotePath: remotePath,
+                                                                 username: username, password: password, passphrase: passphrase,
+                                                                 context: context, preferences: preferences, session: session) else {
+                    throw WebDAVSyncError.remoteNotFound
+                }
+                defaults.set(true, forKey: try legacyApprovalKey(serverURL: serverURL, remotePath: remotePath, username: username))
+                markLocalDataChanged()
+                return summary
             }
-            guard let summary = try await pullLegacyAndMerge(serverURL: serverURL, remotePath: remotePath,
-                                                             username: username, password: password, passphrase: passphrase,
-                                                             context: context, preferences: preferences, session: session) else {
-                throw WebDAVSyncError.remoteNotFound
-            }
-            defaults.set(true, forKey: try legacyApprovalKey(serverURL: serverURL, remotePath: remotePath, username: username))
-            markLocalDataChanged()
+
+            let (summary, _) = try await pullAndMerge(
+                serverURL: serverURL,
+                remotePath: remotePath,
+                username: username,
+                password: password,
+                passphrase: passphrase,
+                context: context,
+                preferences: preferences,
+                session: session,
+                trustedSnapshot: trustedSnapshot
+            )
             return summary
         }
-
-        let (summary, _) = try await pullAndMerge(
-            serverURL: serverURL,
-            remotePath: remotePath,
-            username: username,
-            password: password,
-            passphrase: passphrase,
-            context: context,
-            preferences: preferences,
-            session: session,
-            trustedSnapshot: trustedSnapshot
-        )
-        return summary
     }
 
     /// Only called after the current manifest returned 404. A malformed or inaccessible current

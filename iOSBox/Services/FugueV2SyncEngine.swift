@@ -869,7 +869,12 @@ enum FugueV2WebDAVSyncEngine {
 
         let directoryPath = "\(root)/\(FugueV2Constants.blobsDirectoryName)"
         let knownHere = migrateNames || overwriteUnconditionally ? [] : knownRemoteBlobs.intersection(partitioned.blobDigests)
-        var listed = Set<String>()
+        let previousTags = predecessor?.retention?.verifiedBlobTags ?? [:]
+        var nextTags: [String: String] = [:]
+        func recordTag(_ tag: String?, for digest: String) {
+            if let tag, tag.utf8.count <= 256, nextTags.count < 8192 { nextTags[digest] = tag }
+        }
+        var listed: [String: WebDAVBlobListing.File] = [:]
         if knownHere.count >= 8 {
             try await validateConfiguration()
             let names = Set(knownHere.map { FugueV2Crypto.blobFileName($0, key: key, keyed: true) })
@@ -895,10 +900,11 @@ enum FugueV2WebDAVSyncEngine {
             }
         }
 
-        @Sendable func verifyBlob(_ path: String, digest: String, maxBytes: Int = BackupService.maximumFileBytes) async throws {
-            let (sealed, _) = try await readBack(path, maxBytes: maxBytes)
+        @Sendable func verifyBlob(_ path: String, digest: String, maxBytes: Int = BackupService.maximumFileBytes) async throws -> String? {
+            let (sealed, metadata) = try await readBack(path, maxBytes: maxBytes)
             guard let bytes = try? FugueV2Crypto.openBlob(sealed, digest: digest, using: key),
                   FugueV2Crypto.sha256Hex(of: bytes) == digest else { throw WebDAVSyncError.unverifiedPublication }
+            return metadata.exactStrongETag
         }
 
         // Small, positively listed objects can be read in batches. Uploads and large object
@@ -907,13 +913,13 @@ enum FugueV2WebDAVSyncEngine {
         let parallelReads = 4
         var batch: [(path: String, digest: String)] = []
         func verifyBatch(_ objects: [(path: String, digest: String)]) async throws {
-            try await withThrowingTaskGroup(of: Void.self) { group in
+            try await withThrowingTaskGroup(of: (String, String?).self) { group in
                 for object in objects {
                     group.addTask {
-                        try await verifyBlob(object.path, digest: object.digest, maxBytes: parallelBlobLimit + 64)
+                        (object.digest, try await verifyBlob(object.path, digest: object.digest, maxBytes: parallelBlobLimit + 64))
                     }
                 }
-                try await group.waitForAll()
+                for try await (digest, tag) in group { recordTag(tag, for: digest) }
             }
         }
 
@@ -924,7 +930,12 @@ enum FugueV2WebDAVSyncEngine {
             let lower = digest.lowercased()
             let name = FugueV2Crypto.blobFileName(lower, key: key, keyed: true)
             let blobPath = "\(directoryPath)/\(name)"
-            if listed.contains(name) {
+            if let entry = listed[name] {
+                if let tag = entry.etag, tag == previousTags[lower] {
+                    recordTag(tag, for: lower)
+                    pushStats.skippedBlobCount += 1
+                    continue
+                }
                 if let localFile = try? casStore.fileURL(forDigest: lower),
                    let size = try? localFile.resourceValues(forKeys: [.fileSizeKey]).fileSize,
                    size <= parallelBlobLimit {
@@ -936,7 +947,7 @@ enum FugueV2WebDAVSyncEngine {
                     }
                     continue
                 }
-                try await verifyBlob(blobPath, digest: lower)
+                recordTag(try await verifyBlob(blobPath, digest: lower), for: lower)
                 pushStats.skippedBlobCount += 1
                 continue
             }
@@ -945,7 +956,11 @@ enum FugueV2WebDAVSyncEngine {
                     serverURL: serverURL, remotePath: blobPath, username: username, password: password, session: session
                 )
                 if found.exists {
-                    try await verifyBlob(blobPath, digest: lower)
+                    if let tag = found.exactStrongETag, tag == previousTags[lower] {
+                        recordTag(tag, for: lower)
+                    } else {
+                        recordTag(try await verifyBlob(blobPath, digest: lower), for: lower)
+                    }
                     pushStats.skippedBlobCount += 1
                     continue
                 }
@@ -966,7 +981,7 @@ enum FugueV2WebDAVSyncEngine {
                 validateConfiguration: validateConfiguration,
                 session: session
             )
-            try await verifyBlob(blobPath, digest: lower)
+            recordTag(try await verifyBlob(blobPath, digest: lower), for: lower)
             pushStats.uploadedBlobCount += 1
         }
         if !batch.isEmpty {
@@ -1035,6 +1050,7 @@ enum FugueV2WebDAVSyncEngine {
         let serverDate = predecessor?.metadata.serverDate
         var retention = previousRetention.observingRetirements(on: serverDate)
             .advancing(to: committedManifest, active: activeRevisions, canRetirePrevious: predecessor != nil)
+        retention.verifiedBlobTags = nextTags.isEmpty ? nil : nextTags
         let candidates = await prepareRevisionCleanup(
             &retention, serverDate: serverDate, serverURL: serverURL, root: root, username: username, password: password,
             validateConfiguration: validateConfiguration, session: session
