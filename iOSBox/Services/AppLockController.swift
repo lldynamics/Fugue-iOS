@@ -51,7 +51,7 @@ final class AppLockController {
         didSet {
             if isLocked && !oldValue {
                 SystemEntryLocation.invalidateAuthorization()
-                LiveVoiceSession.stopForPrivacyLock()
+                LiveVoiceRegistry.shared.stopAllForPrivacyLock()
                 SpeechService.shared.stopDictationIfActive()
                 EnglishSpeechCoachService.shared.stopRecording()
             }

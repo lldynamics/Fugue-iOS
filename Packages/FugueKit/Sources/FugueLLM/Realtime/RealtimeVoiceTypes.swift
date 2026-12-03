@@ -153,6 +153,16 @@ public struct RealtimeSessionConfiguration: Equatable, Sendable {
     }
 }
 
+public struct RealtimeManualTurnSubmission {
+    public let commitFrames: [[String: Any]]
+    public let triggerFrames: [[String: Any]]
+
+    public init(commitFrames: [[String: Any]], triggerFrames: [[String: Any]]) {
+        self.commitFrames = commitFrames
+        self.triggerFrames = triggerFrames
+    }
+}
+
 public enum RealtimeServerEvent: Equatable, Sendable {
     case setupCompleted
     case turnModeUpdated(usesTapTurns: Bool)
@@ -161,7 +171,14 @@ public enum RealtimeServerEvent: Equatable, Sendable {
     case speechStarted(itemID: String?)
     case speechStopped
     case inputAudioCommitted(itemID: String?)
-    case transcriptDelta(itemID: String, role: MessageRole, text: String, isFinal: Bool)
+    case transcriptDelta(
+        itemID: String,
+        responseID: String?,
+        role: MessageRole,
+        text: String,
+        isFinal: Bool,
+        replacesExisting: Bool
+    )
     case transcriptFinalized(itemID: String, role: MessageRole)
     case transcriptFailed(itemID: String?)
     case audioDelta(itemID: String, responseID: String?, contentIndex: Int, pcm24kMonoInt16: Data)
@@ -169,19 +186,16 @@ public enum RealtimeServerEvent: Equatable, Sendable {
     case interrupted(itemID: String?)
     case toolCall(callID: String, name: String, argumentsJSON: String)
     case toolCallCancelled(callIDs: [String])
-    case responseFinished(
-        responseID: String?,
-        status: RequestStatus,
-        rawUsageJSON: Data?,
-        meter: PracticeMeter?,
-        errorMessage: String?
-    )
-    case transcriptionFinished(
-        itemID: String,
+    case usageMeterStarted(key: String, kind: RequestKind)
+    case usageMeterFinished(
+        key: String,
+        kind: RequestKind,
         status: RequestStatus,
         rawUsageJSON: Data?,
         meter: PracticeMeter?
     )
+    case responseFinished(responseID: String?, errorMessage: String?)
+    case geminiTurnActivityStarted
     case geminiUsageUpdated(meter: PracticeMeter)
     case geminiTurnCompleted(status: RequestStatus)
     case serverError(code: String?, eventID: String?, message: String)
@@ -192,6 +206,7 @@ public protocol RealtimeVoiceProtocolAdapter: Sendable {
     var inputSampleRate: Int { get }
     var outputSampleRate: Int { get }
     var supportsInPlaceTurnModeSwitch: Bool { get }
+    var suppressesInterimUserTranscriptsInCoaching: Bool { get }
 
     func makeWebSocketRequest(
         apiKey: String,
@@ -217,11 +232,20 @@ public protocol RealtimeVoiceProtocolAdapter: Sendable {
     /// Frames sent when the user finishes speaking a manual tap-to-talk turn.
     func manualTurnSubmitFrames(pcmBytes: Data, triggerResponse: Bool) -> [[String: Any]]
 
+    /// Split commit vs trigger frames so runtime can abort response creation on end-of-call races.
+    func manualTurnSubmission(pcmBytes: Data) -> RealtimeManualTurnSubmission
+
     /// Frames sent to flush an open hands-free VAD turn cleanly (e.g., 1s of silence).
     func flushAutomaticTurnFrames() -> [[String: Any]]
 
     /// Frames sent to switch from automatic VAD to manual tap-to-talk in-place (when supported).
     func switchToTapTurnsFrames() -> [[String: Any]]
+
+    /// Mutating wrapper allowing adapters to arm any internal mode-switch acknowledgement state.
+    mutating func prepareSwitchToTapTurnsFrames() -> [[String: Any]]
+
+    /// Frames sent to switch back from manual tap-to-talk to automatic VAD in-place (when supported).
+    func switchToAutomaticTurnsFrames(isCoaching: Bool, builtInSpeakerActive: Bool) -> [[String: Any]]
 
     /// Targeted response cancellation frame, if supported by the protocol.
     func cancelResponseFrame(responseID: String, eventID: String) -> [String: Any]?
@@ -240,6 +264,23 @@ public protocol RealtimeVoiceProtocolAdapter: Sendable {
 }
 
 public extension RealtimeVoiceProtocolAdapter {
+    var suppressesInterimUserTranscriptsInCoaching: Bool { false }
+
+    mutating func prepareSwitchToTapTurnsFrames() -> [[String: Any]] {
+        switchToTapTurnsFrames()
+    }
+
+    func switchToAutomaticTurnsFrames(isCoaching: Bool, builtInSpeakerActive: Bool) -> [[String: Any]] {
+        []
+    }
+
+    func manualTurnSubmission(pcmBytes: Data) -> RealtimeManualTurnSubmission {
+        RealtimeManualTurnSubmission(
+            commitFrames: [],
+            triggerFrames: manualTurnSubmitFrames(pcmBytes: pcmBytes, triggerResponse: true)
+        )
+    }
+
     func imageInputFrames(jpegData: Data, caption: String?, triggerResponse: Bool) -> [[String: Any]] {
         []
     }

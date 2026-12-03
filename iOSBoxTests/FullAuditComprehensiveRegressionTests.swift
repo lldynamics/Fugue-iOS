@@ -284,10 +284,10 @@ struct FullAuditComprehensiveRegressionTests {
         context.insert(provider)
         try context.save()
 
-        let session = LiveVoiceSession()
+        let session = LiveVoiceRuntime()
         session.configureStandaloneMetering(provider: provider, modelID: modelID, conversationID: UUID())
         // Turn 1: turnComplete arrives BEFORE trailing usageMetadata frame, with TEXT-only prompt details
-        session.receive(["turnComplete": true])
+        session.ingestGeminiServerContent(["turnComplete": true])
         session.recordGeminiUsage([
             "promptTokenCount": 400,
             "responseTokenCount": 120,

@@ -42,7 +42,7 @@ private struct RealtimeConnectivityProbeRow: View {
 
     private func runRealtimeHandshakeProbe() {
         let modelID = realtimeModelID
-        guard !modelID.isEmpty, let backend = LiveVoiceSession.backend(for: provider) else { return }
+        guard !modelID.isEmpty, let backend = LiveVoicePolicy.backend(for: provider) else { return }
         let recipient = AppCompliance.recipient(provider: provider.name, model: modelID, baseURL: provider.baseURL)
         consent.perform(recipients: [recipient]) {
             guard probeTask == nil else { return }
@@ -135,7 +135,7 @@ struct CapabilityChecks: View {
                 run(CapabilityProbe.allCases.filter(selected.contains))
             }.disabled(selected.isEmpty || !model.spec.isSelectable)
 
-            if LiveVoiceSession.supports(model.provider) {
+            if LiveVoicePolicy.supports(model.provider) {
                 RealtimeConnectivityProbeRow(provider: model.provider, consent: consent)
             }
         }.aiConsentSheet(consent).onDisappear { task?.cancel() }

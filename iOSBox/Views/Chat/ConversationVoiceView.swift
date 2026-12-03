@@ -9,7 +9,7 @@ import SwiftUI
 struct ConversationVoiceView<Timeline: View>: View {
     let chat: Conversation
     let omitMemory: Bool
-    @ViewBuilder let timeline: (LiveVoiceSession) -> Timeline
+    @ViewBuilder let timeline: (LiveVoiceRuntime) -> Timeline
 
     @Environment(AppEnvironment.self) private var injectedAppEnvironment: AppEnvironment?
     @Environment(\.dismiss) private var dismiss
@@ -24,7 +24,7 @@ struct ConversationVoiceView<Timeline: View>: View {
     @State private var providerID: UUID?
     @State private var excluded = Set<UUID>()
     @State private var consent = AIConsentGate()
-    @State private var voice = LiveVoiceSession()
+    @State private var voice = LiveVoiceRuntime()
     @State private var writer: ConversationVoiceWriter?
     @State private var activeProviderName = ""
     @State private var activeMicrophoneScope: String?
@@ -43,7 +43,7 @@ struct ConversationVoiceView<Timeline: View>: View {
     private var theme: DS.AccentTheme { AppPreferences.shared.accentTheme }
 
     private var accounts: [ProviderConfig] {
-        providers.filter(LiveVoiceSession.supports)
+        providers.filter(LiveVoicePolicy.supports)
     }
 
     private var selectedAccount: ProviderConfig? {
@@ -109,7 +109,7 @@ struct ConversationVoiceView<Timeline: View>: View {
                             .font(.system(.headline, design: .serif).weight(.bold))
                     }
                 }
-                if writer == nil || (!voice.running && saveError != nil) {
+                if writer == nil || (!voice.state.isRunning && saveError != nil) {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("关闭") { dismiss() }
                             .tint(.primary)
@@ -146,7 +146,7 @@ struct ConversationVoiceView<Timeline: View>: View {
             }
         }
         .aiConsentSheet(consent)
-        .interactiveDismissDisabled(writer != nil && voice.running)
+        .interactiveDismissDisabled(writer != nil && voice.state.isRunning)
         .onAppear {
             visible = true
             let allowed = allowedMemories
@@ -160,7 +160,7 @@ struct ConversationVoiceView<Timeline: View>: View {
                 .compactMap { $0 }
                 .first(where: ids.contains)
         }
-        .onChange(of: voice.running) { _, running in
+        .onChange(of: voice.state.isRunning) { _, running in
             if running {
                 oldIdleTimer = UIApplication.shared.isIdleTimerDisabled
                 UIApplication.shared.isIdleTimerDisabled = true
@@ -313,7 +313,7 @@ struct ConversationVoiceView<Timeline: View>: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             VStack(spacing: DS.Spacing.xs) {
-                if voice.incompleteTranscript {
+                if voice.transcript.incompleteTranscript {
                     Text("部分转写尚未完成，已排除在后续自动上下文之外。")
                         .font(.caption2)
                         .foregroundStyle(DS.Surface.inkSecondary)
@@ -370,20 +370,20 @@ struct ConversationVoiceView<Timeline: View>: View {
                     voice: voice,
                     providerName: activeProviderName,
                     modelID: activeModelID,
-                    endButtonTitle: voice.running ? String(localized: "结束通话") : String(localized: "返回对话"),
+                    endButtonTitle: voice.state.isRunning ? String(localized: "结束通话") : String(localized: "返回对话"),
                     endButtonAccessibilityID: "chatLive.end",
                     onCaptureCamera: { showCameraPicker = true },
                     onPickPhoto: { showPhotoPicker = true },
                     onShareBookPage: shareablePDFBooks.isEmpty ? nil : { showBookPagePicker = true },
-                    onResumeInterrupted: (!voice.running && selectedAccount != nil) ? {
+                    onResumeInterrupted: (!voice.state.isRunning && selectedAccount != nil) ? {
                         if let account = selectedAccount {
                             resumeInSameBranch(account)
                         }
                     } : nil,
                     onEndCall: {
                         Task {
-                            guard !voice.isFinishing else { return }
-                            if voice.running {
+                            guard !voice.state.isFinishing else { return }
+                            if voice.state.isRunning {
                                 await voice.finishWithTranscript()
                             }
                             saveAndReleaseAudio()
@@ -407,12 +407,12 @@ struct ConversationVoiceView<Timeline: View>: View {
         let target = provider.makeTarget(for: ModelSpec(id: id))
         let now = Date()
         let prepared = snapshot(target, now: now)
-        let microphone = LiveVoiceSession.microphoneApproval(provider: provider, model: id, coaching: false)
+        let microphone = LiveVoicePolicy.microphoneApproval(provider: provider, model: id, coaching: false)
         let current = {
             visible && phase == .active && chat.modelContext != nil && !chat.isDeleted &&
             !chat.isArenaMode && !chat.isGroupMode && !(injectedAppEnvironment ?? .shared).sessionStore.isGenerating(in: chat.id) &&
             accounts.contains(where: { $0.id == target.providerID }) && snapshot(target, now: now) == prepared &&
-            microphone == LiveVoiceSession.microphoneApproval(provider: provider, model: id, coaching: false)
+            microphone == LiveVoicePolicy.microphoneApproval(provider: provider, model: id, coaching: false)
         }
         let recipients = RealtimeModelDiscoveryPicker.consentRecipients(for: provider, modelID: id, isCoaching: false)
         consent.perform(recipients: recipients, automaticRecipients: [microphone.disclosure], automaticScopes: [microphone.scope],
@@ -430,7 +430,7 @@ struct ConversationVoiceView<Timeline: View>: View {
                 omitMemory: omitMemory
             )
             writer = sink
-            voice.lines = []
+            voice.transcript.reset()
             proposedCallMemories = []
             voice.checkpoint = { lines in try sink.save(lines) }
             let boundIDs = boundVolumeIDs
@@ -484,7 +484,7 @@ struct ConversationVoiceView<Timeline: View>: View {
         guard saveError == nil else { return }
         let chosen = activeModelID.isEmpty ? RealtimeModelDiscoveryPicker.resolvedModelID(for: provider) : activeModelID
         writer = nil
-        voice.lines = []
+        voice.transcript.reset()
         start(provider, modelID: chosen)
     }
 
@@ -494,7 +494,7 @@ struct ConversationVoiceView<Timeline: View>: View {
             self.oldIdleTimer = nil
         }
         do {
-            try writer?.save(voice.lines, ending: true)
+            try writer?.save(voice.transcript.lines, ending: true)
             saveError = nil
         } catch {
             saveError = error.localizedDescription
@@ -515,7 +515,7 @@ struct ConversationVoiceView<Timeline: View>: View {
     private func stopImmediately() {
         startTask?.cancel()
         startTask = nil
-        if voice.running {
+        if voice.state.isRunning {
             voice.stop()
         }
         saveAndReleaseAudio()

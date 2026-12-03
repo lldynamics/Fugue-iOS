@@ -7,12 +7,12 @@ import SwiftUI
 // MARK: - Editorial Live Transcript Section (Shared by Chat Timeline & Coach Studio)
 
 struct LiveTranscriptSection: View {
-    let voice: LiveVoiceSession
+    let transcript: LiveVoiceTranscriptStore
     var theme: DS.AccentTheme = AppPreferences.shared.accentTheme
 
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Spacing.sm) {
-            ForEach(voice.lines) { line in
+            ForEach(transcript.lines) { line in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         Text(line.role == .user ? String(localized: "你") : String(localized: "模型"))
@@ -58,7 +58,7 @@ struct RealtimeModelDiscoveryPicker: View {
     private var theme: DS.AccentTheme { AppPreferences.shared.accentTheme }
 
     var supportedProviders: [ProviderConfig] {
-        providers.filter(LiveVoiceSession.supports)
+        providers.filter(LiveVoicePolicy.supports)
     }
 
     var selectedProvider: ProviderConfig? {
@@ -66,7 +66,7 @@ struct RealtimeModelDiscoveryPicker: View {
     }
 
     var activeBackend: RealtimeVoiceBackend? {
-        selectedProvider.flatMap(LiveVoiceSession.backend)
+        selectedProvider.flatMap(LiveVoicePolicy.backend)
     }
 
     var activeModelID: String {
@@ -96,7 +96,7 @@ struct RealtimeModelDiscoveryPicker: View {
                         HStack(spacing: DS.Spacing.xs) {
                             ForEach(supportedProviders) { provider in
                                 let isSelected = selectedProvider?.id == provider.id
-                                let backend = LiveVoiceSession.backend(for: provider)
+                                let backend = LiveVoicePolicy.backend(for: provider)
                                 Button {
                                     selectedProviderID = provider.id
                                 } label: {
@@ -209,7 +209,7 @@ struct RealtimeModelDiscoveryPicker: View {
 
     static func resolvedModelID(for provider: ProviderConfig) -> String {
         let defaults = UserDefaults.standard
-        switch LiveVoiceSession.backend(for: provider) {
+        switch LiveVoicePolicy.backend(for: provider) {
         case .gemini:
             let stored = (defaults.string(forKey: "model.liveVoiceID") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return stored.isEmpty ? RealtimeVoiceHostPolicy.defaultGeminiModel : stored
@@ -221,8 +221,8 @@ struct RealtimeModelDiscoveryPicker: View {
 
     static func consentRecipients(for provider: ProviderConfig, modelID: String, isCoaching: Bool) -> [String] {
         var models = [modelID]
-        if LiveVoiceSession.isOpenAI(provider) {
-            models.append(isCoaching ? LiveVoiceSession.practiceTranscriptionModel : LiveVoiceSession.chatTranscriptionModel)
+        if LiveVoicePolicy.isOpenAI(provider) {
+            models.append(isCoaching ? LiveVoicePolicy.practiceTranscriptionModel : LiveVoicePolicy.chatTranscriptionModel)
         }
         var unique: [String] = []
         var seen = Set<String>()
@@ -236,14 +236,15 @@ struct RealtimeModelDiscoveryPicker: View {
 // MARK: - Live Acoustic Waveform Visualizer
 
 struct RealtimeVoiceWaveformBar: View {
-    let inputLevel: Double
-    let outputLevel: Double
+    let meters: LiveVoiceAudioMeters
     let isMuted: Bool
     var theme: DS.AccentTheme = AppPreferences.shared.accentTheme
 
     private static let weights: [CGFloat] = [0.32, 0.55, 0.82, 0.64, 1.0, 0.76, 0.92, 0.58, 0.84, 0.50, 0.30]
 
     var body: some View {
+        let inputLevel = meters.inputAudioLevel
+        let outputLevel = meters.outputAudioLevel
         let activeLevel = isMuted ? outputLevel : max(inputLevel, outputLevel)
         let assistantDominant = outputLevel > inputLevel && outputLevel > 0.04
         let barColor = isMuted && !assistantDominant
@@ -267,7 +268,7 @@ struct RealtimeVoiceWaveformBar: View {
 // MARK: - Floating Island Realtime Call Control Bar
 
 struct RealtimeVoiceCallControlBar: View {
-    let voice: LiveVoiceSession
+    let voice: LiveVoiceRuntime
     let providerName: String
     let modelID: String
     let endButtonTitle: String
@@ -279,6 +280,7 @@ struct RealtimeVoiceCallControlBar: View {
     let onEndCall: () -> Void
 
     private var theme: DS.AccentTheme { AppPreferences.shared.accentTheme }
+    private var state: LiveVoiceCallState { voice.state }
 
     private var hasVisionInput: Bool {
         onCaptureCamera != nil || onPickPhoto != nil || onShareBookPage != nil
@@ -288,21 +290,20 @@ struct RealtimeVoiceCallControlBar: View {
         VStack(spacing: DS.Spacing.sm) {
             HStack(spacing: DS.Spacing.sm) {
                 RealtimeVoiceWaveformBar(
-                    inputLevel: voice.inputAudioLevel,
-                    outputLevel: voice.outputAudioLevel,
-                    isMuted: voice.muted,
+                    meters: voice.meters,
+                    isMuted: state.muted,
                     theme: theme
                 )
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
-                        Text(voice.status.isEmpty ? String(localized: "实时语音") : voice.status)
+                        Text(state.status.isEmpty ? String(localized: "实时语音") : state.status)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                             .accessibilityIdentifier("liveVoice.status")
 
-                        if let start = voice.connectedAt, voice.running {
+                        if let start = state.connectedAt, state.isRunning {
                             TimelineView(.periodic(from: .now, by: 1)) { ctx in
                                 let secs = max(0, Int(ctx.date.timeIntervalSince(start)))
                                 Text(Duration.seconds(secs).formatted(.time(pattern: .minuteSecond)))
@@ -320,22 +321,22 @@ struct RealtimeVoiceCallControlBar: View {
                         if let latency = voice.audibleReplyLatencyMs {
                             DSBadge(text: "\(latency) ms", style: .neutral)
                         }
-                        if voice.interruptedPlaybackCount > 0 {
-                            DSBadge(text: String(localized: "打断 \(voice.interruptedPlaybackCount)"), style: .neutral)
+                        if state.interruptedPlaybackCount > 0 {
+                            DSBadge(text: String(localized: "打断 \(state.interruptedPlaybackCount)"), style: .neutral)
                                 .accessibilityIdentifier("liveVoice.interruptions")
                         }
-                        if voice.sentImageFrameCount > 0 {
-                            DSBadge(text: String(localized: "画面 \(voice.sentImageFrameCount)"), icon: "photo", style: .neutral)
+                        if state.sentImageFrameCount > 0 {
+                            DSBadge(text: String(localized: "画面 \(state.sentImageFrameCount)"), icon: "photo", style: .neutral)
                         }
-                        if voice.executedToolCallCount > 0 {
-                            DSBadge(text: String(localized: "工具 \(voice.executedToolCallCount)"), icon: "wrench.and.screwdriver", style: .neutral)
+                        if state.executedToolCallCount > 0 {
+                            DSBadge(text: String(localized: "工具 \(state.executedToolCallCount)"), icon: "wrench.and.screwdriver", style: .neutral)
                         }
                     }
                 }
                 Spacer(minLength: 0)
             }
 
-            if let toolLabel = voice.activeToolCallLabel {
+            if let toolLabel = state.activeToolCallLabel {
                 HStack(spacing: 6) {
                     ProgressView()
                         .controlSize(.mini)
@@ -350,17 +351,17 @@ struct RealtimeVoiceCallControlBar: View {
                 .background(theme.softFill, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
             }
 
-            if voice.speakerRequiresTapTurns {
+            if state.speakerRequiresTapTurns {
                 Text("当前扬声器外放未启用硬件回声消除，已自动切换为点按轮流发言。")
                     .font(.caption2)
                     .foregroundStyle(DS.Surface.inkSecondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            if voice.running && voice.usesTapTurns {
+            if state.isRunning && state.usesTapTurns {
                 Button {
                     Task {
-                        if voice.manualTurn == .recording {
+                        if state.manualTurn == .recording {
                             await voice.submitManualTurn()
                         } else {
                             await voice.beginManualTurn()
@@ -368,40 +369,40 @@ struct RealtimeVoiceCallControlBar: View {
                     }
                 } label: {
                     Label(
-                        voice.manualTurn == .recording ? String(localized: "说完了 · 立即发送") : String(localized: "我来说（打断并开口）"),
-                        systemImage: voice.manualTurn == .recording ? "checkmark.circle.fill" : "mic.circle.fill"
+                        state.manualTurn == .recording ? String(localized: "说完了 · 立即发送") : String(localized: "我来说（打断并开口）"),
+                        systemImage: state.manualTurn == .recording ? "checkmark.circle.fill" : "mic.circle.fill"
                     )
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(theme.solidForeground)
                     .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
                     .background(
-                        voice.manualTurn == .recording ? DS.AccentTheme.teal.solidFill : theme.solidFill,
+                        state.manualTurn == .recording ? DS.AccentTheme.teal.solidFill : theme.solidFill,
                         in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
                     )
                 }
                 .buttonStyle(.plain)
-                .disabled(!voice.readyForSpeech || voice.isFinishing || [.preparing, .waiting].contains(voice.manualTurn))
+                .disabled(!state.isReadyForSpeech || state.isFinishing || [.preparing, .waiting].contains(state.manualTurn))
                 .accessibilityIdentifier("practice.takeTurn")
             }
 
             HStack(spacing: DS.Spacing.sm) {
-                if voice.running {
+                if state.isRunning {
                     Button {
-                        voice.muted.toggle()
+                        voice.toggleMuted()
                     } label: {
                         Label(
-                            voice.muted ? String(localized: "取消静音") : String(localized: "静音"),
-                            systemImage: voice.muted ? "mic.slash.fill" : "mic.fill"
+                            state.muted ? String(localized: "取消静音") : String(localized: "静音"),
+                            systemImage: state.muted ? "mic.slash.fill" : "mic.fill"
                         )
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(voice.muted ? DS.StatusText.error : .primary)
+                        .foregroundStyle(state.muted ? DS.StatusText.error : .primary)
                         .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
                         .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
                     }
                     .buttonStyle(.plain)
-                    .disabled(voice.isFinishing)
+                    .disabled(state.isFinishing)
 
-                    if voice.readyForSpeech && hasVisionInput {
+                    if state.isReadyForSpeech && hasVisionInput {
                         Menu {
                             if let onCaptureCamera {
                                 Button {
@@ -431,14 +432,14 @@ struct RealtimeVoiceCallControlBar: View {
                                 .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
                                 .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
                         }
-                        .disabled(voice.isFinishing)
+                        .disabled(state.isFinishing)
                         .accessibilityIdentifier("chatLive.sendFrame")
                     }
 
-                    if voice.readyForSpeech && !voice.speakerRequiresTapTurns {
+                    if state.isReadyForSpeech && !state.speakerRequiresTapTurns {
                         Button {
                             Task {
-                                if voice.usesTapTurns {
+                                if state.usesTapTurns {
                                     await voice.switchToAutomaticTurns()
                                 } else {
                                     await voice.switchToTapTurns()
@@ -446,8 +447,8 @@ struct RealtimeVoiceCallControlBar: View {
                             }
                         } label: {
                             Label(
-                                voice.usesTapTurns ? String(localized: "改自动插话") : String(localized: "改点按发言"),
-                                systemImage: voice.usesTapTurns ? "waveform.badge.mic" : "hand.tap"
+                                state.usesTapTurns ? String(localized: "改自动插话") : String(localized: "改点按发言"),
+                                systemImage: state.usesTapTurns ? "waveform.badge.mic" : "hand.tap"
                             )
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.primary)
@@ -455,7 +456,7 @@ struct RealtimeVoiceCallControlBar: View {
                             .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
                         }
                         .buttonStyle(.plain)
-                        .disabled(voice.changingTurnMode || voice.isFinishing || voice.manualTurn == .recording)
+                        .disabled(state.changingTurnMode || state.isFinishing || state.manualTurn == .recording)
                         .accessibilityIdentifier("practice.switchToTap")
                     }
                 } else if let onResumeInterrupted {
@@ -473,18 +474,18 @@ struct RealtimeVoiceCallControlBar: View {
                 Button(action: onEndCall) {
                     Label(
                         endButtonTitle,
-                        systemImage: voice.running ? "phone.down.fill" : "checkmark.circle"
+                        systemImage: state.isRunning ? "phone.down.fill" : "checkmark.circle"
                     )
                     .font(.caption.weight(.bold))
-                    .foregroundStyle(voice.running ? Color.white : .primary)
+                    .foregroundStyle(state.isRunning ? Color.white : .primary)
                     .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
                     .background(
-                        voice.running ? DS.StatusText.error : DS.Surface.subtle,
+                        state.isRunning ? DS.StatusText.error : DS.Surface.subtle,
                         in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
                     )
                 }
                 .buttonStyle(.plain)
-                .disabled(voice.isFinishing)
+                .disabled(state.isFinishing)
                 .accessibilityIdentifier(endButtonAccessibilityID)
             }
         }

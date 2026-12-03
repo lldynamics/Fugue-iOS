@@ -103,7 +103,7 @@ private final class PracticeSocketFixture: LiveVoiceSocket, @unchecked Sendable 
         XCTAssertTrue(test(), file: file, line: line)
     }
 
-    private func withVoice(tapToTalk: Bool, observeLesson: ((PracticeCall) -> Void)? = nil, _ body: (LiveVoiceSession, PracticeSocketFixture, AsyncStream<Data>.Continuation) async throws -> Void) async throws {
+    private func withVoice(tapToTalk: Bool, observeLesson: ((PracticeCall) -> Void)? = nil, _ body: (LiveVoiceRuntime, PracticeSocketFixture, AsyncStream<Data>.Continuation) async throws -> Void) async throws {
         let db = try container()
         let provider = ProviderConfig(name: "Fixture", protocolType: .openAIResponses, baseURL: "https://api.openai.com/v1")
         db.mainContext.insert(provider)
@@ -116,7 +116,7 @@ private final class PracticeSocketFixture: LiveVoiceSocket, @unchecked Sendable 
         }
         let socket = PracticeSocketFixture()
         let input = AsyncStream<Data>.makeStream()
-        let voice = LiveVoiceSession(pcmInput: input.stream) { _, _ in socket }
+        let voice = LiveVoiceRuntime(pcmInput: input.stream) { _, _ in socket }
         defer { input.continuation.finish(); voice.stop() }
         defer { withExtendedLifetime(db) {} }
         let instructions = PracticeProfile().instructions(targets: [], helpLanguage: "zh-Hans")
@@ -127,10 +127,10 @@ private final class PracticeSocketFixture: LiveVoiceSocket, @unchecked Sendable 
             call = created
             observeLesson(created)
         }
-        let approval = LiveVoiceSession.microphoneApproval(provider: provider, model: "fixture-realtime", coaching: true)
+        let approval = LiveVoicePolicy.microphoneApproval(provider: provider, model: "fixture-realtime", coaching: true)
         AppCompliance.acceptAutomaticRecipients([approval.scope])
         await voice.start(provider: provider, model: "fixture-realtime", approval: approval, practiceInstructions: instructions, practiceLanguage: "en", tapToTalk: tapToTalk, practiceCall: call)
-        try await eventually { voice.readyForSpeech && socket.types.contains("response.create") }
+        try await eventually { voice.state.isReadyForSpeech && socket.types.contains("response.create") }
         try await body(voice, socket, input.continuation)
     }
 
@@ -154,7 +154,7 @@ private final class PracticeSocketFixture: LiveVoiceSocket, @unchecked Sendable 
             let formats = try XCTUnwrap(setup["audio"] as? [String: Any])
             let config = try XCTUnwrap(formats["input"] as? [String: Any])
             let transcription = try XCTUnwrap(config["transcription"] as? [String: String])
-            XCTAssertEqual(transcription["model"], LiveVoiceSession.practiceTranscriptionModel)
+            XCTAssertEqual(transcription["model"], LiveVoicePolicy.practiceTranscriptionModel)
             XCTAssertTrue(transcription["prompt"]?.contains("English") == true)
             XCTAssertTrue(config["turn_detection"] is NSNull)
             try socket.deliver(["type": "response.created", "response": ["id": "opening"]])
@@ -167,8 +167,8 @@ private final class PracticeSocketFixture: LiveVoiceSocket, @unchecked Sendable 
             try await eventually { captured == 1 }
             XCTAssertFalse(socket.types.contains("input_audio_buffer.append"))
             await voice.beginManualTurn()
-            XCTAssertEqual(voice.manualTurn, .recording)
-            XCTAssertEqual(voice.interruptedPlaybackCount, 1)
+            XCTAssertEqual(voice.state.manualTurn, .recording)
+            XCTAssertEqual(voice.state.interruptedPlaybackCount, 1)
             XCTAssertEqual(Array(socket.types.suffix(2)), ["response.cancel", "conversation.item.truncate"])
             // A delta already in flight at the time of cancellation must not play during the learner's turn.
             try socket.deliver(["type": "response.output_audio.delta", "response_id": "opening", "item_id": "late", "delta": quiet])
@@ -188,9 +188,9 @@ private final class PracticeSocketFixture: LiveVoiceSocket, @unchecked Sendable 
             try socket.deliver(["type": "input_audio_buffer.committed", "item_id": "learner"])
             try socket.deliver(["type": "conversation.item.input_audio_transcription.completed", "item_id": "learner", "transcript": "Yesterday I go."])
             await end.value
-            XCTAssertEqual(voice.lines.filter { $0.role == .user }.map(\.text), ["Yesterday I go."])
-            XCTAssertFalse(voice.incompleteTranscript)
-            XCTAssertFalse(voice.running)
+            XCTAssertEqual(voice.transcript.lines.filter { $0.role == .user }.map(\.text), ["Yesterday I go."])
+            XCTAssertFalse(voice.transcript.incompleteTranscript)
+            XCTAssertFalse(voice.state.isRunning)
             XCTAssertEqual(voice.outputAudioFrames, 48_000)
         }
     }
@@ -199,14 +199,14 @@ private final class PracticeSocketFixture: LiveVoiceSocket, @unchecked Sendable 
         try await withVoice(tapToTalk: true) { voice, socket, mic in
             try socket.deliver(["type": "response.created", "response": ["id": "opening"]])
             try socket.deliver(["type": "response.done", "response": ["id": "opening"]])
-            try await eventually { voice.manualTurn == .idle }
+            try await eventually { voice.state.manualTurn == .idle }
             await voice.beginManualTurn()
             await voice.submitManualTurn()
             XCTAssertFalse(socket.types.contains("input_audio_buffer.commit"))
             await voice.beginManualTurn()
             mic.yield(Data(repeating: 1, count: 24_000 * 2 * 61))
-            try await eventually { voice.status == String(localized: "已录满一分钟，点「说完了」发送。") }
-            XCTAssertEqual(voice.manualTurn, .recording)
+            try await eventually { voice.state.status == String(localized: "已录满一分钟，点「说完了」发送。") }
+            XCTAssertEqual(voice.state.manualTurn, .recording)
             XCTAssertFalse(socket.types.contains("input_audio_buffer.append"))
             await voice.submitManualTurn()
             XCTAssertEqual(socket.types.filter { $0 == "input_audio_buffer.commit" }.count, 1)
@@ -222,11 +222,11 @@ private final class PracticeSocketFixture: LiveVoiceSocket, @unchecked Sendable 
             mic.yield(samples)
             try await eventually { socket.types.contains("input_audio_buffer.append") }
             let switching = Task { await voice.switchToTapTurns() }
-            try await eventually { voice.changingTurnMode }
+            try await eventually { voice.state.changingTurnMode }
             try socket.deliver(["type": "input_audio_buffer.committed", "item_id": "automatic"])
             try socket.deliver(["type": "conversation.item.input_audio_transcription.completed", "item_id": "automatic", "transcript": "Hello."])
             await switching.value
-            XCTAssertTrue(voice.usesTapTurns)
+            XCTAssertTrue(voice.state.usesTapTurns)
             XCTAssertEqual(socket.types.filter { $0 == "session.update" }.count, 2)
             XCTAssertEqual(socket.types.filter { $0 == "response.create" }.count, 1)
             let updates = socket.events.filter { $0["type"] as? String == "session.update" }
@@ -234,7 +234,7 @@ private final class PracticeSocketFixture: LiveVoiceSocket, @unchecked Sendable 
             let audio = try XCTUnwrap(config["audio"] as? [String: Any])
             let settings = try XCTUnwrap(audio["input"] as? [String: Any])
             XCTAssertEqual((settings["turn_detection"] as? [String: Any])?["type"] as? String, "server_vad")
-            try await eventually { voice.lines.contains { $0.text == "Hello." } }
+            try await eventually { voice.transcript.lines.contains { $0.text == "Hello." } }
             await voice.beginManualTurn()
             try socket.deliver(["type": "response.created", "response": ["id": "late-automatic"]])
             try await eventually { socket.events.contains { $0["type"] as? String == "response.cancel" && $0["response_id"] as? String == "late-automatic" } }
@@ -251,13 +251,13 @@ private final class PracticeSocketFixture: LiveVoiceSocket, @unchecked Sendable 
             try socket.deliver(["type": "conversation.item.input_audio_transcription.completed", "item_id": "manual", "transcript": "A small coffee, please."])
             try socket.deliver(["type": "response.created", "response": ["id": "coffee"]])
             try socket.deliver(["type": "response.output_audio_transcript.delta", "item_id": "barista", "response_id": "coffee", "delta": "Of course."])
-            try await eventually { voice.lines.contains { $0.text == "Of course." } }
+            try await eventually { voice.transcript.lines.contains { $0.text == "Of course." } }
             try socket.deliver(["type": "response.output_audio_transcript.done", "item_id": "barista", "response_id": "coffee", "transcript": "Of course. One coffee."])
-            try await eventually { voice.lines.contains { $0.text == "Of course. One coffee." } }
+            try await eventually { voice.transcript.lines.contains { $0.text == "Of course. One coffee." } }
             await voice.finishPractice()
             XCTAssertEqual(voice.outputAudioFrames, 0)
-            XCTAssertFalse(voice.lines.contains { $0.text == "Stale reply" })
-            XCTAssertEqual(voice.lines.filter { $0.role == .user }.map(\.text), ["Hello.", "A small coffee, please."])
+            XCTAssertFalse(voice.transcript.lines.contains { $0.text == "Stale reply" })
+            XCTAssertEqual(voice.transcript.lines.filter { $0.role == .user }.map(\.text), ["Hello.", "A small coffee, please."])
         }
     }
 
@@ -271,7 +271,7 @@ private final class PracticeSocketFixture: LiveVoiceSocket, @unchecked Sendable 
         defer { AppCompliance.setAcceptedAIDisclosure(accepted) }
         let profile = PracticeProfile()
         let plan = PracticeLesson(profile: profile, providerID: provider.id, reviewModelID: spec.id, targets: [])
-        let first = LiveVoiceSession.Line(role: .user, text: "Yesterday I go to the store.")
+        let first = LiveVoiceLine(role: .user, text: "Yesterday I go to the store.")
         let chat = try LanguagePractice.saveTranscript([.init(role: .assistant, text: "Tutor-only text"), first], model: "realtime",
                                                       lesson: plan, in: db.mainContext)
         let later = ChatMessage(role: .user, content: "Added after the call", sortIndex: 2)
@@ -335,8 +335,8 @@ private final class PracticeSocketFixture: LiveVoiceSocket, @unchecked Sendable 
         let first = try PracticeCall(provider: provider, model: spec.id, lesson: plan, resuming: nil, in: ctx)
         let start = Date(timeIntervalSince1970: 1000)
         first.connected(at: start)
-        let tutor = LiveVoiceSession.Line(role: .assistant, text: "unheard tutor ending", itemOrder: 1, isFinal: true)
-        let learner = LiveVoiceSession.Line(role: .user, text: "I ordered tea", itemOrder: 0, isFinal: true)
+        let tutor = LiveVoiceLine(role: .assistant, text: "unheard tutor ending", itemOrder: 1, isFinal: true)
+        let learner = LiveVoiceLine(role: .user, text: "I ordered tea", itemOrder: 0, isFinal: true)
         try first.checkpoint([tutor], incomplete: false, tapToTalk: nil, interrupted: [], now: start)
         try first.checkpoint([learner, tutor, .init(role: .assistant, text: "delta only")], incomplete: false, tapToTalk: true, interrupted: [tutor.id], now: start)
         XCTAssertEqual(first.chat.sortedMessages.map(\.id), [learner.id, tutor.id])
@@ -348,7 +348,7 @@ private final class PracticeSocketFixture: LiveVoiceSocket, @unchecked Sendable 
         try first.meter("response-1", kind: .practiceVoice, usage: reported, status: .cancelled)
         try first.meter("item-1", kind: .practiceTranscription, usage: ["type": "duration", "seconds": 4.5], status: .succeeded)
         try first.meter("response-2", kind: .practiceVoice)
-        try first.close(LiveVoiceSession(), completed: false, now: start.addingTimeInterval(12))
+        try first.close(LiveVoiceRuntime(), completed: false, now: start.addingTimeInterval(12))
         let fresh = ModelContext(db)
         let reopened = try XCTUnwrap(fresh.fetch(FetchDescriptor<Conversation>()).first)
         let lesson = try XCTUnwrap(reopened.assistanceSettings.voicePractice)
@@ -371,7 +371,7 @@ private final class PracticeSocketFixture: LiveVoiceSocket, @unchecked Sendable 
         XCTAssertThrowsError(try PracticeCall(provider: provider, model: spec.id, lesson: lesson, resuming: first.chat, in: ctx))
         let later = start.addingTimeInterval(3600)
         resumed.connected(at: later)
-        try resumed.close(LiveVoiceSession(), completed: true, now: later.addingTimeInterval(3))
+        try resumed.close(LiveVoiceRuntime(), completed: true, now: later.addingTimeInterval(3))
         XCTAssertEqual(reopened.assistanceSettings.voicePractice?.callSeconds, 15)
         XCTAssertEqual(reopened.assistanceSettings.voicePractice?.isResumable, false)
         XCTAssertEqual(try fresh.fetchCount(FetchDescriptor<Conversation>()), 1)
@@ -433,12 +433,12 @@ extension LanguagePracticeTests {
         let input = AsyncStream<Data>.makeStream()
         let socket = PracticeSocketFixture()
         var connections = 0
-        let voice = LiveVoiceSession(pcmInput: input.stream) { _, _ in
+        let voice = LiveVoiceRuntime(pcmInput: input.stream) { _, _ in
             connections += 1
             return socket
         }
         defer { input.continuation.finish(); voice.stop() }
-        let approval = LiveVoiceSession.microphoneApproval(provider: provider, model: "voice-fixture", coaching: false)
+        let approval = LiveVoicePolicy.microphoneApproval(provider: provider, model: "voice-fixture", coaching: false)
         await voice.start(provider: provider, model: "voice-fixture", approval: approval)
         XCTAssertEqual(connections, 0)
 
@@ -446,9 +446,9 @@ extension LanguagePracticeTests {
         XCTAssertTrue(KeychainService.shared.saveAPIKey("fixture-account-two", for: provider.credentialID))
         await voice.start(provider: provider, model: "voice-fixture", approval: approval)
         XCTAssertEqual(connections, 0)
-        XCTAssertFalse(voice.running)
+        XCTAssertFalse(voice.state.isRunning)
 
-        let newApproval = LiveVoiceSession.microphoneApproval(provider: provider, model: "voice-fixture", coaching: false)
+        let newApproval = LiveVoicePolicy.microphoneApproval(provider: provider, model: "voice-fixture", coaching: false)
         AppCompliance.acceptAutomaticRecipients([newApproval.scope])
         await voice.start(provider: provider, model: "voice-fixture", approval: newApproval)
         XCTAssertEqual(connections, 1)
@@ -502,14 +502,14 @@ extension LanguagePracticeTests {
             AppCompliance.setAcceptedAIDisclosure(consent)
         }
         let input = AsyncStream<Data>.makeStream(), socket = PracticeSocketFixture()
-        let voice = LiveVoiceSession(pcmInput: input.stream) { _, _ in socket }
+        let voice = LiveVoiceRuntime(pcmInput: input.stream) { _, _ in socket }
         let writer = ConversationVoiceWriter(chat: chat, target: target, context: context)
         voice.checkpoint = { lines in try writer.save(lines) }
         defer { input.continuation.finish(); voice.stop() }
-        let approval = LiveVoiceSession.microphoneApproval(provider: provider, model: target.modelID, coaching: false)
+        let approval = LiveVoicePolicy.microphoneApproval(provider: provider, model: target.modelID, coaching: false)
         AppCompliance.acceptAutomaticRecipients([approval.scope])
         await voice.start(provider: provider, model: target.modelID, approval: approval, chatContext: seed)
-        try await eventually { voice.readyForSpeech }
+        try await eventually { voice.state.isReadyForSpeech }
         XCTAssertEqual(socket.types.prefix(2), ["session.update", "conversation.item.create"])
         XCTAssertEqual((socket.events.first?["session"] as? [String: Any])?["instructions"] as? String, seed.instructions)
         let item = try XCTUnwrap(socket.events[1]["item"] as? [String: Any])
@@ -520,7 +520,7 @@ extension LanguagePracticeTests {
         try socket.deliver(["type": "input_audio_buffer.committed", "item_id": "q"])
         try socket.deliver(["type": "conversation.item.input_audio_transcription.delta", "item_id": "q", "delta": "How"])
         try socket.deliver(["type": "response.output_audio_transcript.delta", "item_id": "a", "delta": "Begin"])
-        try await eventually { voice.lines.map(\.text) == ["How", "Begin"] }
+        try await eventually { voice.transcript.lines.map(\.text) == ["How", "Begin"] }
         try socket.deliver(["type": "response.output_audio_transcript.done", "item_id": "a", "transcript": "Begin with your name"])
         try socket.deliver(["type": "response.output_audio.delta", "item_id": "a",
                             "delta": Data(repeating: 0, count: 96_000).base64EncodedString()])
@@ -530,15 +530,15 @@ extension LanguagePracticeTests {
         try socket.deliver(["type": "response.output_audio_transcript.delta", "item_id": "a", "delta": "STALE"])
         try socket.deliver(["type": "input_audio_buffer.committed", "item_id": "q2"])
         try socket.deliver(["type": "conversation.item.input_audio_transcription.completed", "item_id": "q2", "transcript": "Shorter, please"])
-        try await eventually { voice.lines.last?.text == "Shorter, please" }
+        try await eventually { voice.transcript.lines.last?.text == "Shorter, please" }
         try socket.deliver(["type": "response.output_audio_transcript.done", "item_id": "b", "transcript": "Say hello."])
-        try await eventually { voice.lines.last?.text == "Say hello." }
+        try await eventually { voice.transcript.lines.last?.text == "Say hello." }
         await voice.finishWithTranscript()
-        try writer.save(voice.lines, ending: true)
-        try writer.save(voice.lines, ending: true)
+        try writer.save(voice.transcript.lines, ending: true)
+        try writer.save(voice.transcript.lines, ending: true)
         let active = ConversationTree.activeMessages(in: chat)
-        XCTAssertEqual(active.suffix(4).map(\.id), voice.lines.map(\.id))
-        XCTAssertEqual(chat.sortedMessages.suffix(4).map(\.id), voice.lines.map(\.id))
+        XCTAssertEqual(active.suffix(4).map(\.id), voice.transcript.lines.map(\.id))
+        XCTAssertEqual(chat.sortedMessages.suffix(4).map(\.id), voice.transcript.lines.map(\.id))
         XCTAssertEqual(active.suffix(4).first?.parentMessageID, current.id)
         XCTAssertFalse(active.contains { $0.id == sibling.id })
         let spoken = try XCTUnwrap(active.first { $0.role == .assistant })
@@ -578,7 +578,7 @@ extension LanguagePracticeTests {
         let search = FullTextSearchIndex(databaseURL: nil)
         let indexer = SearchIndexer(index: search)
         let writer = ConversationVoiceWriter(chat: chat, target: target, context: context, searchIndexer: indexer)
-        let line = LiveVoiceSession.Line(role: .user, text: "The orchidturn transcript is searchable.", isFinal: true)
+        let line = LiveVoiceLine(role: .user, text: "The orchidturn transcript is searchable.", isFinal: true)
         try writer.save([line], ending: true)
         XCTAssertEqual(chat.messageCount, 1)
         XCTAssertEqual(chat.lastMessagePreview, line.text)
@@ -631,12 +631,12 @@ extension LanguagePracticeTests {
         let seed = ConversationVoiceContext(chat: chat, target: target, omitMemory: true, selectedIDs: nil, context: context)
         let input = AsyncStream<Data>.makeStream()
         let socket = PracticeSocketFixture()
-        let voice = LiveVoiceSession(pcmInput: input.stream) { _, _ in socket }
+        let voice = LiveVoiceRuntime(pcmInput: input.stream) { _, _ in socket }
         let writer = ConversationVoiceWriter(chat: chat, target: target, context: context)
         voice.checkpoint = { lines in try writer.save(lines) }
         defer { input.continuation.finish(); voice.stop() }
 
-        let approval = LiveVoiceSession.microphoneApproval(provider: provider, model: "gemini-3.8-live", coaching: false)
+        let approval = LiveVoicePolicy.microphoneApproval(provider: provider, model: "gemini-3.8-live", coaching: false)
         AppCompliance.acceptAutomaticRecipients([approval.scope])
         await voice.start(provider: provider, model: "gemini-3.8-live", approval: approval, tapToTalk: true, chatContext: seed, ledgerConversationID: chat.id)
         try await eventually { !socket.events.isEmpty }
@@ -645,7 +645,7 @@ extension LanguagePracticeTests {
         XCTAssertEqual((setup["historyConfig"] as? [String: Bool])?["initialHistoryInClientContent"], true)
 
         try socket.deliver(["setupComplete": [:] as [String: Any]])
-        try await eventually { voice.readyForSpeech && socket.events.count >= 2 }
+        try await eventually { voice.state.isReadyForSpeech && socket.events.count >= 2 }
         let seededClientContent = try XCTUnwrap(socket.events[1]["clientContent"] as? [String: Any])
         XCTAssertEqual(seededClientContent["turnComplete"] as? Bool, true)
 
@@ -674,9 +674,9 @@ extension LanguagePracticeTests {
                 "responseTokensDetails": [["modality": "AUDIO", "tokenCount": 40]]
             ]
         ])
-        try await eventually { voice.lines.count == 2 && voice.lines.allSatisfy(\.isFinal) }
+        try await eventually { voice.transcript.lines.count == 2 && voice.transcript.lines.allSatisfy(\.isFinal) }
         await voice.finishWithTranscript()
-        try writer.save(voice.lines, ending: true)
+        try writer.save(voice.transcript.lines, ending: true)
 
         let active = ConversationTree.activeMessages(in: chat)
         XCTAssertEqual(active.map(\.content), [
@@ -712,29 +712,29 @@ extension LanguagePracticeTests {
         let sockets = [PracticeSocketFixture(), PracticeSocketFixture(), PracticeSocketFixture()]
         var socketCount = 0
         let mic = AsyncStream<Data>.makeStream()
-        let voice = LiveVoiceSession(pcmInput: mic.stream) { _, _ in
+        let voice = LiveVoiceRuntime(pcmInput: mic.stream) { _, _ in
             defer { socketCount += 1 }
             return sockets[min(socketCount, sockets.count - 1)]
         }
         defer { mic.continuation.finish(); voice.stop() }
-        let approval = LiveVoiceSession.microphoneApproval(provider: provider, model: model, coaching: true)
+        let approval = LiveVoicePolicy.microphoneApproval(provider: provider, model: model, coaching: true)
         AppCompliance.acceptAutomaticRecipients([approval.scope])
         await voice.start(provider: provider, model: model, approval: approval,
                           practiceInstructions: "Repeat the learner's words.", practiceLanguage: "en",
                           practiceHistory: [.init(role: .assistant, text: "Start when ready.")])
-        XCTAssertEqual(socketCount, 1, voice.lastFailure ?? "The initial socket was not created.")
+        XCTAssertEqual(socketCount, 1, voice.state.lastFailure ?? "The initial socket was not created.")
         try sockets[0].deliver(["setupComplete": [:] as [String: Any]])
-        try await eventually { voice.readyForSpeech }
+        try await eventually { voice.state.isReadyForSpeech }
         try sockets[0].deliver(["serverContent": [
             "inputTranscription": ["text": "First turn.", "finished": true],
             "outputTranscription": ["text": "First reply."],
             "turnComplete": true
         ]])
-        try await eventually { voice.lines.count == 2 && voice.lines.allSatisfy(\.isFinal) }
+        try await eventually { voice.transcript.lines.count == 2 && voice.transcript.lines.allSatisfy(\.isFinal) }
 
         await voice.switchToTapTurns()
-        XCTAssertEqual(socketCount, 2, voice.lastFailure ?? "Gemini did not rotate the connection.")
-        XCTAssertTrue(voice.usesTapTurns)
+        XCTAssertEqual(socketCount, 2, voice.state.lastFailure ?? "Gemini did not rotate the connection.")
+        XCTAssertTrue(voice.state.usesTapTurns)
         try sockets[1].deliver(["setupComplete": [:] as [String: Any]])
         try await eventually { sockets[1].events.contains { $0["clientContent"] != nil } }
         await voice.beginManualTurn()
@@ -751,8 +751,8 @@ extension LanguagePracticeTests {
             "outputTranscription": ["text": "Second reply."],
             "turnComplete": true
         ]])
-        try await eventually { voice.lines.contains { $0.text.contains("Second reply.") } }
-        XCTAssertEqual(voice.lines.map(\.text), ["First turn.", "First reply.", "Second turn.", "Second reply."])
+        try await eventually { voice.transcript.lines.contains { $0.text.contains("Second reply.") } }
+        XCTAssertEqual(voice.transcript.lines.map(\.text), ["First turn.", "First reply.", "Second turn.", "Second reply."])
         await voice.switchToAutomaticTurns()
         XCTAssertEqual(socketCount, 3)
         try sockets[2].deliver(["setupComplete": [:] as [String: Any]])

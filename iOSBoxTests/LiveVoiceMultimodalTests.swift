@@ -107,7 +107,7 @@ struct LiveVoiceMultimodalTests {
 
         let socket = MultimodalVoiceSocketFixture(autoReplyGeminiSetup: true)
         let mic = AsyncStream<Data>.makeStream()
-        let voice = LiveVoiceSession(pcmInput: mic.stream) { _, _ in socket }
+        let voice = LiveVoiceRuntime(pcmInput: mic.stream) { _, _ in socket }
         defer { mic.continuation.finish(); voice.stop() }
 
         let tempDBURL = FileManager.default.temporaryDirectory
@@ -130,7 +130,7 @@ struct LiveVoiceMultimodalTests {
             )
         }
 
-        let approval = LiveVoiceSession.microphoneApproval(provider: provider, model: "gemini-3.8-live", coaching: false)
+        let approval = LiveVoicePolicy.microphoneApproval(provider: provider, model: "gemini-3.8-live", coaching: false)
         AppCompliance.acceptAutomaticRecipients([approval.scope])
 
         await voice.start(
@@ -140,7 +140,7 @@ struct LiveVoiceMultimodalTests {
             tapToTalk: true,
             tools: tools
         )
-        try await waitUntil { voice.readyForSpeech }
+        try await waitUntil { voice.state.isReadyForSpeech }
 
         // Verify setup frame carries NON_BLOCKING tool declarations.
         let setupFrame = try #require(socket.events.first?["setup"] as? [String: Any])
@@ -151,8 +151,8 @@ struct LiveVoiceMultimodalTests {
 
         // Send a camera/page snapshot mid-call.
         await voice.sendImage(makeSampleImage(), caption: "请看这张图表")
-        #expect(voice.sentImageFrameCount == 1)
-        #expect(voice.lastSharedImageThumbnail != nil)
+        #expect(voice.state.sentImageFrameCount == 1)
+        #expect(voice.state.lastSharedImageThumbnail != nil)
         #expect(socket.events.contains { ($0["realtimeInput"] as? [String: Any])?["video"] != nil })
 
         // Deliver a search_documents toolCall and verify spoiler wall enforcement.
@@ -165,7 +165,7 @@ struct LiveVoiceMultimodalTests {
                 ]]
             ]
         ])
-        try await waitUntil { voice.executedToolCallCount == 1 }
+        try await waitUntil { voice.state.executedToolCallCount == 1 }
 
         let searchReply = try #require(socket.events.last?["toolResponse"] as? [String: Any])
         let searchResponses = try #require(searchReply["functionResponses"] as? [[String: Any]])
@@ -188,7 +188,7 @@ struct LiveVoiceMultimodalTests {
                 ]]
             ]
         ])
-        try await waitUntil { voice.executedToolCallCount == 2 }
+        try await waitUntil { voice.state.executedToolCallCount == 2 }
         #expect(proposedFacts == ["用户正在备考天体物理期末考试"])
         let storedMemories = try context.fetch(FetchDescriptor<PersonalMemory>())
         #expect(storedMemories.isEmpty)
@@ -216,7 +216,7 @@ struct LiveVoiceMultimodalTests {
 
         let socket = MultimodalVoiceSocketFixture(autoReplyGeminiSetup: false)
         let mic = AsyncStream<Data>.makeStream()
-        let voice = LiveVoiceSession(pcmInput: mic.stream) { _, _ in socket }
+        let voice = LiveVoiceRuntime(pcmInput: mic.stream) { _, _ in socket }
         defer { mic.continuation.finish(); voice.stop() }
 
         let tools = LiveVoiceToolCoordinator.definitions(hasBoundBooks: false, allowMemoryProposals: true)
@@ -233,7 +233,7 @@ struct LiveVoiceMultimodalTests {
             )
         }
 
-        let approval = LiveVoiceSession.microphoneApproval(provider: provider, model: "gpt-realtime", coaching: false)
+        let approval = LiveVoicePolicy.microphoneApproval(provider: provider, model: "gpt-realtime", coaching: false)
         AppCompliance.acceptAutomaticRecipients([approval.scope])
 
         await voice.start(
@@ -243,10 +243,10 @@ struct LiveVoiceMultimodalTests {
             tapToTalk: true,
             tools: tools
         )
-        try await waitUntil { voice.readyForSpeech }
+        try await waitUntil { voice.state.isReadyForSpeech }
 
         await voice.sendImage(makeSampleImage(), caption: "Check page")
-        #expect(voice.sentImageFrameCount == 1)
+        #expect(voice.state.sentImageFrameCount == 1)
         let hasImageItem = socket.events.contains { event in
             guard event["type"] as? String == "conversation.item.create",
                   let item = event["item"] as? [String: Any],
@@ -261,7 +261,7 @@ struct LiveVoiceMultimodalTests {
             "name": "propose_memory",
             "arguments": #"{"fact":"Prefers concise Chinese explanations"}"#
         ])
-        try await waitUntil { voice.executedToolCallCount == 1 }
+        try await waitUntil { voice.state.executedToolCallCount == 1 }
         #expect(proposed == ["Prefers concise Chinese explanations"])
 
         let hasFunctionOutput = socket.events.contains { event in

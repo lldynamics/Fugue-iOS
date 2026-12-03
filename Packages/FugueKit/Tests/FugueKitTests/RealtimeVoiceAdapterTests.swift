@@ -113,4 +113,93 @@ struct RealtimeVoiceAdapterTests {
         let responseBody = responses?.first?["response"] as? [String: Any]
         #expect((responseBody?["passages"] as? [String]) == ["p1"])
     }
+
+    @Test("OpenAI adapter encapsulates turn mode switch, manual submission split, usage metering, and replace semantics")
+    func openAITurnModeAndUsageProtocolEncapsulation() {
+        var adapter = OpenAIRealtimeVoiceAdapter()
+        #expect(adapter.suppressesInterimUserTranscriptsInCoaching)
+
+        let tapFrames = adapter.prepareSwitchToTapTurnsFrames()
+        #expect(tapFrames.count == 1)
+        #expect((tapFrames[0]["session"] as? [String: Any])?["type"] as? String == "realtime")
+        let ackEvents = adapter.decodeServerFrame(["type": "session.updated"], rates: nil)
+        #expect(ackEvents == [.setupCompleted, .turnModeUpdated(usesTapTurns: true)])
+
+        let autoFrames = adapter.switchToAutomaticTurnsFrames(isCoaching: true, builtInSpeakerActive: true)
+        #expect(autoFrames.count == 1)
+        let session = autoFrames[0]["session"] as? [String: Any]
+        let audio = session?["audio"] as? [String: Any]
+        let input = audio?["input"] as? [String: Any]
+        let vad = input?["turn_detection"] as? [String: Any]
+        #expect(vad?["type"] as? String == "server_vad")
+        #expect(vad?["silence_duration_ms"] as? Int == 800)
+        #expect(vad?["threshold"] as? Double == 0.625)
+        #expect((input?["noise_reduction"] as? [String: Any])?["type"] as? String == "far_field")
+
+        let submission = adapter.manualTurnSubmission(pcmBytes: Data(repeating: 1, count: 1_000))
+        #expect(submission.commitFrames.count == 2)
+        #expect(submission.commitFrames.last?["type"] as? String == "input_audio_buffer.commit")
+        #expect(submission.triggerFrames.count == 1)
+        #expect(submission.triggerFrames.first?["type"] as? String == "response.create")
+
+        let created = adapter.decodeServerFrame([
+            "type": "response.created",
+            "response": ["id": "resp-42"]
+        ], rates: nil)
+        #expect(created == [.usageMeterStarted(key: "resp-42", kind: .practiceVoice), .responseCreated(responseID: "resp-42")])
+
+        let doneTranscript = adapter.decodeServerFrame([
+            "type": "response.output_audio_transcript.done",
+            "item_id": "item-1",
+            "response_id": "resp-42",
+            "transcript": "Full sentence"
+        ], rates: nil)
+        #expect(doneTranscript == [
+            .transcriptDelta(
+                itemID: "item-1",
+                responseID: "resp-42",
+                role: .assistant,
+                text: "Full sentence",
+                isFinal: true,
+                replacesExisting: true
+            )
+        ])
+
+        let finished = adapter.decodeServerFrame([
+            "type": "response.done",
+            "response": [
+                "id": "resp-42",
+                "status": "completed",
+                "usage": ["input_tokens": 10, "output_tokens": 20]
+            ]
+        ], rates: nil)
+        #expect(finished.count == 2)
+        if case .usageMeterFinished(let key, let kind, let status, _, _) = finished[0] {
+            #expect(key == "resp-42")
+            #expect(kind == .practiceVoice)
+            #expect(status == .succeeded)
+        } else {
+            Issue.record("Expected usageMeterFinished before responseFinished")
+        }
+        #expect(finished[1] == .responseFinished(responseID: "resp-42", errorMessage: nil))
+    }
+
+    @Test("Gemini adapter emits turn activity signal before transcript deltas")
+    func geminiTurnActivityAndTranscriptMetadata() {
+        var adapter = GeminiLiveVoiceAdapter()
+        #expect(!adapter.suppressesInterimUserTranscriptsInCoaching)
+
+        let events = adapter.decodeServerFrame([
+            "serverContent": [
+                "outputTranscription": ["text": "Hello"]
+            ]
+        ], rates: nil)
+        #expect(events.first == .geminiTurnActivityStarted)
+        #expect(events.contains {
+            if case .transcriptDelta(_, let responseID, .assistant, "Hello", false, false) = $0 {
+                return responseID != nil
+            }
+            return false
+        })
+    }
 }

@@ -585,7 +585,7 @@ final class EnglishCoachStore {
     }
 
     /// Synchronizes finalized or interrupted lines from a Realtime call directly into the active English daily lesson.
-    func syncRealtimeLinesToActiveLesson(_ lines: [LiveVoiceSession.Line], ending: Bool = false) {
+    func syncRealtimeLinesToActiveLesson(_ lines: [LiveVoiceLine], ending: Bool = false) {
         guard var lesson = activeLesson else { return }
         let targets = lesson.chunks.map(\.phrase)
         let eligible = lines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && ($0.isFinal || $0.interrupted || ending) }
@@ -730,7 +730,7 @@ final class EnglishCoachStore {
 
     func syncRealtimeLinesToFreeSession(
         sessionID: UUID,
-        lines: [LiveVoiceSession.Line],
+        lines: [LiveVoiceLine],
         addedCallSeconds: Double = 0,
         incomplete: Bool = false,
         tapToTalk: Bool? = nil,

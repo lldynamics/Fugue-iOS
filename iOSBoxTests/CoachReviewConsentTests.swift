@@ -28,9 +28,9 @@ final class CoachReviewConsentTests: XCTestCase {
         let sheet = try XCTUnwrap(gate.pending)
         XCTAssertFalse(started)
         XCTAssertTrue(sheet.recipients.contains("Voice account · voice (api.openai.com)"))
-        XCTAssertTrue(sheet.recipients.contains(LiveVoiceSession.practiceTranscriptionModel))
+        XCTAssertTrue(sheet.recipients.contains(LiveVoicePolicy.practiceTranscriptionModel))
         XCTAssertTrue(sheet.recipients.contains("Review account · tutor (review.example.net)"))
-        let microphone = LiveVoiceSession.microphoneApproval(provider: voice, model: "voice", coaching: true)
+        let microphone = LiveVoicePolicy.microphoneApproval(provider: voice, model: "voice", coaching: true)
         XCTAssertEqual(sheet.automaticScopes, [destination.entry(.practiceReview).scope, microphone.scope])
         XCTAssertTrue(sheet.automaticRecipients.contains(where: { $0.contains("review.example.net") }))
         XCTAssertThrowsError(try destination.validate(.practiceReview, defaults: defaults))
@@ -62,7 +62,7 @@ final class CoachReviewConsentTests: XCTestCase {
         CoachReviewDestination.authorizeCall(gate: gate, provider: voice, modelID: "voice", review: nil,
                                              includesJournal: true, isCurrent: { true }) {}
         let audioOnly = try XCTUnwrap(gate.pending)
-        let microphone = LiveVoiceSession.microphoneApproval(provider: voice, model: "voice", coaching: true)
+        let microphone = LiveVoicePolicy.microphoneApproval(provider: voice, model: "voice", coaching: true)
         XCTAssertEqual(audioOnly.automaticScopes, [microphone.scope])
         XCTAssertFalse(audioOnly.recipients.contains(" · tutor "))
         gate.approve(audioOnly.id)

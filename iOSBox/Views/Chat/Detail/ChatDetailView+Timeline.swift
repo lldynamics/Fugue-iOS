@@ -17,9 +17,9 @@ extension ChatDetailView {
         #endif
     }
 
-    func conversationTimeline(voice: LiveVoiceSession? = nil) -> some View {
+    func conversationTimeline(voice: LiveVoiceRuntime? = nil) -> some View {
         // Completed turns are already in SwiftData while their live captions are still visible.
-        let callIDs = Set(voice?.lines.map(\.id) ?? [])
+        let callIDs = Set(voice?.transcript.lines.map(\.id) ?? [])
         let snapshot = session.snapshot(for: conversation, hiddenCallIDs: callIDs)
         let currentActiveMessages = snapshot.activeMessages
         let scrollTargetHint = pendingScrollMessageID ?? questionNavigationAnchor
@@ -127,7 +127,7 @@ extension ChatDetailView {
                             .disabled(voice != nil)
                         }
                         if let voice {
-                            LiveTranscriptSection(voice: voice)
+                            LiveTranscriptSection(transcript: voice.transcript)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
 
@@ -147,7 +147,7 @@ extension ChatDetailView {
                 .defaultScrollAnchor(voice == nil ? .top : .bottom, for: .alignment)
                 .accessibilityIdentifier("chat.timeline")
                 .scrollDismissesKeyboard(.interactively)
-                .onChange(of: voice?.lines.last?.text, initial: true) {
+                .onChange(of: voice?.transcript.lines.last?.text, initial: true) {
                     if voice != nil && isPinnedToBottom && !isUserScrolling { proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom) }
                 }
                 .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.1) { ids in

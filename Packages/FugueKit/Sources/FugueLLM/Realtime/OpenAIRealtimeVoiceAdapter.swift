@@ -6,6 +6,7 @@ public struct OpenAIRealtimeVoiceAdapter: RealtimeVoiceProtocolAdapter {
     public let inputSampleRate: Int = 24_000
     public let outputSampleRate: Int = 24_000
     public let supportsInPlaceTurnModeSwitch: Bool = true
+    public let suppressesInterimUserTranscriptsInCoaching: Bool = true
 
     private var expectsTurnModeAck = false
 
@@ -30,19 +31,24 @@ public struct OpenAIRealtimeVoiceAdapter: RealtimeVoiceProtocolAdapter {
         return request
     }
 
-    public func connectFrames(for config: RealtimeSessionConfiguration) -> [[String: Any]] {
+    private static func serverVADConfiguration(isCoaching: Bool, useFarFieldTuning: Bool) -> [String: Any] {
         var vad: [String: Any] = [
             "type": "server_vad",
             "create_response": true,
             "interrupt_response": true
         ]
-        if config.isCoaching {
+        if isCoaching {
             vad["silence_duration_ms"] = 800
         }
-        let speakerPractice = config.isCoaching && config.builtInSpeakerActive
-        if speakerPractice {
+        if useFarFieldTuning {
             vad["threshold"] = 0.625
         }
+        return vad
+    }
+
+    public func connectFrames(for config: RealtimeSessionConfiguration) -> [[String: Any]] {
+        let speakerPractice = config.isCoaching && config.builtInSpeakerActive
+        let vad = Self.serverVADConfiguration(isCoaching: config.isCoaching, useFarFieldTuning: speakerPractice)
 
         var transcription: [String: String] = [
             "model": config.isCoaching
@@ -138,6 +144,13 @@ public struct OpenAIRealtimeVoiceAdapter: RealtimeVoiceProtocolAdapter {
         return frames
     }
 
+    public func manualTurnSubmission(pcmBytes: Data) -> RealtimeManualTurnSubmission {
+        RealtimeManualTurnSubmission(
+            commitFrames: manualTurnSubmitFrames(pcmBytes: pcmBytes, triggerResponse: false),
+            triggerFrames: [["type": "response.create"]]
+        )
+    }
+
     public func flushAutomaticTurnFrames() -> [[String: Any]] {
         let silence = Data(repeating: 0, count: 48_000).base64EncodedString()
         return [["type": "input_audio_buffer.append", "audio": silence]]
@@ -148,6 +161,24 @@ public struct OpenAIRealtimeVoiceAdapter: RealtimeVoiceProtocolAdapter {
         return [[
             "type": "session.update",
             "session": ["type": "realtime", "audio": ["input": input]]
+        ]]
+    }
+
+    public mutating func prepareSwitchToTapTurnsFrames() -> [[String: Any]] {
+        expectsTurnModeAck = true
+        return switchToTapTurnsFrames()
+    }
+
+    public func switchToAutomaticTurnsFrames(isCoaching: Bool, builtInSpeakerActive: Bool) -> [[String: Any]] {
+        var audioInput: [String: Any] = [
+            "turn_detection": Self.serverVADConfiguration(isCoaching: isCoaching, useFarFieldTuning: builtInSpeakerActive)
+        ]
+        if builtInSpeakerActive {
+            audioInput["noise_reduction"] = ["type": "far_field"]
+        }
+        return [[
+            "type": "session.update",
+            "session": ["type": "realtime", "audio": ["input": audioInput]]
         ]]
     }
 
@@ -239,6 +270,7 @@ public struct OpenAIRealtimeVoiceAdapter: RealtimeVoiceProtocolAdapter {
 
         case "response.created":
             if let response = event["response"] as? [String: Any], let id = response["id"] as? String {
+                out.append(.usageMeterStarted(key: id, kind: .practiceVoice))
                 out.append(.responseCreated(responseID: id))
             }
 
@@ -265,26 +297,56 @@ public struct OpenAIRealtimeVoiceAdapter: RealtimeVoiceProtocolAdapter {
 
         case "input_audio_buffer.committed":
             out.append(.inputAudioCommitted(itemID: itemID))
+            if let itemID {
+                out.append(.usageMeterStarted(key: itemID, kind: .practiceTranscription))
+            }
 
         case "conversation.item.input_audio_transcription.failed":
             out.append(.transcriptFailed(itemID: itemID))
             if let itemID {
-                out.append(.transcriptionFinished(itemID: itemID, status: .failed, rawUsageJSON: nil, meter: nil))
+                out.append(.usageMeterFinished(
+                    key: itemID,
+                    kind: .practiceTranscription,
+                    status: .failed,
+                    rawUsageJSON: nil,
+                    meter: nil
+                ))
             }
 
         case "response.output_audio_transcript.delta":
             if let itemID, let text = event["delta"] as? String, !text.isEmpty {
-                out.append(.transcriptDelta(itemID: itemID, role: .assistant, text: text, isFinal: false))
+                out.append(.transcriptDelta(
+                    itemID: itemID,
+                    responseID: responseID,
+                    role: .assistant,
+                    text: text,
+                    isFinal: false,
+                    replacesExisting: false
+                ))
             }
 
         case "response.output_audio_transcript.done":
             if let itemID, let text = event["transcript"] as? String, !text.isEmpty {
-                out.append(.transcriptDelta(itemID: itemID, role: .assistant, text: text, isFinal: true))
+                out.append(.transcriptDelta(
+                    itemID: itemID,
+                    responseID: responseID,
+                    role: .assistant,
+                    text: text,
+                    isFinal: true,
+                    replacesExisting: true
+                ))
             }
 
         case "conversation.item.input_audio_transcription.delta":
             if let itemID, let text = event["delta"] as? String, !text.isEmpty {
-                out.append(.transcriptDelta(itemID: itemID, role: .user, text: text, isFinal: false))
+                out.append(.transcriptDelta(
+                    itemID: itemID,
+                    responseID: responseID,
+                    role: .user,
+                    text: text,
+                    isFinal: false,
+                    replacesExisting: false
+                ))
             }
 
         case "conversation.item.input_audio_transcription.completed":
@@ -292,10 +354,23 @@ public struct OpenAIRealtimeVoiceAdapter: RealtimeVoiceProtocolAdapter {
             let usageData = usageDict.flatMap { try? JSONSerialization.data(withJSONObject: $0) }
             if let itemID {
                 let meter = PracticeMeter(usage: usageDict, kind: .practiceTranscription, rates: rates)
-                out.append(.transcriptionFinished(itemID: itemID, status: .succeeded, rawUsageJSON: usageData, meter: meter))
+                out.append(.usageMeterFinished(
+                    key: itemID,
+                    kind: .practiceTranscription,
+                    status: .succeeded,
+                    rawUsageJSON: usageData,
+                    meter: meter
+                ))
             }
             if let itemID, let text = event["transcript"] as? String, !text.isEmpty {
-                out.append(.transcriptDelta(itemID: itemID, role: .user, text: text, isFinal: true))
+                out.append(.transcriptDelta(
+                    itemID: itemID,
+                    responseID: responseID,
+                    role: .user,
+                    text: text,
+                    isFinal: true,
+                    replacesExisting: true
+                ))
             }
 
         case "response.function_call_arguments.done":
@@ -324,13 +399,16 @@ public struct OpenAIRealtimeVoiceAdapter: RealtimeVoiceProtocolAdapter {
                     let err = details?["error"] as? [String: Any]
                     errorMessage = (err?["message"] as? String) ?? String(localized: "语音服务发生错误")
                 }
-                out.append(.responseFinished(
-                    responseID: id,
-                    status: status,
-                    rawUsageJSON: usageData,
-                    meter: meter,
-                    errorMessage: errorMessage
-                ))
+                if let id {
+                    out.append(.usageMeterFinished(
+                        key: id,
+                        kind: .practiceVoice,
+                        status: status,
+                        rawUsageJSON: usageData,
+                        meter: meter
+                    ))
+                }
+                out.append(.responseFinished(responseID: id, errorMessage: errorMessage))
             }
 
         default:

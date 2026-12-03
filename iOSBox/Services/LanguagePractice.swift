@@ -116,7 +116,7 @@ enum LanguagePractice {
         return provider.enabledModels.filter { OpenAICompatibleAdapter.isOpenAIChatModel($0.id) }
     }
 
-    static func saveTranscript(_ lines: [LiveVoiceSession.Line], model: String, lesson: PracticeLesson? = nil,
+    static func saveTranscript(_ lines: [LiveVoiceLine], model: String, lesson: PracticeLesson? = nil,
                                target: ResolvedModelTarget? = nil, id: UUID = UUID(), in context: ModelContext) throws -> Conversation {
         let title = lesson.map { String(localized: "口语练习 · \($0.profile.trimmedScene)") } ?? String(localized: "实时语音 · \(model)")
         let chat = Conversation(id: id, title: title, primaryTarget: target)
@@ -178,7 +178,7 @@ enum LanguagePractice {
 
     static func review(_ chat: Conversation, using model: TaskModel, helpLanguage: String) async throws {
         guard let lesson = chat.assistanceSettings.voicePractice, !lesson.reviewed, lesson.isResumable != true,
-              lesson.providerID == model.provider.id, LiveVoiceSession.backend(for: model.provider) != nil else { throw LLMError.unavailableModel }
+              lesson.providerID == model.provider.id, LiveVoicePolicy.backend(for: model.provider) != nil else { throw LLMError.unavailableModel }
         let turns = reviewTurns(in: chat)
         guard !turns.isEmpty else { throw ModelTaskError.invalid(String(localized: "本次没有可复盘的发言。")) }
         struct Source: Encodable { let source: Int; let text: String }

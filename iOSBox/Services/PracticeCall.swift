@@ -70,7 +70,7 @@ import SwiftData
 
     func connected(at time: Date = .now) { if connectedAt == nil { connectedAt = time } }
 
-    func checkpoint(_ lines: [LiveVoiceSession.Line], incomplete: Bool, tapToTalk: Bool?, interrupted: Set<UUID>, pending: Bool = false, now: Date = .now) throws {
+    func checkpoint(_ lines: [LiveVoiceLine], incomplete: Bool, tapToTalk: Bool?, interrupted: Set<UUID>, pending: Bool = false, now: Date = .now) throws {
         guard !chat.isDeleted, var lesson = chat.assistanceSettings.voicePractice, lesson.isResumable == true else { throw AppCompliance.RequestChanged() }
         for (index, line) in lines.enumerated() where line.isFinal && !written.contains(line.id) {
             let message = ChatMessage(id: line.id, role: line.role, content: line.text, sortIndex: firstIndex + (line.itemOrder ?? index), createdAt: transcriptDate)
@@ -106,7 +106,7 @@ import SwiftData
             guard existing.status == .running, status != .running else { return }
             record = existing
         } else {
-            let modelID = kind == .practiceTranscription ? LiveVoiceSession.practiceTranscriptionModel : model
+            let modelID = kind == .practiceTranscription ? LiveVoicePolicy.practiceTranscriptionModel : model
             let spec = provider.models.first { $0.id == modelID } ?? ModelSpec(id: modelID)
             record = RequestRecord(target: provider.makeTarget(for: spec), spec: spec, conversationID: chat.id, messageID: UUID(), kind: kind)
             record.isStreamed = false
@@ -130,13 +130,13 @@ import SwiftData
         try context.save()
     }
 
-    func close(_ voice: LiveVoiceSession, completed: Bool, now: Date = .now) throws {
+    func close(_ voice: LiveVoiceRuntime, completed: Bool, now: Date = .now) throws {
         defer { Self.active.remove(chat.id) }
         if stoppedAt == nil { stoppedAt = now }
         for request in requests.values where request.status == .running {
             request.finish(.interrupted, elapsedMs: max(0, Int(now.timeIntervalSince(request.startedAt) * 1000)), now: now)
         }
-        try checkpoint(voice.lines, incomplete: voice.incompleteTranscript, tapToTalk: voice.speakerRequiresTapTurns ? nil : voice.usesTapTurns, interrupted: voice.interruptedTutorLines, now: now)
+        try checkpoint(voice.transcript.lines, incomplete: voice.transcript.incompleteTranscript, tapToTalk: voice.state.speakerRequiresTapTurns ? nil : voice.state.usesTapTurns, interrupted: voice.transcript.interruptedTutorLines, now: now)
         if completed { try LanguagePractice.update(chat) { $0.isResumable = false } }
     }
 

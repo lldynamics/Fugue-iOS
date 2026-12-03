@@ -32,7 +32,7 @@ struct AboutAndPrivacyView: View {
                         AppCompliance.setAcceptedAIDisclosure(false)
                         SpeechService.shared.stopDictationIfActive()
                         EnglishSpeechCoachService.shared.stopRecording()
-                        LiveVoiceSession.stopForPrivacyLock()
+                        LiveVoiceRegistry.shared.stopAllForPrivacyLock()
                     }
                 } else {
                     Text("尚未授权，下次发送前会显示接收方并请你确认。")

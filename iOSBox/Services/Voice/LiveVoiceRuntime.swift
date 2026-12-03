@@ -1,0 +1,853 @@
+@preconcurrency import AVFAudio
+import Foundation
+import FugueCore
+import FugueLLM
+import SwiftData
+import UIKit
+
+/// Composition root assembling the orthogonal observable slices (`state`, `meters`, `transcript`)
+/// and non-observable domain collaborators for a single realtime voice connection.
+@MainActor
+final class LiveVoiceRuntime {
+    let state = LiveVoiceCallState()
+    let meters = LiveVoiceAudioMeters()
+    let transcript = LiveVoiceTranscriptStore()
+
+    let transport: LiveVoiceTransport
+    let playback = LiveVoicePlaybackTracker()
+    let turns = LiveVoiceTurnController()
+    let multimodal = LiveVoiceMultimodalDispatcher()
+    let usageRecorder = RealtimeUsageRecorder()
+
+    var checkpoint: (([LiveVoiceLine]) throws -> Void)?
+    var observeMicrophone: ((Data) -> Void)?
+
+    var toolHandler: (@MainActor (_ callID: String, _ name: String, _ argumentsJSON: String) async -> (label: String, outputJSON: String))? {
+        get { multimodal.toolHandler }
+        set { multimodal.toolHandler = newValue }
+    }
+
+    private let pcmInput: AsyncStream<Data>?
+    private var audioPipeline: VoiceAudioPipeline?
+    private var activeAdapter: (any RealtimeVoiceProtocolAdapter)?
+    private var activeBackend: RealtimeVoiceBackend = .openAI
+    private var initialHistory: [RealtimeHistoryTurn] = []
+    private var activeConfig = RealtimeSessionConfiguration(model: "")
+
+    private var inChat = false
+    private var coaching = false
+    private var needsGreeting = false
+    private weak var activeProviderRef: ProviderConfig?
+    private var practiceCall: PracticeCall?
+    private var checkpointTimer: Task<Void, Never>?
+
+    private var activeResponse: String?
+    private var cancelledResponses = Set<String>()
+    private var cancelEventIDs = Set<String>()
+
+    init(
+        pcmInput: AsyncStream<Data>? = nil,
+        registry: LiveVoiceRegistry = .shared,
+        makeSocket: @escaping LiveVoiceTransport.SocketFactory = { session, request in
+            let socket = session.webSocketTask(with: request)
+            socket.maximumMessageSize = 4 * 1024 * 1024
+            return socket
+        }
+    ) {
+        self.pcmInput = pcmInput
+        self.transport = LiveVoiceTransport(makeSocket: makeSocket)
+        registry.register(self)
+    }
+
+    var audioReady: Bool { audioPipeline?.isRunning == true }
+    var routeSwitchCount: Int { audioPipeline?.routeSwitchCount ?? 0 }
+
+    var audibleReplyLatencyMs: Int? {
+        guard let start = turns.learnerTurnEndedAt,
+              let rendered = audioPipeline?.firstOutputTime,
+              rendered >= start else {
+            return nil
+        }
+        return Int((rendered - start) / 1_000_000)
+    }
+
+    var speakerGapCount: Int? { audioPipeline?.gapCount }
+    var longestSpeakerGapMilliseconds: Int? { audioPipeline?.longestGapFrames.map { $0 / 24 } }
+
+    var outputAudioFrames: Int { playback.outputAudioFrames }
+    var renderedItemFrames: AVAudioFramePosition { playback.renderedItemFrames(pipeline: audioPipeline) }
+    var finishedPlayingItem: Bool { playback.finishedPlayingItem(pipeline: audioPipeline) }
+    var remainingItemFrames: AVAudioFramePosition { playback.remainingItemFrames(pipeline: audioPipeline) }
+
+    func setMuted(_ muted: Bool) {
+        state.muted = muted
+        turns.setMuted(muted)
+        if muted {
+            meters.inputAudioLevel = 0
+        }
+    }
+
+    func toggleMuted() {
+        setMuted(!state.muted)
+    }
+
+    func start(
+        provider: ProviderConfig,
+        model: String,
+        approval: AutomaticAIRecipientPlan.Entry,
+        practiceInstructions: String? = nil,
+        practiceLanguage: String? = nil,
+        practiceHistory: [RealtimeHistoryTurn] = [],
+        tapToTalk: Bool = false,
+        chatContext: ConversationVoiceContext? = nil,
+        tools: [LLMToolDefinition] = [],
+        practiceCall: PracticeCall? = nil,
+        ledgerConversationID: UUID? = nil,
+        isCurrent: () -> Bool = { true }
+    ) async {
+        guard !state.isRunning, transcript.lines.isEmpty, !AppLockController.shared.effectiveIsLocked() else { return }
+
+        let id = UUID()
+        self.practiceCall = practiceCall
+        self.activeProviderRef = provider
+        let convID = ledgerConversationID ?? practiceCall?.chat.id ?? UUID()
+        usageRecorder.configure(
+            provider: provider,
+            modelID: model,
+            conversationID: convID,
+            isCoaching: practiceInstructions != nil
+        )
+
+        state.resetForStart(generation: id, tapToTalk: tapToTalk)
+        meters.reset()
+        transcript.reset()
+        playback.reset()
+        turns.resetForStart()
+        multimodal.reset(state: state)
+
+        coaching = practiceInstructions != nil
+        inChat = chatContext != nil
+        needsGreeting = coaching && practiceHistory.isEmpty
+        activeResponse = nil
+        cancelledResponses.removeAll()
+        cancelEventIDs.removeAll()
+
+        do {
+            try AppCompliance.requireConsent()
+            if pcmInput == nil, !(await AVAudioApplication.requestRecordPermission()) {
+                throw ModelTaskError.invalid(String(localized: "请允许麦克风访问"))
+            }
+            guard state.phase.generation == id, state.isRunning else { return }
+            let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let backend = LiveVoicePolicy.backend(for: provider),
+                  LiveVoicePolicy.supports(provider),
+                  !trimmedModel.isEmpty else {
+                throw ModelTaskError.invalid(String(localized: "请选择支持实时音频的官方账号和模型"))
+            }
+            guard isCurrent() else { throw AppCompliance.RequestChanged() }
+            try AppCompliance.requireConsent()
+
+            let isCoaching = coaching
+            let connectionCheck = provider.transmissionCheck()
+            transport.validateSocketConnection = { [weak provider] in
+                guard let provider,
+                      approval == LiveVoicePolicy.microphoneApproval(provider: provider, model: trimmedModel, coaching: isCoaching) else {
+                    throw AppCompliance.RequestChanged()
+                }
+                try connectionCheck()
+            }
+            let originalAddress = provider.baseURL
+            let originalProtocol = provider.protocolType
+            let originalAccount = provider.credentialID
+            transport.validateProvider = { [weak provider] in
+                guard let provider,
+                      provider.modelContext != nil, !provider.isDeleted, provider.isEnabled,
+                      provider.baseURL == originalAddress, provider.protocolType == originalProtocol,
+                      provider.credentialID == originalAccount else {
+                    throw AppCompliance.RequestChanged()
+                }
+                try AppCompliance.requireConsent()
+                guard AppCompliance.hasAcceptedAutomaticRecipients([approval.scope]) else { throw AppCompliance.ConsentRequired() }
+                guard !AppLockController.shared.effectiveIsLocked() else { throw AppCompliance.ConsentRequired() }
+            }
+
+            let builtInSpeaker = pcmInput == nil && AVAudioSession.sharedInstance().currentRoute.outputs.contains {
+                $0.portType == .builtInSpeaker
+            }
+            let seededHistory: [RealtimeHistoryTurn]
+            if let chatContext {
+                seededHistory = chatContext.history.map { RealtimeHistoryTurn(role: $0.role, text: $0.text) }
+            } else {
+                seededHistory = practiceHistory
+            }
+
+            let config = RealtimeSessionConfiguration(
+                model: trimmedModel,
+                instructions: chatContext?.instructions ?? practiceInstructions,
+                history: seededHistory,
+                usesTapTurns: tapToTalk,
+                isCoaching: coaching,
+                isInChat: inChat,
+                practiceLanguage: practiceLanguage,
+                builtInSpeakerActive: builtInSpeaker,
+                needsInitialGreeting: needsGreeting,
+                tools: tools
+            )
+            activeBackend = backend
+            initialHistory = config.history
+            activeConfig = config
+
+            let adapter = RealtimeVoiceAdapterFactory.makeAdapter(for: backend)
+            activeAdapter = adapter
+
+            try await openSocketAndStartReceiver(
+                adapter: adapter,
+                provider: provider,
+                config: config,
+                generationID: id
+            )
+        } catch {
+            if state.phase.generation == id {
+                fail(error.localizedDescription)
+            }
+        }
+    }
+
+    private func openSocketAndStartReceiver(
+        adapter: any RealtimeVoiceProtocolAdapter,
+        provider: ProviderConfig,
+        config: RealtimeSessionConfiguration,
+        generationID id: UUID
+    ) async throws {
+        try await transport.openAndReceive(
+            adapter: adapter,
+            provider: provider,
+            config: config,
+            generationID: id,
+            state: state,
+            onFrame: { [weak self] json, socket in
+                guard let self else { return }
+                try await self.processIncomingFrame(json, socket: socket, generationID: id)
+            },
+            onFailure: { [weak self] message, failedGen in
+                guard let self, self.state.phase.generation == failedGen else { return }
+                self.fail(message)
+            }
+        )
+    }
+
+    private func processIncomingFrame(
+        _ json: [String: Any],
+        socket: any LiveVoiceSocket,
+        generationID id: UUID
+    ) async throws {
+        guard var adapter = activeAdapter else { return }
+        let events = adapter.decodeServerFrame(json, rates: usageRecorder.activeAudioRates)
+        activeAdapter = adapter
+
+        for event in events {
+            guard state.phase.generation == id, state.isRunning else { return }
+            try await handleDecodedEvent(event, socket: socket, generationID: id, requireRunning: true)
+        }
+    }
+
+    private func handleDecodedEvent(
+        _ event: RealtimeServerEvent,
+        socket: (any LiveVoiceSocket)?,
+        generationID id: UUID?,
+        requireRunning: Bool
+    ) async throws {
+        if try handleSharedEvent(event, requireRunning: requireRunning) {
+            // Post-processing for events that may also issue outbound socket frames.
+            switch event {
+            case .responseCreated(let responseID):
+                guard requireRunning, let socket else { return }
+                if state.usesTapTurns, state.manualTurn == .preparing || state.manualTurn == .recording {
+                    try await cancelResponse(responseID, on: socket)
+                }
+            default:
+                break
+            }
+            return
+        }
+
+        switch event {
+        case .setupCompleted:
+            guard requireRunning, let socket, let id else { return }
+            if let adapter = activeAdapter {
+                try await transport.sendValidatedFrames(adapter.postSetupFrames(for: activeConfig), to: socket) {
+                    state.isRunning && state.phase.generation == id
+                }
+            }
+            if audioPipeline == nil {
+                state.status = String(localized: "正在检查麦克风…")
+                try await startAudioPipeline(socket: socket, generationID: id)
+                if pcmInput != nil {
+                    try await audioBecameReady(socket)
+                }
+            }
+
+        case .speechStarted(let itemID):
+            let detectedAt = DispatchTime.now().uptimeNanoseconds
+            if inChat {
+                if let itemID { try transcript.rememberItem(itemID) }
+                if let activeResponse { cancelledResponses.insert(activeResponse) }
+            }
+            if coaching || inChat, let itemID {
+                try transcript.rememberItem(itemID)
+                turns.automaticUtterance = itemID
+                transcript.markPending(itemID)
+            }
+            let truncate = playback.interrupt(
+                pipeline: audioPipeline,
+                adapter: activeAdapter,
+                transcript: transcript,
+                meters: meters,
+                state: state,
+                markTranscriptInterrupted: inChat || coaching || practiceCall != nil
+            )
+            if let truncate, let socket {
+                state.lastBargeInLocalStopMs = Double(DispatchTime.now().uptimeNanoseconds - detectedAt) / 1_000_000
+                try await transport.send(truncate, to: socket)
+                try checkpoint?(transcript.lines)
+            }
+            try savePracticeCheckpoint()
+
+        case .toolCall(let callID, let name, let argumentsJSON):
+            guard !state.isFinishing, let socket, let id else { return }
+            multimodal.scheduleToolCall(
+                callID: callID,
+                name: name,
+                argumentsJSON: argumentsJSON,
+                socket: socket,
+                generationID: id,
+                state: state,
+                transport: transport,
+                adapterProvider: { [weak self] in self?.activeAdapter },
+                onFail: { [weak self] message in self?.fail(message) }
+            )
+
+        default:
+            break
+        }
+    }
+
+    /// Single shared synchronous event handler serving both live WebSocket frames and `ingestGeminiServerContent(_:)`.
+    private func handleSharedEvent(_ event: RealtimeServerEvent, requireRunning: Bool) throws -> Bool {
+        switch event {
+        case .serverError(let code, let eventID, let message):
+            if code == "response_cancel_not_active",
+               let eventID,
+               cancelEventIDs.remove(eventID) != nil {
+                return true
+            }
+            throw ModelTaskError.invalid(message)
+
+        case .turnModeUpdated(let tapMode):
+            if state.changingTurnMode && !state.isFinishing {
+                state.changingTurnMode = false
+                state.usesTapTurns = tapMode
+                activeConfig.usesTapTurns = tapMode
+                state.manualTurn = .idle
+                state.status = tapMode ? String(localized: "轮流发言已就绪") : String(localized: "正在通话 · 可以直接插话")
+            }
+
+        case .itemRegistered(let itemID):
+            try transcript.rememberItem(itemID)
+
+        case .usageMeterStarted(let key, let kind):
+            if let practiceCall {
+                try practiceCall.meter(key, kind: kind)
+            } else {
+                usageRecorder.meterOpenAI(key, kind: kind)
+            }
+
+        case .usageMeterFinished(let key, let kind, let status, let rawUsageJSON, let meter):
+            if kind == .practiceTranscription {
+                transcript.clearPending(key)
+            }
+            let usageDict = rawUsageJSON.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
+            if let practiceCall {
+                try practiceCall.meter(key, kind: kind, usage: usageDict, status: status)
+            } else {
+                usageRecorder.meterOpenAI(key, kind: kind, usage: usageDict, preparsedMeter: meter, status: status)
+            }
+
+        case .responseCreated(let responseID):
+            activeResponse = responseID
+            if requireRunning, state.usesTapTurns, state.manualTurn == .waiting {
+                state.manualTurn = .idle
+                state.status = String(localized: "点「我来说」开始下一句。")
+            }
+
+        case .audioDelta(let itemID, let responseID, let contentIndex, let pcmData):
+            let isCancelledOutput = responseID.map(cancelledResponses.contains) == true
+            guard !state.isFinishing, !isCancelledOutput else { return true }
+            if requireRunning {
+                playback.enqueueAudio(
+                    itemID: itemID,
+                    contentIndex: contentIndex,
+                    pcmData: pcmData,
+                    pipeline: audioPipeline,
+                    meters: meters
+                )
+            } else {
+                playback.enqueueDirectPCM(pcmData, pipeline: audioPipeline)
+            }
+
+        case .audioDone(let itemID):
+            playback.finishItem(itemID, pipeline: audioPipeline, meters: meters)
+
+        case .speechStopped:
+            turns.learnerTurnEndedAt = DispatchTime.now().uptimeNanoseconds
+
+        case .inputAudioCommitted(let itemID):
+            if let itemID { try transcript.rememberItem(itemID) }
+            if turns.automaticUtterance == itemID { turns.automaticUtterance = nil }
+            turns.waitingForCommit = false
+            if coaching || inChat, let itemID { transcript.markPending(itemID) }
+            try savePracticeCheckpoint()
+
+        case .transcriptFailed(let itemID):
+            if let itemID { transcript.clearPending(itemID) }
+            transcript.markIncomplete()
+            try savePracticeCheckpoint()
+
+        case .transcriptDelta(let itemID, let responseID, let role, let text, let isFinal, let replacesExisting):
+            let isCancelledOutput = responseID.map(cancelledResponses.contains) == true
+            if role == .assistant {
+                guard !state.isFinishing, !isCancelledOutput, !playback.isDiscarded(itemID) else { return true }
+                try transcript.transcribe(item: itemID, role: .assistant, text: text, replaceIfExisting: replacesExisting, final: isFinal)
+                if isFinal {
+                    transcript.clearPending(itemID)
+                    try savePracticeCheckpoint()
+                    try checkpoint?(transcript.lines)
+                }
+            } else {
+                if (activeAdapter?.suppressesInterimUserTranscriptsInCoaching == true) && !isFinal && !inChat && requireRunning {
+                    return true
+                }
+                try transcript.transcribe(item: itemID, role: .user, text: text, replaceIfExisting: replacesExisting, final: isFinal)
+                if isFinal {
+                    transcript.clearPending(itemID)
+                    try savePracticeCheckpoint()
+                    try checkpoint?(transcript.lines)
+                }
+            }
+
+        case .transcriptFinalized(let itemID, _):
+            if transcript.finalize(item: itemID) {
+                turns.waitingForCommit = false
+                try savePracticeCheckpoint()
+                try checkpoint?(transcript.lines)
+            }
+
+        case .interrupted(let itemID):
+            meters.outputAudioLevel = 0
+            transcript.markInterrupted(item: itemID)
+            _ = playback.interrupt(
+                pipeline: audioPipeline,
+                adapter: activeAdapter,
+                transcript: transcript,
+                meters: meters,
+                state: state,
+                markTranscriptInterrupted: !requireRunning || inChat || coaching || practiceCall != nil
+            )
+            try savePracticeCheckpoint()
+            try checkpoint?(transcript.lines)
+
+        case .toolCallCancelled(let callIDs):
+            multimodal.cancelToolCalls(callIDs, state: state)
+
+        case .responseFinished(let responseID, let errorMessage):
+            if let errorMessage {
+                throw ModelTaskError.invalid(errorMessage)
+            }
+            if responseID == activeResponse {
+                activeResponse = nil
+            }
+            meters.outputAudioLevel = 0
+
+        case .geminiTurnActivityStarted:
+            usageRecorder.rotateClosedGeminiTurnIfNeeded(startsNewTurnActivity: true)
+
+        case .geminiUsageUpdated(let meter):
+            usageRecorder.recordGeminiMeter(meter)
+
+        case .geminiTurnCompleted(let status):
+            activeResponse = nil
+            turns.waitingForCommit = false
+            meters.outputAudioLevel = 0
+            usageRecorder.finishGeminiTurn(status: status)
+
+        case .setupCompleted, .speechStarted, .toolCall:
+            return false
+        }
+        return true
+    }
+
+    private func startAudioPipeline(socket: any LiveVoiceSocket, generationID id: UUID) async throws {
+        guard let adapter = activeAdapter else { return }
+        let pipeline = VoiceAudioPipeline(pcmInput: pcmInput, captureMuted: turns.captureMuted)
+        audioPipeline = pipeline
+
+        try await pipeline.start(
+            inputSampleRate: adapter.inputSampleRate,
+            coaching: coaching,
+            onFirstAudioCaptured: { [weak self] in
+                guard let self, self.state.phase.generation == id, let currentSocket = self.transport.socket else { return }
+                try await self.audioBecameReady(currentSocket)
+            },
+            onRouteChanged: { [weak self] route in
+                guard let self, self.state.phase.generation == id else { return }
+                self.activeConfig.builtInSpeakerActive = route.builtInSpeakerActive
+                if self.coaching && !self.state.usesTapTurns && self.pcmInput == nil {
+                    self.state.speakerRequiresTapTurns = route.builtInSpeakerActive && !route.echoCancelled
+                    if self.state.speakerRequiresTapTurns && self.state.isReadyForSpeech {
+                        Task { await self.switchToTapTurns() }
+                    }
+                }
+            },
+            onFatalError: { [weak self] message in
+                guard let self, self.state.phase.generation == id else { return }
+                self.fail(message)
+            }
+        )
+
+        guard state.phase.generation == id, state.isRunning else { throw CancellationError() }
+
+        turns.startCapturePump(
+            pipeline: pipeline,
+            generationID: id,
+            isCoaching: coaching,
+            isInChat: inChat,
+            state: state,
+            meters: meters,
+            transport: transport,
+            adapterProvider: { [weak self] in self?.activeAdapter },
+            observeMicrophoneProvider: { [weak self] in self?.observeMicrophone },
+            onFail: { [weak self] message in self?.fail(message) }
+        )
+    }
+
+    private func audioBecameReady(_ socket: any LiveVoiceSocket) async throws {
+        guard case .connecting(let id) = state.phase, !state.isFinishing else { return }
+        state.phase = .active(generation: id)
+        if state.connectedAt == nil { state.connectedAt = Date() }
+        if let practiceCall {
+            practiceCall.connected()
+            try savePracticeCheckpoint()
+            checkpointTimer?.cancel()
+            checkpointTimer = Task { @MainActor [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(15))
+                    guard !Task.isCancelled, let self, self.state.phase.generation == id else { return }
+                    do { try self.savePracticeCheckpoint() }
+                    catch { self.fail(error.localizedDescription); return }
+                }
+            }
+        }
+        if state.speakerRequiresTapTurns {
+            await switchToTapTurns()
+            guard state.isRunning, state.usesTapTurns, !state.isFinishing else { return }
+        }
+        state.status = state.usesTapTurns ? String(localized: "轮流发言已就绪") : String(localized: "正在通话 · 可以直接插话")
+        if needsGreeting, let adapter = activeAdapter {
+            needsGreeting = false
+            activeConfig.needsInitialGreeting = false
+            if state.usesTapTurns { state.manualTurn = .waiting }
+            try await transport.sendValidatedFrames(
+                adapter.greetingFrames(for: RealtimeSessionConfiguration(
+                    model: activeConfig.model,
+                    instructions: activeConfig.instructions,
+                    history: activeConfig.history,
+                    usesTapTurns: state.usesTapTurns,
+                    isCoaching: coaching,
+                    isInChat: inChat,
+                    practiceLanguage: activeConfig.practiceLanguage,
+                    builtInSpeakerActive: activeConfig.builtInSpeakerActive,
+                    needsInitialGreeting: true,
+                    tools: activeConfig.tools
+                )),
+                to: socket,
+                shouldContinue: { state.phase.generation == id && state.isRunning }
+            )
+        }
+    }
+
+    /// Switches to manual tap-to-talk while retaining the current conversation.
+    func switchToTapTurns() async {
+        await turns.switchToTapTurns(
+            state: state,
+            isSessionManagedTurns: coaching || inChat,
+            transport: transport,
+            adapter: activeAdapter,
+            updateAdapter: { [weak self] updated in self?.activeAdapter = updated },
+            rotateSocket: { [weak self] tapMode, genID in
+                try await self?.rotateSocketForTurnMode(tapToTalk: tapMode, generationID: genID)
+            },
+            onFail: { [weak self] message in self?.fail(message) }
+        )
+    }
+
+    /// Switches back to automatic server VAD when echo cancellation allows hands-free speaking.
+    func switchToAutomaticTurns() async {
+        await turns.switchToAutomaticTurns(
+            state: state,
+            isSessionManagedTurns: coaching || inChat,
+            isCoaching: coaching,
+            builtInSpeakerActive: audioPipeline?.builtInSpeakerActive ?? false,
+            transport: transport,
+            adapter: activeAdapter,
+            rotateSocket: { [weak self] tapMode, genID in
+                try await self?.rotateSocketForTurnMode(tapToTalk: tapMode, generationID: genID)
+            },
+            onFail: { [weak self] message in self?.fail(message) }
+        )
+        if !state.usesTapTurns {
+            activeConfig.usesTapTurns = false
+        }
+    }
+
+    private func rotateSocketForTurnMode(tapToTalk: Bool, generationID id: UUID) async throws {
+        guard let provider = activeProviderRef else { throw LLMError.unavailableModel }
+        _ = playback.interrupt(
+            pipeline: audioPipeline,
+            adapter: activeAdapter,
+            transcript: transcript,
+            meters: meters,
+            state: state,
+            markTranscriptInterrupted: inChat || coaching || practiceCall != nil
+        )
+        transport.close()
+
+        let currentTurns = transcript.lines
+            .filter { $0.isFinal && !$0.text.isEmpty && !$0.interrupted }
+            .map { RealtimeHistoryTurn(role: $0.role, text: $0.text) }
+        var updatedConfig = activeConfig
+        updatedConfig.history = initialHistory + currentTurns
+        updatedConfig.usesTapTurns = tapToTalk
+        updatedConfig.needsInitialGreeting = false
+        activeConfig = updatedConfig
+
+        let newAdapter = RealtimeVoiceAdapterFactory.makeAdapter(for: activeBackend)
+        activeAdapter = newAdapter
+        try await openSocketAndStartReceiver(adapter: newAdapter, provider: provider, config: updatedConfig, generationID: id)
+        state.changingTurnMode = false
+        state.usesTapTurns = tapToTalk
+        state.manualTurn = .idle
+        state.status = tapToTalk ? String(localized: "轮流发言已就绪") : String(localized: "正在通话 · 可以直接插话")
+    }
+
+    func beginManualTurn() async {
+        await turns.beginManualTurn(
+            state: state,
+            transport: transport,
+            adapter: activeAdapter,
+            interruptPlayback: { [weak self] in
+                guard let self else { return nil }
+                return self.playback.interrupt(
+                    pipeline: self.audioPipeline,
+                    adapter: self.activeAdapter,
+                    transcript: self.transcript,
+                    meters: self.meters,
+                    state: self.state,
+                    markTranscriptInterrupted: self.inChat || self.coaching || self.practiceCall != nil
+                )
+            },
+            cancelActiveResponse: { [weak self] in
+                guard let self, let response = self.activeResponse, let socket = self.transport.socket else { return }
+                try await self.cancelResponse(response, on: socket)
+            },
+            saveCheckpoint: { [weak self] in
+                try self?.savePracticeCheckpoint()
+            },
+            onFail: { [weak self] message in self?.fail(message) }
+        )
+    }
+
+    private func cancelResponse(_ response: String, on socket: any LiveVoiceSocket) async throws {
+        guard cancelledResponses.insert(response).inserted else { return }
+        let eventID = UUID().uuidString
+        guard let frame = activeAdapter?.cancelResponseFrame(responseID: response, eventID: eventID) else { return }
+        cancelEventIDs.insert(eventID)
+        try await transport.send(frame, to: socket)
+    }
+
+    func submitManualTurn() async {
+        await turns.submitManualTurn(
+            state: state,
+            isInChat: inChat,
+            transport: transport,
+            adapter: activeAdapter,
+            saveCheckpoint: { [weak self] in
+                try self?.savePracticeCheckpoint()
+            },
+            onFail: { [weak self] message in self?.fail(message) }
+        )
+    }
+
+    func finishPractice() async {
+        await finishWithTranscript()
+    }
+
+    func finishWithTranscript() async {
+        guard let id = state.phase.generation, state.isRunning, !state.isFinishing else { return }
+        let wasReadyForSpeech = state.phase.isReadyForSpeech
+        state.phase = .finishing(generation: id)
+        if inChat || coaching || practiceCall != nil {
+            _ = playback.interrupt(
+                pipeline: audioPipeline,
+                adapter: activeAdapter,
+                transcript: transcript,
+                meters: meters,
+                state: state,
+                markTranscriptInterrupted: true,
+                resumePlayer: false
+            )
+        }
+        audioPipeline?.stopAndDiscardPlayback(resumePlayer: false)
+        turns.discardRecordedAudio(state: state)
+        state.status = String(localized: "正在保存最后一句…")
+        if !state.usesTapTurns, wasReadyForSpeech, let socket = transport.socket {
+            try? await turns.flushAutomaticTurn(adapter: activeAdapter, socket: socket, transport: transport)
+        }
+        if practiceCall != nil || coaching, let activeResponse, let socket = transport.socket {
+            try? await cancelResponse(activeResponse, on: socket)
+        }
+        for tick in 0..<40 {
+            guard state.phase.generation == id, !Task.isCancelled else { return }
+            if !turns.waitingForCommit
+                && !transcript.hasPendingTranscripts
+                && (activeResponse == nil || (practiceCall == nil && !coaching))
+                && (state.usesTapTurns || tick >= 8) {
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        guard state.phase.generation == id else { return }
+        if turns.waitingForCommit || transcript.hasPendingTranscripts {
+            transcript.markIncomplete()
+        }
+        state.finishedPracticeNormally = true
+        stop()
+    }
+
+    /// Encodes a captured camera photo or book page into a compact metadata-stripped JPEG and streams it into the live call.
+    func sendImage(_ image: UIImage, caption: String? = nil, triggerResponse: Bool = true) async {
+        await multimodal.sendImage(
+            image,
+            caption: caption,
+            triggerResponse: triggerResponse,
+            state: state,
+            transport: transport,
+            adapter: activeAdapter
+        )
+    }
+
+    /// Sends a pre-encoded JPEG frame into the active realtime voice session.
+    func sendImageFrame(jpegData: Data, caption: String? = nil, triggerResponse: Bool = true) async throws {
+        try await multimodal.sendImageFrame(
+            jpegData: jpegData,
+            caption: caption,
+            triggerResponse: triggerResponse,
+            state: state,
+            transport: transport,
+            adapter: activeAdapter
+        )
+    }
+
+    private func fail(_ message: String) {
+        stop()
+        state.lastFailure = message
+        state.status = message
+    }
+
+    func stop() {
+        if inChat || coaching || practiceCall != nil {
+            _ = playback.interrupt(
+                pipeline: audioPipeline,
+                adapter: activeAdapter,
+                transcript: transcript,
+                meters: meters,
+                state: state,
+                markTranscriptInterrupted: true,
+                resumePlayer: false
+            )
+        }
+        checkpointTimer?.cancel()
+        checkpointTimer = nil
+        multimodal.reset(state: state)
+        if (coaching || inChat) && (turns.waitingForCommit || transcript.hasPendingTranscripts || turns.hasBufferedAudio) {
+            transcript.markIncomplete()
+        }
+        state.markEnded()
+        turns.cancel()
+        turns.discardRecordedAudio(state: state)
+        transport.reset()
+        audioPipeline?.stop()
+        audioPipeline = nil
+        meters.reset()
+        state.status = String(localized: "通话已结束")
+        if practiceCall == nil {
+            usageRecorder.finalizeActiveRecords()
+        }
+        do { try savePracticeIfNeeded() }
+        catch { state.lastFailure = error.localizedDescription }
+    }
+
+    // MARK: - Direct Metering & ServerContent Hooks (Single Unified Pipeline)
+
+    func configureStandaloneMetering(provider: ProviderConfig, modelID: String, conversationID: UUID) {
+        activeProviderRef = provider
+        activeBackend = LiveVoicePolicy.backend(for: provider) ?? .openAI
+        activeAdapter = RealtimeVoiceAdapterFactory.makeAdapter(for: activeBackend)
+        usageRecorder.configure(provider: provider, modelID: modelID, conversationID: conversationID)
+    }
+
+    func meterStandaloneRealtime(
+        _ key: String,
+        kind: RequestKind,
+        usage: [String: Any]? = nil,
+        status: RequestStatus = .running
+    ) {
+        usageRecorder.meterOpenAI(key, kind: kind, usage: usage, status: status)
+    }
+
+    func recordGeminiUsage(_ usageMeta: [String: Any]) {
+        guard practiceCall == nil else { return }
+        usageRecorder.recordGeminiUsage(usageMeta)
+    }
+
+    /// Feeds raw Gemini `serverContent` payloads directly into the unified protocol event pipeline.
+    func ingestGeminiServerContent(_ content: [String: Any]) {
+        if activeAdapter == nil {
+            activeAdapter = GeminiLiveVoiceAdapter()
+        }
+        guard var adapter = activeAdapter else { return }
+        let events = adapter.decodeServerFrame(["serverContent": content], rates: usageRecorder.activeAudioRates)
+        activeAdapter = adapter
+        do {
+            for event in events {
+                _ = try handleSharedEvent(event, requireRunning: false)
+            }
+        } catch {
+            fail(error.localizedDescription)
+        }
+    }
+
+    private func savePracticeCheckpoint() throws {
+        try practiceCall?.checkpoint(
+            transcript.lines,
+            incomplete: transcript.incompleteTranscript,
+            tapToTalk: state.speakerRequiresTapTurns ? nil : state.usesTapTurns,
+            interrupted: transcript.interruptedTutorLines,
+            pending: turns.waitingForCommit || transcript.hasPendingTranscripts || state.manualTurn == .recording
+        )
+    }
+
+    func savePracticeIfNeeded() throws {
+        try practiceCall?.close(self, completed: state.finishedPracticeNormally)
+        practiceCall = nil
+    }
+}

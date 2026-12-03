@@ -34,7 +34,7 @@ struct CoachRoleplayStudioView: View {
     @State private var speechCoach = EnglishSpeechCoachService.shared
     @State private var preferences = AppPreferences.shared
     @State private var consent = AIConsentGate()
-    @State private var voice = LiveVoiceSession()
+    @State private var voice = LiveVoiceRuntime()
 
     @State private var mode: CoachPracticeMode
     @State private var realtimeProviderID: UUID?
@@ -85,7 +85,7 @@ struct CoachRoleplayStudioView: View {
     private var theme: DS.AccentTheme { preferences.accentTheme }
 
     private var realtimeProviders: [ProviderConfig] {
-        providers.filter(LiveVoiceSession.supports)
+        providers.filter(LiveVoicePolicy.supports)
     }
 
     private var selectedRealtimeProvider: ProviderConfig? {
@@ -171,7 +171,7 @@ struct CoachRoleplayStudioView: View {
                                 .fontWeight(.semibold)
                         }
                     }
-                    .disabled(isSending || isReviewingOrArchiving || voice.isFinishing)
+                    .disabled(isSending || isReviewingOrArchiving || voice.state.isFinishing)
                     .accessibilityIdentifier("practice.finish")
                 }
             }
@@ -208,14 +208,14 @@ struct CoachRoleplayStudioView: View {
                     }
                 }
             }
-            .onChange(of: voice.running) { _, running in
+            .onChange(of: voice.state.isRunning) { _, running in
                 if running {
                     oldIdleTimer = UIApplication.shared.isIdleTimerDisabled
                     UIApplication.shared.isIdleTimerDisabled = true
                 } else {
                     restoreIdleTimer()
                     flushVoiceLines(ending: true)
-                    if let failure = voice.lastFailure {
+                    if let failure = voice.state.lastFailure {
                         errorMessage = failure
                     }
                 }
@@ -266,7 +266,7 @@ struct CoachRoleplayStudioView: View {
                     get: { mode },
                     set: { nextMode in
                         guard nextMode != mode else { return }
-                        if voice.running {
+                        if voice.state.isRunning {
                             Task {
                                 await voice.finishWithTranscript()
                                 flushVoiceLines(ending: true)
@@ -302,7 +302,7 @@ struct CoachRoleplayStudioView: View {
 
             Toggle("AI 复盘", isOn: $includesAIReview)
                 .font(.subheadline)
-                .disabled(isReviewingOrArchiving || voice.isFinishing)
+                .disabled(isReviewingOrArchiving || voice.state.isFinishing)
                 .accessibilityIdentifier("practice.aiReview")
 
             if let lesson = store.activeLesson, isDailyLesson {
@@ -396,9 +396,9 @@ struct CoachRoleplayStudioView: View {
                         }
                     }
 
-                    if voice.running {
+                    if voice.state.isRunning {
                         let existingIDs = Set(sharedTurns.map(\.id))
-                        let livePending = voice.lines.filter { !existingIDs.contains($0.id) && !$0.text.isEmpty }
+                        let livePending = voice.transcript.lines.filter { !existingIDs.contains($0.id) && !$0.text.isEmpty }
                         ForEach(livePending) { pending in
                             HStack(spacing: 6) {
                                 ProgressView().controlSize(.mini)
@@ -432,7 +432,7 @@ struct CoachRoleplayStudioView: View {
                     proxy.scrollTo("STUDIO_BOTTOM", anchor: .bottom)
                 }
             }
-            .onChange(of: voice.lines.last?.text) { _, _ in
+            .onChange(of: voice.transcript.lines.last?.text) { _, _ in
                 proxy.scrollTo("STUDIO_BOTTOM", anchor: .bottom)
             }
         }
@@ -555,20 +555,20 @@ struct CoachRoleplayStudioView: View {
 
     @ViewBuilder
     private var realtimeDeck: some View {
-        if voice.running || callStartedOnce {
+        if voice.state.isRunning || callStartedOnce {
             RealtimeVoiceCallControlBar(
                 voice: voice,
                 providerName: activeProviderName,
                 modelID: activeRealtimeModelID,
-                endButtonTitle: voice.running ? (includesAIReview ? String(localized: "挂断并批注") : String(localized: "挂断并保存转写")) : String(localized: "切换回合精练"),
+                endButtonTitle: voice.state.isRunning ? (includesAIReview ? String(localized: "挂断并批注") : String(localized: "挂断并保存转写")) : String(localized: "切换回合精练"),
                 endButtonAccessibilityID: "practice.hangup",
-                onResumeInterrupted: (!voice.running && selectedRealtimeProvider != nil) ? {
+                onResumeInterrupted: (!voice.state.isRunning && selectedRealtimeProvider != nil) ? {
                     if let provider = selectedRealtimeProvider {
                         startRealtimeCall(provider: provider)
                     }
                 } : nil,
                 onEndCall: {
-                    if voice.running {
+                    if voice.state.isRunning {
                         finishPractice(archive: false)
                     } else {
                         mode = .turnBased
@@ -742,7 +742,7 @@ struct CoachRoleplayStudioView: View {
             .map { RealtimeHistoryTurn(role: $0.speaker == .tutor ? .assistant : .user, text: $0.text) }
 
         if isDailyLesson, let lesson = store.activeLesson {
-            // If the learner hasn't spoken yet, pass empty history so `LiveVoiceSession.needsGreeting`
+            // If the learner hasn't spoken yet, pass empty history so `LiveVoiceRuntime` triggers an initial greeting
             // triggers an immediate spoken opening instead of starting silent.
             let history = lesson.learnerTurnCount == 0 ? [] : allHistory
             let targetPhrases = lesson.chunks.map { "• \($0.phrase) (\($0.meaningZh))" }.joined(separator: "\n")
@@ -783,11 +783,11 @@ struct CoachRoleplayStudioView: View {
 
     private func startRealtimeCall(provider: ProviderConfig) {
         let modelID = RealtimeModelDiscoveryPicker.resolvedModelID(for: provider)
-        guard !modelID.isEmpty, !voice.running else { return }
+        guard !modelID.isEmpty, !voice.state.isRunning else { return }
         let voiceConnection = AutomaticAIRecipientPlan.Entry.connectionIdentity(for: provider)
-        let microphone = LiveVoiceSession.microphoneApproval(provider: provider, model: modelID, coaching: true)
+        let microphone = LiveVoicePolicy.microphoneApproval(provider: provider, model: modelID, coaching: true)
         let voiceIsCurrent = {
-            selectedRealtimeProvider?.id == provider.id && LiveVoiceSession.supports(provider) &&
+            selectedRealtimeProvider?.id == provider.id && LiveVoicePolicy.supports(provider) &&
                 RealtimeModelDiscoveryPicker.resolvedModelID(for: provider) == modelID &&
                 AutomaticAIRecipientPlan.Entry.connectionIdentity(for: provider) == voiceConnection
         }
@@ -814,7 +814,7 @@ struct CoachRoleplayStudioView: View {
             activeMicrophoneScope = microphone.scope
             realtimeBaselineSeconds = freeSession?.callSeconds ?? 0
             callStartedOnce = true
-            voice.lines = []
+            voice.transcript.reset()
 
             let payload = buildRealtimeInstructionsAndHistory()
             let convID = ledgerSessionID
@@ -848,17 +848,17 @@ struct CoachRoleplayStudioView: View {
     }
 
     private func flushVoiceLines(ending: Bool) {
-        guard !voice.lines.isEmpty else { return }
-        let elapsed = voice.elapsedCallSeconds
+        guard !voice.transcript.lines.isEmpty else { return }
+        let elapsed = voice.state.elapsedCallSeconds
         if isDailyLesson {
-            store.syncRealtimeLinesToActiveLesson(voice.lines, ending: ending)
+            store.syncRealtimeLinesToActiveLesson(voice.transcript.lines, ending: ending)
         } else if let session = freeSession {
             store.syncRealtimeLinesToFreeSession(
                 sessionID: session.id,
-                lines: voice.lines,
+                lines: voice.transcript.lines,
                 addedCallSeconds: realtimeBaselineSeconds + elapsed,
-                incomplete: voice.incompleteTranscript,
-                tapToTalk: voice.speakerRequiresTapTurns ? nil : voice.usesTapTurns,
+                incomplete: voice.transcript.incompleteTranscript,
+                tapToTalk: voice.state.speakerRequiresTapTurns ? nil : voice.state.usesTapTurns,
                 ending: ending
             )
         }
@@ -975,7 +975,7 @@ struct CoachRoleplayStudioView: View {
         isReviewingOrArchiving = true
         let sessionID = ledgerSessionID
         finishTask = Task { @MainActor in
-            if voice.running {
+            if voice.state.isRunning {
                 await voice.finishWithTranscript()
                 flushVoiceLines(ending: true)
             }
@@ -1061,7 +1061,7 @@ struct CoachRoleplayStudioView: View {
         isReviewingOrArchiving = false
         startCallTask?.cancel()
         startCallTask = nil
-        if voice.running {
+        if voice.state.isRunning {
             voice.stop()
         }
         flushVoiceLines(ending: true)

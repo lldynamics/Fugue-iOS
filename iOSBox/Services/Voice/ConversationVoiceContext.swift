@@ -93,7 +93,7 @@ final class ConversationVoiceWriter {
         firstIndex = chat.nextMessageSortIndex()
     }
 
-    func save(_ lines: [LiveVoiceSession.Line], ending: Bool = false) throws {
+    func save(_ lines: [LiveVoiceLine], ending: Bool = false) throws {
         guard chat.modelContext != nil, !chat.isDeleted else { throw AppCompliance.RequestChanged() }
         let ready = lines.filter { !$0.text.isEmpty && ($0.isFinal || $0.interrupted || ending) }
         guard !ready.isEmpty else { return }

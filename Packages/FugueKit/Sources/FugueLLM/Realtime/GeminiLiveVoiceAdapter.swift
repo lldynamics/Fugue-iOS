@@ -6,6 +6,7 @@ public struct GeminiLiveVoiceAdapter: RealtimeVoiceProtocolAdapter {
     public let inputSampleRate: Int = 16_000
     public let outputSampleRate: Int = 24_000
     public let supportsInPlaceTurnModeSwitch: Bool = false
+    public let suppressesInterimUserTranscriptsInCoaching: Bool = false
 
     private let connectionID = UUID().uuidString
     private var nextTurnSequence: Int = 0
@@ -296,12 +297,25 @@ public struct GeminiLiveVoiceAdapter: RealtimeVoiceProtocolAdapter {
             return out
         }
 
+        if content["modelTurn"] != nil
+            || content["inputTranscription"] != nil
+            || content["outputTranscription"] != nil {
+            out.append(.geminiTurnActivityStarted)
+        }
+
         if let inputTrans = content["inputTranscription"] as? [String: Any],
            let text = inputTrans["text"] as? String,
            !text.isEmpty {
             let userID = ensureUserItemID(out: &out)
             let finished = (inputTrans["finished"] as? Bool) == true
-            out.append(.transcriptDelta(itemID: userID, role: .user, text: text, isFinal: false))
+            out.append(.transcriptDelta(
+                itemID: userID,
+                responseID: nil,
+                role: .user,
+                text: text,
+                isFinal: false,
+                replacesExisting: false
+            ))
             if finished {
                 out.append(.transcriptFinalized(itemID: userID, role: .user))
                 activeUserItemID = nil
@@ -312,7 +326,14 @@ public struct GeminiLiveVoiceAdapter: RealtimeVoiceProtocolAdapter {
            let text = outputTrans["text"] as? String,
            !text.isEmpty {
             let modelID = ensureModelItemID(out: &out)
-            out.append(.transcriptDelta(itemID: modelID, role: .assistant, text: text, isFinal: false))
+            out.append(.transcriptDelta(
+                itemID: modelID,
+                responseID: modelID,
+                role: .assistant,
+                text: text,
+                isFinal: false,
+                replacesExisting: false
+            ))
         }
 
         if let turn = content["modelTurn"] as? [String: Any],

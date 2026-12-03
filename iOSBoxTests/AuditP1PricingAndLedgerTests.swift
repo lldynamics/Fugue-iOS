@@ -672,7 +672,7 @@ struct APIConsumptionAuditFixesTests {
         #expect(abs((routerRecord.estimatedCost ?? 0) - 0.01234) < 1e-9)
     }
 
-    @Test("Standalone LiveVoiceSession records unpriced OpenAI/Gemini turns and backfills audio presets cleanly")
+    @Test("Standalone LiveVoiceRuntime records unpriced OpenAI/Gemini turns and backfills audio presets cleanly")
     func standaloneLiveVoiceMeteringAndPresetBackfill() throws {
         let db = try makeMemoryContainer()
         let ctx = db.mainContext
@@ -688,7 +688,7 @@ struct APIConsumptionAuditFixesTests {
         ctx.insert(openAIProvider)
         try ctx.save()
 
-        let session = LiveVoiceSession()
+        let session = LiveVoiceRuntime()
         session.configureStandaloneMetering(provider: openAIProvider, modelID: "gpt-realtime", conversationID: conversationID)
         session.meterStandaloneRealtime("resp_1", kind: .practiceVoice)
         session.meterStandaloneRealtime(
@@ -742,7 +742,7 @@ struct APIConsumptionAuditFixesTests {
             "promptTokensDetails": [["modality": "AUDIO", "tokenCount": 250]],
             "responseTokensDetails": [["modality": "AUDIO", "tokenCount": 100]]
         ])
-        session.receive(["turnComplete": true])
+        session.ingestGeminiServerContent(["turnComplete": true])
 
         let gemRecords = try ctx.fetch(FetchDescriptor<RequestRecord>()).filter { $0.modelID == "gemini-2.5-flash-native-audio-preview" }
         #expect(gemRecords.count == 1)

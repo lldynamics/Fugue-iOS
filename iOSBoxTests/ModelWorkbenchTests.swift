@@ -223,14 +223,14 @@ final class ModelWorkbenchTests: XCTestCase {
     }
 
     @MainActor func testLiveTranscriptsAppendDeltasAndKeepInterruptedTurnsSeparate() {
-        let voice = LiveVoiceSession()
-        voice.receive(["inputTranscription": ["text": "你好"]])
-        voice.receive(["outputTranscription": ["text": "请"]])
-        voice.receive(["outputTranscription": ["text": "说"]])
-        voice.receive(["interrupted": true])
-        voice.receive(["inputTranscription": ["text": "等等"]])
-        XCTAssertEqual(voice.lines.map(\.text), ["你好", "请说", "等等"])
-        XCTAssertEqual(voice.lines.map(\.role), [.user, .assistant, .user])
+        let voice = LiveVoiceRuntime()
+        voice.ingestGeminiServerContent(["inputTranscription": ["text": "你好"]])
+        voice.ingestGeminiServerContent(["outputTranscription": ["text": "请"]])
+        voice.ingestGeminiServerContent(["outputTranscription": ["text": "说"]])
+        voice.ingestGeminiServerContent(["interrupted": true])
+        voice.ingestGeminiServerContent(["inputTranscription": ["text": "等等"]])
+        XCTAssertEqual(voice.transcript.lines.map(\.text), ["你好", "请说", "等等"])
+        XCTAssertEqual(voice.transcript.lines.map(\.role), [.user, .assistant, .user])
     }
 
     @MainActor func testCompositingOnlyReplacesSelectedPixels() throws {

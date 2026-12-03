@@ -21,7 +21,7 @@ enum WorkspaceTestContent {
         if ProcessInfo.processInfo.arguments.contains("-ui-test-voice-practice") {
             AppPreferences.shared.moduleEnglishCoachEnabled = true
             EnglishCoachStore.shared.completeOnboarding(with: EnglishLearnerProfile())
-            let line = LiveVoiceSession.Line(role: .user, text: "Yesterday I go to the bookstore.")
+            let line = LiveVoiceLine(role: .user, text: "Yesterday I go to the bookstore.")
             var profile = PracticeProfile()
             profile.scene = "Bookstore practice"
             var lesson = PracticeLesson(profile: profile, providerID: UUID(), reviewModelID: "fixture", targets: [])

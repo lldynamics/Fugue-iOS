@@ -30,7 +30,7 @@ struct FreeLanguagePracticeView: View {
     }
 
     private var theme: DS.AccentTheme { preferences.accentTheme }
-    private var hasRealtimeProvider: Bool { providers.contains(where: LiveVoiceSession.supports) }
+    private var hasRealtimeProvider: Bool { providers.contains(where: LiveVoicePolicy.supports) }
     private var usesTwoColumnDesk: Bool {
         horizontalSizeClass == .regular
             && containerWidth >= 760

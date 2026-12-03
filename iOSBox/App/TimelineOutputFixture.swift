@@ -15,8 +15,8 @@ enum TimelineOutputKind {
 struct TimelineOutputFixture<Timeline: View>: View {
     let kind: TimelineOutputKind
     let chat: Conversation
-    @ViewBuilder let timeline: (LiveVoiceSession?) -> Timeline
-    @State private var voice = LiveVoiceSession()
+    @ViewBuilder let timeline: (LiveVoiceRuntime?) -> Timeline
+    @State private var voice = LiveVoiceRuntime()
     @State private var slot: StreamingSlotState?
     @State private var batch = 0
 
@@ -49,8 +49,8 @@ struct TimelineOutputFixture<Timeline: View>: View {
             }
             slot?.appendContent("\n\n" + paragraphs.joined(separator: "\n\n"))
         case .transcript:
-            if voice.lines.isEmpty { voice.lines.append(.init(role: .assistant, text: "")) }
-            voice.lines[0].text += paragraphs.joined(separator: "\n") + "\n"
+            if voice.transcript.lines.isEmpty { voice.transcript.lines.append(.init(role: .assistant, text: "")) }
+            voice.transcript.lines[0].text += paragraphs.joined(separator: "\n") + "\n"
         }
     }
 }

@@ -3,7 +3,7 @@ import FugueCore
 import FugueLLM
 import SwiftData
 
-/// Privacy-safe in-call tool definitions and execution for `LiveVoiceSession`.
+/// Privacy-safe in-call tool definitions and execution for `LiveVoiceRuntime`.
 /// Only exposes purely local tools (`search_documents` over bound books respecting spoiler boundaries,
 /// and `propose_memory` queued for explicit user confirmation) so no unconsented third-party requests occur mid-call.
 @MainActor

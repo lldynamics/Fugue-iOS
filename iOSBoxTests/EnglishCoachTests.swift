@@ -444,8 +444,8 @@ final class EnglishCoachTests: XCTestCase {
         let learnerLineID = UUID()
         let tutorLineID = UUID()
         storeA.syncRealtimeLinesToActiveLesson([
-            LiveVoiceSession.Line(id: learnerLineID, role: .user, text: "We hit a slight snag, I follow this bug.", isFinal: true),
-            LiveVoiceSession.Line(id: tutorLineID, role: .assistant, text: "Got it, when will it be ready?", isFinal: true)
+            LiveVoiceLine(id: learnerLineID, role: .user, text: "We hit a slight snag, I follow this bug.", isFinal: true),
+            LiveVoiceLine(id: tutorLineID, role: .assistant, text: "Got it, when will it be ready?", isFinal: true)
         ], ending: true)
         XCTAssertEqual(storeA.activeLesson?.activatedPhrases, ["hit a slight snag"])
 
@@ -519,7 +519,7 @@ final class EnglishCoachTests: XCTestCase {
         let legacyLesson = PracticeLesson(profile: jaProfile, providerID: UUID(), reviewModelID: "gpt-4.1", targets: [], reviewed: true, isResumable: false, callSeconds: 42)
         let msgID = UUID()
         let legacyChat = try LanguagePractice.saveTranscript(
-            [LiveVoiceSession.Line(id: msgID, role: .user, text: "荷物を預かってもらえますか", isFinal: true)],
+            [LiveVoiceLine(id: msgID, role: .user, text: "荷物を預かってもらえますか", isFinal: true)],
             model: "gpt-realtime",
             lesson: legacyLesson,
             in: ctx

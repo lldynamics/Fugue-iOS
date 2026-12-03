@@ -439,7 +439,7 @@ struct EnglishTodayLessonView: View {
     }
 
     private func roleplayAndArchiveCard(_ lesson: EnglishDailyLesson) -> some View {
-        let supportsRealtime = providers.contains(where: LiveVoiceSession.supports)
+        let supportsRealtime = providers.contains(where: LiveVoicePolicy.supports)
         return VStack(alignment: .leading, spacing: DS.Spacing.md) {
             VStack(alignment: .leading, spacing: 3) {
                 Text("双模情景实战与日志归档")
