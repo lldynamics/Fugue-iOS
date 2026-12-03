@@ -87,7 +87,7 @@ final class GroupPersonaTests: XCTestCase {
         let store = try container(), context = store.mainContext
         let (chat, provider) = try makeChat(context)
         let capture = OSAllocatedUnfairLock(initialState: [LLMChatRequest]())
-        let engine = ChatEngine(stream: { request in
+        let engine = ChatRuntime(stream: { request in
             capture.withLock { $0.append(request) }
             return AsyncThrowingStream { stream in
                 stream.yield(.contentDelta("先去看看。\n\n晚点带一把小铲子。"))
@@ -95,7 +95,7 @@ final class GroupPersonaTests: XCTestCase {
                 stream.finish()
             }
         })
-        XCTAssertEqual(engine.sendUserMessage(text: "春天了，聊聊花园。", attachments: [], in: chat, providers: [provider], context: context), .sent)
+        XCTAssertEqual(engine.turns.sendUserMessage(text: "春天了，聊聊花园。", attachments: [], in: chat, providers: [provider], context: context), .sent)
         await waitForIdle(engine, id: chat.id)
         let requests = capture.withLock { $0 }
         XCTAssertEqual(requests.map(\.modelID), ["one", "two"])
@@ -116,7 +116,7 @@ final class GroupPersonaTests: XCTestCase {
         XCTAssertTrue(marked.allSatisfy { $0.assistanceMetadata.personaExcerpts == samples })
         XCTAssertTrue(replies.filter { $0.modelID == "two" }.allSatisfy { $0.assistanceMetadata.personaExcerpts == nil })
         let override = try XCTUnwrap(chat.groupMembers.last?.target)
-        engine.regenerate(assistantMessage: first, overrideTarget: override, in: chat, providers: [provider], context: context)
+        engine.turns.regenerate(assistantMessage: first, overrideTarget: override, in: chat, providers: [provider], context: context)
         await waitForIdle(engine, id: chat.id)
         let last = try XCTUnwrap(capture.withLock { $0.last })
         XCTAssertNil(first.assistanceMetadata.personaExcerpts)
@@ -125,16 +125,16 @@ final class GroupPersonaTests: XCTestCase {
         XCTAssertTrue(last.systemPrompt.contains("AI 模拟"))
         XCTAssertFalse(last.messages.map(\.content).joined().contains("雨后的苔藓像一封绿信"))
         XCTAssertTrue(first.assistanceMetadata.isPersonaSimulation)
-        engine.selectRevision(index: 0, for: first, context: context)
+        engine.mutations.selectRevision(index: 0, for: first, context: context)
         XCTAssertTrue(first.assistanceMetadata.isPersonaSimulation)
-        engine.selectRevision(index: 1, for: first, context: context)
+        engine.mutations.selectRevision(index: 1, for: first, context: context)
         XCTAssertTrue(first.assistanceMetadata.isPersonaSimulation)
     }
 
-    private func waitForIdle(_ engine: ChatEngine, id: UUID) async {
+    private func waitForIdle(_ engine: ChatRuntime, id: UUID) async {
         let deadline = ContinuousClock.now + .seconds(5)
-        while engine.isGenerating(in: id), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(15)) }
-        XCTAssertFalse(engine.isGenerating(in: id))
+        while engine.sessions.isGenerating(in: id), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(15)) }
+        XCTAssertFalse(engine.sessions.isGenerating(in: id))
     }
 
     func testRSSDiscoveryAndAtomRelativeLinksKeepOriginalAttribution() async throws {

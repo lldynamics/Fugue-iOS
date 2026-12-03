@@ -71,10 +71,10 @@ final class PhaseThreeTests: XCTestCase {
         context.insert(c)
         return c
     }
-    private func wait(_ engine: ChatEngine, _ c: Conversation) async throws {
+    private func wait(_ engine: ChatRuntime, _ c: Conversation) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while engine.isGenerating(in: c.id), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
-        XCTAssertFalse(engine.isGenerating(in: c.id))
+        while engine.sessions.isGenerating(in: c.id), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertFalse(engine.sessions.isGenerating(in: c.id))
     }
     nonisolated private static func success(_ answer: String = "Answer") -> AsyncThrowingStream<LLMStreamEvent, Error> {
         AsyncThrowingStream { c in
@@ -92,18 +92,18 @@ final class PhaseThreeTests: XCTestCase {
         context.insert(PersonalMemory(content: "MY_SWIFT_PREFERENCE"))
         context.insert(PersonalMemory(content: "DISABLED_FACT", isEnabled: false))
         let capture = PhaseThreeCapture()
-        let engine = ChatEngine { r in capture.append(r); return Self.success() }
-        _ = engine.sendUserMessage(text: "first", attachments: [], in: c, providers: [a,b], context: context)
+        let engine = ChatRuntime { r in capture.append(r); return Self.success() }
+        _ = engine.turns.sendUserMessage(text: "first", attachments: [], in: c, providers: [a,b], context: context)
         try await wait(engine,c)
         XCTAssertFalse(capture.requests[0].systemPrompt.contains("MY_SWIFT_PREFERENCE"))
         c.assistanceSettings.usePersonalMemory = true
         for p in [a,b] {
             c.primaryTarget = target(p)
-            _ = engine.sendUserMessage(text: "next", attachments: [], in: c, providers: [a,b], context: context)
+            _ = engine.turns.sendUserMessage(text: "next", attachments: [], in: c, providers: [a,b], context: context)
             try await wait(engine,c)
         }
         XCTAssertTrue(capture.requests[1...2].allSatisfy { $0.systemPrompt.contains("MY_SWIFT_PREFERENCE") && !$0.systemPrompt.contains("DISABLED_FACT") })
-        _ = engine.sendUserMessage(text: "private turn", attachments: [], in: c, providers: [a,b], context: context, options: GenerationOptions(omitMemory: true))
+        _ = engine.turns.sendUserMessage(text: "private turn", attachments: [], in: c, providers: [a,b], context: context, options: GenerationOptions(omitMemory: true))
         try await wait(engine,c)
         XCTAssertFalse(capture.requests.last!.systemPrompt.contains("MY_SWIFT_PREFERENCE"))
         XCTAssertTrue(c.assistanceSettings.usePersonalMemory)
@@ -119,17 +119,17 @@ final class PhaseThreeTests: XCTestCase {
         chat.assistanceSettings.usePersonalMemory = true
         chat.title = "Memory selection"
         let capture = PhaseThreeCapture()
-        let engine = ChatEngine { request in capture.append(request); return Self.success() }
+        let engine = ChatRuntime { request in capture.append(request); return Self.success() }
         let options = GenerationOptions(selectedMemoryIDs: [allowed.id])
-        XCTAssertEqual(engine.sendUserMessage(text: "Question", attachments: [], in: chat,
+        XCTAssertEqual(engine.turns.sendUserMessage(text: "Question", attachments: [], in: chat,
                                               providers: [a, b], context: context, options: options), .sent)
         try await wait(engine, chat)
         let first = try XCTUnwrap(chat.sortedMessages.last)
-        engine.compareWithAnotherModel(assistantMessage: first, secondTarget: target(b), in: chat, providers: [a, b], context: context)
+        engine.arena.compareWithAnotherModel(assistantMessage: first, secondTarget: target(b), in: chat, providers: [a, b], context: context)
         try await wait(engine, chat)
         let compared = try XCTUnwrap(chat.sortedMessages.last { $0.modelID == "second" })
         XCTAssertEqual(compared.assistanceMetadata.selectedMemoryIDs, [allowed.id])
-        engine.regenerate(assistantMessage: compared, in: chat, providers: [a, b], context: context)
+        engine.turns.regenerate(assistantMessage: compared, in: chat, providers: [a, b], context: context)
         try await wait(engine, chat)
         XCTAssertEqual(capture.requests.count, 3)
         for request in capture.requests {
@@ -156,18 +156,18 @@ final class PhaseThreeTests: XCTestCase {
         c.assistanceSettings.automaticRouting = true
         c.assistanceSettings.imageTarget = target(image)
         c.assistanceSettings.codeTarget = target(code)
-        let capture = PhaseThreeCapture(), engine = ChatEngine { r in capture.append(r); return Self.success() }
+        let capture = PhaseThreeCapture(), engine = ChatRuntime { r in capture.append(r); return Self.success() }
         let attachment = MessageAttachment(kind: .image, fileName: "test.png", mimeType: "image/png", dataBase64: "eA==", byteSize: 1)
-        _ = engine.sendUserMessage(text: "```swift\nlet x = 1\n```", attachments: [attachment], in: c, providers: [a,image,code], context: context)
+        _ = engine.turns.sendUserMessage(text: "```swift\nlet x = 1\n```", attachments: [attachment], in: c, providers: [a,image,code], context: context)
         try await wait(engine,c)
         XCTAssertEqual(capture.requests.first?.modelID, "vision")
         XCTAssertEqual(c.primaryTarget?.modelID, "text")
         XCTAssertNotNil(c.sortedMessages.last?.assistanceMetadata.routeNotice)
         let count = c.messages.count
         image.isEnabled = false
-        XCTAssertEqual(engine.sendUserMessage(text: "image", attachments: [attachment], in: c, providers: [a,image,code], context: context), .noAvailableModel)
+        XCTAssertEqual(engine.turns.sendUserMessage(text: "image", attachments: [attachment], in: c, providers: [a,image,code], context: context), .noAvailableModel)
         XCTAssertEqual(c.messages.count,count)
-        _ = engine.sendUserMessage(text: "```print(1)```", attachments: [], in: c, providers: [a,image,code], context: context)
+        _ = engine.turns.sendUserMessage(text: "```print(1)```", attachments: [], in: c, providers: [a,image,code], context: context)
         try await wait(engine,c)
         XCTAssertEqual(capture.requests.last?.modelID,"code")
     }
@@ -186,14 +186,14 @@ final class PhaseThreeTests: XCTestCase {
     func testFallbackAttemptsShareOperationButKeepSeparatePriceUsageAndActualIdentity() async throws {
         let a=provider("a"), b=provider("b"), c=conversation(a,backups:[b])
         let capture=PhaseThreeCapture()
-        let engine=ChatEngine { r in
+        let engine=ChatRuntime { r in
             capture.append(r)
             if r.modelID == "a" {
                 return AsyncThrowingStream { s in s.yield(.retrying(httpStatus:400)); s.finish(throwing:LLMError.httpError(502,"gateway")) }
             }
             return Self.success("Backup answer")
         }
-        _=engine.sendUserMessage(text:"Question",attachments:[],in:c,providers:[a,b],context:context)
+        _=engine.turns.sendUserMessage(text:"Question",attachments:[],in:c,providers:[a,b],context:context)
         try await wait(engine,c)
         XCTAssertEqual(capture.requests.map(\.modelID),["a","b"])
         let records=try context.fetch(FetchDescriptor<RequestRecord>()).sorted { $0.attempt < $1.attempt }
@@ -213,14 +213,14 @@ final class PhaseThreeTests: XCTestCase {
         for reasoning in [false,true] {
             let a=provider(UUID().uuidString), b=provider(UUID().uuidString), c=conversation(a,backups:[b])
             let capture=PhaseThreeCapture()
-            let engine=ChatEngine { r in
+            let engine=ChatRuntime { r in
                 capture.append(r)
                 return AsyncThrowingStream { s in
                     s.yield(reasoning ? .reasoningDelta("partial") : .contentDelta("partial"))
                     s.finish(throwing:URLError(.timedOut))
                 }
             }
-            _=engine.sendUserMessage(text:"q",attachments:[],in:c,providers:[a,b],context:context)
+            _=engine.turns.sendUserMessage(text:"q",attachments:[],in:c,providers:[a,b],context:context)
             try await wait(engine,c)
             XCTAssertEqual(capture.requests.count,1)
             XCTAssertEqual(reasoning ? c.sortedMessages.last?.reasoningContent : c.sortedMessages.last?.content,"partial")
@@ -242,12 +242,12 @@ final class PhaseThreeTests: XCTestCase {
         c.isArenaMode=true; c.arenaTargets=[target(a),target(b)]
         c.assistanceSettings.automaticRouting=true; c.assistanceSettings.codeTarget=target(fallback)
         let capture=PhaseThreeCapture()
-        let engine=ChatEngine(search:{ q in capture.append(query:q); return Self.evidence(q) },stream:{ r in
+        let engine=ChatRuntime(search:{ q in capture.append(query:q); return Self.evidence(q) },stream:{ r in
             capture.append(r)
             if r.modelID == "a" { return AsyncThrowingStream { $0.finish(throwing:LLMError.httpError(502,"x")) } }
             return Self.success()
         })
-        _=engine.sendUserMessage(text:"```question```",attachments:[],in:c,providers:[a,b,fallback],context:context,options:GenerationOptions(searchQuery:"public query"))
+        _=engine.turns.sendUserMessage(text:"```question```",attachments:[],in:c,providers:[a,b,fallback],context:context,options:GenerationOptions(searchQuery:"public query"))
         try await wait(engine,c)
         XCTAssertEqual(Set(capture.requests.map(\.modelID)),Set(["a","b"]))
         XCTAssertEqual(capture.searchQueries,["public query"])
@@ -261,8 +261,8 @@ final class PhaseThreeTests: XCTestCase {
         c.assistanceSettings.usePersonalMemory=true
         context.insert(PersonalMemory(content:"PRIVATE_MEMORY"))
         let capture=PhaseThreeCapture()
-        let engine=ChatEngine(search:{ q in capture.append(query:q); return Self.evidence(q) }, stream:{ r in capture.append(r); return Self.success() })
-        _=engine.sendUserMessage(text:"PRIVATE_QUESTION",attachments:[],in:c,providers:[p],context:context,options:GenerationOptions(searchQuery:"public query"))
+        let engine=ChatRuntime(search:{ q in capture.append(query:q); return Self.evidence(q) }, stream:{ r in capture.append(r); return Self.success() })
+        _=engine.turns.sendUserMessage(text:"PRIVATE_QUESTION",attachments:[],in:c,providers:[p],context:context,options:GenerationOptions(searchQuery:"public query"))
         try await wait(engine,c)
         XCTAssertEqual(capture.searchQueries,["public query"])
         XCTAssertTrue(capture.requests.first!.systemPrompt.contains("PRIVATE_MEMORY"))
@@ -274,8 +274,8 @@ final class PhaseThreeTests: XCTestCase {
 
     func testSearchFailureStopsModelAndPreservesQuestionAndRetryQuery() async throws {
         let p=provider("a"), c=conversation(p), capture=PhaseThreeCapture()
-        let engine=ChatEngine(search:{ _ in throw SearchError.http(429) },stream:{ r in capture.append(r); return Self.success() })
-        _=engine.sendUserMessage(text:"Question",attachments:[],in:c,providers:[p],context:context,options:GenerationOptions(searchQuery:"query"))
+        let engine=ChatRuntime(search:{ _ in throw SearchError.http(429) },stream:{ r in capture.append(r); return Self.success() })
+        _=engine.turns.sendUserMessage(text:"Question",attachments:[],in:c,providers:[p],context:context,options:GenerationOptions(searchQuery:"query"))
         try await wait(engine,c)
         XCTAssertTrue(capture.requests.isEmpty)
         XCTAssertEqual(c.sortedMessages.first?.content,"Question")
@@ -288,22 +288,22 @@ final class PhaseThreeTests: XCTestCase {
 
     func testCancelDuringSearchNeverStartsModelAndFinishesLedger() async throws {
         let p=provider("a"), c=conversation(p), capture=PhaseThreeCapture()
-        let engine=ChatEngine(search:{ q in
+        let engine=ChatRuntime(search:{ q in
             capture.append(query:q)
             try await Task.sleep(for:.seconds(20)); return Self.evidence(q)
         },stream:{ r in capture.append(r); return Self.success() })
-        _=engine.sendUserMessage(text:"q",attachments:[],in:c,providers:[p],context:context,options:GenerationOptions(searchQuery:"query"))
+        _=engine.turns.sendUserMessage(text:"q",attachments:[],in:c,providers:[p],context:context,options:GenerationOptions(searchQuery:"query"))
         while capture.searchQueries.isEmpty { try await Task.sleep(for:.milliseconds(5)) }
-        await engine.stopGenerationAndWait(for:c.id)
+        await engine.stopAndWait(for:c.id)
         XCTAssertTrue(capture.requests.isEmpty)
         XCTAssertFalse(c.sortedMessages.last!.isStreaming)
         XCTAssertEqual(try context.fetch(FetchDescriptor<RequestRecord>()).first?.status,.cancelled)
     }
 
     func testInvalidSearchDoesNotConsumeComposerOrCreateMessages() {
-        let p=provider("a"), c=conversation(p), engine=ChatEngine()
+        let p=provider("a"), c=conversation(p), engine=ChatRuntime()
         for query in [" ",String(repeating:"a",count:401)] {
-            XCTAssertEqual(engine.sendUserMessage(text:"keep me",attachments:[],in:c,providers:[p],context:context,options:GenerationOptions(searchQuery:query)),.invalidSearch)
+            XCTAssertEqual(engine.turns.sendUserMessage(text:"keep me",attachments:[],in:c,providers:[p],context:context,options:GenerationOptions(searchQuery:query)),.invalidSearch)
         }
         XCTAssertTrue(c.messages.isEmpty)
     }

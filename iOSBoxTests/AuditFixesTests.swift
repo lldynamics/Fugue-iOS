@@ -148,7 +148,7 @@ final class AuditFixesTests: XCTestCase {
         try ctx.save()
 
         let modelCalls = LockedInt()
-        let engine = ChatEngine(
+        let runtime = ChatRuntime(
             search: { _ in throw SearchError.http(429) },
             stream: { _ in
                 modelCalls.increment()
@@ -160,7 +160,7 @@ final class AuditFixesTests: XCTestCase {
             }
         )
 
-        let outcome = engine.sendUserMessage(
+        let outcome = runtime.turns.sendUserMessage(
             text: "今天的新闻是什么？",
             attachments: [],
             in: chat,
@@ -170,7 +170,7 @@ final class AuditFixesTests: XCTestCase {
         )
         XCTAssertEqual(outcome, .sent)
         let deadline = ContinuousClock.now + .seconds(3)
-        while engine.isGenerating(in: chat.id) && ContinuousClock.now < deadline {
+        while runtime.sessions.isGenerating(in: chat.id) && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
 
@@ -231,7 +231,7 @@ final class AuditFixesTests: XCTestCase {
         ctx.insert(msg)
         try ctx.save()
 
-        let accepted = ChatEngine.shared.acceptMemoryProposal("Brand new preference", on: msg, context: ctx)
+        let accepted = AppEnvironment.shared.chat.mutations.acceptMemoryProposal("Brand new preference", on: msg, context: ctx)
         XCTAssertFalse(accepted)
         XCTAssertEqual(msg.assistanceMetadata.proposedMemories, ["Brand new preference"])
         XCTAssertEqual(try ctx.fetchCount(FetchDescriptor<PersonalMemory>()), PersonalMemory.maximumCount)
@@ -265,18 +265,18 @@ final class AuditFixesTests: XCTestCase {
         // Spotlight defaults to disabled for privacy; opt in explicitly for indexing assertions
         let msgKey = SpotlightIndexService.makeIdentifier(conversationID: chat.id, messageID: a2.id)
         SpotlightIndexService.shared.setEnabled(false)
-        ChatEngine.shared.toggleBookmark(for: a2, context: ctx)
+        AppEnvironment.shared.chat.mutations.toggleBookmark(for: a2, context: ctx)
         XCTAssertNil(SpotlightIndexService.shared.recentIndexedEntries[msgKey], "Opt-out Spotlight must not index bookmarks")
-        ChatEngine.shared.toggleBookmark(for: a2, context: ctx)
+        AppEnvironment.shared.chat.mutations.toggleBookmark(for: a2, context: ctx)
 
         SpotlightIndexService.shared.setEnabled(true)
         defer { SpotlightIndexService.shared.setEnabled(false) }
 
         // Bookmark -> indexed; un-bookmark -> removed from Spotlight snapshot
-        ChatEngine.shared.toggleBookmark(for: a2, context: ctx)
+        AppEnvironment.shared.chat.mutations.toggleBookmark(for: a2, context: ctx)
         XCTAssertNotNil(SpotlightIndexService.shared.recentIndexedEntries[msgKey])
 
-        ChatEngine.shared.toggleBookmark(for: a2, context: ctx)
+        AppEnvironment.shared.chat.mutations.toggleBookmark(for: a2, context: ctx)
         XCTAssertNil(SpotlightIndexService.shared.recentIndexedEntries[msgKey])
         SpotlightIndexService.shared.removeConversation(id: chat.id)
     }

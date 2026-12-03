@@ -50,9 +50,9 @@ struct FriendPersistentMemoryTests {
         )
     }
 
-    private func waitUntilIdle(_ engine: ChatEngine, conversationID: UUID) async {
-        while let generation = engine.activeGenerations[conversationID] { await generation.task.value }
-        for task in Array(engine.activeFriendMemoryTasks.values) { await task.value }
+    private func waitUntilIdle(_ engine: ChatRuntime, conversationID: UUID) async {
+        await engine.sessions.activeGenerationTask(for: conversationID)?.value
+        await engine.jobs.waitForFriendMemoryTasks()
     }
 
     @Test("FriendMemoryStore enforces 25-entry cap, obsolete replacement, and BookFriend chapter spoiler boundaries")
@@ -150,7 +150,7 @@ struct FriendPersistentMemoryTests {
         let privateChat = try PersonaLibrary.privateChat(with: savedProfile, in: context)
 
         let recorder = FriendMemoryRequestRecorder()
-        let engine = ChatEngine { req in
+        let engine = ChatRuntime(stream: { req in
             recorder.record(req)
             return AsyncThrowingStream { cont in
                 if req.systemPrompt.contains("专属持续记忆") || req.systemPrompt.contains("persistent relationship memory") {
@@ -169,26 +169,25 @@ struct FriendPersistentMemoryTests {
                 cont.yield(.done)
                 cont.finish()
             }
-        }
-        engine.friendMemoryStore = store
+        }, friendMemoryStore: store)
 
         let prefs = AppPreferences.shared
         let previousInterval = prefs.friendMemoryInterval
         defer { prefs.friendMemoryInterval = previousInterval }
         prefs.friendMemoryInterval = 8
         // Four messages do not reach the eight-message interval.
-        #expect(engine.sendUserMessage(text: "你好，最近我想聊聊江南老宅修缮。", attachments: [], in: privateChat, providers: [providerA, providerB], context: context) == .sent)
+        #expect(engine.turns.sendUserMessage(text: "你好，最近我想聊聊江南老宅修缮。", attachments: [], in: privateChat, providers: [providerA, providerB], context: context) == .sent)
         await waitUntilIdle(engine, conversationID: privateChat.id)
-        #expect(engine.sendUserMessage(text: "我打算今年秋天先改造老宅天窗。", attachments: [], in: privateChat, providers: [providerA, providerB], context: context) == .sent)
+        #expect(engine.turns.sendUserMessage(text: "我打算今年秋天先改造老宅天窗。", attachments: [], in: privateChat, providers: [providerA, providerB], context: context) == .sent)
         await waitUntilIdle(engine, conversationID: privateChat.id)
 
         let subject = FriendMemorySubject.persona(savedProfile)
         #expect(store.visibleEntries(for: subject, includeDisabled: false).isEmpty)
         prefs.friendMemoryInterval = 0
-        engine.scheduleFriendMemoryExtractionIfNeeded(for: privateChat, providers: [providerA], context: context)
-        #expect(engine.activeFriendMemoryTasks.isEmpty)
+        engine.jobs.scheduleFriendMemoryExtractionIfNeeded(for: privateChat, providers: [providerA], context: context)
+        #expect(!engine.jobs.hasActiveFriendMemoryTasks)
         prefs.friendMemoryInterval = 4
-        engine.scheduleFriendMemoryExtractionIfNeeded(for: privateChat, providers: [providerA], context: context)
+        engine.jobs.scheduleFriendMemoryExtractionIfNeeded(for: privateChat, providers: [providerA], context: context)
         await waitUntilIdle(engine, conversationID: privateChat.id)
         let entriesAfterPrivate = store.visibleEntries(for: subject, includeDisabled: false)
         #expect(entriesAfterPrivate.contains { $0.content.contains("秋天改造江南老宅的北向天窗") })
@@ -216,7 +215,7 @@ struct FriendPersistentMemoryTests {
         try context.save()
 
         recorder.reset()
-        #expect(engine.sendUserMessage(text: "大家怎么看天窗施工？", attachments: [], in: groupChat, providers: [providerA, providerB], context: context) == .sent)
+        #expect(engine.turns.sendUserMessage(text: "大家怎么看天窗施工？", attachments: [], in: groupChat, providers: [providerA, providerB], context: context) == .sent)
         await waitUntilIdle(engine, conversationID: groupChat.id)
 
         let chatRequests = recorder.requests.filter { !$0.systemPrompt.contains("仅输出合法 JSON") }
@@ -228,7 +227,7 @@ struct FriendPersistentMemoryTests {
         #expect(!bystanderBRequest.systemPrompt.contains("秋天改造江南老宅的北向天窗"))
 
         // Second group round reaches 4 relevant messages for Friend A -> group dialogue updates Friend A's memory back!
-        #expect(engine.sendUserMessage(text: "另外木构榫卯预算我想控制在十五万以内。", attachments: [], in: groupChat, providers: [providerA, providerB], context: context) == .sent)
+        #expect(engine.turns.sendUserMessage(text: "另外木构榫卯预算我想控制在十五万以内。", attachments: [], in: groupChat, providers: [providerA, providerB], context: context) == .sent)
         await waitUntilIdle(engine, conversationID: groupChat.id)
 
         let entriesAfterGroup = store.visibleEntries(for: subject, includeDisabled: false)
@@ -236,7 +235,7 @@ struct FriendPersistentMemoryTests {
 
         // Back in 1-on-1 private chat, Friend A immediately knows the budget agreed in the group chat!
         recorder.reset()
-        #expect(engine.sendUserMessage(text: "我们回私聊细聊预算分配吧。", attachments: [], in: privateChat, providers: [providerA, providerB], context: context) == .sent)
+        #expect(engine.turns.sendUserMessage(text: "我们回私聊细聊预算分配吧。", attachments: [], in: privateChat, providers: [providerA, providerB], context: context) == .sent)
         await waitUntilIdle(engine, conversationID: privateChat.id)
         let privateFollowUp = try #require(recorder.requests.first { !$0.systemPrompt.contains("仅输出合法 JSON") })
         #expect(privateFollowUp.systemPrompt.contains("十五万以内"))
@@ -262,25 +261,30 @@ struct FriendPersistentMemoryTests {
         prefs.defaultUtilityTargetID = utilityTarget.id
 
         let recorder = FriendMemoryRequestRecorder()
-        let engine = ChatEngine { request in
+        let memoryStore = FriendMemoryStore(fileURL: nil, notifySyncChanges: false)
+        let engine = ChatRuntime(stream: { request in
             recorder.record(request)
             return AsyncThrowingStream { stream in
                 stream.yield(.contentDelta("Reply."))
                 stream.finish()
             }
-        }
-        engine.friendMemoryStore = FriendMemoryStore(fileURL: nil, notifySyncChanges: false)
+        }, friendMemoryStore: memoryStore)
         let providers = [answer, utility]
-        let plan = engine.automaticAIRecipientPlan(in: chat, providers: providers, answerTargets: [answerTarget])
+        let plan = SendTargetPlanner.automaticAIRecipientPlan(
+            in: chat,
+            providers: providers,
+            answerTargets: [answerTarget],
+            memoryStore: engine.jobs.friendMemoryStore
+        )
         let subject = FriendMemorySubject.persona(profile)
         let entry = try #require(plan.recipient(for: .friendMemory, friendKey: subject.friendKey, in: chat.id))
         #expect(entry.requiresConsent)
         #expect(entry.targetID == utilityTarget.id)
         for question in ["Remember this plan", "How does that fit the plan?"] {
-            #expect(engine.sendUserMessage(text: question, attachments: [], in: chat, providers: providers, context: context) == .sent)
+            #expect(engine.turns.sendUserMessage(text: question, attachments: [], in: chat, providers: providers, context: context) == .sent)
             await waitUntilIdle(engine, conversationID: chat.id)
         }
-        #expect(engine.relevantMessagesForFriendMemory(subject: subject, in: chat).count == 4)
+        #expect(FriendMemoryWorker.relevantMessages(subject: subject, in: chat).count == 4)
         #expect(recorder.requests.map(\.modelID) == [answerTarget.modelID, answerTarget.modelID])
     }
 

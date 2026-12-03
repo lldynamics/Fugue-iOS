@@ -141,12 +141,12 @@ final class ChatEnhancementsTests: XCTestCase {
         return p
     }
 
-    private func wait(_ engine: ChatEngine, _ conv: Conversation) async throws {
+    private func wait(_ engine: ChatRuntime, _ conv: Conversation) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while engine.isGenerating(in: conv.id), ContinuousClock.now < deadline {
+        while engine.sessions.isGenerating(in: conv.id), ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
-        XCTAssertFalse(engine.isGenerating(in: conv.id))
+        XCTAssertFalse(engine.sessions.isGenerating(in: conv.id))
     }
 
     // MARK: - Context Divider, Exclusion & Quote
@@ -162,7 +162,7 @@ final class ChatEnhancementsTests: XCTestCase {
         m4.assistanceMetadata.isExcludedFromContext = true
         let m5 = ChatMessage(role: .user, content: "Follow-up", sortIndex: 5)
 
-        let history = ChatEngine.shared.buildPromptHistory(messages: [m1, m2, divider, m3, m4, m5], limit: 20)
+        let history = PromptAssembler.buildPromptHistory(messages: [m1, m2, divider, m3, m4, m5], limit: 20)
         XCTAssertEqual(history.count, 2)
         XCTAssertTrue(history[0].content.hasPrefix("> Key sentence\n\nNew question"))
         XCTAssertEqual(history[1].content, "Follow-up")
@@ -175,7 +175,7 @@ final class ChatEnhancementsTests: XCTestCase {
         let conv = Conversation(primaryTarget: p.makeTarget(for: p.models[0]))
         context.insert(conv)
 
-        let engine = ChatEngine { req in
+        let engine = ChatRuntime { req in
             let isContinuation = req.messages.last?.content.contains("Continue writing directly") == true
             return AsyncThrowingStream { c in
                 if isContinuation {
@@ -191,14 +191,14 @@ final class ChatEnhancementsTests: XCTestCase {
             }
         }
 
-        _ = engine.sendUserMessage(text: "Write a story", attachments: [], in: conv, providers: [p], context: context)
+        _ = engine.turns.sendUserMessage(text: "Write a story", attachments: [], in: conv, providers: [p], context: context)
         try await wait(engine, conv)
 
         let reply = try XCTUnwrap(conv.sortedMessages.last)
         XCTAssertEqual(reply.content, "part1")
         XCTAssertEqual(reply.finishReasonValue, .length)
 
-        engine.continueGeneration(assistantMessage: reply, in: conv, providers: [p], context: context)
+        engine.turns.continueGeneration(assistantMessage: reply, in: conv, providers: [p], context: context)
         try await wait(engine, conv)
 
         XCTAssertEqual(reply.content, "part1 part2")
@@ -215,7 +215,7 @@ final class ChatEnhancementsTests: XCTestCase {
         context.insert(conv)
 
         let counter = LockedCounter()
-        let engine = ChatEngine { req in
+        let engine = ChatRuntime { req in
             let idx = counter.next()
             let lastUser = req.messages.last?.content ?? ""
             return AsyncThrowingStream { c in
@@ -227,15 +227,15 @@ final class ChatEnhancementsTests: XCTestCase {
         }
 
         // Turn 1 + Turn 2
-        _ = engine.sendUserMessage(text: "Q1", attachments: [], in: conv, providers: [p], context: context)
+        _ = engine.turns.sendUserMessage(text: "Q1", attachments: [], in: conv, providers: [p], context: context)
         try await wait(engine, conv)
-        _ = engine.sendUserMessage(text: "Q2", attachments: [], in: conv, providers: [p], context: context)
+        _ = engine.turns.sendUserMessage(text: "Q2", attachments: [], in: conv, providers: [p], context: context)
         try await wait(engine, conv)
         XCTAssertEqual(conv.messages.count, 4)
 
         // Edit Q1 with keepBranch = true -> creates Branch 2 without deleting Q1 -> A1 -> Q2 -> A2
         let q1 = try XCTUnwrap(ConversationTree.activeMessages(in: conv).first)
-        let outcome = await engine.editUserMessageAndResend(
+        let outcome = await engine.turns.editUserMessageAndResend(
             userMessage: q1,
             newText: "Q1-edited",
             in: conv,
@@ -260,19 +260,19 @@ final class ChatEnhancementsTests: XCTestCase {
 
         // Regenerate A2 -> stores revision and allows switching cleanly
         let a2 = restoredBranch1[3]
-        engine.regenerate(assistantMessage: a2, in: conv, providers: [p], context: context)
+        engine.turns.regenerate(assistantMessage: a2, in: conv, providers: [p], context: context)
         try await wait(engine, conv)
         XCTAssertEqual(a2.content, "Reply#4 to Q2")
         XCTAssertEqual(a2.assistanceMetadata.revisions.count, 1)
 
-        engine.selectRevision(index: 0, for: a2, context: context)
+        engine.mutations.selectRevision(index: 0, for: a2, context: context)
         XCTAssertEqual(a2.content, "Reply#2 to Q2")
-        engine.selectRevision(index: 1, for: a2, context: context)
+        engine.mutations.selectRevision(index: 1, for: a2, context: context)
         XCTAssertEqual(a2.content, "Reply#4 to Q2")
         XCTAssertNil(a2.assistanceMetadata.activeRevisionIndex)
 
         // Fork up to A1
-        let forked = engine.forkConversation(upTo: restoredBranch1[1], in: conv, context: context)
+        let forked = engine.mutations.forkConversation(upTo: restoredBranch1[1], in: conv, context: context)
         XCTAssertEqual(forked.sortedMessages.map(\.content), ["Q1", "Reply#1 to Q1"])
     }
 
@@ -409,7 +409,7 @@ final class ChatEnhancementsTests: XCTestCase {
 
         let capture = EnhancementCapture()
         let turnCounter = LockedCounter()
-        let engine = ChatEngine(
+        let engine = ChatRuntime(
             search: { query in
                 SearchEvidence(query: query, searchedAt: Date(), sources: [
                     SearchSource(id: 1, title: "Docs", url: URL(string: "https://example.com/docs")!, snippet: "Swift")
@@ -434,7 +434,7 @@ final class ChatEnhancementsTests: XCTestCase {
             }
         )
 
-        _ = engine.sendUserMessage(text: "Remember I use Swift 6", attachments: [], in: conv, providers: [p], context: context)
+        _ = engine.turns.sendUserMessage(text: "Remember I use Swift 6", attachments: [], in: conv, providers: [p], context: context)
         try await wait(engine, conv)
 
         XCTAssertEqual(capture.requests.count, 2)
@@ -447,7 +447,7 @@ final class ChatEnhancementsTests: XCTestCase {
         XCTAssertEqual(reply.assistanceMetadata.proposedMemories, ["Prefers Swift 6 concurrency"])
         XCTAssertEqual(reply.assistanceMetadata.toolCalls.count, 1)
 
-        engine.acceptMemoryProposal("Prefers Swift 6 concurrency", on: reply, context: context)
+        engine.mutations.acceptMemoryProposal("Prefers Swift 6 concurrency", on: reply, context: context)
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<PersonalMemory>()), 1)
         XCTAssertTrue(reply.assistanceMetadata.proposedMemories.isEmpty)
     }
@@ -460,7 +460,7 @@ final class ChatEnhancementsTests: XCTestCase {
         let conv = Conversation(primaryTarget: p1.makeTarget(for: p1.models[0]))
         context.insert(conv)
 
-        let engine = ChatEngine { req in
+        let engine = ChatRuntime { req in
             AsyncThrowingStream { c in
                 c.yield(.contentDelta("From \(req.modelID)"))
                 c.yield(.usage(promptTokens: 5, completionTokens: 5))
@@ -469,11 +469,11 @@ final class ChatEnhancementsTests: XCTestCase {
             }
         }
 
-        _ = engine.sendUserMessage(text: "Compare test", attachments: [], in: conv, providers: [p1, p2], context: context)
+        _ = engine.turns.sendUserMessage(text: "Compare test", attachments: [], in: conv, providers: [p1, p2], context: context)
         try await wait(engine, conv)
 
         let firstReply = try XCTUnwrap(conv.sortedMessages.last)
-        engine.compareWithAnotherModel(
+        engine.arena.compareWithAnotherModel(
             assistantMessage: firstReply,
             secondTarget: p2.makeTarget(for: p2.models[0]),
             in: conv,
@@ -486,9 +486,9 @@ final class ChatEnhancementsTests: XCTestCase {
         let groupMsgs = conv.sortedMessages.filter { $0.comparisonGroupID == gid }
         XCTAssertEqual(groupMsgs.count, 2)
 
-        try engine.selectContextReply(groupMsgs[1], in: conv, context: context)
+        try engine.arena.selectContextReply(groupMsgs[1], in: conv, context: context)
         XCTAssertTrue(groupMsgs[1].isSelectedInGroup)
-        engine.regenerate(assistantMessage: groupMsgs[1], in: conv, providers: [p1, p2], context: context)
+        engine.turns.regenerate(assistantMessage: groupMsgs[1], in: conv, providers: [p1, p2], context: context)
         try await wait(engine, conv)
         XCTAssertEqual(groupMsgs[1].content, "From m2")
     }
@@ -612,7 +612,7 @@ final class ChatEnhancementsTests: XCTestCase {
         let runCounter = LockedCounter()
         let img1 = MessageAttachment(kind: .image, fileName: "gen1.png", mimeType: "image/png", dataBase64: onePixelPNGFixture, byteSize: 70)
 
-        let engine = ChatEngine { req in
+        let engine = ChatRuntime { req in
             capture.append(req)
             let run = runCounter.next()
             return AsyncThrowingStream { c in
@@ -639,7 +639,7 @@ final class ChatEnhancementsTests: XCTestCase {
             }
         }
 
-        _ = engine.sendUserMessage(text: "Draw", attachments: [], in: conv, providers: [p], context: context)
+        _ = engine.turns.sendUserMessage(text: "Draw", attachments: [], in: conv, providers: [p], context: context)
         try await wait(engine, conv)
         XCTAssertTrue(capture.requests[0].enablePromptCaching, "prompt caching must stay active when agent tools are enabled")
         XCTAssertFalse(capture.requests[0].tools.isEmpty)
@@ -648,19 +648,19 @@ final class ChatEnhancementsTests: XCTestCase {
         XCTAssertEqual(reply.cachedTokens, 20)
         XCTAssertEqual(reply.attachments.count, 1)
 
-        engine.continueGeneration(assistantMessage: reply, in: conv, providers: [p], context: context)
+        engine.turns.continueGeneration(assistantMessage: reply, in: conv, providers: [p], context: context)
         try await wait(engine, conv)
         XCTAssertEqual(reply.cachedTokens, 70, "20 + 50, never multiplied by chunk count")
 
         // Regenerate keeps tools, clears old attachment, and failed attempt does not pollute revisions
-        engine.regenerate(assistantMessage: reply, in: conv, providers: [p], context: context)
+        engine.turns.regenerate(assistantMessage: reply, in: conv, providers: [p], context: context)
         try await wait(engine, conv)
         XCTAssertFalse(capture.requests.last!.tools.isEmpty, "regenerate must preserve agent tools")
         XCTAssertTrue(reply.attachments.isEmpty, "regenerate must clear previous generated attachments")
         XCTAssertEqual(reply.assistanceMetadata.revisions.count, 1)
 
         // Switching back to revision 0 restores previous content & image without adding an empty revision
-        engine.selectRevision(index: 0, for: reply, context: context)
+        engine.mutations.selectRevision(index: 0, for: reply, context: context)
         XCTAssertEqual(reply.content, "part1 part2")
         XCTAssertEqual(reply.attachments.count, 1)
         XCTAssertTrue(reply.assistanceMetadata.revisions.isEmpty)

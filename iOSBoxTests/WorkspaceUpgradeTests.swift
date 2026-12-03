@@ -50,16 +50,15 @@ final class WorkspaceUpgradeTests: XCTestCase {
         chat.assistanceSettings.usePersonalMemory = true
         context.insert(chat)
         try context.save()
-        let engine = ChatEngine()
-        XCTAssertEqual(engine.prepareMemory(conversation: chat, omitMemory: false, context: context).count, 2)
+        XCTAssertEqual(PromptAssembler.prepareMemory(conversation: chat, omitMemory: false, context: context).count, 2)
         chat.assistanceSettings.scopedMemoryIDs = [work.id, hidden.id]
-        let result = engine.prepareMemory(conversation: chat, omitMemory: false,
-                                          selectedIDs: [work.id, writing.id, hidden.id], context: context)
+        let result = PromptAssembler.prepareMemory(conversation: chat, omitMemory: false,
+                                                   selectedIDs: [work.id, writing.id, hidden.id], context: context)
         XCTAssertEqual(result.count, 1)
         XCTAssertTrue(result.systemPrompt.contains(work.content))
         XCTAssertFalse(result.systemPrompt.contains(writing.content))
         XCTAssertFalse(result.systemPrompt.contains(hidden.content))
-        XCTAssertEqual(engine.prepareMemory(conversation: chat, omitMemory: false, selectedIDs: [], context: context).count, 0)
+        XCTAssertEqual(PromptAssembler.prepareMemory(conversation: chat, omitMemory: false, selectedIDs: [], context: context).count, 0)
         let entry = ChatMessage(role: .user, content: "question", sortIndex: 0)
         entry.assistanceMetadata.selectedMemoryIDs = []
         XCTAssertEqual(entry.assistanceMetadata.selectedMemoryIDs, [])

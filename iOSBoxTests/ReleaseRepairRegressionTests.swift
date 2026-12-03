@@ -56,7 +56,7 @@ final class ReleaseRepairRegressionTests: XCTestCase {
         _ = try transfer()
         let local = try XCTUnwrap(second.mainContext.fetch(FetchDescriptor<Conversation>()).first)
         let reply = try XCTUnwrap(local.sortedMessages.first)
-        var previous = ChatEngine.snapshotRevision(of: answer)
+        var previous = ConversationMutator.snapshotRevision(of: answer)
         // Older exports may know the historical model even when the active reply lacks attribution.
         previous.modelID = "a"
         answer.assistanceMetadata.revisions = [previous]
@@ -78,9 +78,9 @@ final class ReleaseRepairRegressionTests: XCTestCase {
         XCTAssertEqual(reply.reasoningContent, "第二版推理")
         XCTAssertEqual(reply.assistanceMetadata.revisions.map(\.content), ["第一版回答"])
         // Independent regenerations and an incoming rename older than the latest chat activity.
-        reply.assistanceMetadata.revisions.append(ChatEngine.snapshotRevision(of: reply))
+        reply.assistanceMetadata.revisions.append(ConversationMutator.snapshotRevision(of: reply))
         reply.content = "本机的第三版"
-        answer.assistanceMetadata.revisions.append(ChatEngine.snapshotRevision(of: answer))
+        answer.assistanceMetadata.revisions.append(ConversationMutator.snapshotRevision(of: answer))
         answer.content = "另一设备的第三版"
         chat.rename(to: "两端的新标题")
         _ = try transfer()
@@ -91,7 +91,7 @@ final class ReleaseRepairRegressionTests: XCTestCase {
         XCTAssertEqual(reply.content, "本机的第三版")
         XCTAssertEqual(reply.assistanceMetadata.revisions, revisions)
         XCTAssertEqual(revisions.last?.content, "另一设备的第三版")
-        ChatEngine().selectRevision(index: revisions.count - 1, for: reply, context: second.mainContext)
+        ChatRuntime().mutations.selectRevision(index: revisions.count - 1, for: reply, context: second.mainContext)
         XCTAssertEqual(reply.content, "另一设备的第三版")
     }
 

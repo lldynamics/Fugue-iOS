@@ -15,8 +15,8 @@ final class ProjectReviewChecks: XCTestCase {
                        baseURL: "http://localhost/v1", models: [ModelSpec(id: "demo")])
     }
 
-    private func engine() -> ChatEngine {
-        ChatEngine(stream: { _ in AsyncThrowingStream { continuation in
+    private func engine() -> ChatRuntime {
+        ChatRuntime(stream: { _ in AsyncThrowingStream { continuation in
             continuation.yield(.contentDelta("Demo"))
             continuation.yield(.usage(promptTokens: 18, completionTokens: 2))
             continuation.yield(.done)
@@ -32,12 +32,12 @@ final class ProjectReviewChecks: XCTestCase {
         try context.save()
     }
 
-    private func waitForCompletion(_ engine: ChatEngine, in chat: Conversation) async throws {
+    private func waitForCompletion(_ engine: ChatRuntime, in chat: Conversation) async throws {
         let deadline = ContinuousClock.now + .seconds(3)
-        while engine.isGenerating(in: chat.id) && ContinuousClock.now < deadline {
+        while engine.sessions.isGenerating(in: chat.id) && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTAssertFalse(engine.isGenerating(in: chat.id))
+        XCTAssertFalse(engine.sessions.isGenerating(in: chat.id))
     }
 
     func testGroupHonorsFourSourceMessages() throws {
@@ -86,11 +86,11 @@ final class ProjectReviewChecks: XCTestCase {
         ctx.insert(p)
         ctx.insert(chat)
         try ctx.save()
-        let generator = ChatEngine { _ in
+        let generator = ChatRuntime { _ in
             XCTFail("Recovery mode must not transmit a message it cannot retain")
             return AsyncThrowingStream { $0.finish() }
         }
-        XCTAssertEqual(generator.sendUserMessage(text: "Keep my draft", attachments: [], in: chat, providers: [p], context: ctx), .saveFailed)
+        XCTAssertEqual(generator.turns.sendUserMessage(text: "Keep my draft", attachments: [], in: chat, providers: [p], context: ctx), .saveFailed)
         XCTAssertTrue(chat.messages.isEmpty)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -117,7 +117,7 @@ final class ProjectReviewChecks: XCTestCase {
         context.insert(chat)
         try insert([ChatMessage(role: .user, content: "A question"), ChatMessage(role: .assistant, content: "An answer")],
                    in: chat, context: context)
-        let title = await engine().generateSmartTitle(for: chat, providers: [p], context: context)
+        let title = await engine().jobs.generateSmartTitle(for: chat, providers: [p], context: context)
         XCTAssertEqual(title, "Demo")
         let records = try context.fetch(FetchDescriptor<RequestRecord>())
         XCTAssertEqual(records.count, 1, "One model request returned usage")
@@ -138,7 +138,7 @@ final class ProjectReviewChecks: XCTestCase {
         chat.assistanceSettings.autoGenerateTitle = true
         ctx.insert(p)
         ctx.insert(chat)
-        let generator = ChatEngine { request in
+        let generator = ChatRuntime { request in
             AsyncThrowingStream { stream in
                 let title = request.maxOutputTokens == 48
                 if title {
@@ -152,7 +152,7 @@ final class ProjectReviewChecks: XCTestCase {
                 stream.finish()
             }
         }
-        XCTAssertEqual(generator.sendUserMessage(text: "Question", attachments: [], in: chat, providers: [p], context: ctx), .sent)
+        XCTAssertEqual(generator.turns.sendUserMessage(text: "Question", attachments: [], in: chat, providers: [p], context: ctx), .sent)
         try await waitForCompletion(generator, in: chat)
         // Title generation runs independently so the composer can accept the next turn.
         let deadline = ContinuousClock.now + .seconds(3)
@@ -284,7 +284,7 @@ final class ProjectReviewChecks: XCTestCase {
             ChatMessage(role: .assistant, content: "Later answer", target: target, sortIndex: 5, createdAt: start.addingTimeInterval(4))
         ], in: chat, context: context)
         let generator = engine()
-        XCTAssertEqual(generator.synthesize(groupID: gid, target: target, in: chat, providers: [p], context: context), .started)
+        XCTAssertEqual(generator.arena.synthesize(groupID: gid, target: target, in: chat, providers: [p], context: context), .started)
         try await waitForCompletion(generator, in: chat)
         let visible = ConversationTree.activeMessages(in: chat)
         XCTAssertEqual(visible.enumerated().compactMap { $0.element.comparisonGroupID == gid ? $0.offset : nil },
@@ -308,13 +308,13 @@ final class ProjectReviewChecks: XCTestCase {
         let ctx = readOnly.mainContext
         let p = try XCTUnwrap(ctx.fetch(FetchDescriptor<ProviderConfig>()).first)
         let chat = try XCTUnwrap(ctx.fetch(FetchDescriptor<Conversation>()).first)
-        let generator = ChatEngine { _ in
+        let generator = ChatRuntime { _ in
             XCTFail("A rejected write must not start a model request")
             return AsyncThrowingStream { $0.finish() }
         }
-        let outcome = generator.sendUserMessage(text: "Fixture message", attachments: [], in: chat, providers: [p], context: ctx)
+        let outcome = generator.turns.sendUserMessage(text: "Fixture message", attachments: [], in: chat, providers: [p], context: ctx)
         XCTAssertEqual(outcome, .saveFailed)
-        XCTAssertFalse(generator.isGenerating(in: chat.id))
+        XCTAssertFalse(generator.sessions.isGenerating(in: chat.id))
         XCTAssertTrue(chat.messages.isEmpty)
         XCTAssertEqual(try ctx.fetchCount(FetchDescriptor<ChatMessage>()), 0)
         XCTAssertEqual(try ctx.fetchCount(FetchDescriptor<RequestRecord>()), 0)
@@ -332,20 +332,20 @@ final class ProjectReviewChecks: XCTestCase {
         try insert([original, reply], in: chat, context: ctx)
         chat.folderTag = "Keep preexisting edit"
         var canSave = false
-        let generator = ChatEngine(search: { _ in throw SearchError.invalidQuery }, persistNewTurn: { context in
+        let generator = ChatRuntime(search: { _ in throw SearchError.invalidQuery }, persistNewTurn: { context in
             guard canSave else { throw CocoaError(.fileWriteOutOfSpace) }
             try context.save()
         }, stream: { _ in AsyncThrowingStream { $0.yield(.contentDelta("New reply")); $0.finish() } })
-        let failed = await generator.editUserMessageAndResend(userMessage: original, newText: "New", in: chat, providers: [p], context: ctx)
+        let failed = await generator.turns.editUserMessageAndResend(userMessage: original, newText: "New", in: chat, providers: [p], context: ctx)
         XCTAssertEqual(failed, .saveFailed)
-        XCTAssertFalse(generator.isGenerating(in: chat.id))
+        XCTAssertFalse(generator.sessions.isGenerating(in: chat.id))
         XCTAssertEqual(chat.sortedMessages.map(\.id), [original.id, reply.id])
         XCTAssertEqual(try ctx.fetch(FetchDescriptor<ChatMessage>()).count, 2)
         XCTAssertNil(chat.backupState.messageChanges)
         XCTAssertEqual(chat.folderTag, "Keep preexisting edit")
         XCTAssertEqual(try ctx.fetchCount(FetchDescriptor<RequestRecord>()), 0)
         canSave = true
-        let retried = await generator.editUserMessageAndResend(userMessage: original, newText: "New", in: chat, providers: [p], context: ctx)
+        let retried = await generator.turns.editUserMessageAndResend(userMessage: original, newText: "New", in: chat, providers: [p], context: ctx)
         XCTAssertEqual(retried, .sent)
         try await waitForCompletion(generator, in: chat)
         XCTAssertEqual(chat.sortedMessages.map(\.content), ["New", "New reply"])
@@ -360,14 +360,14 @@ final class ProjectReviewChecks: XCTestCase {
         context.insert(p)
         let chat = Conversation(primaryTarget: p.makeTarget(for: p.models[0]))
         context.insert(chat)
-        let generator = ChatEngine { request in
+        let generator = ChatRuntime { request in
             XCTAssertTrue(request.tools.isEmpty)
             return AsyncThrowingStream { stream in
                 stream.yield(.toolCall(LLMToolCall(id: "fixture", name: "propose_memory", argumentsJSON: "{}")))
                 stream.finish()
             }
         }
-        XCTAssertEqual(generator.sendUserMessage(text: "Hello", attachments: [], in: chat, providers: [p], context: context), .sent)
+        XCTAssertEqual(generator.turns.sendUserMessage(text: "Hello", attachments: [], in: chat, providers: [p], context: context), .sent)
         try await waitForCompletion(generator, in: chat)
         let reply = try XCTUnwrap(chat.sortedMessages.last)
         XCTAssertEqual(reply.errorMessage, LLMError.unavailableTool.localizedDescription)
@@ -387,12 +387,12 @@ final class ProjectReviewChecks: XCTestCase {
             ctx.insert(chat)
             let started = expectation(description: "Initial request")
             let (events, output) = AsyncThrowingStream<LLMStreamEvent, Error>.makeStream()
-            let generator = ChatEngine { request in
+            let generator = ChatRuntime { request in
                 XCTAssertTrue(request.tools.contains { $0.name == "propose_memory" })
                 started.fulfill()
                 return events
             }
-            XCTAssertEqual(generator.sendUserMessage(text: "Question", attachments: [], in: chat, providers: [p], context: ctx), .sent)
+            XCTAssertEqual(generator.turns.sendUserMessage(text: "Question", attachments: [], in: chat, providers: [p], context: ctx), .sent)
             await fulfillment(of: [started], timeout: 10)
             if disableProvider { p.isEnabled = false } else { chat.assistanceSettings.enableAgentTools = false }
             output.yield(.toolCall(LLMToolCall(id: "fixture", name: "propose_memory", argumentsJSON: #"{"fact":"sample"}"#)))
@@ -425,10 +425,10 @@ final class ProjectReviewChecks: XCTestCase {
             p.isEnabled = !disableProvider
             p.models[0].isEnabled = disableProvider
             XCTAssertThrowsError(try validate())
-            XCTAssertNil(generator.replyTarget(answer, in: chat, providers: [p]))
-            generator.regenerate(assistantMessage: answer, overrideTarget: target, in: chat, providers: [p], context: context)
-            generator.continueGeneration(assistantMessage: answer, in: chat, providers: [p], context: context)
-            XCTAssertFalse(generator.isGenerating(in: chat.id))
+            XCTAssertNil(SendTargetPlanner.replyTarget(answer, in: chat, providers: [p]))
+            generator.turns.regenerate(assistantMessage: answer, overrideTarget: target, in: chat, providers: [p], context: context)
+            generator.turns.continueGeneration(assistantMessage: answer, in: chat, providers: [p], context: context)
+            XCTAssertFalse(generator.sessions.isGenerating(in: chat.id))
             XCTAssertEqual(answer.content, "Original")
             XCTAssertEqual(chat.messages.count, 3)
             XCTAssertEqual(try context.fetchCount(FetchDescriptor<RequestRecord>()), 0)

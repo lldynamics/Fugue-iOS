@@ -116,6 +116,7 @@ struct AssistanceEvidenceView: View {
     let metadata: AssistanceMetadata
     var message: ChatMessage? = nil
     var showsKnowledge = true
+    @Environment(AppEnvironment.self) private var injectedAppEnvironment: AppEnvironment?
     @Environment(\.modelContext) private var modelContext
     @State private var memoryLimitError: String?
 
@@ -225,7 +226,7 @@ struct AssistanceEvidenceView: View {
                             .foregroundStyle(.primary)
                         HStack(spacing: 8) {
                             Button("存入记忆") {
-                                if !ChatEngine.shared.acceptMemoryProposal(fact, on: message, context: modelContext) {
+                                if !(injectedAppEnvironment ?? .shared).chat.mutations.acceptMemoryProposal(fact, on: message, context: modelContext) {
                                     memoryLimitError = String(localized: "个人长期记忆已达到上限（\(PersonalMemory.maximumCount) 条），请先在「设置 → 个人长期记忆」清理后再保存。")
                                 }
                             }
@@ -234,7 +235,7 @@ struct AssistanceEvidenceView: View {
                             .controlSize(.mini)
 
                             Button("忽略") {
-                                ChatEngine.shared.dismissMemoryProposal(fact, on: message, context: modelContext)
+                                (injectedAppEnvironment ?? .shared).chat.mutations.dismissMemoryProposal(fact, on: message, context: modelContext)
                             }
                             .font(.caption2)
                             .buttonStyle(.bordered)

@@ -41,6 +41,7 @@ struct MessageRowView: View {
     @State var editDraftText = ""
     @State var speech = SpeechService.shared
     @State var preferences = AppPreferences.shared
+    @Environment(AppEnvironment.self) var injectedAppEnvironment: AppEnvironment?
     @Environment(\.colorScheme) var colorScheme
     @Environment(\.usesPhoneWorkspace) var usesPhoneWorkspace
     @Environment(\.dynamicTypeSize) var dynamicTypeSize

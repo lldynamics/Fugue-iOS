@@ -537,7 +537,7 @@ extension ChatDetailView {
             ToolbarItem(placement: .principal) {
                 if let friend = conversation.activeBookFriend {
                     BookChatHeading(friend: friend, title: conversation.title) { presentSheet(.bookProgress) }
-                        .disabled(engine.isGenerating(in: conversation.id))
+                        .disabled(session.isGenerating)
                 } else if !conversation.isArenaMode && !conversation.isGroupMode {
                     if usesPhoneWorkspace || writingFirst {
                         Text(verbatim: title).font(.headline).lineLimit(1)
@@ -612,7 +612,7 @@ extension ChatDetailView {
                             Button { presentSheet(.bookInvitation) } label: { Label("邀请进群", systemImage: "person.2.badge.plus") }
                         }
                         Button { presentSheet(.bookProgress) } label: { Label("调整阅读进度", systemImage: "bookmark") }
-                            .disabled(engine.isGenerating(in: conversation.id))
+                            .disabled(session.isGenerating)
                     }
 
                     Divider()
@@ -636,12 +636,12 @@ extension ChatDetailView {
                     }
 
                     Button {
-                        if let target = engine.titleTarget(in: conversation, providers: providers) {
+                        if let target = SendTargetPlanner.titleTarget(in: conversation, providers: providers) {
                             authorize([target]) {
                                 isGeneratingTitle = true
                                 Task {
                                     defer { isGeneratingTitle = false }
-                                    _ = await engine.generateSmartTitle(for: conversation, providers: providers, context: modelContext)
+                                    _ = await chat.jobs.generateSmartTitle(for: conversation, providers: providers, context: modelContext)
                                 }
                             }
                         }
@@ -658,7 +658,7 @@ extension ChatDetailView {
                         } label: {
                             Label("配置多模型并发对比", systemImage: "square.split.2x1")
                         }
-                        .disabled(engine.isGenerating(in: conversation.id))
+                        .disabled(session.isGenerating)
                     }
 
                     if conversation.isGroupMode || preferences.showsGroupChat {
@@ -690,7 +690,7 @@ extension ChatDetailView {
                 .accessibilityLabel("更多操作")
             }
         }
-        .onChange(of: engine.isGenerating(in: conversation.id)) { wasGenerating, isNowGenerating in
+        .onChange(of: session.isGenerating) { wasGenerating, isNowGenerating in
             if wasGenerating && !isNowGenerating {
                 AppPreferences.shared.triggerLightHaptic()
             }

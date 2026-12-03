@@ -90,7 +90,7 @@ enum SingleTurnRunner {
 
         slotState.configureHandlers(
             checkpointHandler: { [weak message] content, reasoning, thinkingMs in
-                guard let message, ChatEngine.isAlive(message) else { return }
+                guard let message, ChatExecutionUtilities.isAlive(message) else { return }
                 message.content = content
                 message.reasoningContent = reasoning
                 if let thinkingMs, message.thinkingDurationMs == nil {
@@ -111,7 +111,7 @@ enum SingleTurnRunner {
             try Task.checkCancellation()
             for try await event in stream(request) {
                 try Task.checkCancellation()
-                let elapsed = ChatEngine.milliseconds(attemptStart.duration(to: .now))
+                let elapsed = ChatExecutionUtilities.milliseconds(attemptStart.duration(to: .now))
                 metrics.observe(event, elapsedMs: elapsed)
 
                 switch event {
@@ -119,14 +119,14 @@ enum SingleTurnRunner {
                     record.applyBufferedMetrics(metrics)
                     record = record.startRetry(after: httpStatus, elapsedMs: elapsed, target: target, spec: spec, in: context)
                     attemptNumber = record.attempt
-                    if ChatEngine.isAlive(message) {
+                    if ChatExecutionUtilities.isAlive(message) {
                         message.latestRequest = record
                     }
                     attemptStart = .now
                     metrics = PendingRequestMetrics()
                     slotState.resetForRetry(
-                        initialContent: ChatEngine.isAlive(message) ? message.content : "",
-                        initialReasoning: ChatEngine.isAlive(message) ? message.reasoningContent : ""
+                        initialContent: ChatExecutionUtilities.isAlive(message) ? message.content : "",
+                        initialReasoning: ChatExecutionUtilities.isAlive(message) ? message.reasoningContent : ""
                     )
 
                 case .nonStreamingResponse:
@@ -159,7 +159,7 @@ enum SingleTurnRunner {
                     roundContent.append(delta)
                     var thinkingMs: Int?
                     if let tStart = thinkingStartTime, !recordedThinkingDuration {
-                        thinkingMs = ChatEngine.milliseconds(tStart.duration(to: ContinuousClock.now))
+                        thinkingMs = ChatExecutionUtilities.milliseconds(tStart.duration(to: ContinuousClock.now))
                         recordedThinkingDuration = true
                     }
                     let visibleDelta = sanitizer != nil ? sanitizer!.ingest(delta) : delta
@@ -172,7 +172,7 @@ enum SingleTurnRunner {
                 case .attachmentDelta(let attachment):
                     remainingMedia -= attachment.dataBase64?.utf8.count ?? 0
                     guard remainingMedia >= 0, message.attachments.count < 8 else { throw LLMError.interruptedStream }
-                    if ChatEngine.isAlive(message) {
+                    if ChatExecutionUtilities.isAlive(message) {
                         var current = message.attachments
                         current.append(attachment)
                         message.attachments = current
@@ -188,7 +188,7 @@ enum SingleTurnRunner {
                     collectedToolCalls.append(call)
 
                 case .groundingSource(let title, let urlString):
-                    guard ChatEngine.isAlive(message), urlString.count <= 4096,
+                    guard ChatExecutionUtilities.isAlive(message), urlString.count <= 4096,
                           let url = URL(string: urlString),
                           (try? URLReader.validate(url)) != nil else { break }
                     var meta = message.assistanceMetadata
@@ -205,7 +205,7 @@ enum SingleTurnRunner {
                     }
 
                 case .usage(let prompt, let completion):
-                    if ChatEngine.isAlive(message) {
+                    if ChatExecutionUtilities.isAlive(message) {
                         if let validPrompt = LLMUsage.valid(prompt) {
                             message.promptTokens = validPrompt
                         }
@@ -233,20 +233,20 @@ enum SingleTurnRunner {
                     ? (prefixBeforeContinuation + finalized.visibleText)
                     : finalized.visibleText
                 slotState.updateContentDirectly(finalizedContent)
-                if ChatEngine.isAlive(message) {
+                if ChatExecutionUtilities.isAlive(message) {
                     message.content = finalizedContent
                 }
             }
 
-            let totalElapsed = ChatEngine.milliseconds(attemptStart.duration(to: .now))
+            let totalElapsed = ChatExecutionUtilities.milliseconds(attemptStart.duration(to: .now))
             record.applyBufferedMetrics(metrics)
 
-            guard ChatEngine.isAlive(message) else {
+            guard ChatExecutionUtilities.isAlive(message) else {
                 record.finish(.cancelled, elapsedMs: totalElapsed)
                 return .completed(toolTurn: nil, groupDirective: parsedGroupDirective)
             }
 
-            let fallbackThinkingMs = thinkingStartTime.map { ChatEngine.milliseconds($0.duration(to: ContinuousClock.now)) }
+            let fallbackThinkingMs = thinkingStartTime.map { ChatExecutionUtilities.milliseconds($0.duration(to: ContinuousClock.now)) }
             message.content = slotState.currentStagedContent
             message.reasoningContent = slotState.currentStagedReasoning
             if !recordedThinkingDuration, let fallbackThinkingMs {
@@ -296,9 +296,9 @@ enum SingleTurnRunner {
             return .completed(toolTurn: nil, groupDirective: parsedGroupDirective)
         } catch {
             slotState.flushFrame(forceCheckpoint: true)
-            let totalElapsed = ChatEngine.milliseconds(attemptStart.duration(to: .now))
+            let totalElapsed = ChatExecutionUtilities.milliseconds(attemptStart.duration(to: .now))
             record.applyBufferedMetrics(metrics)
-            if ChatEngine.isAlive(message) {
+            if ChatExecutionUtilities.isAlive(message) {
                 message.content = slotState.currentStagedContent
                 message.reasoningContent = slotState.currentStagedReasoning
                 applyMetricsSnapshot(metrics, to: message, elapsedMs: totalElapsed)
@@ -306,7 +306,7 @@ enum SingleTurnRunner {
             if case LLMError.httpError(let status, _) = error {
                 record.httpStatus = status
             }
-            record.finish(ChatEngine.isCancellation(error) ? .cancelled : .failed, elapsedMs: totalElapsed)
+            record.finish(ChatExecutionUtilities.isCancellation(error) ? .cancelled : .failed, elapsedMs: totalElapsed)
             return .failed(
                 error: error,
                 receivedOutput: metrics.receivedOutput,

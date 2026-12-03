@@ -2,7 +2,7 @@ import Foundation
 import FugueCore
 import Observation
 
-/// Extension-safe execution. It shares protocol adapters and metric definitions with ChatEngine,
+/// Extension-safe execution. It shares protocol adapters and metric definitions with the main chat runtime,
 /// but writes atomic receipts instead of opening the main app's SwiftData database.
 @MainActor @Observable
 public final class ReadingSession {

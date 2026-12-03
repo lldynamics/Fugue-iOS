@@ -62,13 +62,13 @@ enum ShortcutService {
 
     static func start(text: String, modelID: String, image: MessageAttachment? = nil,
                       context suppliedContext: ModelContext? = nil,
-                      engine suppliedEngine: ChatEngine? = nil,
+                      chat suppliedChat: ChatRuntime? = nil,
                       consentDefaults: UserDefaults = AppCompliance.consentDefaults,
                       preferences suppliedPreferences: AppPreferences? = nil,
                       lockController suppliedLockController: AppLockController? = nil) throws -> Conversation {
         try requireUnlocked(preferences: suppliedPreferences, lockController: suppliedLockController)
         let context = suppliedContext ?? AppRuntime.persistence.container.mainContext
-        let engine = suppliedEngine ?? .shared
+        let chat = suppliedChat ?? AppEnvironment.shared.chat
         let providers = try context.fetch(FetchDescriptor<ProviderConfig>(sortBy: [SortDescriptor(\.sortOrder)]))
         guard let target = ProviderConfig.readyTargets(in: providers).first(where: { $0.id == modelID }) else {
             throw SystemEntryError.noModel
@@ -85,8 +85,8 @@ enum ShortcutService {
         conversation.useCustomTemperature = false
         context.insert(conversation)
         try context.save()
-        let outcome = engine.sendUserMessage(text: text, attachments: image.map { [$0] } ?? [],
-                                             in: conversation, providers: providers, context: context, kind: .shortcut)
+        let outcome = chat.turns.sendUserMessage(text: text, attachments: image.map { [$0] } ?? [],
+                                                 in: conversation, providers: providers, context: context, kind: .shortcut)
         guard outcome == .sent else {
             context.delete(conversation)
             try context.save()
@@ -95,7 +95,7 @@ enum ShortcutService {
             throw SystemEntryError.invalidInput
         }
         do { try context.save() }
-        catch { engine.stopGeneration(for: conversation.id); throw error }
+        catch { chat.stop(for: conversation.id); throw error }
         return conversation
     }
 
@@ -152,14 +152,14 @@ enum ShortcutService {
         image: MessageAttachment? = nil,
         approvedBooks: [BoundBook] = [],
         context suppliedContext: ModelContext? = nil,
-        engine suppliedEngine: ChatEngine? = nil,
+        chat suppliedChat: ChatRuntime? = nil,
         consentDefaults: UserDefaults = AppCompliance.consentDefaults,
         preferences suppliedPreferences: AppPreferences? = nil,
         lockController suppliedLockController: AppLockController? = nil
     ) throws -> Conversation {
         try requireUnlocked(preferences: suppliedPreferences, lockController: suppliedLockController)
         let context = suppliedContext ?? AppRuntime.persistence.container.mainContext
-        let engine = suppliedEngine ?? .shared
+        let chat = suppliedChat ?? AppEnvironment.shared.chat
         let providers = try context.fetch(FetchDescriptor<ProviderConfig>(sortBy: [SortDescriptor(\.sortOrder)]))
         guard let target = ProviderConfig.readyTargets(in: providers).first(where: { $0.id == modelID }) else {
             throw SystemEntryError.noModel
@@ -207,7 +207,7 @@ enum ShortcutService {
 
         context.insert(conversation)
         try context.save()
-        let outcome = engine.sendUserMessage(
+        let outcome = chat.turns.sendUserMessage(
             text: composedText,
             attachments: image.map { [$0] } ?? [],
             in: conversation,
@@ -224,7 +224,7 @@ enum ShortcutService {
             throw SystemEntryError.invalidInput
         }
         do { try context.save() }
-        catch { engine.stopGeneration(for: conversation.id); throw error }
+        catch { chat.stop(for: conversation.id); throw error }
         return conversation
     }
 
@@ -232,27 +232,30 @@ enum ShortcutService {
         let conversation: Conversation
         let messageID: UUID
         let generation: UUID
+        let chat: ChatRuntime
 
-        init(_ conversation: Conversation, engine: ChatEngine? = nil) throws {
-            guard let generation = (engine ?? .shared).activeGenerations[conversation.id]?.token,
+        init(_ conversation: Conversation, chat suppliedChat: ChatRuntime? = nil) throws {
+            let resolvedChat = suppliedChat ?? AppEnvironment.shared.chat
+            guard let generation = resolvedChat.sessions.activeGenerationToken(for: conversation.id),
                   let reply = conversation.sortedMessages.last, reply.role == .assistant else { throw LLMError.emptyResponse }
             self.conversation = conversation
             self.messageID = reply.id
             self.generation = generation
+            self.chat = resolvedChat
         }
 
         func stopIfCurrent() async {
-            guard ChatEngine.shared.activeGenerations[conversation.id]?.token == generation else { return }
-            await ChatEngine.shared.stopGenerationAndWait(for: conversation.id)
+            guard chat.sessions.activeGenerationToken(for: conversation.id) == generation else { return }
+            await chat.stopAndWait(for: conversation.id)
         }
     }
 
     static func answer(for turn: Turn, within timeout: Duration,
-                       engine suppliedEngine: ChatEngine? = nil) async throws -> String? {
-        let engine = suppliedEngine ?? .shared
+                       chat suppliedChat: ChatRuntime? = nil) async throws -> String? {
+        let chat = suppliedChat ?? turn.chat
         let deadline = ContinuousClock.now.advanced(by: timeout)
         let conversation = turn.conversation
-        while engine.activeGenerations[conversation.id]?.token == turn.generation {
+        while chat.sessions.activeGenerationToken(for: conversation.id) == turn.generation {
             try requireUnlocked()
             try Task.checkCancellation()
             if ContinuousClock.now >= deadline { return nil }

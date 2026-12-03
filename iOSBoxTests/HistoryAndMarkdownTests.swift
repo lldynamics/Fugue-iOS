@@ -18,7 +18,7 @@ final class PromptHistoryTests: XCTestCase {
             ChatMessage(role: .assistant, content: "", sortIndex: 1),          // stopped before any text
             ChatMessage(role: .user, content: "第二问", sortIndex: 2)
         ]
-        let history = ChatEngine.shared.buildPromptHistory(messages: messages, limit: 0)
+        let history = PromptAssembler.buildPromptHistory(messages: messages, limit: 0)
         XCTAssertEqual(history.map(\.content), ["第一问", "第二问"])
     }
 
@@ -32,9 +32,9 @@ final class PromptHistoryTests: XCTestCase {
             ChatMessage(role: .assistant, content: "好的", sortIndex: 3),
             ChatMessage(role: .user, content: "新图", attachments: [image("new.jpg")], sortIndex: 4)
         ]
-        XCTAssertEqual(ChatEngine.mediaTurnsToKeep, 2)
+        XCTAssertEqual(PromptAssembler.mediaTurnsToKeep, 2)
 
-        let history = ChatEngine.shared.buildPromptHistory(messages: messages, limit: 0)
+        let history = PromptAssembler.buildPromptHistory(messages: messages, limit: 0)
         let newest = history[4].attachments
         let middle = history[2].attachments
         let oldest = history[0].attachments
@@ -60,7 +60,7 @@ final class PromptHistoryTests: XCTestCase {
         let second = ChatMessage(role: .user, content: "B", attachments: [pdf("b")], sortIndex: 1)
         let followUp = ChatMessage(role: .user, content: "C", sortIndex: 2)
         func originals(_ messages: [ChatMessage]) -> [String] {
-            ChatEngine.shared.buildPromptHistory(messages: messages, limit: 0)
+            PromptAssembler.buildPromptHistory(messages: messages, limit: 0)
                 .flatMap(\.attachments).filter { $0.dataBase64 != nil }.map(\.fileName)
         }
         prefs.mediaMessageLimit = 0
@@ -88,7 +88,7 @@ final class PromptHistoryTests: XCTestCase {
 
         for limit in [20, 0] {
             let histories = [
-                ChatEngine.shared.buildPromptHistory(messages: messages, limit: limit),
+                PromptAssembler.buildPromptHistory(messages: messages, limit: limit),
                 GroupDiscussionCoordinator.buildPromptHistory(messages: messages, for: member, limit: limit)
             ]
             for history in histories {

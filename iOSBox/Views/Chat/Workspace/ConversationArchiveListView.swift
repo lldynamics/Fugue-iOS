@@ -258,7 +258,7 @@ extension ConversationListView {
                 let preview = conv.lastMessagePreview.trimmingCharacters(in: .whitespacesAndNewlines)
                 let fallbackText: String = {
                     if !preview.isEmpty { return preview }
-                    if ChatEngine.shared.isGenerating(in: conv.id) { return String(localized: "正在生成…") }
+                    if chatRuntime.sessions.isGenerating(in: conv.id) { return String(localized: "正在生成…") }
                     return conv.attachmentCount > 0 ? String(localized: "[附件消息]") : ""
                 }()
                 if !fallbackText.isEmpty {

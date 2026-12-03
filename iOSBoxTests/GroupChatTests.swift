@@ -43,9 +43,9 @@ final class GroupChatTests: XCTestCase {
         )
     }
 
-    private func waitUntilIdle(_ engine: ChatEngine, conversationID: UUID, timeoutSeconds: Double = 5.0) async {
+    private func waitUntilIdle(_ engine: ChatRuntime, conversationID: UUID, timeoutSeconds: Double = 5.0) async {
         let deadline = ContinuousClock.now + .milliseconds(Int(timeoutSeconds * 1000))
-        while engine.isGenerating(in: conversationID) && ContinuousClock.now < deadline {
+        while engine.sessions.isGenerating(in: conversationID) && ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(25))
         }
     }
@@ -71,18 +71,18 @@ final class GroupChatTests: XCTestCase {
         answer.conversation = chat
         context.insert(answer)
         try context.save()
-        let engine = ChatEngine()
-        let vote = try XCTUnwrap(engine.groupOpening(.followUp(.vote), in: chat, providers: [provider],
-                                                     prior: [answer], speakingMode: .roundRobin))
+        let engine = ChatRuntime()
+        let vote = try XCTUnwrap(engine.groups.groupOpening(.followUp(.vote), in: chat, providers: [provider],
+                                                            prior: [answer], speakingMode: .roundRobin))
         XCTAssertEqual(vote.steps.map(\.member.id), [first.id, second.id])
         XCTAssertEqual(vote.maxTurns, 2)
-        let estimates = engine.estimateGroupOpening(vote, history: [answer], in: chat, providers: [provider],
-                                                   baseSystemPrompt: "", omitMemory: true)
+        let estimates = engine.groups.estimateGroupOpening(vote, history: [answer], in: chat, providers: [provider],
+                                                           baseSystemPrompt: "", omitMemory: true)
         XCTAssertEqual(estimates.count, 2)
         XCTAssertGreaterThan(estimates[1].inputTokens, estimates[0].inputTokens + 500)
         XCTAssertGreaterThan(try XCTUnwrap(estimates[1].cost).amount, try XCTUnwrap(estimates[0].cost).amount)
-        let next = try XCTUnwrap(engine.groupOpening(.followUp(.continueDiscussion), in: chat, providers: [provider],
-                                                     prior: [answer], speakingMode: .mentionOnly))
+        let next = try XCTUnwrap(engine.groups.groupOpening(.followUp(.continueDiscussion), in: chat, providers: [provider],
+                                                            prior: [answer], speakingMode: .mentionOnly))
         XCTAssertEqual(next.steps.map(\.member.id), [second.id])
         XCTAssertEqual(next.maxTurns, 1)
     }
@@ -195,7 +195,7 @@ final class GroupChatTests: XCTestCase {
         try context.save()
 
         let capture = GroupRequestCapture()
-        let engine = ChatEngine(stream: { req in
+        let engine = ChatRuntime(stream: { req in
             capture.append(req)
             return AsyncThrowingStream { continuation in
                 switch req.modelID {
@@ -214,7 +214,7 @@ final class GroupChatTests: XCTestCase {
             }
         })
 
-        let outcome = engine.sendUserMessage(
+        let outcome = engine.turns.sendUserMessage(
             text: "@林晓 我想做一个独立开发者记账小工具",
             attachments: [],
             in: conv,
@@ -259,7 +259,7 @@ final class GroupChatTests: XCTestCase {
         let capture = GroupRequestCapture()
         let (gate, release) = AsyncStream<Void>.makeStream()
         defer { release.finish() }
-        let engine = ChatEngine(stream: { request in
+        let engine = ChatRuntime(stream: { request in
             capture.append(request)
             return AsyncThrowingStream { continuation in
                 let task = Task {
@@ -271,7 +271,7 @@ final class GroupChatTests: XCTestCase {
                 continuation.onTermination = { _ in task.cancel() }
             }
         })
-        XCTAssertEqual(engine.startGroupVote(in: conversation, providers: [provider], context: context), .sent)
+        XCTAssertEqual(engine.groups.startGroupVote(in: conversation, providers: [provider], context: context), .sent)
         let deadline = ContinuousClock.now + .seconds(5)
         while capture.requests.isEmpty && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
@@ -281,7 +281,7 @@ final class GroupChatTests: XCTestCase {
         release.yield(())
         release.finish()
         await waitUntilIdle(engine, conversationID: conversation.id)
-        XCTAssertFalse(engine.isGenerating(in: conversation.id))
+        XCTAssertFalse(engine.sessions.isGenerating(in: conversation.id))
         XCTAssertEqual(capture.requests.count, 1)
     }
 
@@ -301,15 +301,15 @@ final class GroupChatTests: XCTestCase {
         try context.save()
 
         let captured = GroupRequestCapture()
-        let engine = ChatEngine(search: { _ in throw URLError(.unsupportedURL) },
-                                persistNewTurn: { _ in throw CocoaError(.fileWriteOutOfSpace) },
-                                stream: { request in
-                                    captured.append(request)
-                                    return AsyncThrowingStream { $0.finish() }
-                                })
-        XCTAssertEqual(engine.startGroupVote(in: conversation, providers: [provider], context: context), .saveFailed)
-        XCTAssertEqual(engine.summarizeGroupDiscussion(in: conversation, providers: [provider], context: context), .saveFailed)
-        XCTAssertFalse(engine.isGenerating(in: conversation.id))
+        let engine = ChatRuntime(search: { _ in throw URLError(.unsupportedURL) },
+                                 persistNewTurn: { _ in throw CocoaError(.fileWriteOutOfSpace) },
+                                 stream: { request in
+                                     captured.append(request)
+                                     return AsyncThrowingStream { $0.finish() }
+                                 })
+        XCTAssertEqual(engine.groups.startGroupVote(in: conversation, providers: [provider], context: context), .saveFailed)
+        XCTAssertEqual(engine.groups.summarizeGroupDiscussion(in: conversation, providers: [provider], context: context), .saveFailed)
+        XCTAssertFalse(engine.sessions.isGenerating(in: conversation.id))
         XCTAssertTrue(captured.requests.isEmpty)
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<ChatMessage>()), 0)
     }
@@ -337,7 +337,7 @@ final class GroupChatTests: XCTestCase {
         try context.save()
 
         let slowModeBox = LockedFlag()
-        let engine = ChatEngine(stream: { req in
+        let engine = ChatRuntime(stream: { req in
             AsyncThrowingStream { continuation in
                 let task = Task {
                     if slowModeBox.isEnabled {
@@ -362,14 +362,14 @@ final class GroupChatTests: XCTestCase {
         })
 
         // 1. Group Vote: both active members cast votes
-        XCTAssertEqual(engine.startGroupVote(in: conv, providers: [provider], context: context), .sent)
+        XCTAssertEqual(engine.groups.startGroupVote(in: conv, providers: [provider], context: context), .sent)
         await waitUntilIdle(engine, conversationID: conv.id)
         let afterVote = ConversationTree.activeMessages(in: conv)
         let voteReplies = afterVote.filter { $0.assistanceMetadata.groupSpeechIntent == .vote }
         XCTAssertEqual(voteReplies.count, 2)
 
         // 2. Group Summary
-        XCTAssertEqual(engine.summarizeGroupDiscussion(by: members[1], in: conv, providers: [provider], context: context), .sent)
+        XCTAssertEqual(engine.groups.summarizeGroupDiscussion(by: members[1], in: conv, providers: [provider], context: context), .sent)
         await waitUntilIdle(engine, conversationID: conv.id)
         let lastSummary = ConversationTree.activeMessages(in: conv).last
         XCTAssertEqual(lastSummary?.assistanceMetadata.groupSpeechIntent, .summarize)
@@ -377,12 +377,12 @@ final class GroupChatTests: XCTestCase {
 
         // 3. Barge-In while a slow turn is in flight
         slowModeBox.set(true)
-        XCTAssertEqual(engine.continueGroupDiscussion(in: conv, providers: [provider], context: context), .sent)
+        XCTAssertEqual(engine.groups.continueGroupDiscussion(in: conv, providers: [provider], context: context), .sent)
         try? await Task.sleep(for: .milliseconds(60))
-        XCTAssertTrue(engine.isGenerating(in: conv.id))
+        XCTAssertTrue(engine.sessions.isGenerating(in: conv.id))
 
         slowModeBox.set(false)
-        let bargeOutcome = await engine.bargeInGroupMessage(
+        let bargeOutcome = await engine.groups.bargeInGroupMessage(
             text: "补充一下：我已经存够了 12 个月生活费",
             attachments: [],
             in: conv,
@@ -422,7 +422,7 @@ final class GroupChatTests: XCTestCase {
         draft.save()
         let reloaded = ChatDraftStore(directory: directory).state(for: room.id)
         let captures = GroupRequestCapture()
-        let engine = ChatEngine(stream: { request in
+        let engine = ChatRuntime(stream: { request in
             captures.append(request)
             return AsyncThrowingStream { continuation in
                 continuation.yield(.contentDelta("Try a short story."))
@@ -430,15 +430,15 @@ final class GroupChatTests: XCTestCase {
                 continuation.finish()
             }
         })
-        XCTAssertNil(engine.sendTargets(text: "@Alex Suggestions?", attachments: [], in: room, providers: [provider]))
-        XCTAssertEqual(engine.sendTargets(text: "@Alexandra, suggestions?", attachments: [], in: room,
-                                          providers: [provider])?.candidates.flatMap { $0 }.map(\.id), [targets[2].id])
-        let approved = try XCTUnwrap(engine.sendTargets(text: reloaded.text, attachments: [], in: room,
-                                                       providers: [provider], pickedMentions: reloaded.pickedMentions))
+        XCTAssertNil(SendTargetPlanner.sendTargets(text: "@Alex Suggestions?", attachments: [], in: room, providers: [provider]))
+        XCTAssertEqual(SendTargetPlanner.sendTargets(text: "@Alexandra, suggestions?", attachments: [], in: room,
+                                                     providers: [provider])?.candidates.flatMap { $0 }.map(\.id), [targets[2].id])
+        let approved = try XCTUnwrap(SendTargetPlanner.sendTargets(text: reloaded.text, attachments: [], in: room,
+                                                                   providers: [provider], pickedMentions: reloaded.pickedMentions))
         XCTAssertEqual(approved.candidates.flatMap { $0 }.map(\.id), [targets[1].id])
-        XCTAssertEqual(engine.sendUserMessage(text: reloaded.text, attachments: [], in: room, providers: [provider],
-                                              context: context, options: .init(pickedMentions: reloaded.pickedMentions,
-                                                                               authorizedGroupMentions: approved.groupMentions)), .sent)
+        XCTAssertEqual(engine.turns.sendUserMessage(text: reloaded.text, attachments: [], in: room, providers: [provider],
+                                                    context: context, options: .init(pickedMentions: reloaded.pickedMentions,
+                                                                                     authorizedGroupMentions: approved.groupMentions)), .sent)
         await waitUntilIdle(engine, conversationID: room.id)
         XCTAssertEqual(captures.requests.map(\.modelID), [targets[1].modelID])
     }
@@ -574,7 +574,7 @@ final class GroupChatTests: XCTestCase {
         try context.save()
 
         let capture = GroupRequestCapture()
-        let engine = ChatEngine(stream: { req in
+        let engine = ChatRuntime(stream: { req in
             capture.append(req)
             return AsyncThrowingStream { continuation in
                 continuation.yield(.contentDelta("锁与幂等键。 [[GROUP_META: next=NONE]]"))
@@ -583,7 +583,7 @@ final class GroupChatTests: XCTestCase {
             }
         })
 
-        engine.continueGeneration(assistantMessage: wangMsg, in: conv, providers: [provider], context: context)
+        engine.turns.continueGeneration(assistantMessage: wangMsg, in: conv, providers: [provider], context: context)
         await waitUntilIdle(engine, conversationID: conv.id)
 
         let sentReq = try XCTUnwrap(capture.requests.first)
@@ -611,7 +611,7 @@ final class GroupChatTests: XCTestCase {
         context.insert(conv)
         try context.save()
 
-        let engine = ChatEngine(stream: { req in
+        let engine = ChatRuntime(stream: { req in
             AsyncThrowingStream { continuation in
                 if req.modelID == "deepseek-r1" {
                     continuation.finish(throwing: LLMError.httpError(500, "Upstream overloaded"))
@@ -623,7 +623,7 @@ final class GroupChatTests: XCTestCase {
             }
         })
 
-        XCTAssertEqual(engine.sendUserMessage(text: "请大家依次发表看法", attachments: [], in: conv, providers: [provider], context: context), .sent)
+        XCTAssertEqual(engine.turns.sendUserMessage(text: "请大家依次发表看法", attachments: [], in: conv, providers: [provider], context: context), .sent)
         await waitUntilIdle(engine, conversationID: conv.id)
 
         let replies = ConversationTree.activeMessages(in: conv).filter { $0.role == .assistant }

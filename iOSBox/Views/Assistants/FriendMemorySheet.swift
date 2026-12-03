@@ -6,6 +6,7 @@ struct FriendMemorySheet: View {
     let conversation: Conversation?
     var store: FriendMemoryStore
 
+    @Environment(AppEnvironment.self) private var injectedAppEnvironment: AppEnvironment?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
@@ -23,7 +24,7 @@ struct FriendMemorySheet: View {
     @State private var errorMessage: String?
     @State private var consent = AIConsentGate()
 
-    private let engine = ChatEngine.shared
+    private var jobs: PostTurnJobCoordinator { (injectedAppEnvironment ?? .shared).chat.jobs }
 
     init(
         subjects: [FriendMemorySubject],
@@ -93,7 +94,7 @@ struct FriendMemorySheet: View {
         let visibleSummary = store.visibleSummary(for: subject)
         let visibleEntries = store.visibleEntries(for: subject, includeDisabled: true)
         let hiddenFutureCount = store.hiddenFutureEntryCount(for: subject)
-        let isExtracting = engine.extractingFriendKeys.contains(subject.friendKey)
+        let isExtracting = jobs.extractingFriendKeys.contains(subject.friendKey)
 
         List {
             if subjects.count > 1 {
@@ -439,13 +440,13 @@ struct FriendMemorySheet: View {
     }
 
     private func canExtractFromConversation(subject: FriendMemorySubject, in conversation: Conversation) -> Bool {
-        let relevant = engine.relevantMessagesForFriendMemory(subject: subject, in: conversation)
+        let relevant = FriendMemoryWorker.relevantMessages(subject: subject, in: conversation)
         return relevant.contains(where: { $0.role == .user }) && relevant.contains(where: { $0.role == .assistant })
     }
 
     private func triggerManualExtraction(for subject: FriendMemorySubject, in conversation: Conversation) {
         statusBanner = nil
-        guard let target = engine.resolveFriendTarget(for: subject, in: conversation, providers: providers),
+        guard let target = SendTargetPlanner.resolveFriendTarget(for: subject, in: conversation, providers: providers),
               let provider = providers.first(where: { $0.id == target.providerID && $0.isEnabled && !$0.isDeleted }) else {
             errorMessage = LLMError.unavailableModel.localizedDescription
             return
@@ -453,7 +454,7 @@ struct FriendMemorySheet: View {
         let runExtraction: () -> Void = {
             Task { @MainActor in
                 do {
-                    let updated = try await engine.extractFriendMemoryNow(
+                    let updated = try await jobs.extractFriendMemoryNow(
                         for: subject,
                         in: conversation,
                         providers: providers,
@@ -480,7 +481,7 @@ struct FriendMemorySheet: View {
                 recipients: [recipient],
                 isCurrent: { [weak conversation] in
                     guard let conversation, !conversation.isDeleted else { return false }
-                    return engine.resolveFriendTarget(for: subject, in: conversation, providers: providers)?.id == target.id
+                    return SendTargetPlanner.resolveFriendTarget(for: subject, in: conversation, providers: providers)?.id == target.id
                 },
                 send: runExtraction
             )

@@ -224,6 +224,7 @@ struct BookSearchHitReaderSheet: View {
 struct ConversationSearchDestination: View {
     let route: ConversationMessageRoute
     let onOpenConversation: (Conversation) -> Void
+    @Environment(AppEnvironment.self) private var injectedAppEnvironment: AppEnvironment?
     @Environment(\.modelContext) private var context
     @State private var switchError: String?
     @State private var enteredChat = false
@@ -258,7 +259,7 @@ struct ConversationSearchDestination: View {
                         switchError = error.localizedDescription
                     }
                 }
-                .disabled(ChatEngine.shared.isGenerating(in: chat.id))
+                .disabled((injectedAppEnvironment ?? .shared).sessionStore.isGenerating(in: chat.id))
                 .buttonStyle(.borderedProminent)
                 .padding(8)
                 .frame(maxWidth: .infinity)

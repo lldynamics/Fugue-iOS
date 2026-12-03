@@ -20,11 +20,10 @@ struct ConversationVoiceContext: Equatable {
     @MainActor
     init(chat: Conversation, target: ResolvedModelTarget, omitMemory: Bool,
          selectedIDs: Set<UUID>?, context: ModelContext, now: Date = .now) {
-        let engine = ChatEngine.shared
         let active = ConversationTree.activeMessages(in: chat)
-        let eligible = engine.eligiblePromptContext(active)
-        let memory = engine.prepareMemory(conversation: chat, omitMemory: omitMemory,
-                                          selectedIDs: selectedIDs, topic: engine.bookQuestion(in: eligible), context: context)
+        let eligible = PromptAssembler.eligiblePromptContext(active)
+        let memory = PromptAssembler.prepareMemory(conversation: chat, omitMemory: omitMemory,
+                                                   selectedIDs: selectedIDs, topic: PromptAssembler.bookQuestion(in: eligible), context: context)
         var blocks = [memory.systemPrompt]
         if AppPreferences.shared.autoRollingSummaryEnabled, chat.contextMessageLimit > 0,
            let summary = RollingContextSummaryStore.shared.summary(for: chat.id),
@@ -44,7 +43,7 @@ struct ConversationVoiceContext: Equatable {
         } else {
             subject = nil
         }
-        if !omitMemory, let subject, let memory = engine.friendMemoryStore.promptBlock(for: subject, preferEnglish: english) {
+        if !omitMemory, let subject, let memory = AppEnvironment.shared.chat.jobs.friendMemoryStore.promptBlock(for: subject, preferEnglish: english) {
             blocks.append(memory.text)
         }
         instructions = PromptTemplateEngine.render(blocks.filter { !$0.isEmpty }.joined(separator: "\n\n"), target: target, now: now)
@@ -55,7 +54,7 @@ struct ConversationVoiceContext: Equatable {
         let window = PromptHistoryWindow.messages(eligible, limit: chat.contextMessageLimit, conversation: chat,
                                                   dividerID: active.last(where: { $0.assistanceMetadata.isContextDivider })?.id)
         for msg in window.reversed() where remaining > 0 {
-            let content = ChatEngine.promptContent(msg.content, quotedExcerpt: msg.role == .user ? msg.assistanceMetadata.quotedExcerpt : nil)
+            let content = PromptAssembler.promptContent(msg.content, quotedExcerpt: msg.role == .user ? msg.assistanceMetadata.quotedExcerpt : nil)
             guard !content.isEmpty else { continue }
             let text = String(content.suffix(remaining))
             turns.append(Turn(role: msg.role, text: text))
@@ -130,11 +129,11 @@ final class ConversationVoiceWriter {
                 message.assistanceMetadata.isExcludedFromContext = partial
             }
             if line.role == .user, Conversation.isDefaultTitle(chat.title) {
-                chat.title = ChatEngine.makeConversationTitle(from: line.text, attachments: [])
+                chat.title = PromptAssembler.makeConversationTitle(from: line.text, attachments: [])
             }
         }
         if chat.activeLeafMessageID != parent { chat.activeLeafMessageID = parent }
         guard context.hasChanges else { return }
-        try ChatEngine.shared.jobScheduler.saveConversationChanges(chat, context: context, searchIndexer: searchIndexer)
+        try AppEnvironment.shared.chat.mutations.saveConversationChanges(chat, context: context, searchIndexer: searchIndexer)
     }
 }

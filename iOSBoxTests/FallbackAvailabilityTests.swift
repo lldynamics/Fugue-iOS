@@ -15,7 +15,7 @@ final class FallbackAvailabilityTests: XCTestCase {
         chat.assistanceSettings.fallbackEnabled = true
         let reply = ChatMessage(role: .assistant, target: primary)
         func retryTargets() -> [String] {
-            ChatEngine.shared.replyFallbacks(for: reply, after: primary, in: chat, providers: providers).map(\.id)
+            SendTargetPlanner.replyFallbacks(for: reply, after: primary, in: chat, providers: providers).map(\.id)
         }
         let available = ProviderConfig.readyTargets(in: providers)
         let states = AssistancePolicy.fallbackAvailability(after: primary.id, configured: chat.assistanceSettings.fallbackTargets, available: available)

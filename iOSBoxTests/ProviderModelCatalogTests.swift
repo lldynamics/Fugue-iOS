@@ -119,7 +119,7 @@ final class ProviderModelCatalogTests: XCTestCase {
         let initial = ProviderConfig.readyTargets(in: providers)
         XCTAssertEqual(initial.map(\.providerID), [keyed.id, headers.id, local.id])
         XCTAssertEqual(initial.map(\.modelID), Array(repeating: "enabled", count: 3))
-        XCTAssertEqual(ChatEngine().availableTargets(from: providers), initial)
+        XCTAssertEqual(SendTargetPlanner.availableTargets(from: providers), initial)
         KeychainService.shared.deleteAPIKey(for: keyed.id)
         headers.customHeaders = [CustomHeader(key: "X-API-Key", value: "fixture", isEnabled: false)]
         XCTAssertEqual(ProviderConfig.readyTargets(in: providers).map(\.providerID), [local.id])

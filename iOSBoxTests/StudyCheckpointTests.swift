@@ -32,17 +32,17 @@ final class StudyCheckpointTests: XCTestCase {
         try focused.save(to: chat, replacing: latest, in: context)
         chat.recomputeSummary()
         XCTAssertEqual(chat.modeRaw, "study")
-        let prompt = ChatEngine.shared.prepareMemory(conversation: chat, omitMemory: false, context: context)
+        let prompt = PromptAssembler.prepareMemory(conversation: chat, omitMemory: false, context: context)
         for text in [first.goal, change.stickingPoint, change.nextQuestion] { XCTAssertTrue(prompt.systemPrompt.contains(text)) }
         let message = ChatMessage(role: .user, content: "My first attempt")
         message.conversation = chat
         context.insert(message)
         try context.save()
-        let fork = ChatEngine.shared.forkConversation(upTo: message, in: chat, context: context)
+        let fork = ChatRuntime().mutations.forkConversation(upTo: message, in: chat, context: context)
         XCTAssertNotEqual(fork.id, chat.id)
         XCTAssertEqual(fork.modeRaw, "single")
         XCTAssertNil(fork.assistanceSettings.studyCheckpoint)
-        XCTAssertFalse(ChatEngine.shared.prepareMemory(conversation: fork, omitMemory: false, context: context).systemPrompt.contains(first.goal))
+        XCTAssertFalse(PromptAssembler.prepareMemory(conversation: fork, omitMemory: false, context: context).systemPrompt.contains(first.goal))
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<Conversation>(predicate: #Predicate { $0.modeRaw == "study" })), 1)
     }
 

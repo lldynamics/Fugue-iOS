@@ -199,9 +199,9 @@ final class RecoveryAndConsentTests: XCTestCase {
     func testUnauthorizedShortcutCreatesNoChatAndNoRequest() throws {
         let p = provider()
         let target = p.makeTarget(for: p.models[0])
-        let engine = ChatEngine { _ in XCTFail("No request before consent"); return AsyncThrowingStream { $0.finish() } }
+        let engine = ChatRuntime { _ in XCTFail("No request before consent"); return AsyncThrowingStream { $0.finish() } }
         XCTAssertThrowsError(try ShortcutService.start(text: "Keep private", modelID: target.id, context: context,
-                                                     engine: engine, consentDefaults: defaults)) {
+                                                     chat: engine, consentDefaults: defaults)) {
             XCTAssertTrue($0 is AppCompliance.ConsentRequired)
         }
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<Conversation>()), 0)

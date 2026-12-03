@@ -91,21 +91,24 @@ final class ChatDefaultsPeopleAndShelfTests: XCTestCase {
         return member
     }
 
-    private func recordingEngine(_ requests: OSAllocatedUnfairLock<[LLMChatRequest]>) -> ChatEngine {
-        ChatEngine(stream: { request in
+    private func recordingEngine(
+        _ requests: OSAllocatedUnfairLock<[LLMChatRequest]>,
+        friendMemoryStore: FriendMemoryStore = .shared
+    ) -> ChatRuntime {
+        ChatRuntime(stream: { request in
             requests.withLock { $0.append(request) }
             return AsyncThrowingStream { stream in
                 stream.yield(.contentDelta("Thank you.")); stream.yield(.done); stream.finish()
             }
-        })
+        }, friendMemoryStore: friendMemoryStore)
     }
 
-    private func finish(_ engine: ChatEngine, _ chat: Conversation) async {
+    private func finish(_ engine: ChatRuntime, _ chat: Conversation) async {
         let limit = ContinuousClock.now + .seconds(8)
-        while engine.isGenerating(in: chat.id), ContinuousClock.now < limit {
+        while engine.sessions.isGenerating(in: chat.id), ContinuousClock.now < limit {
             try? await Task.sleep(for: .milliseconds(15))
         }
-        XCTAssertFalse(engine.isGenerating(in: chat.id))
+        XCTAssertFalse(engine.sessions.isGenerating(in: chat.id))
     }
 
     func testNewChatUsesExplicitIndependentDefaultsAndNeverSubstitutesForAMissingDefault() throws {
@@ -147,7 +150,7 @@ final class ChatDefaultsPeopleAndShelfTests: XCTestCase {
         var options = ComposerRequestOptions(omitKnowledge: true)
         let requests = OSAllocatedUnfairLock(initialState: [LLMChatRequest]()), engine = recordingEngine(requests)
         func send() -> SendOutcome {
-            engine.sendUserMessage(text: "Where is the copper bell?", attachments: [], in: chat, providers: [p], context: ctx,
+            engine.turns.sendUserMessage(text: "Where is the copper bell?", attachments: [], in: chat, providers: [p], context: ctx,
                                    options: options.forSend(in: chat, quote: nil))
         }
         options.finishSend(.busy, draftUnchanged: true)
@@ -159,7 +162,7 @@ final class ChatDefaultsPeopleAndShelfTests: XCTestCase {
         let first = try XCTUnwrap(chat.sortedMessages.last)
         XCTAssertTrue(first.assistanceMetadata.omittedKnowledge)
         XCTAssertNil(first.assistanceMetadata.knowledgeEvidence)
-        engine.regenerate(assistantMessage: first, in: chat, providers: [p], context: ctx)
+        engine.turns.regenerate(assistantMessage: first, in: chat, providers: [p], context: ctx)
         await finish(engine, chat)
         XCTAssertFalse(options.omitKnowledge)
         XCTAssertEqual(send(), .sent)
@@ -221,15 +224,15 @@ final class ChatDefaultsPeopleAndShelfTests: XCTestCase {
         ctx.insert(p)
         let profile = try PersonaLibrary.save(person(p.makeTarget(for: p.models[0])), in: ctx)
         let chat = try PersonaLibrary.privateChat(with: profile, in: ctx)
-        let requests = OSAllocatedUnfairLock(initialState: [LLMChatRequest]()), engine = recordingEngine(requests)
+        let requests = OSAllocatedUnfairLock(initialState: [LLMChatRequest]())
         // This fixture records foreground generation. Automatic memory extraction has its own transport tests.
         let memory = FriendMemoryStore(fileURL: nil)
         for subject in FriendMemorySubject.subjects(in: chat) {
             memory.setAutoExtractEnabled(false, for: subject)
         }
-        engine.friendMemoryStore = memory
+        let engine = recordingEngine(requests, friendMemoryStore: memory)
         func send(using options: GenerationOptions = GenerationOptions()) -> SendOutcome {
-            engine.sendUserMessage(text: "What birds do you hear?", attachments: [], in: chat, providers: [p], context: ctx, options: options)
+            engine.turns.sendUserMessage(text: "What birds do you hear?", attachments: [], in: chat, providers: [p], context: ctx, options: options)
         }
         XCTAssertEqual(send(), .sent)
         await finish(engine, chat)
@@ -250,7 +253,7 @@ final class ChatDefaultsPeopleAndShelfTests: XCTestCase {
         let sample = try XCTUnwrap(excerpts.first)
         XCTAssertEqual(sample.source, "Field notes")
         XCTAssertEqual(sample.excerpt, "The plum owl sings at sunset.")
-        engine.regenerate(assistantMessage: answer, in: chat, providers: [p], context: ctx)
+        engine.turns.regenerate(assistantMessage: answer, in: chat, providers: [p], context: ctx)
         await finish(engine, chat)
         XCTAssertEqual(answer.assistanceMetadata.revisions.first?.personaExcerpts, excerpts)
         XCTAssertEqual(answer.assistanceMetadata.revisions.first?.privateSpeaker, originalByline)
@@ -258,7 +261,7 @@ final class ChatDefaultsPeopleAndShelfTests: XCTestCase {
         revised.name = "Renamed"
         revised.persona?.materials = [PersonaMaterial(title: "New notes", text: "The heron waits by the tide.")]
         _ = try PersonaLibrary.save(revised, in: ctx)
-        engine.continueGeneration(assistantMessage: answer, in: chat, providers: [p], context: ctx)
+        engine.turns.continueGeneration(assistantMessage: answer, in: chat, providers: [p], context: ctx)
         await finish(engine, chat)
         XCTAssertTrue(answer.assistanceMetadata.isPersonaSimulation)
         XCTAssertEqual(answer.assistanceMetadata.speakerByline(privateProfile: revised, accentHex: "#333333"), originalByline)

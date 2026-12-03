@@ -71,12 +71,12 @@ struct OnDeviceAssistantTests {
         try context.save()
 
         var cloudCalls = 0
-        let engine = ChatEngine(stream: { _ in
+        let engine = ChatRuntime(stream: { _ in
             cloudCalls += 1
             return AsyncThrowingStream { $0.finish() }
         })
 
-        let title = await engine.generateSmartTitle(for: chat, providers: [provider], context: context)
+        let title = await engine.jobs.generateSmartTitle(for: chat, providers: [provider], context: context)
         #expect(title == "Swift 6 并发实战")
         #expect(chat.title == "Swift 6 并发实战")
         #expect(cloudCalls == 0)
@@ -126,13 +126,13 @@ struct OnDeviceAssistantTests {
         try context.save()
 
         var cloudCalls = 0
-        let engine = ChatEngine(stream: { _ in
+        let engine = ChatRuntime(stream: { _ in
             cloudCalls += 1
             return AsyncThrowingStream { $0.finish() }
         })
 
         // Plan should not require external consent when on-device handles auxiliary tasks.
-        let plan = engine.automaticAIRecipientPlan(
+        let plan = SendTargetPlanner.automaticAIRecipientPlan(
             in: chat,
             providers: [provider],
             answerTargets: [provider.makeTarget(for: provider.models[0])],
@@ -140,8 +140,8 @@ struct OnDeviceAssistantTests {
         )
         #expect(plan.entries.isEmpty)
 
-        engine.scheduleRollingSummaryIfNeeded(for: chat, providers: [provider], context: context, automaticAIPlan: plan)
-        if let task = engine.activeSummaryTasks[chat.id] {
+        engine.jobs.scheduleRollingSummaryIfNeeded(for: chat, providers: [provider], context: context, automaticAIPlan: plan)
+        if let task = engine.jobs.activeSummaryTask(for: chat.id) {
             await task.value
         }
 
@@ -194,13 +194,13 @@ struct OnDeviceAssistantTests {
         let memoryStore = FriendMemoryStore(fileURL: tempURL)
 
         var cloudCalls = 0
-        let engine = ChatEngine(stream: { _ in
+        let engine = ChatRuntime(stream: { _ in
             cloudCalls += 1
             return AsyncThrowingStream { $0.finish() }
         })
 
         let subject = try #require(FriendMemorySubject.subjects(in: chat).first)
-        let changed = try await engine.extractFriendMemoryNow(
+        let changed = try await engine.jobs.extractFriendMemoryNow(
             for: subject,
             in: chat,
             providers: [provider],

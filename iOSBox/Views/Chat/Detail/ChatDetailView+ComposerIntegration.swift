@@ -24,13 +24,13 @@ extension ChatDetailView {
         return ChatModelPickerButton(conversationTitle: title,
                                      modelName: needsAPIKeyBanner ? actionTitle : (target?.modelDisplayName ?? actionTitle),
                                      action: beginModelSetup)
-            .disabled(engine.isGenerating(in: conversation.id))
+            .disabled(session.isGenerating)
     }
 
     func knowledgeMenu(compact: Bool = false) -> some View {
         BoundKnowledgeMenu(ids: conversation.assistanceSettings.knowledgeVolumeIDs,
                            omitted: $requestOptions.omitKnowledge, compact: compact,
-                           canManage: !engine.isGenerating(in: conversation.id),
+                           canManage: !session.isGenerating,
                            onManage: conversation.activeBookFriend == nil ? { presentSheet(.knowledge) } : nil)
     }
 
@@ -41,7 +41,7 @@ extension ChatDetailView {
             providers: providers,
             presets: presets,
             routedTarget: routedTarget,
-            isGenerating: engine.isGenerating(in: conversation.id),
+            isGenerating: session.isGenerating,
             requestOptions: $requestOptions,
             onOpenModelPicker: beginModelSetup,
             onOpenArenaPicker: { presentSheet(.arena) },
@@ -60,10 +60,10 @@ extension ChatDetailView {
             inputFocus: $inputFocused,
             phoneEntry: $pendingPhoneEntry,
             onInsertContextDivider: {
-                engine.insertContextDivider(in: conversation, context: modelContext)
+                chat.mutations.insertContextDivider(in: conversation, context: modelContext)
             },
             onSend: { handleSend() },
-            onStop: { engine.stopGeneration(for: conversation.id) }
+            onStop: { chat.stop(for: conversation.id) }
         )
         .task(id: workspaceNavigation?.draftToFocus) {
             guard workspaceNavigation?.draftToFocus == conversation.id else { return }
@@ -211,7 +211,7 @@ extension ChatDetailView {
 
     var phoneStartModeMenu: some View {
         ChatStartModeMenu(
-            isGenerating: engine.isGenerating(in: conversation.id),
+            isGenerating: session.isGenerating,
             onOpenArena: { presentSheet(.arena) },
             onOpenGroup: { presentSheet(.groupSetup) },
             onOpenOptions: { presentSheet(.options) }
@@ -399,20 +399,27 @@ extension ChatDetailView {
         conversation.messages.isEmpty ? SystemIntegration.fingerprint(providers) : []
     }
 
-    func webpageApprovalBar(_ request: ChatEngine.PendingWebpageApproval) -> some View {
+    func webpageApprovalBar(_ request: PendingToolApproval) -> some View {
         VStack(alignment: .leading, spacing: DS.Spacing.xs) {
             let titleText: String = {
-                if request.mcpToolTitle != nil { return String(localized: "确认调用外部 MCP 工具？") }
-                return request.searchQuery == nil ? String(localized: "确认读取外部网页？") : String(localized: "确认发送搜索词？")
+                switch request.kind {
+                case .mcpTool:
+                    return String(localized: "确认调用外部 MCP 工具？")
+                case .webSearch:
+                    return String(localized: "确认发送搜索词？")
+                case .webpage:
+                    return String(localized: "确认读取外部网页？")
+                }
             }()
             Text(titleText).font(.headline)
             ScrollView {
                 Group {
-                    if let mcpTitle = request.mcpToolTitle {
-                        Text(verbatim: "\(mcpTitle)\n\(request.url.absoluteString)\n\(request.mcpToolDetail ?? "{}")")
-                    } else if let query = request.searchQuery {
+                    switch request.kind {
+                    case .mcpTool(_, let mcpTitle, let detail):
+                        Text(verbatim: "\(mcpTitle)\n\(request.url.absoluteString)\n\(detail ?? "{}")")
+                    case .webSearch(let query):
                         Text(verbatim: "\(WebSearchClient.ledgerTarget.providerName)\n" + query)
-                    } else {
+                    case .webpage:
                         Text("AI 请求访问你未直接输入的外部链接：\n\(request.url.absoluteString)")
                     }
                 }
@@ -422,21 +429,24 @@ extension ChatDetailView {
             .frame(maxHeight: 88)
             HStack {
                 Button("允许本次") {
-                    engine.resolvePendingWebpageApproval(id: request.id, decision: .allow, rememberHost: false)
+                    chat.tools.resolveApproval(id: request.id, decision: .allow, rememberHost: false)
                 }
                 Button("拒绝", role: .cancel) {
-                    engine.resolvePendingWebpageApproval(id: request.id, decision: .deny, rememberHost: false)
+                    chat.tools.resolveApproval(id: request.id, decision: .deny, rememberHost: false)
                 }
             }
             .buttonStyle(.bordered)
-            if request.mcpServerID != nil {
+            switch request.kind {
+            case .mcpTool:
                 Button("本对话信任此 MCP 服务") {
-                    engine.resolvePendingWebpageApproval(id: request.id, decision: .allow, rememberHost: true)
+                    chat.tools.resolveApproval(id: request.id, decision: .allow, rememberHost: true)
                 }
-            } else if request.searchQuery == nil && request.url.query == nil {
+            case .webpage where request.url.query == nil:
                 Button("本对话记住此链接") {
-                    engine.resolvePendingWebpageApproval(id: request.id, decision: .allow, rememberHost: true)
+                    chat.tools.resolveApproval(id: request.id, decision: .allow, rememberHost: true)
                 }
+            case .webpage, .webSearch:
+                EmptyView()
             }
         }
         .font(.subheadline)
@@ -512,13 +522,13 @@ extension ChatDetailView {
 
     @ViewBuilder
     var groupDiscussionControlBar: some View {
-        let generating = engine.isGenerating(in: conversation.id)
+        let generating = session.isGenerating
         if generating {
             HStack(spacing: DS.Spacing.sm) {
                 ProgressView()
                     .controlSize(.mini)
                 Text(
-                    engine.activeGroupSpeaker(in: conversation.id).map { String(localized: "\($0) 正在发言…") }
+                    session.activeGroupSpeaker.map { String(localized: "\($0) 正在发言…") }
                         ?? String(localized: "群成员正在接力讨论…")
                 )
                 .font(.caption.weight(.medium))
@@ -567,7 +577,7 @@ extension ChatDetailView {
                             Button("\(member.avatarEmoji) 由 \(member.displayLabel) 总结") {
                                 reviewGroupAction(.summary(member))
                             }
-                            .disabled(engine.groupSummarizer(member, in: conversation, providers: providers) == nil)
+                            .disabled(chat.groups.groupSummarizer(member, in: conversation, providers: providers) == nil)
                         }
                     } label: {
                         Label("总结纪要", systemImage: "list.clipboard")
@@ -586,21 +596,24 @@ extension ChatDetailView {
         }
     }
 
-    func reviewGroupAction(_ action: ChatEngine.GroupFollowUp) {
+    func reviewGroupAction(_ action: GroupFollowUp) {
         guard sendReview == nil, reviewedSend == nil else { return }
         let history = activeMessages
         let settings = conversation.assistanceSettings
-        guard let opening = engine.groupOpening(.followUp(action), in: conversation, providers: providers,
-                                                prior: history, speakingMode: settings.groupSpeakingMode) else {
+        guard let opening = chat.groups.groupOpening(.followUp(action), in: conversation, providers: providers,
+                                                     prior: history, speakingMode: settings.groupSpeakingMode) else {
             sendBlockedReason = .noAvailableModel
             return
         }
         let candidates = opening.dynamic ? opening.roster : opening.steps.map(\.member)
         let targets = candidates.map(\.target)
         guard targets.contains(where: isReady) else { beginModelSetup(); return }
-        let options = engine.groupTurnOptions(in: history)
-        let automaticPlan = engine.automaticAIRecipientPlan(in: conversation, providers: providers,
-                                                            answerTargets: targets.filter(isReady), omitMemory: options.omittedMemory)
+        let options = chat.groups.groupTurnOptions(in: history)
+        let automaticPlan = SendTargetPlanner.automaticAIRecipientPlan(
+            in: conversation, providers: providers,
+            answerTargets: targets.filter(isReady), omitMemory: options.omittedMemory,
+            memoryStore: chat.jobs.friendMemoryStore
+        )
         func reviewMemories() -> [ChatSendReview.MemoryItem] {
             guard settings.usePersonalMemory, !options.omittedMemory,
                   let eligible = try? PersonalMemory.entries(in: modelContext, allowedIDs: settings.scopedMemoryIDs) else { return [] }
@@ -611,19 +624,22 @@ extension ChatDetailView {
         let estimateHistory = history + (action.hostMessage.map { [ChatMessage(role: .user, content: $0)] } ?? [])
         let budgetNotice = reviewBudgetNotice()
         let shown = recipients(for: targets)
-        let reviewedConnections = ChatEngine.groupConnectionSnapshot(for: targets, providers: providers)
+        let reviewedConnections = GroupConnectionSnapshot.snapshot(for: targets, providers: providers)
         let originalSettings = conversation.assistanceSettingsData
         let timestamp = conversation.updatedAt
         let isCurrent = {
             guard conversation.updatedAt == timestamp, memoryItems == reviewMemories(), originalSettings == conversation.assistanceSettingsData,
-                  !engine.isGenerating(in: conversation.id), shown == recipients(for: targets),
-                  reviewedConnections == ChatEngine.groupConnectionSnapshot(for: targets, providers: providers),
-                  let latest = engine.groupOpening(.followUp(action), in: conversation, providers: providers,
-                                                   prior: activeMessages, speakingMode: settings.groupSpeakingMode) else { return false }
+                  !session.isGenerating, shown == recipients(for: targets),
+                  reviewedConnections == GroupConnectionSnapshot.snapshot(for: targets, providers: providers),
+                  let latest = chat.groups.groupOpening(.followUp(action), in: conversation, providers: providers,
+                                                      prior: activeMessages, speakingMode: settings.groupSpeakingMode) else { return false }
             return latest.roster == opening.roster && latest.steps.map(\.member) == opening.steps.map(\.member)
                 && latest.maxTurns == opening.maxTurns
-                && automaticPlan == engine.automaticAIRecipientPlan(in: conversation, providers: providers,
-                                                                    answerTargets: targets.filter(isReady), omitMemory: options.omittedMemory)
+                && automaticPlan == SendTargetPlanner.automaticAIRecipientPlan(
+                    in: conversation, providers: providers,
+                    answerTargets: targets.filter(isReady), omitMemory: options.omittedMemory,
+                    memoryStore: chat.jobs.friendMemoryStore
+                )
         }
         var seen = Set<String>()
         sendReview = ChatSendReview(answerRecipients: shown.filter { seen.insert($0).inserted }, titleRecipient: nil,
@@ -644,14 +660,14 @@ extension ChatDetailView {
                     let outcome: SendOutcome
                     switch action {
                     case .continueDiscussion:
-                        outcome = engine.continueGroupDiscussion(in: conversation, providers: providers, context: modelContext,
-                                                                 selectedMemoryIDs: selected ?? [], automaticAIPlan: automaticPlan)
+                        outcome = chat.groups.continueGroupDiscussion(in: conversation, providers: providers, context: modelContext,
+                                                                      selectedMemoryIDs: selected ?? [], automaticAIPlan: automaticPlan)
                     case .vote:
-                        outcome = engine.startGroupVote(in: conversation, providers: providers, context: modelContext,
-                                                       selectedMemoryIDs: selected ?? [], automaticAIPlan: automaticPlan)
+                        outcome = chat.groups.startGroupVote(in: conversation, providers: providers, context: modelContext,
+                                                             selectedMemoryIDs: selected ?? [], automaticAIPlan: automaticPlan)
                     case .summary(let member):
-                        outcome = engine.summarizeGroupDiscussion(by: member, in: conversation, providers: providers, context: modelContext,
-                                                                  selectedMemoryIDs: selected ?? [], automaticAIPlan: automaticPlan)
+                        outcome = chat.groups.summarizeGroupDiscussion(by: member, in: conversation, providers: providers, context: modelContext,
+                                                                       selectedMemoryIDs: selected ?? [], automaticAIPlan: automaticPlan)
                     }
                     if outcome == .sent { isPinnedToBottom = true } else { sendBlockedReason = outcome }
                 }

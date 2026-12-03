@@ -557,7 +557,7 @@ final class AppPreferences {
         friendMemoryInterval = choice(Keys.friendMemoryInterval, options: [0, 4, 8], fallback: FriendMemoryStore.autoExtractMinNewMessages)
         toolRoundLimit = choice(Keys.toolRoundLimit, options: [1, 3, 6], fallback: AgentToolRunner.maxToolRounds)
         compactKnowledgeReferences = defaults.bool(forKey: Keys.compactKnowledgeReferences)
-        mediaMessageLimit = choice(Keys.mediaMessageLimit, options: [0, 1, 2], fallback: ChatEngine.mediaTurnsToKeep)
+        mediaMessageLimit = choice(Keys.mediaMessageLimit, options: [0, 1, 2], fallback: PromptAssembler.mediaTurnsToKeep)
         let budget = defaults.integer(forKey: "iosbox.pref.historyTextBudget")
         historyTextBudget = [2048, 8192, 16384].contains(budget) ? budget : 0
         relevantMemoryOnly = defaults.bool(forKey: "iosbox.pref.relevantMemoryOnly")

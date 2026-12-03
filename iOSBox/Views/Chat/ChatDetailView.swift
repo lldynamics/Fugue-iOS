@@ -9,6 +9,7 @@ struct ChatDetailView: View {
     var onToggleDrawer: (() -> Void)?
     @State var pendingPhoneEntry: PhoneComposeEntry?
 
+    @Environment(AppEnvironment.self) var injectedAppEnvironment: AppEnvironment?
     @Environment(WorkspaceNavigation.self) var workspaceNavigation: WorkspaceNavigation?
     @Environment(\.padSpaceNavigationControl) var padSpaceNavigationControl
     @Environment(\.modelContext) var modelContext
@@ -102,7 +103,8 @@ struct ChatDetailView: View {
         _draft = State(initialValue: ChatDraftStore.shared.state(for: conversation.id))
     }
 
-    var engine: ChatEngine { ChatEngine.shared }
+    var appEnvironment: AppEnvironment { injectedAppEnvironment ?? .shared }
+    var chat: ChatRuntime { appEnvironment.chat }
     var theme: DS.AccentTheme { preferences.accentTheme }
 
     func openBookConversation(_ chat: Conversation) {
@@ -112,7 +114,7 @@ struct ChatDetailView: View {
     }
 
     var session: ConversationSession {
-        ConversationSessionStore.shared.session(for: conversation.id)
+        chat.sessions.session(for: conversation.id)
     }
 
     var activeMessages: [ChatMessage] {
@@ -120,7 +122,7 @@ struct ChatDetailView: View {
     }
 
     var availableTargets: [ResolvedModelTarget] {
-        engine.availableTargets(from: providers)
+        SendTargetPlanner.availableTargets(from: providers)
     }
 
     var needsAPIKeyBanner: Bool {
@@ -204,7 +206,7 @@ struct ChatDetailView: View {
         }
         if msg.role == .assistant {
             actions.onSelectRevision = { revIndex in
-                engine.selectRevision(index: revIndex, for: msg, context: modelContext)
+                chat.mutations.selectRevision(index: revIndex, for: msg, context: modelContext)
             }
             actions.onRegenerateWithOverride = { chosen in
                 retry(msg, override: chosen)
@@ -226,14 +228,14 @@ struct ChatDetailView: View {
         if msg.role != .system {
             actions.onQuote = { quoteAndFocus($0) }
             actions.onToggleBookmark = {
-                engine.toggleBookmark(for: msg, context: modelContext)
+                chat.mutations.toggleBookmark(for: msg, context: modelContext)
             }
             if !preferences.simpleDailyMode {
                 actions.onToggleExcludeFromContext = {
-                    engine.toggleContextExclusion(for: msg, context: modelContext)
+                    chat.mutations.toggleContextExclusion(for: msg, context: modelContext)
                 }
                 actions.onForkConversation = {
-                    let forked = engine.forkConversation(upTo: msg, in: conversation, context: modelContext)
+                    let forked = chat.mutations.forkConversation(upTo: msg, in: conversation, context: modelContext)
                     onOpenConversation?(forked)
                 }
             }
@@ -241,7 +243,7 @@ struct ChatDetailView: View {
         if preferences.showsArena && !conversation.isGroupMode && msg.role == .assistant && msg.comparisonGroupID == nil {
             actions.onCompareWithModel = { second in
                 authorize([second]) {
-                    engine.compareWithAnotherModel(
+                    chat.arena.compareWithAnotherModel(
                         assistantMessage: msg,
                         secondTarget: second,
                         in: conversation,
@@ -259,7 +261,7 @@ struct ChatDetailView: View {
         }
         actions.onDeleteMessage = {
             Task {
-                await engine.deleteSingleMessage(msg, in: conversation, context: modelContext)
+                await chat.mutations.deleteSingleMessage(msg, in: conversation, context: modelContext)
             }
         }
         return actions
@@ -303,8 +305,8 @@ struct ChatDetailView: View {
         .onReceive(NotificationCenter.default.publisher(for: .fugueStopGeneration)) { _ in
             guard workspaceNavigation?.isActiveCommandTarget(fallbackScenePhase: scenePhase)
                     ?? WorkspaceNavigation.isFallbackActiveScene(scenePhase: scenePhase),
-                  engine.isGenerating(in: conversation.id) else { return }
-            engine.stopGeneration(for: conversation.id)
+                  session.isGenerating else { return }
+            chat.stop(for: conversation.id)
         }
         .onChange(of: conversation.readingVolumeID) { _, _ in
             readingRequest = nil

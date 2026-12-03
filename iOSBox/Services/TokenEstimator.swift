@@ -195,7 +195,7 @@ enum TokenEstimator {
             let active = ConversationTree.activeMessages(in: conversation)
             let dividerID = active.last(where: { $0.assistanceMetadata.isContextDivider })?.id
             let dropped = RollingContextSummaryStore.droppedMessages(
-                from: ChatEngine.shared.eligiblePromptContext(active),
+                from: PromptAssembler.eligiblePromptContext(active),
                 limit: conversation.contextMessageLimit
             )
             if RollingContextSummaryStore.isSummaryValid(summary, dropped: dropped, latestContextDividerID: dividerID) {
@@ -217,7 +217,7 @@ enum TokenEstimator {
             }
         }
         let quote = quotedText?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let body = ChatEngine.promptContent(draftText.trimmingCharacters(in: .whitespacesAndNewlines),
+        let body = PromptAssembler.promptContent(draftText.trimmingCharacters(in: .whitespacesAndNewlines),
                                             quotedExcerpt: quote.map { String($0.prefix(1200)) },
                                             separator: conversation.isGroupMode ? "\n" : "\n\n")
         tokens += historyTokens(in: conversation, hasMedia: attachments.contains(where: \.hasBinaryPayload),

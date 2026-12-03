@@ -162,7 +162,7 @@ extension ReadingWorkflowTests {
         XCTAssertTrue(chosen.assistanceMetadata.isBookmarked)
         XCTAssertEqual(chosen.assistanceMetadata.arenaDecisions, [saved])
         XCTAssertEqual(saved.answers.map(\.content), ["原答案 A", "原答案 B"])
-        let history = ChatEngine().buildPromptHistory(messages: [question, chosen], limit: 0)
+        let history = PromptAssembler.buildPromptHistory(messages: [question, chosen], limit: 0)
         XCTAssertFalse(history.contains { $0.content.contains("结构清楚") || $0.content.contains("原答案 B") })
         try saved.delete(from: chosen, in: context)
         try BackupService.apply(BackupService.decode(archive), to: context)

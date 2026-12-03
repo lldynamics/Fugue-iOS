@@ -87,25 +87,25 @@ extension ChatDetailView {
                                     ArenaComparisonGroupView(
                                         groupID: gid,
                                         messages: groupMsgs,
-                                        isGenerating: engine.isGenerating(in: conversation.id),
+                                        isGenerating: session.isGenerating,
                                         searchFocus: arenaSearchFocus?.groupID == gid ? arenaSearchFocus : nil,
                                         onFollowUp: { reply in
                                             do {
-                                                try engine.selectContextReply(reply, in: conversation, context: modelContext)
+                                                try chat.arena.selectContextReply(reply, in: conversation, context: modelContext)
                                                 inputFocused = true
                                             } catch { presentHistoryError(error.localizedDescription) }
                                         },
                                         onRegenerateSingle: { retry($0) },
                                         onContinueSingle: { continueReply($0) },
                                         onSelectRevision: { single, idx in
-                                            engine.selectRevision(index: idx, for: single, context: modelContext)
+                                            chat.mutations.selectRevision(index: idx, for: single, context: modelContext)
                                         },
                                         onQuote: { quoteAndFocus($0) },
                                         onToggleBookmark: { single in
-                                            engine.toggleBookmark(for: single, context: modelContext)
+                                            chat.mutations.toggleBookmark(for: single, context: modelContext)
                                         },
                                         onForkConversation: { single in
-                                            let forked = engine.forkConversation(upTo: single, in: conversation, context: modelContext)
+                                            let forked = chat.mutations.forkConversation(upTo: single, in: conversation, context: modelContext)
                                             onOpenConversation?(forked)
                                         },
                                         onSynthesize: {
@@ -217,7 +217,7 @@ extension ChatDetailView {
                         HStack(spacing: 5) {
                             Image(systemName: "arrow.down")
                                 .font(.caption.weight(.bold))
-                            if engine.isGenerating(in: conversation.id) {
+                            if session.isGenerating {
                                 Text("最新输出")
                                     .font(.caption.weight(.semibold))
                             }
@@ -285,7 +285,7 @@ extension ChatDetailView {
     var timelineFooter: some View {
         VStack(spacing: 0) {
             if let clearedHistory { undoClearBar(clearedHistory) }
-            if let pending = engine.pendingWebpageApproval(in: conversation.id) { webpageApprovalBar(pending) }
+            if let pending = session.pendingApproval { webpageApprovalBar(pending) }
             if conversation.isGroupMode { groupDiscussionControlBar }
             composer(writingFirst: false)
         }
@@ -307,7 +307,7 @@ extension ChatDetailView {
                     SpotlightIndexService.shared.indexConversation(conversation)
                 } catch { presentHistoryError(error.localizedDescription) }
             }
-            .disabled(engine.isGenerating(in: conversation.id))
+            .disabled(session.isGenerating)
             Button { clearedHistory = nil } label: { Image(systemName: "xmark") }
                 .accessibilityLabel("关闭")
         }

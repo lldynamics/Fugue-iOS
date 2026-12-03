@@ -218,8 +218,7 @@ struct FullAuditComprehensiveRegressionTests {
         groupConv.groupMembers = [memberA, memberB]
         context.insert(groupConv)
         let subjectA = try #require(FriendMemorySubject.from(member: memberA))
-        let engine = ChatEngine()
-        #expect(engine.resolveFriendTarget(for: subjectA, in: groupConv, providers: [providerA, providerB]) == nil)
+        #expect(SendTargetPlanner.resolveFriendTarget(for: subjectA, in: groupConv, providers: [providerA, providerB]) == nil)
 
         // 3. Clearing BookFriend memories must not trap subsequent chapter summaries at nil (full-book) scope
         let store = FriendMemoryStore(fileURL: nil, notifySyncChanges: false)

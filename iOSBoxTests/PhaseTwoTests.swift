@@ -324,14 +324,14 @@ final class PhaseTwoTests: XCTestCase {
 
     func testShortcutSelectsExactModelAndPersistsRequest() async throws {
         let provider = provider()
-        let engine = ChatEngine { _ in AsyncThrowingStream { c in c.yield(.contentDelta("Shortcut answer")); c.yield(.done); c.finish() } }
-        let conversation = try ShortcutService.start(text: "My question", modelID: entry(provider).id, context: context, engine: engine, consentDefaults: consentDefaults)
-        let answer = try await ShortcutService.answer(for: ShortcutService.Turn(conversation, engine: engine), within: .seconds(10), engine: engine)
+        let engine = ChatRuntime { _ in AsyncThrowingStream { c in c.yield(.contentDelta("Shortcut answer")); c.yield(.done); c.finish() } }
+        let conversation = try ShortcutService.start(text: "My question", modelID: entry(provider).id, context: context, chat: engine, consentDefaults: consentDefaults)
+        let answer = try await ShortcutService.answer(for: ShortcutService.Turn(conversation, chat: engine), within: .seconds(10), chat: engine)
         XCTAssertEqual(answer, "Shortcut answer")
         XCTAssertEqual(conversation.primaryTarget?.providerID, provider.id)
         XCTAssertEqual(try context.fetch(FetchDescriptor<RequestRecord>()).first?.kind, .shortcut)
         provider.isEnabled = false
-        XCTAssertThrowsError(try ShortcutService.start(text: "No", modelID: entry(provider).id, context: context, engine: engine, consentDefaults: consentDefaults))
+        XCTAssertThrowsError(try ShortcutService.start(text: "No", modelID: entry(provider).id, context: context, chat: engine, consentDefaults: consentDefaults))
     }
 
     func testImageShortcutRejectsNonVisionModelBeforeCreatingChat() throws {
@@ -395,7 +395,7 @@ final class PhaseTwoTests: XCTestCase {
     func testImageShortcutUsesVisionAttachmentAndWaitTimeoutKeepsRunAvailableForHandoff() async throws {
         let provider = provider(vision: true)
         let image = MessageAttachment(kind: .image, fileName: "test.jpg", mimeType: "image/jpeg", dataBase64: "AA==", byteSize: 1)
-        let engine = ChatEngine { request in
+        let engine = ChatRuntime { request in
             XCTAssertEqual(request.messages.last?.attachments.first?.dataBase64, "AA==")
             return AsyncThrowingStream { continuation in
                 let task = Task {
@@ -406,11 +406,11 @@ final class PhaseTwoTests: XCTestCase {
             }
         }
         let conversation = try ShortcutService.start(text: "Inspect", modelID: entry(provider).id, image: image,
-                                                       context: context, engine: engine, consentDefaults: consentDefaults)
-        let inlineResult = try await ShortcutService.answer(for: ShortcutService.Turn(conversation, engine: engine), within: .milliseconds(20), engine: engine)
+                                                       context: context, chat: engine, consentDefaults: consentDefaults)
+        let inlineResult = try await ShortcutService.answer(for: ShortcutService.Turn(conversation, chat: engine), within: .milliseconds(20), chat: engine)
         XCTAssertNil(inlineResult)
-        XCTAssertTrue(engine.isGenerating(in: conversation.id))
-        await engine.stopGenerationAndWait(for: conversation.id)
+        XCTAssertTrue(engine.sessions.isGenerating(in: conversation.id))
+        await engine.stopAndWait(for: conversation.id)
         XCTAssertEqual(conversation.sortedMessages.last?.latestRequest?.status, .cancelled)
     }
 }

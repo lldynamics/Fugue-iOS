@@ -430,7 +430,7 @@ enum GroupDiscussionCoordinator {
             } else if isOwnMessage {
                 staged.append((isSelf: true, text: msg.content, attachments: attachments))
             } else if msg.role == .user {
-                let body = ChatEngine.promptContent(msg.content, quotedExcerpt: meta.quotedExcerpt, separator: "\n")
+                let body = PromptAssembler.promptContent(msg.content, quotedExcerpt: meta.quotedExcerpt, separator: "\n")
                 let formatted: String
                 if preferEnglish {
                     formatted = body.isEmpty ? "[Host sent an attachment]" : "[Host]: \(body)"

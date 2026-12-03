@@ -5,7 +5,7 @@ enum PromptHistoryWindow {
     static let summaryBatchSize = 6
 
     private static func estimatedMessageTokens(_ msg: ChatMessage) -> Int {
-        let body = msg.assistanceMetadata.sourceNotice?.body ?? ChatEngine.promptContent(
+        let body = msg.assistanceMetadata.sourceNotice?.body ?? PromptAssembler.promptContent(
             msg.content, quotedExcerpt: msg.role == .user ? msg.assistanceMetadata.quotedExcerpt : nil
         )
         return TokenEstimator.estimateTokens(for: body) + 4

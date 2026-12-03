@@ -933,12 +933,12 @@ final class WebDAVMergeRegressionTests: XCTestCase {
         peer.mainContext.insert(extra)
         extra.conversation = peerChat
         try peer.mainContext.save()
-        let engine = ChatEngine(stream: { _ in AsyncThrowingStream { $0.yield(.contentDelta("replacement")); $0.finish() } })
-        await engine.deleteSingleMessage(middle, in: chat, context: context)
-        let sent = await engine.editUserMessageAndResend(userMessage: old, newText: "revised", in: chat,
-                                                         providers: [provider], context: context)
+        let engine = ChatRuntime(stream: { _ in AsyncThrowingStream { $0.yield(.contentDelta("replacement")); $0.finish() } })
+        await engine.mutations.deleteSingleMessage(middle, in: chat, context: context)
+        let sent = await engine.turns.editUserMessageAndResend(userMessage: old, newText: "revised", in: chat,
+                                                               providers: [provider], context: context)
         XCTAssertEqual(sent, .sent)
-        await engine.stopGenerationAndWait(for: chat.id)
+        await engine.stopAndWait(for: chat.id)
         let after = try BackupService.makeArchive(context: context)
         XCTAssertEqual(Set(after.conversations[0].messageChanges?.filter { $0.value.deleted }.map(\.key) ?? []),
                        Set([middleID, oldID, answerID]))

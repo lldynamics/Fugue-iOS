@@ -44,15 +44,15 @@ final class ModelWorkbenchTests: XCTestCase {
         let old = ClaimCheckRecord.Version(reply)
         let report = ClaimCheckRecord(checkedText: "seven days", model: "Verifier", statements: [.init(text: "seven days", verdict: "材料不足", quote: nil, citation: nil)])
         try report.save(to: reply, version: old)
-        reply.assistanceMetadata.revisions = [ChatEngine.snapshotRevision(of: reply)]
+        reply.assistanceMetadata.revisions = [ConversationMutator.snapshotRevision(of: reply)]
         reply.assistanceMetadata.claimChecks = nil
         reply.content = "The allowed time is ten days."
         XCTAssertThrowsError(try report.save(to: reply, version: old))
-        ChatEngine.shared.selectRevision(index: 0, for: reply, context: context)
+        AppEnvironment.shared.chat.mutations.selectRevision(index: 0, for: reply, context: context)
         XCTAssertEqual(reply.assistanceMetadata.claimChecks, [report])
         let another = ClaimCheckRecord(checkedText: "time", model: "Verifier", statements: report.statements)
         try another.save(to: reply, version: .init(reply))
-        ChatEngine.shared.selectRevision(index: 1, for: reply, context: context)
+        AppEnvironment.shared.chat.mutations.selectRevision(index: 1, for: reply, context: context)
         XCTAssertNil(reply.assistanceMetadata.claimChecks)
         let reopened = try XCTUnwrap(ModelContext(db).fetch(FetchDescriptor<ChatMessage>()).first)
         XCTAssertEqual(reopened.assistanceMetadata.revisions.first?.claimChecks, [another, report])

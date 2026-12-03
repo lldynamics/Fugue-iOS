@@ -547,10 +547,10 @@ extension LanguagePracticeTests {
         XCTAssertEqual(spoken.modelID, target.modelID)
         XCTAssertEqual(chat.primaryTarget, textTarget)
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<Conversation>()), 1)
-        let history = ChatEngine.shared.buildPromptHistory(messages: active, limit: chat.contextMessageLimit)
+        let history = PromptAssembler.buildPromptHistory(messages: active, limit: chat.contextMessageLimit)
         XCTAssertEqual(history.map(\.content), [current.content, "How do I start?", "Shorter, please", "Say hello."])
         let requests = OSAllocatedUnfairLock(initialState: [LLMChatRequest]())
-        let engine = ChatEngine { request in
+        let engine = ChatRuntime { request in
             requests.withLock { $0.append(request) }
             return AsyncThrowingStream { stream in
                 stream.yield(.contentDelta("Of course."))
@@ -558,9 +558,9 @@ extension LanguagePracticeTests {
                 stream.finish()
             }
         }
-        XCTAssertEqual(engine.sendUserMessage(text: "Now summarize.", attachments: [], in: chat,
-                                               providers: [provider], context: context), .sent)
-        try await eventually { !engine.isGenerating(in: chat.id) }
+        XCTAssertEqual(engine.turns.sendUserMessage(text: "Now summarize.", attachments: [], in: chat,
+                                                    providers: [provider], context: context), .sent)
+        try await eventually { !engine.sessions.isGenerating(in: chat.id) }
         let request = try XCTUnwrap(requests.withLock { $0.first })
         XCTAssertEqual(request.modelID, textTarget.modelID)
         XCTAssertEqual(request.messages.map(\.content), history.map(\.content) + ["Now summarize."])

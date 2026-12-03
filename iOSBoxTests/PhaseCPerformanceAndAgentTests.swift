@@ -118,7 +118,7 @@ final class PhaseCPerformanceAndAgentTests: XCTestCase {
         }
         let counter = CallCounter()
 
-        let engine = ChatEngine(
+        let engine = ChatRuntime(
             search: { _ in SearchEvidence(query: "", searchedAt: Date(), sources: []) },
             stream: { _ in
                 counter.count += 1
@@ -136,7 +136,7 @@ final class PhaseCPerformanceAndAgentTests: XCTestCase {
             }
         )
 
-        let outcome = engine.sendUserMessage(
+        let outcome = engine.turns.sendUserMessage(
             text: "写一篇分析",
             attachments: [],
             in: conversation,
@@ -151,7 +151,7 @@ final class PhaseCPerformanceAndAgentTests: XCTestCase {
         XCTAssertNotNil(assistant.errorMessage)
         XCTAssertFalse(assistant.isStreaming)
 
-        engine.continueGeneration(
+        engine.turns.continueGeneration(
             assistantMessage: assistant,
             in: conversation,
             providers: [provider],
@@ -189,9 +189,9 @@ final class PhaseCPerformanceAndAgentTests: XCTestCase {
     }
 
     @MainActor
-    private func waitUntilIdle(engine: ChatEngine, conversationID: UUID, timeoutSeconds: Double = 5.0) async {
+    private func waitUntilIdle(engine: ChatRuntime, conversationID: UUID, timeoutSeconds: Double = 5.0) async {
         let deadline = Date().addingTimeInterval(timeoutSeconds)
-        while engine.isGenerating(in: conversationID) && Date() < deadline {
+        while engine.sessions.isGenerating(in: conversationID) && Date() < deadline {
             try? await Task.sleep(for: .milliseconds(25))
         }
     }

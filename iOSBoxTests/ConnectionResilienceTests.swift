@@ -145,7 +145,7 @@ final class ConnectionResilienceTests: XCTestCase {
         let session = makeSession()
         defer { session.invalidateAndCancel() }
 
-        // 1a. Hung stream after HTTP 200 headers times out fast, closes socket, and triggers backup fallback in ChatEngine
+        // 1a. Hung stream after HTTP 200 headers times out fast, closes socket, and triggers backup fallback in ChatRuntime
         let hungHost = "hung-\(UUID().uuidString.lowercased()).invalid"
         let backupHost = "backup-\(UUID().uuidString.lowercased()).invalid"
         let hungClosed = expectation(description: "Hung upstream socket closed by watchdog")
@@ -184,7 +184,7 @@ final class ConnectionResilienceTests: XCTestCase {
         context.insert(conv)
         try context.save()
 
-        let engine = ChatEngine { req in
+        let engine = ChatRuntime { req in
             let fastReq = LLMChatRequest(
                 providerName: req.providerName,
                 protocolType: req.protocolType,
@@ -206,13 +206,13 @@ final class ConnectionResilienceTests: XCTestCase {
             return OpenAICompatibleAdapter.streamChat(fastReq, session: session)
         }
 
-        XCTAssertEqual(engine.sendUserMessage(text: "Hello", attachments: [], in: conv, providers: [primaryProvider, backupProvider], context: context), .sent)
+        XCTAssertEqual(engine.turns.sendUserMessage(text: "Hello", attachments: [], in: conv, providers: [primaryProvider, backupProvider], context: context), .sent)
         await fulfillment(of: [hungClosed], timeout: 2.0)
         let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-        while engine.isGenerating(in: conv.id), ContinuousClock.now < deadline {
+        while engine.sessions.isGenerating(in: conv.id), ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTAssertFalse(engine.isGenerating(in: conv.id))
+        XCTAssertFalse(engine.sessions.isGenerating(in: conv.id))
         let reply = try XCTUnwrap(conv.sortedMessages.last)
         XCTAssertEqual(reply.content, "Backup rescued!")
         XCTAssertEqual(reply.providerID, backupProvider.id)

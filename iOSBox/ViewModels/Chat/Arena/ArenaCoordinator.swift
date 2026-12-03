@@ -4,16 +4,29 @@ import SwiftData
 
 /// Handles Arena comparison promotion, synthesis invocation, and context-reply switching.
 @MainActor
-enum ArenaRunner {
-    static func compareWithAnotherModel(
-        engine: ChatEngine,
+final class ArenaCoordinator {
+    let sessionStore: ConversationSessionStore
+    let mutator: ConversationMutator
+    let slotRunner: SlotStreamRunner
+
+    init(
+        sessionStore: ConversationSessionStore,
+        mutator: ConversationMutator,
+        slotRunner: SlotStreamRunner
+    ) {
+        self.sessionStore = sessionStore
+        self.mutator = mutator
+        self.slotRunner = slotRunner
+    }
+
+    func compareWithAnotherModel(
         assistantMessage: ChatMessage,
         secondTarget: ResolvedModelTarget,
         in conversation: Conversation,
         providers: [ProviderConfig],
         context: ModelContext
     ) {
-        guard !engine.isGenerating(in: conversation.id),
+        guard !sessionStore.isGenerating(in: conversation.id),
               PersistenceController.canCommitUserData(in: context),
               assistantMessage.role == .assistant,
               assistantMessage.comparisonGroupID == nil,
@@ -25,7 +38,7 @@ enum ArenaRunner {
         guard let targetIdx = active.firstIndex(where: { $0.id == assistantMessage.id }) else { return }
 
         let priorMessages = Array(active[..<targetIdx])
-        let historySnapshot = engine.buildPromptHistory(
+        let historySnapshot = PromptAssembler.buildPromptHistory(
             messages: priorMessages,
             limit: conversation.contextMessageLimit,
             conversation: conversation
@@ -51,31 +64,32 @@ enum ArenaRunner {
         conversation.messages.append(secondReply)
         context.insert(secondReply)
 
-        let meta = ChatEngine.replyMetadata(for: assistantMessage, prior: priorMessages)
+        let meta = SendTargetPlanner.replyMetadata(for: assistantMessage, prior: priorMessages)
         secondReply.assistanceMetadata.selectedMemoryIDs = meta.selectedMemoryIDs
         secondReply.assistanceMetadata.omittedMemory = meta.omittedMemory
         if meta.omittedKnowledge { secondReply.assistanceMetadata.omittedKnowledge = true }
-        let memoryInfo = engine.prepareMemory(
+        let topic = PromptAssembler.bookQuestion(in: priorMessages)
+        let memoryInfo = PromptAssembler.prepareMemory(
             conversation: conversation,
             omitMemory: meta.omittedMemory,
             selectedIDs: meta.selectedMemoryIDs,
-            topic: engine.bookQuestion(in: priorMessages),
+            topic: topic,
             context: context
         )
         secondReply.assistanceMetadata.memoryCount = memoryInfo.count
         try? context.save()
 
-        let slot = ChatEngine.StreamSlot(
+        let slot = StreamSlot(
             message: secondReply,
             candidates: [resolvedSecond],
             kind: .answer,
             systemPromptOverride: memoryInfo.systemPrompt,
             bookTurn: conversation.activeBookFriend.map {
-                ChatEngine.BookTurn(friend: $0, question: engine.bookQuestion(in: priorMessages))
+                BookTurn(friend: $0, question: topic)
             }
         )
 
-        engine.launchStreamingTasks(
+        slotRunner.launchStreamingTasks(
             slots: [slot],
             historySnapshot: historySnapshot,
             searchQuery: nil,
@@ -85,15 +99,14 @@ enum ArenaRunner {
         )
     }
 
-    static func synthesize(
-        engine: ChatEngine,
+    func synthesize(
         groupID: UUID,
         target: ResolvedModelTarget,
         in conversation: Conversation,
         providers: [ProviderConfig],
         context: ModelContext
     ) -> SynthesisOutcome {
-        guard !engine.isGenerating(in: conversation.id) else { return .busy }
+        guard !sessionStore.isGenerating(in: conversation.id) else { return .busy }
         guard PersistenceController.canCommitUserData(in: context) else { return .unavailableModel }
         guard let resolvedJudge = AssistancePolicy.resolve(target, providers: providers) else {
             return .unavailableModel
@@ -112,7 +125,7 @@ enum ArenaRunner {
             return .missingQuestion
         }
 
-        var historySnapshot = engine.buildPromptHistory(
+        var historySnapshot = PromptAssembler.buildPromptHistory(
             messages: priorMessages,
             limit: conversation.contextMessageLimit,
             conversation: conversation
@@ -165,14 +178,14 @@ enum ArenaRunner {
 
         try? context.save()
 
-        let slot = ChatEngine.StreamSlot(
+        let slot = StreamSlot(
             message: summaryMessage,
             candidates: [resolvedJudge],
             kind: .synthesis,
             systemPromptOverride: ArenaSynthesis.systemPrompt
         )
 
-        engine.launchStreamingTasks(
+        slotRunner.launchStreamingTasks(
             slots: [slot],
             historySnapshot: historySnapshot,
             searchQuery: nil,
@@ -183,13 +196,12 @@ enum ArenaRunner {
         return .started
     }
 
-    static func selectContextReply(
-        engine: ChatEngine,
-        reply: ChatMessage,
+    func selectContextReply(
+        _ reply: ChatMessage,
         in conversation: Conversation,
         context: ModelContext
     ) throws {
-        guard let groupID = reply.comparisonGroupID, !engine.isGenerating(in: conversation.id) else { return }
+        guard let groupID = reply.comparisonGroupID, !sessionStore.isGenerating(in: conversation.id) else { return }
         let group = conversation.messages.filter { $0.comparisonGroupID == groupID && $0.parentMessageID == reply.parentMessageID }
         guard group.contains(where: { $0.id == reply.id }),
               !reply.isSynthesis || (ArenaSynthesis.isComplete(reply) && ArenaSynthesis.isCurrent(reply, in: group)) else { return }
@@ -240,7 +252,7 @@ enum ArenaRunner {
             conversation.recomputeSummary()
             throw error
         }
-        engine.sessionStore.existingSession(for: conversation.id)?.invalidateTimelineSnapshot()
-        SearchIndexer.shared.markConversationDirty(conversation.id, in: context.container)
+        sessionStore.existingSession(for: conversation.id)?.invalidateTimelineSnapshot()
+        mutator.searchIndexer.markConversationDirty(conversation.id, in: context.container)
     }
 }

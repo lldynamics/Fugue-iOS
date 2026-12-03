@@ -527,7 +527,7 @@ final class ConnectionBoundaryFixesTests: XCTestCase {
         let seededTarget = unauthenticatedSeeded.makeTarget(for: unauthenticatedSeeded.models[0])
         let insecureTarget = plainHTTPPublic.makeTarget(for: plainHTTPPublic.models[0])
 
-        let engine = ChatEngine { _ in
+        let engine = ChatRuntime { _ in
             AsyncThrowingStream { c in
                 c.yield(.contentDelta("Authorized reply"))
                 c.yield(.done)
@@ -538,8 +538,8 @@ final class ConnectionBoundaryFixesTests: XCTestCase {
         // Neither unauthenticated seeded provider nor plain-HTTP public provider may pass ShortcutService
         XCTAssertThrowsError(try ShortcutService.recipient(for: seededTarget.id, context: context))
         XCTAssertThrowsError(try ShortcutService.recipient(for: insecureTarget.id, context: context))
-        XCTAssertThrowsError(try ShortcutService.start(text: "Hi", modelID: seededTarget.id, context: context, engine: engine, consentDefaults: defaults))
-        XCTAssertThrowsError(try ShortcutService.start(text: "Hi", modelID: insecureTarget.id, context: context, engine: engine, consentDefaults: defaults))
+        XCTAssertThrowsError(try ShortcutService.start(text: "Hi", modelID: seededTarget.id, context: context, chat: engine, consentDefaults: defaults))
+        XCTAssertThrowsError(try ShortcutService.start(text: "Hi", modelID: insecureTarget.id, context: context, chat: engine, consentDefaults: defaults))
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<Conversation>()), 0)
 
         // Once API key is saved for the HTTPS provider, both recipient() and start() succeed
@@ -548,8 +548,8 @@ final class ConnectionBoundaryFixesTests: XCTestCase {
             try ShortcutService.recipient(for: seededTarget.id, context: context),
             "Seeded DeepSeek · deepseek-chat (api.deepseek.com)"
         )
-        let conv = try ShortcutService.start(text: "Hi", modelID: seededTarget.id, context: context, engine: engine, consentDefaults: defaults)
+        let conv = try ShortcutService.start(text: "Hi", modelID: seededTarget.id, context: context, chat: engine, consentDefaults: defaults)
         XCTAssertEqual(conv.primaryTarget?.id, seededTarget.id)
-        await engine.stopGenerationAndWait(for: conv.id)
+        await engine.stopAndWait(for: conv.id)
     }
 }

@@ -615,7 +615,7 @@ extension BackupService {
                                      isPersonaSimulation: remoteMeta.isPersonaSimulation, bookReply: remoteMeta.bookReply, personaExcerpts: remoteMeta.personaExcerpts,
                                      privateSpeaker: remoteMeta.privateSpeaker, knowledgeEvidence: remoteMeta.knowledgeEvidence,
                                      claimChecks: remoteMeta.claimChecks, createdAt: incoming.createdAt)
-        let current = ChatEngine.snapshotRevision(of: local)
+        let current = ConversationMutator.snapshotRevision(of: local)
         let history = remoteMeta.revisions
         let promote = metadata.activeRevisionIndex == nil && remoteMeta.activeRevisionIndex == nil &&
             remote.hasContent && !current.representsSameReply(as: remote) &&

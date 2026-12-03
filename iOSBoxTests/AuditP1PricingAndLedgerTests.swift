@@ -481,7 +481,7 @@ struct APIConsumptionAuditFixesTests {
         // Without utility override: heavy reasoning model gets raised output budget (>= 1024)
         AppPreferences.shared.defaultUtilityTargetID = nil
         let capturedWithoutUtility = OSAllocatedUnfairLock(initialState: [LLMChatRequest]())
-        let engineA = ChatEngine { req in
+        let engineA = ChatRuntime { req in
             capturedWithoutUtility.withLock { $0.append(req) }
             return AsyncThrowingStream { cont in
                 cont.yield(.contentDelta("Quantum Tunneling"))
@@ -490,7 +490,7 @@ struct APIConsumptionAuditFixesTests {
                 cont.finish()
             }
         }
-        _ = await engineA.generateSmartTitle(for: chat, providers: [provider], context: ctx)
+        _ = await engineA.jobs.generateSmartTitle(for: chat, providers: [provider], context: ctx)
         let heavyReq = try #require(capturedWithoutUtility.withLock { $0.first })
         #expect(heavyReq.modelID == "deepseek-reasoner")
         #expect(heavyReq.supportsReasoning == true)
@@ -499,7 +499,7 @@ struct APIConsumptionAuditFixesTests {
         // With utility override: title routes to cheap non-reasoning model cleanly
         AppPreferences.shared.defaultUtilityTargetID = cheapTarget.id
         let capturedWithUtility = OSAllocatedUnfairLock(initialState: [LLMChatRequest]())
-        let engineB = ChatEngine { req in
+        let engineB = ChatRuntime { req in
             capturedWithUtility.withLock { $0.append(req) }
             return AsyncThrowingStream { cont in
                 cont.yield(.contentDelta("Tunneling"))
@@ -508,7 +508,7 @@ struct APIConsumptionAuditFixesTests {
                 cont.finish()
             }
         }
-        _ = await engineB.generateSmartTitle(for: chat, providers: [provider], context: ctx)
+        _ = await engineB.jobs.generateSmartTitle(for: chat, providers: [provider], context: ctx)
         let cheapReq = try #require(capturedWithUtility.withLock { $0.first })
         #expect(cheapReq.modelID == "gpt-4o-mini")
         #expect(cheapReq.supportsReasoning == false)

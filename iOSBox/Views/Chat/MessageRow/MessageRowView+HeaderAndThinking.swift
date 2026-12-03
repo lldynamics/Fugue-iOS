@@ -5,7 +5,7 @@ extension MessageRowView {
     // MARK: - Assistant Card
 
     var liveSlot: StreamingSlotState? {
-        message.isStreaming ? ConversationSessionStore.shared.slotState(for: message.id) : nil
+        message.isStreaming ? (injectedAppEnvironment ?? .shared).sessionStore.slotState(for: message.id) : nil
     }
 
     var displayContent: String {

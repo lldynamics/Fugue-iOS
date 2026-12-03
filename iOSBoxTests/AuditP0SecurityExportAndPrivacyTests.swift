@@ -323,7 +323,7 @@ struct AuditP0SecurityExportAndPrivacyTests {
         try context.save()
 
         let modelID = try #require(ProviderConfig.readyTargets(in: [provider]).first?.id)
-        let mockEngine = ChatEngine(stream: { _ in
+        let mockEngine = ChatRuntime(stream: { _ in
             AsyncThrowingStream { cont in
                 cont.yield(.contentDelta("ok"))
                 cont.yield(.done)
@@ -346,7 +346,7 @@ struct AuditP0SecurityExportAndPrivacyTests {
                 text: "测试问题",
                 modelID: modelID,
                 context: context,
-                engine: mockEngine,
+                chat: mockEngine,
                 consentDefaults: defaults,
                 preferences: prefs,
                 lockController: lockController
@@ -360,7 +360,7 @@ struct AuditP0SecurityExportAndPrivacyTests {
                 rawInput: "测试文本",
                 modelID: modelID,
                 context: context,
-                engine: mockEngine,
+                chat: mockEngine,
                 consentDefaults: defaults,
                 preferences: prefs,
                 lockController: lockController
@@ -382,12 +382,12 @@ struct AuditP0SecurityExportAndPrivacyTests {
             text: "解锁后正常提问",
             modelID: modelID,
             context: context,
-            engine: mockEngine,
+            chat: mockEngine,
             consentDefaults: defaults,
             preferences: prefs,
             lockController: lockController
         )
-        let answer = try await ShortcutService.answer(for: ShortcutService.Turn(conv, engine: mockEngine), within: .seconds(2), engine: mockEngine)
+        let answer = try await ShortcutService.answer(for: ShortcutService.Turn(conv, chat: mockEngine), within: .seconds(2), chat: mockEngine)
         #expect(answer == "ok")
     }
 

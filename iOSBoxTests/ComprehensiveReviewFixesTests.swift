@@ -430,7 +430,7 @@ final class ComprehensiveReviewFixesTests: XCTestCase {
         let reference = SearchSource(id: 1, title: "Reference guide",
                                      url: try XCTUnwrap(URL(string: "https://reference.example.com/guide")), snippet: "Guide")
 
-        let engine = ChatEngine(
+        let engine = ChatRuntime(
             search: { query in SearchEvidence(query: query, searchedAt: Date(), sources: [reference], credits: nil) },
             stream: { req in
                 let step = roundBox.withLock { val -> Int in
@@ -471,7 +471,7 @@ final class ComprehensiveReviewFixesTests: XCTestCase {
             }
         )
 
-        let sendOutcome = engine.sendUserMessage(
+        let sendOutcome = engine.turns.sendUserMessage(
             text: "Please check https://developer.apple.com/swift/ for me",
             attachments: [],
             in: chat,
@@ -482,7 +482,7 @@ final class ComprehensiveReviewFixesTests: XCTestCase {
         )
         XCTAssertEqual(sendOutcome, .sent)
         let deadline = ContinuousClock.now + .seconds(4)
-        while engine.isGenerating(in: chat.id) && ContinuousClock.now < deadline {
+        while engine.sessions.isGenerating(in: chat.id) && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(15))
         }
         let assistantReply = try XCTUnwrap(chat.sortedMessages.last { $0.role == .assistant })

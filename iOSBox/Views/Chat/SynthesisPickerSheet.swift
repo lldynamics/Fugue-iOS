@@ -5,6 +5,7 @@ struct SynthesisPickerSheet: View {
     let conversation: Conversation
     let groupID: UUID
     let providers: [ProviderConfig]
+    @Environment(AppEnvironment.self) private var injectedAppEnvironment: AppEnvironment?
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @State private var consent = AIConsentGate()
@@ -12,7 +13,8 @@ struct SynthesisPickerSheet: View {
     @State private var search = ""
     @State private var error: String?
 
-    private var targets: [ResolvedModelTarget] { ChatEngine.shared.availableTargets(from: providers) }
+    private var chatRuntime: ChatRuntime { (injectedAppEnvironment ?? .shared).chat }
+    private var targets: [ResolvedModelTarget] { SendTargetPlanner.availableTargets(from: providers) }
     private var eligible: Int {
         ArenaSynthesis.eligibleSources(in: ConversationTree.activeMessages(in: conversation), groupID: groupID).count
     }
@@ -64,7 +66,7 @@ struct SynthesisPickerSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("开始汇总") { start() }
-                        .disabled(selectedID == nil || eligible < 2 || ChatEngine.shared.isGenerating(in: conversation.id))
+                        .disabled(selectedID == nil || eligible < 2 || chatRuntime.sessions.isGenerating(in: conversation.id))
                 }
             }
             .aiConsentSheet(consent)
@@ -88,8 +90,8 @@ struct SynthesisPickerSheet: View {
     }
 
     private func synthesize(_ target: ResolvedModelTarget) {
-        let result = ChatEngine.shared.synthesize(groupID: groupID, target: target,
-                                                 in: conversation, providers: providers, context: context)
+        let result = chatRuntime.arena.synthesize(groupID: groupID, target: target,
+                                                  in: conversation, providers: providers, context: context)
         switch result {
         case .started: dismiss()
         case .busy: error = String(localized: "请等待当前生成结束后重试。")

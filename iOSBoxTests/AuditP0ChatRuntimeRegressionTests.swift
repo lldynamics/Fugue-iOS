@@ -55,9 +55,9 @@ private final class AuditTurnCounter: @unchecked Sendable {
     }
 }
 
-@Suite("Audit P0 ChatEngine Regression Tests", .serialized)
+@Suite("Audit P0 ChatRuntime Regression Tests", .serialized)
 @MainActor
-struct AuditP0ChatEngineRegressionTests {
+struct AuditP0ChatRuntimeRegressionTests {
     private func makeInMemoryContainer() throws -> ModelContainer {
         let schema = Schema(versionedSchema: CurrentSchema.self)
         let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
@@ -77,9 +77,9 @@ struct AuditP0ChatEngineRegressionTests {
         )
     }
 
-    private func waitUntilIdle(_ engine: ChatEngine, conversationID: UUID, timeoutMs: Int = 4_000) async {
+    private func waitUntilIdle(_ engine: ChatRuntime, conversationID: UUID, timeoutMs: Int = 4_000) async {
         let deadline = ContinuousClock.now + .milliseconds(timeoutMs)
-        while engine.isGenerating(in: conversationID) && ContinuousClock.now < deadline {
+        while engine.sessions.isGenerating(in: conversationID) && ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(15))
         }
     }
@@ -111,7 +111,7 @@ struct AuditP0ChatEngineRegressionTests {
         try context.save()
 
         let recorder = AuditRequestRecorder()
-        let engine = ChatEngine(stream: { request in
+        let engine = ChatRuntime(stream: { request in
             recorder.record(request)
             return AsyncThrowingStream { output in
                 output.yield(.contentDelta("Partial reply"))
@@ -120,19 +120,19 @@ struct AuditP0ChatEngineRegressionTests {
             }
         })
         let count = arena ? 2 : 1
-        #expect(engine.sendUserMessage(text: "First question", attachments: [], in: chat, providers: [provider], context: context) == .sent)
-        let generation = try #require(engine.activeGenerations[chat.id]?.task)
+        #expect(engine.turns.sendUserMessage(text: "First question", attachments: [], in: chat, providers: [provider], context: context) == .sent)
+        let generation = try #require(engine.sessions.activeGenerationTask(for: chat.id))
         let deadline = ContinuousClock.now + .seconds(3)
         while chat.messages.filter({ $0.role == .assistant && $0.promptTokens == 1 }).count < count, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
         #expect(chat.messages.filter { $0.role == .assistant && $0.promptTokens == 1 }.count == count)
-        engine.stopGeneration(for: chat.id)
+        engine.stop(for: chat.id)
         await generation.value
-        await engine.activeTitleTasks[chat.id]?.value
+        await engine.jobs.activeTitleTask(for: chat.id)?.value
         #expect(recorder.requests.count == count)
         #expect(chat.messages.filter { $0.role == .assistant && $0.content == "Partial reply" }.count == count)
-        #expect(engine.sendUserMessage(text: "Next question", attachments: [], in: chat, providers: [provider], context: context) == .sent)
+        #expect(engine.turns.sendUserMessage(text: "Next question", attachments: [], in: chat, providers: [provider], context: context) == .sent)
         await waitUntilIdle(engine, conversationID: chat.id)
         #expect(recorder.requests.count == count * 2)
     }
@@ -149,20 +149,20 @@ struct AuditP0ChatEngineRegressionTests {
         appendMessage(ChatMessage(role: .assistant, content: "Answer", sortIndex: 2), to: chat, in: context)
         try context.save()
 
-        let engine = ChatEngine(stream: { _ in AsyncThrowingStream { _ in } })
+        let engine = ChatRuntime(stream: { _ in AsyncThrowingStream { _ in } })
         chat.assistanceSettings.autoGenerateTitle = true
-        let approval = try #require(engine.autoTitleApproval(for: chat, providers: [provider]))
-        engine.scheduleAutoTitleGeneration(for: chat, providers: [provider], context: context, expectedUnchangedTitle: approval)
-        let first = try #require(engine.activeTitleTasks[chat.id])
-        engine.scheduleAutoTitleGeneration(for: chat, providers: [provider], context: context, expectedUnchangedTitle: approval)
-        let replacement = try #require(engine.activeTitleTasks[chat.id])
+        let approval = try #require(AutoTitleWorker.approval(for: chat, providers: [provider]))
+        engine.jobs.scheduleAutoTitleGeneration(for: chat, providers: [provider], context: context, expectedUnchangedTitle: approval)
+        let first = try #require(engine.jobs.activeTitleTask(for: chat.id))
+        engine.jobs.scheduleAutoTitleGeneration(for: chat, providers: [provider], context: context, expectedUnchangedTitle: approval)
+        let replacement = try #require(engine.jobs.activeTitleTask(for: chat.id))
         await first.value
-        #expect(engine.activeTitleTasks[chat.id] == replacement)
-        engine.stopGeneration(for: chat.id)
+        #expect(engine.jobs.activeTitleTask(for: chat.id) == replacement)
+        engine.stop(for: chat.id)
         #expect(replacement.isCancelled)
         replacement.cancel()
         await replacement.value
-        #expect(engine.activeTitleTasks[chat.id] == nil)
+        #expect(engine.jobs.activeTitleTask(for: chat.id) == nil)
     }
 
     @Test("Responses tool follow-up replays the original reasoning and calls only for this turn", arguments: [false, true])
@@ -197,7 +197,7 @@ struct AuditP0ChatEngineRegressionTests {
             events = try OpenAIResponsesAdapter.parseNonStreamingResponse(JSONSerialization.data(withJSONObject: ["output": output]))
         }
         let recorder = AuditRequestRecorder()
-        let engine = ChatEngine(stream: { request in
+        let engine = ChatRuntime(stream: { request in
             recorder.record(request)
             return AsyncThrowingStream { continuation in
                 if request.messages.last?.content == "Remember blue" {
@@ -208,7 +208,7 @@ struct AuditP0ChatEngineRegressionTests {
                 continuation.finish()
             }
         })
-        #expect(engine.sendUserMessage(text: "Remember blue", attachments: [], in: conversation, providers: [provider], context: context) == .sent)
+        #expect(engine.turns.sendUserMessage(text: "Remember blue", attachments: [], in: conversation, providers: [provider], context: context) == .sent)
         await waitUntilIdle(engine, conversationID: conversation.id)
         let requests = recorder.requests
         try #require(requests.count == 2)
@@ -221,7 +221,7 @@ struct AuditP0ChatEngineRegressionTests {
         #expect(input.compactMap { $0["type"] as? String } == ["message", "message", "reasoning", "function_call", "reasoning", "function_call", "function_call_output", "function_call_output"])
         #expect(input.compactMap { $0["encrypted_content"] as? String } == ["opaque-first", "opaque-second"])
         #expect(input.compactMap { $0["call_id"] as? String } == ["call_1", "call_2", "call_1", "call_2"])
-        #expect(engine.sendUserMessage(text: "New turn", attachments: [], in: conversation, providers: [provider], context: context) == .sent)
+        #expect(engine.turns.sendUserMessage(text: "New turn", attachments: [], in: conversation, providers: [provider], context: context) == .sent)
         await waitUntilIdle(engine, conversationID: conversation.id)
         let next = try #require(recorder.requests.last)
         #expect(next.messages.allSatisfy { $0.responsesToolOutput.isEmpty })
@@ -265,10 +265,10 @@ struct AuditP0ChatEngineRegressionTests {
         ))
         #expect(store.summary(for: conv.id) != nil)
 
-        let engine = ChatEngine { _ in
+        let engine = ChatRuntime { _ in
             AsyncThrowingStream { $0.finish() }
         }
-        engine.insertContextDivider(in: conv, context: context)
+        engine.mutations.insertContextDivider(in: conv, context: context)
 
         #expect(store.summary(for: conv.id) == nil)
         #expect(conv.sortedMessages.last?.assistanceMetadata.isContextDivider == true)
@@ -314,7 +314,7 @@ struct AuditP0ChatEngineRegressionTests {
         try context.save()
 
         let recorder = AuditRequestRecorder()
-        let engine = ChatEngine { req in
+        let engine = ChatRuntime { req in
             recorder.record(req)
             return AsyncThrowingStream { continuation in
                 if req.systemPrompt.contains("Summarize the earlier conversation turns") {
@@ -330,13 +330,13 @@ struct AuditP0ChatEngineRegressionTests {
         }
 
         // 1. Trigger background rolling summary and verify RequestRecord ledger accounting
-        engine.scheduleRollingSummaryIfNeeded(for: conv, providers: [provider], context: context)
+        engine.jobs.scheduleRollingSummaryIfNeeded(for: conv, providers: [provider], context: context)
         let summaryDeadline = ContinuousClock.now + .seconds(3)
         while store.summary(for: conv.id) == nil && ContinuousClock.now < summaryDeadline {
             try? await Task.sleep(for: .milliseconds(15))
         }
         // Allow summary task defer block to finish saving ledger record
-        while engine.activeSummaryTasks[conv.id] != nil && ContinuousClock.now < summaryDeadline {
+        while engine.jobs.activeSummaryTask(for: conv.id) != nil && ContinuousClock.now < summaryDeadline {
             try? await Task.sleep(for: .milliseconds(10))
         }
 
@@ -356,10 +356,10 @@ struct AuditP0ChatEngineRegressionTests {
 
         // 2. Sending on the active branch where [u1, a1] is in the dropped prefix injects the summary
         recorder.reset()
-        #expect(engine.sendUserMessage(text: "Third question", attachments: [], in: conv, providers: [provider], context: context) == .sent)
+        #expect(engine.turns.sendUserMessage(text: "Third question", attachments: [], in: conv, providers: [provider], context: context) == .sent)
         await waitUntilIdle(engine, conversationID: conv.id)
         let thirdTurnSummaryDeadline = ContinuousClock.now + .seconds(2)
-        while engine.activeSummaryTasks[conv.id] != nil && ContinuousClock.now < thirdTurnSummaryDeadline {
+        while engine.jobs.activeSummaryTask(for: conv.id) != nil && ContinuousClock.now < thirdTurnSummaryDeadline {
             try? await Task.sleep(for: .milliseconds(10))
         }
         let thirdTurnRequest = try #require(recorder.requests.first { !$0.systemPrompt.contains("Summarize the earlier conversation turns") })
@@ -374,10 +374,10 @@ struct AuditP0ChatEngineRegressionTests {
         try context.save()
 
         recorder.reset()
-        #expect(engine.sendUserMessage(text: "Follow up on alt branch", attachments: [], in: conv, providers: [provider], context: context) == .sent)
+        #expect(engine.turns.sendUserMessage(text: "Follow up on alt branch", attachments: [], in: conv, providers: [provider], context: context) == .sent)
         await waitUntilIdle(engine, conversationID: conv.id)
         let altDeadline = ContinuousClock.now + .seconds(2)
-        while engine.activeSummaryTasks[conv.id] != nil && ContinuousClock.now < altDeadline {
+        while engine.jobs.activeSummaryTask(for: conv.id) != nil && ContinuousClock.now < altDeadline {
             try? await Task.sleep(for: .milliseconds(10))
         }
         let altBranchRequest = try #require(recorder.requests.first { !$0.systemPrompt.contains("Summarize the earlier conversation turns") })
@@ -397,10 +397,10 @@ struct AuditP0ChatEngineRegressionTests {
             lastCoveredMessageID: a1.id
         ))
         recorder.reset()
-        engine.regenerate(assistantMessage: a1, in: conv, providers: [provider], context: context)
+        engine.turns.regenerate(assistantMessage: a1, in: conv, providers: [provider], context: context)
         await waitUntilIdle(engine, conversationID: conv.id)
         let regenSummaryDeadline = ContinuousClock.now + .seconds(2)
-        while engine.activeSummaryTasks[conv.id] != nil && ContinuousClock.now < regenSummaryDeadline {
+        while engine.jobs.activeSummaryTask(for: conv.id) != nil && ContinuousClock.now < regenSummaryDeadline {
             try? await Task.sleep(for: .milliseconds(10))
         }
         let regenRequest = try #require(recorder.requests.first { !$0.systemPrompt.contains("Summarize the earlier conversation turns") })
@@ -418,7 +418,7 @@ struct AuditP0ChatEngineRegressionTests {
         conv.isGroupMode = true
         conv.groupMembers = [member]
         recorder.reset()
-        #expect(engine.sendUserMessage(text: "@Alex Thoughts?", attachments: [], in: conv, providers: [provider], context: context) == .sent)
+        #expect(engine.turns.sendUserMessage(text: "@Alex Thoughts?", attachments: [], in: conv, providers: [provider], context: context) == .sent)
         await waitUntilIdle(engine, conversationID: conv.id)
         let groupReq = try #require(recorder.requests.first)
         #expect(!groupReq.systemPrompt.contains("Should never leak into group mode"))
@@ -457,7 +457,7 @@ struct AuditP0ChatEngineRegressionTests {
 
         let turnCounter = AuditTurnCounter()
         let recorder = AuditRequestRecorder()
-        let engine = ChatEngine { req in
+        let engine = ChatRuntime { req in
             recorder.record(req)
             let currentTurn = turnCounter.next()
             return AsyncThrowingStream { continuation in
@@ -473,7 +473,7 @@ struct AuditP0ChatEngineRegressionTests {
         }
 
         // Initial turn populates knowledgeEvidence from user's real question
-        #expect(engine.sendUserMessage(
+        #expect(engine.turns.sendUserMessage(
             text: "一致性写入目标延迟是多少？",
             attachments: [],
             in: conv,
@@ -493,7 +493,7 @@ struct AuditP0ChatEngineRegressionTests {
         await ProjectKnowledgeSearch.shared.evictAllCachedChunks()
         #expect(!ProjectKnowledgeSearch.shared.isCached(book.id))
 
-        engine.continueGeneration(assistantMessage: reply, in: conv, providers: [provider], context: context)
+        engine.turns.continueGeneration(assistantMessage: reply, in: conv, providers: [provider], context: context)
         await waitUntilIdle(engine, conversationID: conv.id)
 
         #expect(reply.content == "一致性写入目标延迟为 9ms。")
@@ -508,7 +508,7 @@ struct AuditP0ChatEngineRegressionTests {
         appendMessage(manualReply, to: conv, in: context)
         try context.save()
 
-        engine.continueGeneration(assistantMessage: manualReply, in: conv, providers: [provider], context: context)
+        engine.turns.continueGeneration(assistantMessage: manualReply, in: conv, providers: [provider], context: context)
         await waitUntilIdle(engine, conversationID: conv.id)
 
         if let hydratedEvidence = manualReply.assistanceMetadata.knowledgeEvidence {
@@ -561,7 +561,7 @@ struct AuditP0ChatEngineRegressionTests {
         try context.save()
 
         let recorder = AuditRequestRecorder()
-        let engine = ChatEngine { req in
+        let engine = ChatRuntime { req in
             recorder.record(req)
             if req.modelID == "primary-text" {
                 return AsyncThrowingStream { $0.finish(throwing: LLMError.httpError(500, "Internal Server Error")) }
@@ -574,7 +574,7 @@ struct AuditP0ChatEngineRegressionTests {
         }
 
         // Part A1: HTTP 500 does NOT fallback when fallbackOnExtendedErrors == false
-        #expect(engine.sendUserMessage(text: "Test 500 off", attachments: [], in: conv, providers: providers, context: context) == .sent)
+        #expect(engine.turns.sendUserMessage(text: "Test 500 off", attachments: [], in: conv, providers: providers, context: context) == .sent)
         await waitUntilIdle(engine, conversationID: conv.id)
         #expect(recorder.requests.map(\.modelID) == ["primary-text"])
         #expect(conv.sortedMessages.last?.errorMessage != nil)
@@ -582,7 +582,7 @@ struct AuditP0ChatEngineRegressionTests {
         // Part A2: HTTP 500 DOES fallback when fallbackOnExtendedErrors == true
         conv.assistanceSettings.fallbackOnExtendedErrors = true
         recorder.reset()
-        #expect(engine.sendUserMessage(text: "Test 500 on", attachments: [], in: conv, providers: providers, context: context) == .sent)
+        #expect(engine.turns.sendUserMessage(text: "Test 500 on", attachments: [], in: conv, providers: providers, context: context) == .sent)
         await waitUntilIdle(engine, conversationID: conv.id)
         #expect(recorder.requests.map(\.modelID) == ["primary-text", "backup-text"])
         let recoveredReply = try #require(conv.sortedMessages.last)
@@ -598,7 +598,7 @@ struct AuditP0ChatEngineRegressionTests {
         visionProvider.isEnabled = false
 
         recorder.reset()
-        #expect(engine.sendUserMessage(
+        #expect(engine.turns.sendUserMessage(
             text: "```swift\nlet value = 42\n```",
             attachments: [],
             in: conv,
@@ -610,7 +610,7 @@ struct AuditP0ChatEngineRegressionTests {
 
         recorder.reset()
         let img = MessageAttachment(kind: .image, fileName: "chart.png", mimeType: "image/png", dataBase64: "eA==", byteSize: 2)
-        #expect(engine.sendUserMessage(
+        #expect(engine.turns.sendUserMessage(
             text: "Describe this image",
             attachments: [img],
             in: conv,
@@ -646,7 +646,7 @@ struct AuditP0ChatEngineRegressionTests {
         try context.save()
 
         recorder.reset()
-        engine.regenerate(assistantMessage: engReply, in: groupConv, providers: providers, context: context)
+        engine.turns.regenerate(assistantMessage: engReply, in: groupConv, providers: providers, context: context)
         await waitUntilIdle(engine, conversationID: groupConv.id)
         let regenGroupReq = try #require(recorder.requests.first)
         #expect(regenGroupReq.messages.first?.content.contains("[Host]:") == true)
@@ -654,7 +654,7 @@ struct AuditP0ChatEngineRegressionTests {
 
         engReply.finishReason = LLMFinishReason.length.rawValue
         recorder.reset()
-        engine.continueGeneration(assistantMessage: engReply, in: groupConv, providers: providers, context: context)
+        engine.turns.continueGeneration(assistantMessage: engReply, in: groupConv, providers: providers, context: context)
         await waitUntilIdle(engine, conversationID: groupConv.id)
         let contGroupReq = try #require(recorder.requests.first)
         #expect(contGroupReq.messages.first?.content.contains("[Host]:") == true)
@@ -697,8 +697,8 @@ struct AuditP0ChatEngineRegressionTests {
         conv.activeLeafMessageID = a2.id
         try context.save()
 
-        let engine = ChatEngine { _ in AsyncThrowingStream { $0.finish() } }
-        try engine.selectContextReply(replyB, in: conv, context: context)
+        let engine = ChatRuntime { _ in AsyncThrowingStream { $0.finish() } }
+        try engine.arena.selectContextReply(replyB, in: conv, context: context)
 
         #expect(replyB.isSelectedInGroup)
         #expect(!replyA.isSelectedInGroup)
@@ -713,7 +713,7 @@ struct AuditP0ChatEngineRegressionTests {
         let expectedIDs: [UUID] = [u1.id, replyA.id, replyB.id, u2.id, a2.id]
         #expect(activeIDs == expectedIDs)
 
-        let promptHistory = engine.buildPromptHistory(messages: active, limit: 0)
+        let promptHistory = PromptAssembler.buildPromptHistory(messages: active, limit: 0)
         #expect(promptHistory.map(\.content) == [
             "Compare two architectures",
             "Architecture B: Modular services",
@@ -754,7 +754,7 @@ struct AuditP0ChatEngineRegressionTests {
         let part1 = "第一段核心判断非常明确，切入点很准！"
         let part2 = "第二段关键执行细节也已经生成完毕，绝不能在停止时丢失！ @群主 你觉得呢？"
 
-        let engine = ChatEngine { _ in
+        let engine = ChatRuntime { _ in
             AsyncThrowingStream { continuation in
                 continuation.yield(.contentDelta("\(part1)\n\n\(part2)"))
                 continuation.yield(.contentDelta("[[GROUP_META: next=HOST | intent=probe]]"))
@@ -764,7 +764,7 @@ struct AuditP0ChatEngineRegressionTests {
             }
         }
 
-        #expect(engine.sendUserMessage(
+        #expect(engine.turns.sendUserMessage(
             text: "@林晓 评估一下这个方案",
             attachments: [],
             in: conv,
@@ -778,7 +778,7 @@ struct AuditP0ChatEngineRegressionTests {
         }
         // Wait briefly so the main actor enters the 200ms inter-bubble sleep after truncating to part 1
         try? await Task.sleep(for: .milliseconds(40))
-        await engine.stopGenerationAndWait(for: conv.id)
+        await engine.stopAndWait(for: conv.id)
 
         let assistantBubbles = ConversationTree.activeMessages(in: conv).filter { $0.role == .assistant }
         #expect(!assistantBubbles.isEmpty)

@@ -91,7 +91,7 @@ extension ComposerBarView {
     var canSend: Bool { draft.canSend }
 
     var availableTargets: [ResolvedModelTarget] {
-        ChatEngine.shared.availableTargets(from: providers)
+        SendTargetPlanner.availableTargets(from: providers)
     }
 
     var hasDraftContent: Bool {

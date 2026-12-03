@@ -1,40 +1,12 @@
 import Foundation
+import FugueCore
 import SwiftData
 
-extension ChatEngine {
-    // MARK: - Friend Persistent Memory Extraction
-
-    func resolveFriendTarget(
-        for subject: FriendMemorySubject,
-        in conversation: Conversation,
-        providers: [ProviderConfig]
-    ) -> ResolvedModelTarget? {
-        if let utility = AppPreferences.shared.resolvedUtilityTarget(in: providers) {
-            return utility
-        }
-        if conversation.isGroupMode {
-            if let matchingMember = conversation.activeGroupMembers.first(where: {
-                FriendMemoryStore.SubjectMatch.matches(member: $0, subject: subject)
-            }) ?? conversation.groupMembers.first(where: {
-                FriendMemoryStore.SubjectMatch.matches(member: $0, subject: subject)
-            }), let resolved = AssistancePolicy.resolve(matchingMember.target, providers: providers) {
-                return resolved
-            }
-            return nil
-        } else {
-            if let privatePersona = conversation.assistanceSettings.privatePersona {
-                return AssistancePolicy.resolve(privatePersona.target, providers: providers)
-            }
-            if let primary = conversation.primaryTarget,
-               let resolved = AssistancePolicy.resolve(primary, providers: providers) {
-                return resolved
-            }
-            return nil
-        }
-    }
-
+/// Stateless worker filtering friend-scoped dialogue and extracting persistent friend memories.
+@MainActor
+enum FriendMemoryWorker {
     /// Relevant messages in the active branch involving the user and this specific friend.
-    func relevantMessagesForFriendMemory(
+    static func relevantMessages(
         subject: FriendMemorySubject,
         in conversation: Conversation
     ) -> [ChatMessage] {
@@ -46,7 +18,7 @@ extension ChatEngine {
         var question: ChatMessage?
         var result: [ChatMessage] = []
         var includedQuestion = false
-        for message in eligiblePromptContext(active) {
+        for message in PromptAssembler.eligiblePromptContext(active) {
             let meta = message.assistanceMetadata
             if message.role == .user {
                 question = message
@@ -61,154 +33,20 @@ extension ChatEngine {
                     guard memberIDs.contains(id) else { continue }
                 } else {
                     guard let name = meta.groupMemberName,
-                          FriendMemorySubject.normalizeCharacterName(name) == FriendMemorySubject.normalizeCharacterName(subject.characterName) else { continue }
+                          FriendMemorySubject.normalizeCharacterName(name) == FriendMemorySubject.normalizeCharacterName(subject.characterName) else {
+                        continue
+                    }
                 }
-            } else if needsPersona && !meta.isPersonaSimulation { continue }
+            } else if needsPersona && !meta.isPersonaSimulation {
+                continue
+            }
             if !includedQuestion { result.append(question); includedQuestion = true }
             result.append(message)
         }
         return result
     }
 
-    func scheduleFriendMemoryExtractionIfNeeded(
-        for conversation: Conversation,
-        speakerKeysFilter: Set<String>? = nil,
-        providers: [ProviderConfig],
-        context: ModelContext?,
-        store: FriendMemoryStore? = nil,
-        automaticAIPlan: AutomaticAIRecipientPlan? = nil
-    ) {
-        let store = store ?? self.friendMemoryStore
-        if store === FriendMemoryStore.shared,
-           let checkContext = context ?? conversation.modelContext,
-           checkContext.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
-            return
-        }
-        let interval = AppPreferences.shared.friendMemoryInterval
-        guard interval > 0, Self.isAlive(conversation), !conversation.isArenaMode else { return }
-        let subjects = FriendMemorySubject.subjects(in: conversation).filter { subject in
-            guard let filter = speakerKeysFilter else { return true }
-            return filter.contains(subject.friendKey)
-        }
-        guard !subjects.isEmpty else { return }
-
-        let answerTargets = conversation.isGroupMode
-            ? conversation.activeGroupMembers.map(\.target)
-            : [conversation.primaryTarget].compactMap { $0 }
-        let plan = automaticAIPlan ?? automaticAIRecipientPlan(
-            in: conversation, providers: providers, answerTargets: answerTargets, memoryStore: store
-        )
-        let useOnDevice = OnDeviceAssistantService.shouldUseForUtilityTasks
-        for subject in subjects {
-            let rec = store.record(for: subject)
-            guard rec.isEnabled && rec.autoExtractEnabled else { continue }
-            let authorizedRecipient: AutomaticAIRecipientPlan.Entry? = {
-                guard let recipient = plan.recipient(for: .friendMemory, friendKey: subject.friendKey, in: conversation.id),
-                      let target = resolveFriendTarget(for: subject, in: conversation, providers: providers),
-                      let provider = providers.first(where: { $0.id == target.providerID }),
-                      recipient.authorizes(target, provider: provider) else {
-                    return nil
-                }
-                return recipient
-            }()
-            guard useOnDevice || authorizedRecipient != nil else { continue }
-            let relevant = relevantMessagesForFriendMemory(subject: subject, in: conversation)
-            let hasAssistantTurn = relevant.contains { $0.role == .assistant }
-            let hasUserTurn = relevant.contains { $0.role == .user }
-            guard hasUserTurn && hasAssistantTurn, let lastMsg = relevant.last else { continue }
-
-            let checkpoint = rec.conversationCheckpoints[conversation.id]
-            let newCount: Int
-            if let checkpoint,
-               let prevIdx = relevant.firstIndex(where: { $0.id == checkpoint.lastProcessedMessageID }) {
-                newCount = relevant.count - (prevIdx + 1)
-            } else {
-                newCount = relevant.count
-            }
-            guard newCount >= interval else { continue }
-
-            let taskKey = "\(conversation.id.uuidString):\(subject.friendKey)"
-            guard activeFriendMemoryTasks[taskKey] == nil else { continue }
-
-            let token = UUID()
-            activeFriendMemoryTokens[taskKey] = token
-            extractingFriendKeys.insert(subject.friendKey)
-            let task = Task { @MainActor [weak self] in
-                guard let self else { return }
-                defer {
-                    if self.activeFriendMemoryTokens[taskKey] == token {
-                        self.activeFriendMemoryTokens.removeValue(forKey: taskKey)
-                        self.activeFriendMemoryTasks.removeValue(forKey: taskKey)
-                        self.refreshExtractingFriendKey(subject.friendKey)
-                        self.updateBackgroundExecution()
-                    }
-                }
-                _ = try? await self.performFriendMemoryExtraction(
-                    for: subject,
-                    in: conversation,
-                    relevantMessages: relevant,
-                    lastMessageID: lastMsg.id,
-                    force: false,
-                    providers: providers,
-                    context: context,
-                    store: store,
-                    automaticRecipient: authorizedRecipient
-                )
-            }
-            activeFriendMemoryTasks[taskKey] = task
-            updateBackgroundExecution()
-        }
-    }
-
-    func refreshExtractingFriendKey(_ friendKey: String) {
-        let suffix = ":\(friendKey)"
-        if activeFriendMemoryTokens.keys.contains(where: { $0.hasSuffix(suffix) }) {
-            extractingFriendKeys.insert(friendKey)
-        } else {
-            extractingFriendKeys.remove(friendKey)
-        }
-    }
-
-    @discardableResult
-    func extractFriendMemoryNow(
-        for subject: FriendMemorySubject,
-        in conversation: Conversation,
-        providers: [ProviderConfig],
-        context: ModelContext?,
-        store: FriendMemoryStore? = nil
-    ) async throws -> Bool {
-        let store = store ?? self.friendMemoryStore
-        let relevant = relevantMessagesForFriendMemory(subject: subject, in: conversation)
-        guard let lastMsg = relevant.last,
-              relevant.contains(where: { $0.role == .user }) else {
-            return false
-        }
-        let taskKey = "\(conversation.id.uuidString):\(subject.friendKey)"
-        activeFriendMemoryTokens.removeValue(forKey: taskKey)
-        activeFriendMemoryTasks.removeValue(forKey: taskKey)?.cancel()
-        let manualToken = UUID()
-        activeFriendMemoryTokens[taskKey] = manualToken
-        extractingFriendKeys.insert(subject.friendKey)
-        defer {
-            if activeFriendMemoryTokens[taskKey] == manualToken {
-                activeFriendMemoryTokens.removeValue(forKey: taskKey)
-            }
-            refreshExtractingFriendKey(subject.friendKey)
-            updateBackgroundExecution()
-        }
-        return try await performFriendMemoryExtraction(
-            for: subject,
-            in: conversation,
-            relevantMessages: relevant,
-            lastMessageID: lastMsg.id,
-            force: true,
-            providers: providers,
-            context: context,
-            store: store
-        )
-    }
-
-    private func performFriendMemoryExtraction(
+    static func performExtraction(
         for subject: FriendMemorySubject,
         in conversation: Conversation,
         relevantMessages: [ChatMessage],
@@ -217,12 +55,13 @@ extension ChatEngine {
         providers: [ProviderConfig],
         context: ModelContext?,
         store: FriendMemoryStore,
+        stream: @escaping @Sendable (LLMChatRequest) -> AsyncThrowingStream<LLMStreamEvent, Error>,
         automaticRecipient: AutomaticAIRecipientPlan.Entry? = nil
     ) async throws -> Bool {
-        guard Self.isAlive(conversation) else { return false }
+        guard ChatExecutionUtilities.isAlive(conversation) else { return false }
         let useOnDevice = OnDeviceAssistantService.shouldUseForUtilityTasks
         let cloudCandidate: (target: ResolvedModelTarget, provider: ProviderConfig)? = {
-            guard let resolvedTarget = resolveFriendTarget(for: subject, in: conversation, providers: providers),
+            guard let resolvedTarget = SendTargetPlanner.resolveFriendTarget(for: subject, in: conversation, providers: providers),
                   let provider = providers.first(where: { $0.id == resolvedTarget.providerID && $0.isEnabled && !$0.isDeleted }) else {
                 return nil
             }
@@ -233,7 +72,7 @@ extension ChatEngine {
         }()
         if !useOnDevice && cloudCandidate == nil {
             if force {
-                if let resolvedTarget = resolveFriendTarget(for: subject, in: conversation, providers: providers),
+                if let resolvedTarget = SendTargetPlanner.resolveFriendTarget(for: subject, in: conversation, providers: providers),
                    let provider = providers.first(where: { $0.id == resolvedTarget.providerID && $0.isEnabled && !$0.isDeleted }) {
                     throw LLMError.missingAPIKey(provider.name)
                 }
@@ -318,9 +157,9 @@ extension ChatEngine {
         if useOnDevice {
             do {
                 try Task.checkCancellation()
-                guard Self.isAlive(conversation),
+                guard ChatExecutionUtilities.isAlive(conversation),
                       store.records[subject.friendKey] == originalRecord,
-                      RollingContextSummaryStore.prefixDigest(for: self.relevantMessagesForFriendMemory(subject: subject, in: conversation)) == relevantSnapshot else {
+                      RollingContextSummaryStore.prefixDigest(for: Self.relevantMessages(subject: subject, in: conversation)) == relevantSnapshot else {
                     return false
                 }
                 let raw = try await OnDeviceAssistantService.extractFriendMemory(
@@ -328,9 +167,9 @@ extension ChatEngine {
                     userPayload: userPayload
                 )
                 try Task.checkCancellation()
-                guard Self.isAlive(conversation),
+                guard ChatExecutionUtilities.isAlive(conversation),
                       store.records[subject.friendKey] == originalRecord,
-                      RollingContextSummaryStore.prefixDigest(for: self.relevantMessagesForFriendMemory(subject: subject, in: conversation)) == relevantSnapshot else {
+                      RollingContextSummaryStore.prefixDigest(for: Self.relevantMessages(subject: subject, in: conversation)) == relevantSnapshot else {
                     return false
                 }
                 if let payload = FriendMemoryStore.parseExtractionPayload(from: raw) {
@@ -351,7 +190,7 @@ extension ChatEngine {
                     return changed
                 }
             } catch {
-                if Self.isCancellation(error) {
+                if ChatExecutionUtilities.isCancellation(error) {
                     if force { throw error }
                     return false
                 }
@@ -394,19 +233,19 @@ extension ChatEngine {
         )
 
         let validateRecipient = provider.transmissionCheck(for: resolvedTarget.modelID)
-        request.validateBeforeSending = { [weak self, weak conversation] in
+        request.validateBeforeSending = { [weak conversation] in
             try validateRecipient()
-            guard let self, let conversation, Self.isAlive(conversation) else { throw AppCompliance.RequestChanged() }
+            guard let conversation, ChatExecutionUtilities.isAlive(conversation) else { throw AppCompliance.RequestChanged() }
             if !force {
                 let current = store.record(for: subject)
                 guard current.isEnabled, current.autoExtractEnabled, AppPreferences.shared.friendMemoryInterval > 0,
-                      let currentTarget = self.resolveFriendTarget(for: subject, in: conversation, providers: providers),
+                      let currentTarget = SendTargetPlanner.resolveFriendTarget(for: subject, in: conversation, providers: providers),
                       automaticRecipient?.authorizes(currentTarget, provider: provider) == true else {
                     throw AppCompliance.RequestChanged()
                 }
             }
             guard store.records[subject.friendKey] == originalRecord,
-                  RollingContextSummaryStore.prefixDigest(for: self.relevantMessagesForFriendMemory(subject: subject, in: conversation)) == relevantSnapshot else {
+                  RollingContextSummaryStore.prefixDigest(for: Self.relevantMessages(subject: subject, in: conversation)) == relevantSnapshot else {
                 throw AppCompliance.RequestChanged()
             }
         }
@@ -441,9 +280,9 @@ extension ChatEngine {
                 }
             }
             started = ContinuousClock.now
-            for try await event in self.stream(request) {
+            for try await event in stream(request) {
                 try Task.checkCancellation()
-                let elapsed = Self.milliseconds(started.duration(to: .now))
+                let elapsed = ChatExecutionUtilities.milliseconds(started.duration(to: .now))
                 record?.observe(event, elapsedMs: elapsed)
                 switch event {
                 case .retrying(let status):
@@ -481,8 +320,8 @@ extension ChatEngine {
                     record.httpStatus = status
                 }
                 record.finish(
-                    Self.isCancellation(error) ? .cancelled : .failed,
-                    elapsedMs: Self.milliseconds(started.duration(to: .now))
+                    ChatExecutionUtilities.isCancellation(error) ? .cancelled : .failed,
+                    elapsedMs: ChatExecutionUtilities.milliseconds(started.duration(to: .now))
                 )
             }
             if force { throw error }
@@ -491,10 +330,10 @@ extension ChatEngine {
 
         let cleaned = collected.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !abnormalFinish, let payload = FriendMemoryStore.parseExtractionPayload(from: cleaned) else {
-            record?.finish(abnormalFinish ? .incomplete : .failed, elapsedMs: Self.milliseconds(started.duration(to: .now)))
+            record?.finish(abnormalFinish ? .incomplete : .failed, elapsedMs: ChatExecutionUtilities.milliseconds(started.duration(to: .now)))
             return false
         }
-        record?.finish(.succeeded, elapsedMs: Self.milliseconds(started.duration(to: .now)))
+        record?.finish(.succeeded, elapsedMs: ChatExecutionUtilities.milliseconds(started.duration(to: .now)))
 
         guard (try? request.validateBeforeSending?()) != nil else { return false }
         let checkpoint = FriendConversationCheckpoint(

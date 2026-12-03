@@ -56,6 +56,7 @@ struct BookmarksHubSheet: View {
     let onJumpToRoute: (ConversationMessageRoute) -> Void
     let onBookmarksChanged: () -> Void
 
+    @Environment(AppEnvironment.self) private var injectedAppEnvironment: AppEnvironment?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Query(
@@ -303,7 +304,7 @@ struct BookmarksHubSheet: View {
                 if let msg = message {
                     Button(role: .destructive) {
                         if msg.assistanceMetadata.isBookmarked {
-                            ChatEngine.shared.toggleBookmark(for: msg, context: modelContext)
+                            (injectedAppEnvironment ?? .shared).chat.mutations.toggleBookmark(for: msg, context: modelContext)
                         }
                         onBookmarksChanged()
                     } label: {

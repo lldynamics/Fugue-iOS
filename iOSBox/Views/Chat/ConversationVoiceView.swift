@@ -11,6 +11,7 @@ struct ConversationVoiceView<Timeline: View>: View {
     let omitMemory: Bool
     @ViewBuilder let timeline: (LiveVoiceSession) -> Timeline
 
+    @Environment(AppEnvironment.self) private var injectedAppEnvironment: AppEnvironment?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
     @Environment(\.scenePhase) private var phase
@@ -149,7 +150,7 @@ struct ConversationVoiceView<Timeline: View>: View {
         .onAppear {
             visible = true
             let allowed = allowedMemories
-            let topic = ChatEngine.shared.bookQuestion(in: ConversationTree.activeMessages(in: chat))
+            let topic = PromptAssembler.bookQuestion(in: ConversationTree.activeMessages(in: chat))
             let suggested = PersonalMemory.suggested(allowed, allowedIDs: chat.assistanceSettings.scopedMemoryIDs, topic: topic)
             excluded = Set(allowed.map(\.id)).subtracting(suggested.map(\.id))
         }
@@ -409,7 +410,7 @@ struct ConversationVoiceView<Timeline: View>: View {
         let microphone = LiveVoiceSession.microphoneApproval(provider: provider, model: id, coaching: false)
         let current = {
             visible && phase == .active && chat.modelContext != nil && !chat.isDeleted &&
-            !chat.isArenaMode && !chat.isGroupMode && !ChatEngine.shared.isGenerating(in: chat.id) &&
+            !chat.isArenaMode && !chat.isGroupMode && !(injectedAppEnvironment ?? .shared).sessionStore.isGenerating(in: chat.id) &&
             accounts.contains(where: { $0.id == target.providerID }) && snapshot(target, now: now) == prepared &&
             microphone == LiveVoiceSession.microphoneApproval(provider: provider, model: id, coaching: false)
         }

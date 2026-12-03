@@ -91,8 +91,8 @@ final class PhaseOneTests: XCTestCase {
         return (groupID, [first, second])
     }
 
-    private func successfulEngine(capture: RequestCapture = RequestCapture(), retry: Bool = false) -> ChatEngine {
-        ChatEngine { request in
+    private func successfulEngine(capture: RequestCapture = RequestCapture(), retry: Bool = false) -> ChatRuntime {
+        ChatRuntime { request in
             capture.append(request)
             return AsyncThrowingStream { continuation in
                 let task = Task {
@@ -113,12 +113,12 @@ final class PhaseOneTests: XCTestCase {
         }
     }
 
-    private func waitForCompletion(_ engine: ChatEngine, _ conversation: Conversation) async throws {
+    private func waitForCompletion(_ engine: ChatRuntime, _ conversation: Conversation) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while engine.isGenerating(in: conversation.id), ContinuousClock.now < deadline {
+        while engine.sessions.isGenerating(in: conversation.id), ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTAssertFalse(engine.isGenerating(in: conversation.id))
+        XCTAssertFalse(engine.sessions.isGenerating(in: conversation.id))
     }
 
     func testSynthesisExcludesFailedAnswersAndReasoningAndUsesOriginalQuestion() async throws {
@@ -131,8 +131,8 @@ final class PhaseOneTests: XCTestCase {
         // Synthesizing an old group must never incorporate later user messages.
         append(ChatMessage(role: .user, content: "LATER QUESTION", sortIndex: 5), to: c)
         let capture = RequestCapture(), engine = successfulEngine(capture: capture)
-        XCTAssertEqual(engine.synthesize(groupID: gid, target: c.primaryTarget!, in: c, providers: [p], context: context), .started)
-        XCTAssertEqual(engine.synthesize(groupID: gid, target: c.primaryTarget!, in: c, providers: [p], context: context), .busy)
+        XCTAssertEqual(engine.arena.synthesize(groupID: gid, target: c.primaryTarget!, in: c, providers: [p], context: context), .started)
+        XCTAssertEqual(engine.arena.synthesize(groupID: gid, target: c.primaryTarget!, in: c, providers: [p], context: context), .busy)
         try await waitForCompletion(engine, c)
 
         let request = try XCTUnwrap(capture.requests.first)
@@ -150,13 +150,13 @@ final class PhaseOneTests: XCTestCase {
         XCTAssertEqual(summary.latestRequest?.kind, .synthesis)
         XCTAssertEqual(summary.latestRequest?.status, .succeeded)
         XCTAssertFalse(summary.isSelectedInGroup, "the user explicitly chooses which reply to use")
-        try engine.selectContextReply(summary, in: c, context: context)
-        let history = engine.buildPromptHistory(messages: c.sortedMessages, limit: 0)
+        try engine.arena.selectContextReply(summary, in: c, context: context)
+        let history = PromptAssembler.buildPromptHistory(messages: c.sortedMessages, limit: 0)
         XCTAssertEqual(history.map(\.content), ["Original question", "Synthesis answer", "LATER QUESTION"])
 
         originals[0].content = "Corrected answer"
         XCTAssertFalse(ArenaSynthesis.isCurrent(summary, in: c.messages))
-        XCTAssertFalse(engine.buildPromptHistory(messages: c.sortedMessages, limit: 0).contains { $0.content == "Synthesis answer" })
+        XCTAssertFalse(PromptAssembler.buildPromptHistory(messages: c.sortedMessages, limit: 0).contains { $0.content == "Synthesis answer" })
     }
 
     func testSynthesisRequiresTwoCompleteAnswersAndAnEnabledJudge() {
@@ -164,20 +164,20 @@ final class PhaseOneTests: XCTestCase {
         let (gid, originals) = arena(c)
         let engine = successfulEngine()
         originals[1].finishReason = LLMFinishReason.length.rawValue
-        XCTAssertEqual(engine.synthesize(groupID: gid, target: c.primaryTarget!, in: c, providers: [p], context: context), .insufficientAnswers)
+        XCTAssertEqual(engine.arena.synthesize(groupID: gid, target: c.primaryTarget!, in: c, providers: [p], context: context), .insufficientAnswers)
         originals[1].finishReason = nil
         originals[1].isStreaming = true
-        XCTAssertEqual(engine.synthesize(groupID: gid, target: c.primaryTarget!, in: c, providers: [p], context: context), .insufficientAnswers)
+        XCTAssertEqual(engine.arena.synthesize(groupID: gid, target: c.primaryTarget!, in: c, providers: [p], context: context), .insufficientAnswers)
         originals[1].isStreaming = false
         p.isEnabled = false
-        XCTAssertEqual(engine.synthesize(groupID: gid, target: c.primaryTarget!, in: c, providers: [p], context: context), .unavailableModel)
+        XCTAssertEqual(engine.arena.synthesize(groupID: gid, target: c.primaryTarget!, in: c, providers: [p], context: context), .unavailableModel)
         XCTAssertFalse(c.messages.contains(where: \.isSynthesis))
     }
 
     func testCancellationAndDeletionKeepIndependentLedgerAndPartialText() async throws {
         let p = provider(), c = conversation(provider: p)
         let received = expectation(description: "partial output received")
-        let engine = ChatEngine { _ in
+        let engine = ChatRuntime { _ in
             AsyncThrowingStream { continuation in
                 let task = Task {
                     continuation.yield(.contentDelta("partial"))
@@ -190,11 +190,11 @@ final class PhaseOneTests: XCTestCase {
                 continuation.onTermination = { _ in task.cancel() }
             }
         }
-        engine.sendUserMessage(text: "Hello", attachments: [], in: c, providers: [p], context: context)
+        engine.turns.sendUserMessage(text: "Hello", attachments: [], in: c, providers: [p], context: context)
         await fulfillment(of: [received], timeout: 5)
         // Let the main-actor consumer process the emitted event.
         try await Task.sleep(for: .milliseconds(30))
-        await engine.stopGenerationAndWait(for: c.id)
+        await engine.stopAndWait(for: c.id)
         let reply = try XCTUnwrap(c.messages.first { $0.role == .assistant })
         XCTAssertEqual(reply.content, "partial")
         XCTAssertFalse(ArenaSynthesis.isComplete(reply))
@@ -210,7 +210,7 @@ final class PhaseOneTests: XCTestCase {
 
     func testRetryAndRegenerationKeepAttemptCostsAndPriceSnapshots() async throws {
         let p = provider(), c = conversation(provider: p), engine = successfulEngine(retry: true)
-        engine.sendUserMessage(text: "Hello", attachments: [], in: c, providers: [p], context: context)
+        engine.turns.sendUserMessage(text: "Hello", attachments: [], in: c, providers: [p], context: context)
         try await waitForCompletion(engine, c)
         let firstAttempts = try context.fetch(FetchDescriptor<RequestRecord>(sortBy: [SortDescriptor(\.attempt)]))
         XCTAssertEqual(firstAttempts.count, 2)
@@ -226,7 +226,7 @@ final class PhaseOneTests: XCTestCase {
         spec.inputPricePerMillion = 20
         p.models = [spec]
         let reply = try XCTUnwrap(c.messages.first { $0.role == .assistant })
-        engine.regenerate(assistantMessage: reply, in: c, providers: [p], context: context)
+        engine.turns.regenerate(assistantMessage: reply, in: c, providers: [p], context: context)
         try await waitForCompletion(engine, c)
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<RequestRecord>()), 4)
         XCTAssertEqual(reply.latestRequest?.kind, .regeneration)
@@ -237,7 +237,7 @@ final class PhaseOneTests: XCTestCase {
 
     func testIncompleteAndNonStreamingResponsesDoNotAppearInSpeedRanking() async throws {
         let p = provider(), c = conversation(provider: p)
-        let engine = ChatEngine { _ in
+        let engine = ChatRuntime { _ in
             AsyncThrowingStream { continuation in
                 continuation.yield(.nonStreamingResponse)
                 continuation.yield(.contentDelta("answer"))
@@ -246,7 +246,7 @@ final class PhaseOneTests: XCTestCase {
                 continuation.finish()
             }
         }
-        engine.sendUserMessage(text: "Hello", attachments: [], in: c, providers: [p], context: context)
+        engine.turns.sendUserMessage(text: "Hello", attachments: [], in: c, providers: [p], context: context)
         try await waitForCompletion(engine, c)
         let record = try XCTUnwrap(context.fetch(FetchDescriptor<RequestRecord>()).first)
         XCTAssertEqual(record.status, .incomplete)
@@ -259,7 +259,7 @@ final class PhaseOneTests: XCTestCase {
     func testBackupRoundTripsSynthesisAndIndependentLedgerWithoutDuplicates() async throws {
         let p = provider(), c = conversation(provider: p), engine = successfulEngine()
         let (gid, _) = arena(c)
-        engine.synthesize(groupID: gid, target: c.primaryTarget!, in: c, providers: [p], context: context)
+        engine.arena.synthesize(groupID: gid, target: c.primaryTarget!, in: c, providers: [p], context: context)
         try await waitForCompletion(engine, c)
         let archive = try BackupService.decode(BackupService.encode(BackupService.makeArchive(context: context)))
         let schema = Schema(versionedSchema: CurrentSchema.self)
@@ -308,8 +308,8 @@ final class PhaseOneTests: XCTestCase {
         configuration.protocolClasses = [MeteringURLProtocol.self]
         let session = URLSession(configuration: configuration)
         defer { session.invalidateAndCancel() }
-        let engine = ChatEngine { OpenAICompatibleAdapter.streamChat($0, session: session) }
-        engine.sendUserMessage(text: "Hello", attachments: [], in: c, providers: [p], context: context)
+        let engine = ChatRuntime { OpenAICompatibleAdapter.streamChat($0, session: session) }
+        engine.turns.sendUserMessage(text: "Hello", attachments: [], in: c, providers: [p], context: context)
         try await waitForCompletion(engine, c)
         let requests = try context.fetch(FetchDescriptor<RequestRecord>(sortBy: [SortDescriptor(\.attempt)]))
         XCTAssertEqual(requests.count, 2)
@@ -339,14 +339,14 @@ final class PhaseOneTests: XCTestCase {
         try context.save()
 
         let capture = RequestCapture()
-        let engine = ChatEngine { request in
+        let engine = ChatRuntime { request in
             capture.append(request)
             return AsyncThrowingStream { continuation in
                 continuation.yield(.contentDelta("Summary"))
                 continuation.finish()
             }
         }
-        engine.scheduleRollingSummaryIfNeeded(for: c, providers: [p])
+        engine.jobs.scheduleRollingSummaryIfNeeded(for: c, providers: [p])
         let deadline = ContinuousClock.now.advanced(by: .seconds(2))
         while store.summary(for: c.id) == nil, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
@@ -386,7 +386,7 @@ final class PhaseOneTests: XCTestCase {
         let capture = RequestCapture()
         let first = AsyncThrowingStream<LLMStreamEvent, Error>.makeStream()
         defer { first.continuation.finish() }
-        let engine = ChatEngine { request in
+        let engine = ChatRuntime { request in
             capture.append(request)
             if capture.requests.count == 1 { return first.stream }
             return AsyncThrowingStream { continuation in
@@ -394,17 +394,17 @@ final class PhaseOneTests: XCTestCase {
                 continuation.finish()
             }
         }
-        engine.scheduleRollingSummaryIfNeeded(for: c, providers: [p])
-        let firstTask = try XCTUnwrap(engine.activeSummaryTasks[c.id])
+        engine.jobs.scheduleRollingSummaryIfNeeded(for: c, providers: [p])
+        let firstTask = try XCTUnwrap(engine.jobs.activeSummaryTask(for: c.id))
         let deadline = ContinuousClock.now + .seconds(5)
         while capture.requests.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(capture.requests.count, 1)
         append(ChatMessage(role: .user, content: "CURRENT", sortIndex: count), to: c)
-        for _ in 0..<3 { engine.scheduleRollingSummaryIfNeeded(for: c, providers: [p]) }
+        for _ in 0..<3 { engine.jobs.scheduleRollingSummaryIfNeeded(for: c, providers: [p]) }
         XCTAssertFalse(firstTask.isCancelled)
         first.continuation.yield(.contentDelta("checkpoint"))
         first.continuation.finish()
-        while let task = engine.activeSummaryTasks[c.id] { await task.value }
+        while let task = engine.jobs.activeSummaryTask(for: c.id) { await task.value }
         let requests = capture.requests
         XCTAssertGreaterThan(requests.count, 1)
         let transcripts = requests.flatMap { $0.messages.map(\.content) }
@@ -432,7 +432,7 @@ final class PhaseOneTests: XCTestCase {
         defer { (prefs.autoRollingSummaryEnabled, prefs.defaultUtilityTargetID) = saved }
         prefs.autoRollingSummaryEnabled = true
         prefs.defaultUtilityTargetID = target.id
-        let engine = ChatEngine()
+        let engine = ChatRuntime()
         let defaultsName = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
         defer { defaults.removePersistentDomain(forName: defaultsName) }
@@ -440,7 +440,7 @@ final class PhaseOneTests: XCTestCase {
         let gate = AIConsentGate(defaults: defaults)
         let answerTarget = try XCTUnwrap(chat.primaryTarget)
         func currentPlan() -> AutomaticAIRecipientPlan {
-            engine.automaticAIRecipientPlan(in: chat, providers: [answer, utility], answerTargets: [answerTarget])
+            SendTargetPlanner.automaticAIRecipientPlan(in: chat, providers: [answer, utility], answerTargets: [answerTarget], memoryStore: engine.jobs.friendMemoryStore)
         }
         let plan = currentPlan()
         let entry = try XCTUnwrap(plan.recipient(for: .rollingSummary, in: chat.id))
@@ -495,17 +495,17 @@ final class PhaseOneTests: XCTestCase {
         defer { (prefs.autoRollingSummaryEnabled, prefs.defaultUtilityTargetID) = saved }
         prefs.autoRollingSummaryEnabled = true
         prefs.defaultUtilityTargetID = utility.makeTarget(for: utility.models[0]).id
-        let engine = ChatEngine { _ in XCTFail("An unreviewed recipient must never be sent conversation history")
+        let engine = ChatRuntime { _ in XCTFail("An unreviewed recipient must never be sent conversation history")
             return AsyncThrowingStream { $0.finish() }
         }
         let answerTarget = try XCTUnwrap(chat.primaryTarget)
-        let plan = engine.automaticAIRecipientPlan(in: chat, providers: [answer, utility], answerTargets: [answerTarget])
+        let plan = SendTargetPlanner.automaticAIRecipientPlan(in: chat, providers: [answer, utility], answerTargets: [answerTarget], memoryStore: engine.jobs.friendMemoryStore)
         XCTAssertFalse(plan.supplementaryScopes.isEmpty)
-        engine.scheduleRollingSummaryIfNeeded(for: chat, providers: [answer, utility], context: context, automaticAIPlan: plan)
-        XCTAssertNil(engine.activeSummaryTasks[chat.id])
+        engine.jobs.scheduleRollingSummaryIfNeeded(for: chat, providers: [answer, utility], context: context, automaticAIPlan: plan)
+        XCTAssertNil(engine.jobs.activeSummaryTask(for: chat.id))
         prefs.defaultUtilityTargetID = nil
-        engine.scheduleRollingSummaryIfNeeded(for: chat, providers: [answer, utility], context: context, automaticAIPlan: plan)
-        XCTAssertNil(engine.activeSummaryTasks[chat.id])
+        engine.jobs.scheduleRollingSummaryIfNeeded(for: chat, providers: [answer, utility], context: context, automaticAIPlan: plan)
+        XCTAssertNil(engine.jobs.activeSummaryTask(for: chat.id))
     }
 
     func testReviewSelectionPricesOnlyScopedMemoryForEachModel() throws {
@@ -524,7 +524,7 @@ final class PhaseOneTests: XCTestCase {
                     quotedText: nil, target: c.primaryTarget, selectedMemoryIDs: ids)
             }
             let empty = estimate([]), full = estimate([selected.id, other.id])
-            let prompt = ChatEngine.shared.prepareMemory(conversation: c, omitMemory: false,
+            let prompt = PromptAssembler.prepareMemory(conversation: c, omitMemory: false,
                 selectedIDs: [selected.id, other.id], context: context)
             XCTAssertEqual(full.inputTokens - empty.inputTokens, TokenEstimator.estimateTokens(for: prompt.systemPrompt))
             XCTAssertEqual(estimate([other.id]).inputTokens, empty.inputTokens)
@@ -587,8 +587,8 @@ final class PhaseOneTests: XCTestCase {
         configuration.protocolClasses = [MeteringURLProtocol.self]
         let session = URLSession(configuration: configuration)
         defer { session.invalidateAndCancel() }
-        let engine = ChatEngine { OpenAICompatibleAdapter.streamChat($0, session: session) }
-        engine.sendUserMessage(text: "Hello", attachments: [], in: c, providers: [p], context: context)
+        let engine = ChatRuntime { OpenAICompatibleAdapter.streamChat($0, session: session) }
+        engine.turns.sendUserMessage(text: "Hello", attachments: [], in: c, providers: [p], context: context)
         try await waitForCompletion(engine, c)
         let record = try XCTUnwrap(context.fetch(FetchDescriptor<RequestRecord>()).first)
         XCTAssertEqual(record.status, .succeeded)
@@ -642,9 +642,9 @@ final class PhaseOneTests: XCTestCase {
         append(ChatMessage(role: .assistant, content: "Candidate B", comparisonGroupID: groupID, isSelectedInGroup: false, sortIndex: 5), to: c)
 
         let engine = successfulEngine()
-        await engine.deleteSingleMessage(arenaUser, in: c, context: context)
+        await engine.mutations.deleteSingleMessage(arenaUser, in: c, context: context)
 
-        let outcome = engine.synthesize(groupID: groupID, target: c.primaryTarget!, in: c, providers: [p], context: context)
+        let outcome = engine.arena.synthesize(groupID: groupID, target: c.primaryTarget!, in: c, providers: [p], context: context)
         XCTAssertEqual(outcome, .missingQuestion)
         XCTAssertFalse(c.messages.contains(where: \.isSynthesis))
     }
@@ -656,7 +656,7 @@ final class PhaseOneTests: XCTestCase {
 
         let capture = RequestCapture()
         var recordedQueries: [String] = []
-        let engine = ChatEngine(
+        let engine = ChatRuntime(
             search: { query in
                 await MainActor.run { recordedQueries.append(query) }
                 return SearchEvidence(
@@ -677,7 +677,7 @@ final class PhaseOneTests: XCTestCase {
             }
         )
 
-        let firstOutcome = engine.sendUserMessage(
+        let firstOutcome = engine.turns.sendUserMessage(
             text: "Initial prompt",
             attachments: [],
             in: c,
@@ -689,7 +689,7 @@ final class PhaseOneTests: XCTestCase {
         try await waitForCompletion(engine, c)
 
         let userMsg = try XCTUnwrap(c.sortedMessages.first(where: { $0.role == .user }))
-        let editOutcome = await engine.editUserMessageAndResend(
+        let editOutcome = await engine.turns.editUserMessageAndResend(
             userMessage: userMsg,
             newText: "Edited prompt",
             in: c,

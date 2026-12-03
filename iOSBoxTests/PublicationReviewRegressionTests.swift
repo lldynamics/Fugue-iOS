@@ -67,55 +67,60 @@ final class PublicationReviewRegressionTests: XCTestCase {
     }
 
     func testWebpageApprovalsStayWithTheirChatAndResolveOnceInOrder() async throws {
-        let engine = ChatEngine()
+        let engine = ChatRuntime()
         let a = UUID(), b = UUID()
         let firstURL = try XCTUnwrap(URL(string: "https://one.example/first"))
         let nextURL = try XCTUnwrap(URL(string: "https://one.example/second?item=test"))
         let otherURL = try XCTUnwrap(URL(string: "https://two.example/page"))
-        func waitForRequest(_ url: URL) async throws -> ChatEngine.PendingWebpageApproval {
+        func waitForRequest(_ url: URL) async throws -> PendingToolApproval {
             for _ in 0..<100 {
-                if let request = engine.pendingWebpageApprovals.first(where: { $0.url == url }) { return request }
+                if let request = engine.tools.pendingApprovals.first(where: { $0.url == url }) { return request }
                 try await Task.sleep(for: .milliseconds(10))
             }
-            return try XCTUnwrap(engine.pendingWebpageApprovals.first(where: { $0.url == url }))
+            return try XCTUnwrap(engine.tools.pendingApprovals.first(where: { $0.url == url }))
         }
-        let first = Task { await engine.requestWebpageApproval(for: firstURL, conversationID: a) }
+        let first = Task { await engine.tools.requestWebpageApproval(for: firstURL, conversationID: a) }
         defer { first.cancel() }
         let firstRequest = try await waitForRequest(firstURL)
-        let next = Task { await engine.requestWebpageApproval(for: nextURL, conversationID: a) }
+        let next = Task { await engine.tools.requestWebpageApproval(for: nextURL, conversationID: a) }
         defer { next.cancel() }
         let nextRequest = try await waitForRequest(nextURL)
-        let other = Task { await engine.requestWebpageApproval(for: otherURL, conversationID: b) }
+        let other = Task { await engine.tools.requestWebpageApproval(for: otherURL, conversationID: b) }
         defer { other.cancel() }
         let otherRequest = try await waitForRequest(otherURL)
-        XCTAssertEqual(engine.pendingWebpageApproval(in: a)?.id, firstRequest.id)
-        XCTAssertEqual(engine.pendingWebpageApproval(in: b)?.id, otherRequest.id)
-        engine.cancelWebpageApprovals(in: b)
+        XCTAssertEqual(engine.tools.pendingApproval(in: a)?.id, firstRequest.id)
+        XCTAssertEqual(engine.sessions.session(for: a).pendingApproval?.id, firstRequest.id)
+        XCTAssertEqual(engine.tools.pendingApproval(in: b)?.id, otherRequest.id)
+        XCTAssertEqual(engine.sessions.session(for: b).pendingApproval?.id, otherRequest.id)
+        engine.tools.cancelApprovals(in: b)
         let otherDecision = await other.value
         XCTAssertEqual(otherDecision, .deny)
-        XCTAssertEqual(engine.pendingWebpageApproval(in: a)?.id, firstRequest.id)
-        engine.resolvePendingWebpageApproval(id: firstRequest.id, decision: .allow, rememberHost: true)
-        engine.resolvePendingWebpageApproval(id: firstRequest.id, decision: .deny, rememberHost: false)
+        XCTAssertNil(engine.sessions.session(for: b).pendingApproval)
+        XCTAssertEqual(engine.tools.pendingApproval(in: a)?.id, firstRequest.id)
+        engine.tools.resolveApproval(id: firstRequest.id, decision: .allow, rememberHost: true)
+        engine.tools.resolveApproval(id: firstRequest.id, decision: .deny, rememberHost: false)
         let firstDecision = await first.value
         XCTAssertEqual(firstDecision, .allow)
-        XCTAssertEqual(engine.pendingWebpageApproval(in: a)?.id, nextRequest.id)
+        XCTAssertEqual(engine.tools.pendingApproval(in: a)?.id, nextRequest.id)
+        XCTAssertEqual(engine.sessions.session(for: a).pendingApproval?.id, nextRequest.id)
         next.cancel()
         let nextDecision = await next.value
         XCTAssertEqual(nextDecision, .deny)
-        XCTAssertTrue(engine.pendingWebpageApprovals.isEmpty)
-        let remembered = await engine.requestWebpageApproval(for: firstURL, conversationID: a)
+        XCTAssertTrue(engine.tools.pendingApprovals.isEmpty)
+        XCTAssertNil(engine.sessions.session(for: a).pendingApproval)
+        let remembered = await engine.tools.requestWebpageApproval(for: firstURL, conversationID: a)
         XCTAssertEqual(remembered, .allow)
-        XCTAssertNil(engine.approvedWebpageHostsByConversation[b])
+        XCTAssertFalse(engine.tools.hasAnyRememberedWebpageApproval(in: b))
         let sameHostPath = try XCTUnwrap(URL(string: "https://one.example/another"))
-        let newPath = Task { await engine.requestWebpageApproval(for: sameHostPath, conversationID: a) }
+        let newPath = Task { await engine.tools.requestWebpageApproval(for: sameHostPath, conversationID: a) }
         _ = try await waitForRequest(sameHostPath)
-        engine.cancelWebpageApprovals(in: a)
+        engine.tools.cancelApprovals(in: a)
         let pathDecision = await newPath.value
         XCTAssertEqual(pathDecision, .deny)
-        let withQuery = Task { await engine.requestWebpageApproval(for: nextURL, conversationID: a) }
+        let withQuery = Task { await engine.tools.requestWebpageApproval(for: nextURL, conversationID: a) }
         defer { withQuery.cancel() }
         _ = try await waitForRequest(nextURL)
-        engine.cancelWebpageApprovals(in: a)
+        engine.tools.cancelApprovals(in: a)
         let queryDecision = await withQuery.value
         XCTAssertEqual(queryDecision, .deny)
     }

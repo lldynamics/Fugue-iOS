@@ -3,7 +3,7 @@ import SwiftData
 @testable import iOSBox
 
 @MainActor
-final class ChatEngineLifecycleTests: XCTestCase {
+final class ChatRuntimeLifecycleTests: XCTestCase {
     private var container: ModelContainer!
     private var context: ModelContext!
 
@@ -41,21 +41,23 @@ final class ChatEngineLifecycleTests: XCTestCase {
     // MARK: - Fix 4: send outcome (input must not be lost)
 
     func testSendWithoutAnyModelReportsNoAvailableModelAndInsertsNothing() {
+        let engine = ChatRuntime()
         let conversation = Conversation()
         context.insert(conversation)
 
-        let outcome = ChatEngine.shared.sendUserMessage(
+        let outcome = engine.turns.sendUserMessage(
             text: "你好", attachments: [], in: conversation, providers: [], context: context
         )
 
         XCTAssertEqual(outcome, .noAvailableModel)
         XCTAssertTrue(conversation.messages.isEmpty)
-        XCTAssertFalse(ChatEngine.shared.isGenerating(in: conversation.id))
+        XCTAssertFalse(engine.sessions.isGenerating(in: conversation.id))
     }
 
     func testSendWithBlankInputReportsEmptyInput() {
+        let engine = ChatRuntime()
         let (conversation, providers) = makeConversationWithKeylessProvider()
-        let outcome = ChatEngine.shared.sendUserMessage(
+        let outcome = engine.turns.sendUserMessage(
             text: "  \n ", attachments: [], in: conversation, providers: providers, context: context
         )
         XCTAssertEqual(outcome, .emptyInput)
@@ -65,50 +67,50 @@ final class ChatEngineLifecycleTests: XCTestCase {
     // MARK: - Fix 1: stop → resend race
 
     func testStoppedGenerationBlocksResendUntilUnwoundThenAllowsIt() async {
-        let engine = ChatEngine.shared
+        let engine = ChatRuntime()
         let (conversation, providers) = makeConversationWithKeylessProvider()
 
         XCTAssertEqual(
-            engine.sendUserMessage(text: "第一条", attachments: [], in: conversation, providers: providers, context: context),
+            engine.turns.sendUserMessage(text: "第一条", attachments: [], in: conversation, providers: providers, context: context),
             .sent
         )
-        XCTAssertTrue(engine.isGenerating(in: conversation.id))
+        XCTAssertTrue(engine.sessions.isGenerating(in: conversation.id))
 
         // Stopping must not immediately clear the state: the old task hasn't unwound yet.
-        engine.stopGeneration(for: conversation.id)
-        XCTAssertTrue(engine.isGenerating(in: conversation.id))
+        engine.stop(for: conversation.id)
+        XCTAssertTrue(engine.sessions.isGenerating(in: conversation.id))
         XCTAssertEqual(
-            engine.sendUserMessage(text: "抢跑", attachments: [], in: conversation, providers: providers, context: context),
+            engine.turns.sendUserMessage(text: "抢跑", attachments: [], in: conversation, providers: providers, context: context),
             .busy
         )
 
-        await engine.stopGenerationAndWait(for: conversation.id)
-        XCTAssertFalse(engine.isGenerating(in: conversation.id))
+        await engine.stopAndWait(for: conversation.id)
+        XCTAssertFalse(engine.sessions.isGenerating(in: conversation.id))
 
         // A new generation now registers cleanly and stays registered until it finishes itself.
         XCTAssertEqual(
-            engine.sendUserMessage(text: "第二条", attachments: [], in: conversation, providers: providers, context: context),
+            engine.turns.sendUserMessage(text: "第二条", attachments: [], in: conversation, providers: providers, context: context),
             .sent
         )
-        XCTAssertTrue(engine.isGenerating(in: conversation.id))
-        await engine.stopGenerationAndWait(for: conversation.id)
-        XCTAssertFalse(engine.isGenerating(in: conversation.id))
+        XCTAssertTrue(engine.sessions.isGenerating(in: conversation.id))
+        await engine.stopAndWait(for: conversation.id)
+        XCTAssertFalse(engine.sessions.isGenerating(in: conversation.id))
         XCTAssertEqual(conversation.messages.filter { $0.role == .user }.count, 2)
     }
 
     // MARK: - Fix 2: deleting while generating
 
     func testDeletingConversationAfterAwaitedStopLeavesNoActiveGeneration() async throws {
-        let engine = ChatEngine.shared
+        let engine = ChatRuntime()
         let (conversation, providers) = makeConversationWithKeylessProvider()
         let conversationID = conversation.id
 
-        engine.sendUserMessage(text: "删除测试", attachments: [], in: conversation, providers: providers, context: context)
-        await engine.stopGenerationAndWait(for: conversationID)
+        engine.turns.sendUserMessage(text: "删除测试", attachments: [], in: conversation, providers: providers, context: context)
+        await engine.stopAndWait(for: conversationID)
         context.delete(conversation)
         try context.save()
 
-        XCTAssertFalse(engine.isGenerating(in: conversationID))
+        XCTAssertFalse(engine.sessions.isGenerating(in: conversationID))
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<ChatMessage>()), 0)
     }
 

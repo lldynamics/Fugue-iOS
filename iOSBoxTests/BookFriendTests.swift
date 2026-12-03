@@ -187,19 +187,19 @@ final class BookFriendTests: XCTestCase {
         let target = p.makeTarget(for: p.models[0])
         let chat = try BookLibrary.open(character(book, cutoff: 1), target: target, in: ctx)
         let captured = OSAllocatedUnfairLock(initialState: [LLMChatRequest]())
-        let engine = ChatEngine(stream: { req in
+        let engine = ChatRuntime(stream: { req in
             captured.withLock { $0.append(req) }
             return AsyncThrowingStream { cont in cont.yield(.contentDelta("我记得那座渡口。")); cont.yield(.done); cont.finish() }
         })
-        XCTAssertEqual(engine.sendUserMessage(text: "铜钟在哪里？", attachments: [], in: chat, providers: [p], context: ctx), .sent)
+        XCTAssertEqual(engine.turns.sendUserMessage(text: "铜钟在哪里？", attachments: [], in: chat, providers: [p], context: ctx), .sent)
         await idle(engine, chat.id)
         let reply = try XCTUnwrap(chat.sortedMessages.last)
         let evidence = try XCTUnwrap(reply.assistanceMetadata.bookReply)
         XCTAssertEqual(evidence.excerpts.first?.chapter, "第二章 渡口")
         XCTAssertTrue(ConversationExporter.makeMarkdown(for: chat).contains(evidence.byline))
-        engine.regenerate(assistantMessage: reply, in: chat, providers: [p], context: ctx)
+        engine.turns.regenerate(assistantMessage: reply, in: chat, providers: [p], context: ctx)
         await idle(engine, chat.id)
-        engine.continueGeneration(assistantMessage: reply, in: chat, providers: [p], context: ctx)
+        engine.turns.continueGeneration(assistantMessage: reply, in: chat, providers: [p], context: ctx)
         await idle(engine, chat.id)
         let requests = captured.withLock { $0 }
         XCTAssertEqual(requests.count, 3)
@@ -214,17 +214,17 @@ final class BookFriendTests: XCTestCase {
         }
         let plain = Conversation(title: "普通对话", primaryTarget: target)
         ctx.insert(plain)
-        XCTAssertEqual(engine.sendUserMessage(text: "你好", attachments: [], in: plain, providers: [p], context: ctx), .sent)
+        XCTAssertEqual(engine.turns.sendUserMessage(text: "你好", attachments: [], in: plain, providers: [p], context: ctx), .sent)
         await idle(engine, plain.id)
         let ordinary = try XCTUnwrap(captured.withLock { $0.last })
         XCTAssertFalse(ordinary.messages.map(\.content).joined().contains("鹭洲"))
         XCTAssertNil(plain.sortedMessages.last?.assistanceMetadata.bookReply)
     }
 
-    private func idle(_ engine: ChatEngine, _ id: UUID) async {
+    private func idle(_ engine: ChatRuntime, _ id: UUID) async {
         let limit = ContinuousClock.now + .seconds(6)
-        while engine.isGenerating(in: id), ContinuousClock.now < limit { try? await Task.sleep(for: .milliseconds(15)) }
-        XCTAssertFalse(engine.isGenerating(in: id))
+        while engine.sessions.isGenerating(in: id), ContinuousClock.now < limit { try? await Task.sleep(for: .milliseconds(15)) }
+        XCTAssertFalse(engine.sessions.isGenerating(in: id))
     }
 
     func testAdvancingKeepsTheChatAndRewindingStartsAnEmptyHistory() throws {
@@ -336,20 +336,20 @@ final class BookFriendTests: XCTestCase {
         let warm = try await ProjectKnowledgeSearch.retrieve(volumeIDs: [book.id], in: ctx, query: "灯塔")
         XCTAssertTrue(warm.passages.contains { $0.chapterIndex == 2 })
         let requests = OSAllocatedUnfairLock(initialState: [LLMChatRequest]())
-        let engine = ChatEngine(stream: { request in
+        let engine = ChatRuntime(stream: { request in
             requests.withLock { $0.append(request) }
             return AsyncThrowingStream { stream in stream.yield(.contentDelta("我们等雨停。")); stream.yield(.done); stream.finish() }
         })
-        XCTAssertEqual(engine.sendUserMessage(text: "什么时候出门？渡口与灯塔在哪里？", attachments: [], in: group, providers: [provider], context: ctx), .sent)
+        XCTAssertEqual(engine.turns.sendUserMessage(text: "什么时候出门？渡口与灯塔在哪里？", attachments: [], in: group, providers: [provider], context: ctx), .sent)
         await idle(engine, group.id)
         let reply = try XCTUnwrap(group.sortedMessages.last)
         XCTAssertEqual(reply.assistanceMetadata.bookReply?.excerpts.first?.chapter, "第一章 初见")
         let knowledge = try XCTUnwrap(reply.assistanceMetadata.knowledgeEvidence)
         XCTAssertFalse(knowledge.passages.isEmpty)
         XCTAssertTrue(knowledge.passages.allSatisfy { $0.chapterIndex == 0 })
-        engine.regenerate(assistantMessage: reply, in: group, providers: [provider], context: ctx)
+        engine.turns.regenerate(assistantMessage: reply, in: group, providers: [provider], context: ctx)
         await idle(engine, group.id)
-        engine.continueGeneration(assistantMessage: reply, in: group, providers: [provider], context: ctx)
+        engine.turns.continueGeneration(assistantMessage: reply, in: group, providers: [provider], context: ctx)
         await idle(engine, group.id)
         let sent = requests.withLock { $0 }
         XCTAssertEqual(sent.count, 3)
@@ -407,11 +407,11 @@ final class BookFriendTests: XCTestCase {
         try ctx.save()
         try BookLibrary.remove(book, in: ctx)
         let sent = OSAllocatedUnfairLock(initialState: 0)
-        let engine = ChatEngine(stream: { _ in
+        let engine = ChatRuntime(stream: { _ in
             sent.withLock { $0 += 1 }
             return AsyncThrowingStream { $0.finish() }
         })
-        XCTAssertEqual(engine.sendUserMessage(text: "还记得渡口吗？", attachments: [], in: chat, providers: [provider], context: ctx), .sent)
+        XCTAssertEqual(engine.turns.sendUserMessage(text: "还记得渡口吗？", attachments: [], in: chat, providers: [provider], context: ctx), .sent)
         await idle(engine, chat.id)
         XCTAssertEqual(sent.withLock { $0 }, 0)
         XCTAssertEqual(chat.sortedMessages.last?.errorMessage, BookImportError.unavailable.localizedDescription)

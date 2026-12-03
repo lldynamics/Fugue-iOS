@@ -129,6 +129,7 @@ struct ChatTopicScrubberView: View {
 struct QuestionDirectorySheet: View {
     let conversation: Conversation
     let jump: (UUID) -> Void
+    @Environment(AppEnvironment.self) private var injectedAppEnvironment: AppEnvironment?
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @State private var selectedOther: ChatTopicScrubberView.PromptMilestone?
@@ -162,7 +163,7 @@ struct QuestionDirectorySheet: View {
                     Section("其他分支") {
                         ForEach(others) { question in
                             Button { selectedOther = question } label: { Text(verbatim: question.preview) }
-                                .disabled(ChatEngine.shared.isGenerating(in: conversation.id))
+                                .disabled((injectedAppEnvironment ?? .shared).sessionStore.isGenerating(in: conversation.id))
                         }
                     }
                 }
@@ -172,7 +173,7 @@ struct QuestionDirectorySheet: View {
             .confirmationDialog("切换至这个问题所在的分支？", isPresented: Binding(get: { selectedOther != nil },
                                  set: { if !$0 { selectedOther = nil } }), presenting: selectedOther) { question in
                 Button("切换分支并定位") {
-                    guard !ChatEngine.shared.isGenerating(in: conversation.id),
+                    guard !(injectedAppEnvironment ?? .shared).sessionStore.isGenerating(in: conversation.id),
                           let message = conversation.messages.first(where: { $0.id == question.id }) else { return }
                     do {
                         try ConversationTree.saveBranchSwitch(to: message, in: conversation, context: context)

@@ -15,7 +15,7 @@ final class AppEnvironment {
     let webDAVSync: WebDAVAutoSyncCoordinator
     let draftStore: ChatDraftStore
     let sessionStore: ConversationSessionStore
-    let chatEngine: ChatEngine
+    let chat: ChatRuntime
     let lockController: AppLockController
 
     init(
@@ -25,7 +25,7 @@ final class AppEnvironment {
         webDAVSync: WebDAVAutoSyncCoordinator = .shared,
         draftStore: ChatDraftStore = .shared,
         sessionStore: ConversationSessionStore = .shared,
-        chatEngine: ChatEngine = .shared,
+        chat: ChatRuntime? = nil,
         lockController: AppLockController = .shared
     ) {
         self.preferences = preferences
@@ -33,8 +33,9 @@ final class AppEnvironment {
         self.searchIndexer = searchIndexer
         self.webDAVSync = webDAVSync
         self.draftStore = draftStore
-        self.sessionStore = sessionStore
-        self.chatEngine = chatEngine
+        let resolvedSessions = chat?.sessions ?? sessionStore
+        self.sessionStore = resolvedSessions
+        self.chat = chat ?? ChatRuntime(sessionStore: resolvedSessions)
         self.lockController = lockController
     }
 }

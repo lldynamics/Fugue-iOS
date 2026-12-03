@@ -422,7 +422,7 @@ final class UIAndFeatureUpgradesTests: XCTestCase {
         try ctx.save()
 
         let promptCapture = LockedStringBox()
-        let mockEngine = ChatEngine(stream: { req in
+        let mockEngine = ChatRuntime(stream: { req in
             promptCapture.set(req.messages.last?.content ?? "")
             return AsyncThrowingStream { cont in
                 cont.yield(.contentDelta(#"{"merchant":"Coffee Lab","amount":38.0,"currency":"CNY"}"#))
@@ -439,10 +439,10 @@ final class UIAndFeatureUpgradesTests: XCTestCase {
             rawInput: "Coffee Lab 拿铁 38 元",
             modelID: resolvedModelID,
             context: ctx,
-            engine: mockEngine,
+            chat: mockEngine,
             consentDefaults: consentDefaults
         )
-        let answer = try await ShortcutService.answer(for: ShortcutService.Turn(conv, engine: mockEngine), within: .seconds(3), engine: mockEngine)
+        let answer = try await ShortcutService.answer(for: ShortcutService.Turn(conv, chat: mockEngine), within: .seconds(3), chat: mockEngine)
         XCTAssertEqual(answer, #"{"merchant":"Coffee Lab","amount":38.0,"currency":"CNY"}"#)
         XCTAssertTrue(promptCapture.get().contains("Coffee Lab"))
 
@@ -458,20 +458,20 @@ final class UIAndFeatureUpgradesTests: XCTestCase {
         XCTAssertEqual(books, [.init(id: book.id, title: book.title)])
         for approved in [[], books] {
             let chat = try ShortcutService.startSkill(skill: skill, rawInput: "orchid specimen", modelID: resolvedModelID,
-                approvedBooks: approved, context: ctx, engine: mockEngine, consentDefaults: consentDefaults)
-            _ = try await ShortcutService.answer(for: ShortcutService.Turn(chat, engine: mockEngine),
-                                                  within: .seconds(10), engine: mockEngine)
+                approvedBooks: approved, context: ctx, chat: mockEngine, consentDefaults: consentDefaults)
+            _ = try await ShortcutService.answer(for: ShortcutService.Turn(chat, chat: mockEngine),
+                                                  within: .seconds(10), chat: mockEngine)
             XCTAssertEqual(promptCapture.get().contains("violet petal"), !approved.isEmpty)
         }
         book.title = "Renamed"
         XCTAssertThrowsError(try ShortcutService.startSkill(skill: skill, rawInput: "orchid", modelID: resolvedModelID,
-            approvedBooks: books, context: ctx, engine: mockEngine, consentDefaults: consentDefaults))
+            approvedBooks: books, context: ctx, chat: mockEngine, consentDefaults: consentDefaults))
 
         // Spotlight indexing & deep-link identifier round-trip (opt-in enabled)
         SpotlightIndexService.shared.setEnabled(true)
         defer { SpotlightIndexService.shared.setEnabled(false) }
         let assistantReply = try XCTUnwrap(conv.sortedMessages.last { $0.role == .assistant })
-        mockEngine.toggleBookmark(for: assistantReply, context: ctx)
+        mockEngine.mutations.toggleBookmark(for: assistantReply, context: ctx)
         SpotlightIndexService.shared.indexConversation(conv)
 
         let convKey = SpotlightIndexService.makeIdentifier(conversationID: conv.id, messageID: nil)

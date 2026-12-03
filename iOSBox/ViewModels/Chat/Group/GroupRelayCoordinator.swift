@@ -1,62 +1,46 @@
 import Foundation
+import FugueCore
 import SwiftData
 
-extension ChatEngine {
-    // MARK: - Group Discussion Actions & Relay Orchestration
+/// Coordinates group-discussion planning, relay execution, host barge-in,
+/// continuation, voting, and discussion summarization.
+@MainActor
+final class GroupRelayCoordinator {
+    let sessionStore: ConversationSessionStore
+    let mutator: ConversationMutator
+    let slotRunner: SlotStreamRunner
+    let jobs: PostTurnJobCoordinator
+    let friendMemoryStore: FriendMemoryStore
+    let search: @Sendable (String) async throws -> SearchEvidence
+    let liveActivity: LiveActivityCoordinator
 
-    static func groupConnectionSnapshot(for targets: [ResolvedModelTarget], providers: [ProviderConfig]) -> [String: String] {
-        var result: [String: String] = [:]
-        for target in targets {
-            guard let provider = providers.first(where: { $0.id == target.providerID && $0.isEnabled && !$0.isDeleted }) else { continue }
-            result[target.id] = AutomaticAIRecipientPlan.Entry.connectionIdentity(for: provider)
-        }
-        return result
+    var onStopAndWait: (@MainActor (UUID) async -> Void)?
+
+    init(
+        sessionStore: ConversationSessionStore,
+        mutator: ConversationMutator,
+        slotRunner: SlotStreamRunner,
+        jobs: PostTurnJobCoordinator,
+        friendMemoryStore: FriendMemoryStore = .shared,
+        search: @escaping @Sendable (String) async throws -> SearchEvidence,
+        liveActivity: LiveActivityCoordinator = .shared
+    ) {
+        self.sessionStore = sessionStore
+        self.mutator = mutator
+        self.slotRunner = slotRunner
+        self.jobs = jobs
+        self.friendMemoryStore = friendMemoryStore
+        self.search = search
+        self.liveActivity = liveActivity
     }
 
-    enum GroupSessionRunMode {
-        case afterUserMessage(
-            userMessage: ChatMessage,
-            priorMessages: [ChatMessage],
-            searchQuery: String?,
-            omitMemory: Bool,
-            memoryInfo: (systemPrompt: String, count: Int),
-            expectedTitleForAutoGenerate: AutoTitleApproval?,
-            mentions: GroupDiscussionCoordinator.MentionParseResult?,
-            mentionOnly: Bool
-        )
-        case followUp(GroupFollowUp)
-    }
-
-    enum GroupFollowUp {
-        case continueDiscussion, vote, summary(GroupMember)
-
-        var hostMessage: String? {
-            switch self {
-            case .continueDiscussion: return nil
-            case .vote:
-                return String(localized: "🗳️ 发起圆桌表决：请各位明确亮牌（赞成 / 反对 / 中立），并用 1～3 句话说明核心理由。")
-            case .summary(let member):
-                let prefix = "@\(member.mentionToken) "
-                return String(localized: "📋 \(prefix)请帮大家梳理总结目前讨论的核心共识、关键分歧与下一步行动建议。")
-            }
-        }
-    }
-
-    enum GroupOpeningAction {
-        case question(String, GroupDiscussionCoordinator.MentionParseResult?)
-        case followUp(GroupFollowUp)
-    }
-
-    struct GroupOpening {
-        typealias Step = (member: GroupMember, intent: GroupSpeechIntent, allowPass: Bool)
-        let roster: [GroupMember]
-        let steps: [Step]
-        let maxTurns: Int
-        let dynamic: Bool
-    }
-
-    func groupOpening(_ action: GroupOpeningAction, in conversation: Conversation, providers: [ProviderConfig],
-                      prior: [ChatMessage], speakingMode: GroupSpeakingMode) -> GroupOpening? {
+    func groupOpening(
+        _ action: GroupOpeningAction,
+        in conversation: Conversation,
+        providers: [ProviderConfig],
+        prior: [ChatMessage],
+        speakingMode: GroupSpeakingMode
+    ) -> GroupOpening? {
         var roster = conversation.activeGroupMembers.compactMap { member -> GroupMember? in
             guard let target = AssistancePolicy.resolve(member.target, providers: providers) else { return nil }
             var resolved = member
@@ -72,15 +56,32 @@ extension ChatEngine {
                 })
             }
             if speakingMode == .mentionOnly, let mentions { roster = roster.filter { mentions.members.contains($0) } }
-            let planned = GroupDiscussionCoordinator.selectInitialPlan(userText: text, activeMembers: roster, speakingMode: speakingMode,
-                maxRelayTurns: limit, priorMessages: prior, resolvedMentions: mentions)
+            let planned = GroupDiscussionCoordinator.selectInitialPlan(
+                userText: text,
+                activeMembers: roster,
+                speakingMode: speakingMode,
+                maxRelayTurns: limit,
+                priorMessages: prior,
+                resolvedMentions: mentions
+            )
             guard !planned.isEmpty else { return nil }
             let explicit = planned.contains(where: \.explicitMention)
             let dynamic = speakingMode == .smartRelay
             let steps = dynamic && !explicit ? Array(planned.prefix(1)) : planned
-            let maximum = GroupDiscussionCoordinator.maximumTurnsForUserMessage(speakingMode: speakingMode, plannedCount: planned.count,
-                explicitMentions: explicit, activeCount: roster.count, configuredLimit: limit)
-            return GroupOpening(roster: roster, steps: steps.map { ($0.member, $0.intent, !dynamic && !explicit) }, maxTurns: maximum, dynamic: dynamic)
+            let maximum = GroupDiscussionCoordinator.maximumTurnsForUserMessage(
+                speakingMode: speakingMode,
+                plannedCount: planned.count,
+                explicitMentions: explicit,
+                activeCount: roster.count,
+                configuredLimit: limit
+            )
+            return GroupOpening(
+                roster: roster,
+                steps: steps.map { ($0.member, $0.intent, !dynamic && !explicit) },
+                maxTurns: maximum,
+                dynamic: dynamic
+            )
+
         case .followUp(let action):
             guard !roster.isEmpty else { return nil }
             switch action {
@@ -109,6 +110,105 @@ extension ChatEngine {
         return original
     }
 
+    @discardableResult
+    func sendGroupMessage(
+        text: String,
+        attachments: [MessageAttachment],
+        in conversation: Conversation,
+        providers: [ProviderConfig],
+        context: ModelContext,
+        kind: RequestKind = .answer,
+        options: GenerationOptions = GenerationOptions(),
+        editing original: ChatMessage? = nil,
+        keepBranch: Bool = false
+    ) -> SendOutcome {
+        guard conversation.isGroupMode else { return .noAvailableModel }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || !attachments.isEmpty else { return .emptyInput }
+        guard !sessionStore.isGenerating(in: conversation.id) else { return .busy }
+
+        var validatedSearchQuery: String?
+        if let rawSearch = options.searchQuery {
+            let sq = rawSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !sq.isEmpty, sq.count <= TavilySearchClient.maximumQueryCharacters else {
+                return .invalidSearch
+            }
+            validatedSearchQuery = sq
+        }
+
+        guard let plan = SendTargetPlanner.sendTargets(
+            text: text,
+            attachments: attachments,
+            in: conversation,
+            providers: providers,
+            kind: kind,
+            override: options.overrideTarget,
+            pickedMentions: options.pickedMentions
+        ),
+        options.authorizedGroupMentions == nil || (plan.mentionOnly && options.authorizedGroupMentions == plan.groupMentions) else {
+            return .noAvailableModel
+        }
+
+        let turn: ConversationMutator.AppendedUserTurn
+        switch mutator.appendUserTurn(
+            trimmedText: trimmed,
+            attachments: attachments,
+            in: conversation,
+            context: context,
+            options: options,
+            editing: original,
+            keepBranch: keepBranch
+        ) {
+        case .success(let appended):
+            turn = appended
+        case .failure(let outcome):
+            return outcome
+        }
+
+        let titleSnapshotForAutoGen = AutoTitleWorker.approvedAutoTitle(
+            for: conversation,
+            providers: providers,
+            answerTargets: plan.candidates.flatMap { $0 },
+            plan: options.automaticAIPlan
+        )
+
+        let memoryInfo = PromptAssembler.prepareMemory(
+            conversation: conversation,
+            omitMemory: options.omitMemory,
+            selectedIDs: options.selectedMemoryIDs,
+            topic: trimmed,
+            context: context
+        )
+
+        if turn.shouldUseTree {
+            conversation.activeLeafMessageID = turn.userMessage.id
+        }
+        conversation.recomputeSummary()
+        guard mutator.saveNewTurn(in: context) else { return .saveFailed }
+
+        let shouldAutoTitle = kind == .answer && !plan.mentionOnly
+            && conversation.assistanceSettings.autoGenerateTitle
+            && turn.isFirstUserTurnOnBranch
+        launchGroupRelaySession(
+            mode: .afterUserMessage(
+                userMessage: turn.userMessage,
+                priorMessages: turn.priorBranchMessages,
+                searchQuery: validatedSearchQuery,
+                omitMemory: options.omitMemory,
+                memoryInfo: memoryInfo,
+                expectedTitleForAutoGenerate: shouldAutoTitle ? titleSnapshotForAutoGen : nil,
+                mentions: plan.groupMentions,
+                mentionOnly: plan.mentionOnly
+            ),
+            in: conversation,
+            providers: providers,
+            context: context,
+            automaticAIPlan: options.automaticAIPlan,
+            approvedConnections: options.approvedGroupConnections
+        )
+        return .sent
+    }
+
     /// Interrupts any ongoing group discussion immediately, keeps already-spoken bubbles clean,
     /// removes any unstarted placeholder bubble, and starts a fresh discussion round on the host's new message.
     @discardableResult
@@ -123,12 +223,16 @@ extension ChatEngine {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else { return .emptyInput }
 
-        if isGenerating(in: conversation.id) {
-            await stopGenerationAndWait(for: conversation.id)
-            cleanupInterruptedGroupTail(in: conversation, context: context)
+        if sessionStore.isGenerating(in: conversation.id) {
+            if let onStopAndWait {
+                await onStopAndWait(conversation.id)
+            } else {
+                await sessionStore.stopGenerationAndWait(for: conversation.id)
+            }
+            mutator.cleanupInterruptedGroupTail(in: conversation, context: context)
         }
 
-        return sendUserMessageInternal(
+        return sendGroupMessage(
             text: text,
             attachments: attachments,
             in: conversation,
@@ -139,36 +243,28 @@ extension ChatEngine {
         )
     }
 
-    private func cleanupInterruptedGroupTail(in conversation: Conversation, context: ModelContext) {
-        let active = ConversationTree.activeMessages(in: conversation)
-        guard let last = active.last, last.role == .assistant else { return }
-        if last.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && last.reasoningContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && last.attachments.isEmpty {
-            ConversationTree.detachBeforeDeleting(last, in: conversation)
-            conversation.messages.removeAll { $0.id == last.id }
-            context.delete(last)
-        } else if last.errorMessage == String(localized: "已停止生成") {
-            last.errorMessage = nil
-        }
-        try? context.save()
-    }
-
     @discardableResult
     func continueGroupDiscussion(
         in conversation: Conversation,
         providers: [ProviderConfig],
-        context: ModelContext, selectedMemoryIDs: Set<UUID>? = nil,
+        context: ModelContext,
+        selectedMemoryIDs: Set<UUID>? = nil,
         automaticAIPlan: AutomaticAIRecipientPlan? = nil
     ) -> SendOutcome {
         guard conversation.isGroupMode else { return .noAvailableModel }
-        guard !isGenerating(in: conversation.id) else { return .busy }
+        guard !sessionStore.isGenerating(in: conversation.id) else { return .busy }
         guard PersistenceController.canCommitUserData(in: context) else { return .saveFailed }
-        guard sendTargets(text: "", attachments: [], in: conversation, providers: providers, forGroupAction: true) != nil else {
+        guard SendTargetPlanner.sendTargets(text: "", attachments: [], in: conversation, providers: providers, forGroupAction: true) != nil else {
             return .noAvailableModel
         }
-        launchGroupRelaySession(mode: .followUp(.continueDiscussion), in: conversation, providers: providers, context: context,
-                                selectedMemoryIDs: selectedMemoryIDs, automaticAIPlan: automaticAIPlan)
+        launchGroupRelaySession(
+            mode: .followUp(.continueDiscussion),
+            in: conversation,
+            providers: providers,
+            context: context,
+            selectedMemoryIDs: selectedMemoryIDs,
+            automaticAIPlan: automaticAIPlan
+        )
         return .sent
     }
 
@@ -176,19 +272,30 @@ extension ChatEngine {
     func startGroupVote(
         in conversation: Conversation,
         providers: [ProviderConfig],
-        context: ModelContext, selectedMemoryIDs: Set<UUID>? = nil,
+        context: ModelContext,
+        selectedMemoryIDs: Set<UUID>? = nil,
         automaticAIPlan: AutomaticAIRecipientPlan? = nil
     ) -> SendOutcome {
         guard conversation.isGroupMode else { return .noAvailableModel }
-        guard !isGenerating(in: conversation.id) else { return .busy }
+        guard !sessionStore.isGenerating(in: conversation.id) else { return .busy }
         guard PersistenceController.canCommitUserData(in: context) else { return .saveFailed }
-        guard sendTargets(text: "", attachments: [], in: conversation, providers: providers, forGroupAction: true) != nil else {
+        guard SendTargetPlanner.sendTargets(text: "", attachments: [], in: conversation, providers: providers, forGroupAction: true) != nil else {
             return .noAvailableModel
         }
         let action = GroupFollowUp.vote
-        if let text = action.hostMessage, !appendHostGroupActionMessage(text, in: conversation, context: context) { return .saveFailed }
-        launchGroupRelaySession(mode: .followUp(action), in: conversation, providers: providers, context: context,
-                                selectedMemoryIDs: selectedMemoryIDs, automaticAIPlan: automaticAIPlan)
+        let previousOptions = groupTurnOptions(in: ConversationTree.activeMessages(in: conversation))
+        if let text = action.hostMessage,
+           !mutator.appendHostGroupActionMessage(text, previousOptions: previousOptions, in: conversation, context: context) {
+            return .saveFailed
+        }
+        launchGroupRelaySession(
+            mode: .followUp(action),
+            in: conversation,
+            providers: providers,
+            context: context,
+            selectedMemoryIDs: selectedMemoryIDs,
+            automaticAIPlan: automaticAIPlan
+        )
         return .sent
     }
 
@@ -197,24 +304,38 @@ extension ChatEngine {
         by member: GroupMember? = nil,
         in conversation: Conversation,
         providers: [ProviderConfig],
-        context: ModelContext, selectedMemoryIDs: Set<UUID>? = nil,
+        context: ModelContext,
+        selectedMemoryIDs: Set<UUID>? = nil,
         automaticAIPlan: AutomaticAIRecipientPlan? = nil
     ) -> SendOutcome {
         guard conversation.isGroupMode else { return .noAvailableModel }
-        guard !isGenerating(in: conversation.id) else { return .busy }
+        guard !sessionStore.isGenerating(in: conversation.id) else { return .busy }
         guard PersistenceController.canCommitUserData(in: context) else { return .saveFailed }
         guard let chosen = groupSummarizer(member, in: conversation, providers: providers)?.member else {
             return .noAvailableModel
         }
         let action = GroupFollowUp.summary(chosen)
-        if let text = action.hostMessage, !appendHostGroupActionMessage(text, in: conversation, context: context) { return .saveFailed }
-        launchGroupRelaySession(mode: .followUp(action), in: conversation, providers: providers, context: context,
-                                selectedMemoryIDs: selectedMemoryIDs, automaticAIPlan: automaticAIPlan)
+        let previousOptions = groupTurnOptions(in: ConversationTree.activeMessages(in: conversation))
+        if let text = action.hostMessage,
+           !mutator.appendHostGroupActionMessage(text, previousOptions: previousOptions, in: conversation, context: context) {
+            return .saveFailed
+        }
+        launchGroupRelaySession(
+            mode: .followUp(action),
+            in: conversation,
+            providers: providers,
+            context: context,
+            selectedMemoryIDs: selectedMemoryIDs,
+            automaticAIPlan: automaticAIPlan
+        )
         return .sent
     }
 
-    func groupSummarizer(_ preferred: GroupMember?, in conversation: Conversation,
-                         providers: [ProviderConfig]) -> (member: GroupMember, target: ResolvedModelTarget)? {
+    func groupSummarizer(
+        _ preferred: GroupMember?,
+        in conversation: Conversation,
+        providers: [ProviderConfig]
+    ) -> (member: GroupMember, target: ResolvedModelTarget)? {
         let candidates = conversation.activeGroupMembers.reversed()
         for member in candidates {
             if let preferred, preferred.id != member.id || preferred.target.id != member.target.id { continue }
@@ -226,43 +347,19 @@ extension ChatEngine {
         return nil
     }
 
-    private func appendHostGroupActionMessage(
-        _ content: String,
-        in conversation: Conversation,
-        context: ModelContext
-    ) -> Bool {
-        do { if context.hasChanges { try context.save() } }
-        catch { return false }
-        let active = ConversationTree.activeMessages(in: conversation)
-        var inheritedMeta = AssistanceMetadata()
-        let previous = groupTurnOptions(in: active)
-        inheritedMeta.selectedMemoryIDs = previous.selectedMemoryIDs
-        inheritedMeta.omittedMemory = previous.omittedMemory
-        inheritedMeta.omittedKnowledge = previous.omittedKnowledge
-        let shouldUseTree = ConversationTree.usesTree(conversation)
-        let parentID = shouldUseTree
-            ? (ConversationTree.currentAnchorID(in: conversation) ?? ConversationTree.virtualRootID)
-            : nil
-        let nextSort = conversation.nextMessageSortIndex()
-        let msg = ChatMessage(role: .user, content: content, sortIndex: nextSort)
-        if inheritedMeta.hasPersistedContent {
-            msg.assistanceMetadata = inheritedMeta
-        }
-        msg.parentMessageID = parentID
-        msg.conversation = conversation
-        conversation.messages.append(msg)
-        context.insert(msg)
-        if shouldUseTree {
-            conversation.activeLeafMessageID = msg.id
-        }
-        conversation.updatedAt = Date()
-        return saveNewTurn(in: context)
-    }
-
-    func groupPrompt(step: GroupOpening.Step, priorActive: [ChatMessage], conversation: Conversation, activeMembers: [GroupMember],
-                     baseSystemPrompt: String, omitMemory: Bool, englishPreferred: Bool, allowPass: Bool,
-                     searchEvidence: SearchEvidence? = nil, knowledgeEvidence: KnowledgeEvidence? = nil,
-                     recordReferences: (([PersonaExcerpt]) -> Void)? = nil) -> (String, [LLMPromptMessage]) {
+    func groupPrompt(
+        step: GroupOpening.Step,
+        priorActive: [ChatMessage],
+        conversation: Conversation,
+        activeMembers: [GroupMember],
+        baseSystemPrompt: String,
+        omitMemory: Bool,
+        englishPreferred: Bool,
+        allowPass: Bool,
+        searchEvidence: SearchEvidence? = nil,
+        knowledgeEvidence: KnowledgeEvidence? = nil,
+        recordReferences: (([PersonaExcerpt]) -> Void)? = nil
+    ) -> (String, [LLMPromptMessage]) {
         let limits = conversation.readingChapterLimits
         let trailingCue: String?
         switch step.intent {
@@ -307,7 +404,7 @@ extension ChatEngine {
             guard !omitMemory,
                   step.intent != .summarize,
                   let subject = FriendMemorySubject.from(member: step.member),
-                  let prompt = self.friendMemoryStore.promptBlock(for: subject, preferEnglish: englishPreferred) else {
+                  let prompt = friendMemoryStore.promptBlock(for: subject, preferEnglish: englishPreferred) else {
                 return nil
             }
             return prompt.text
@@ -337,12 +434,26 @@ extension ChatEngine {
         return (systemPrompt, memberHistory)
     }
 
-    func estimateGroupOpening(_ opening: GroupOpening, history: [ChatMessage], in conversation: Conversation,
-                              providers: [ProviderConfig], baseSystemPrompt: String, omitMemory: Bool) -> [TokenEstimator.Estimate] {
+    func estimateGroupOpening(
+        _ opening: GroupOpening,
+        history: [ChatMessage],
+        in conversation: Conversation,
+        providers: [ProviderConfig],
+        baseSystemPrompt: String,
+        omitMemory: Bool
+    ) -> [TokenEstimator.Estimate] {
         let english = GroupDiscussionCoordinator.prefersEnglishPrompts(in: history)
         return opening.steps.enumerated().map { index, step in
-            let (system, messages) = groupPrompt(step: step, priorActive: history, conversation: conversation, activeMembers: opening.roster,
-                baseSystemPrompt: baseSystemPrompt, omitMemory: omitMemory, englishPreferred: english, allowPass: step.allowPass || index > 0)
+            let (system, messages) = groupPrompt(
+                step: step,
+                priorActive: history,
+                conversation: conversation,
+                activeMembers: opening.roster,
+                baseSystemPrompt: baseSystemPrompt,
+                omitMemory: omitMemory,
+                englishPreferred: english,
+                allowPass: step.allowPass || index > 0
+            )
             let target = step.member.target
             let systemTokens = TokenEstimator.estimateTokens(for: PromptTemplateEngine.render(system, target: target))
             let tokens = messages.reduce(systemTokens) { total, message in
@@ -356,29 +467,31 @@ extension ChatEngine {
         mode: GroupSessionRunMode,
         in conversation: Conversation,
         providers: [ProviderConfig],
-        context: ModelContext, selectedMemoryIDs: Set<UUID>? = nil,
+        context: ModelContext,
+        selectedMemoryIDs: Set<UUID>? = nil,
         automaticAIPlan: AutomaticAIRecipientPlan? = nil,
         approvedConnections: [String: String]? = nil
     ) {
         let convID = conversation.id
-        let token = UUID()
-        activeConversationIDs.insert(convID)
-        sessionStore.session(for: convID).isGenerating = true
-
         let settings = conversation.assistanceSettings
         let limits = conversation.readingChapterLimits
         let originalTargets = conversation.activeGroupMembers.compactMap { AssistancePolicy.resolve($0.target, providers: providers) }
-        let connections = approvedConnections ?? Self.groupConnectionSnapshot(for: originalTargets, providers: providers)
+        let connections = approvedConnections ?? GroupConnectionSnapshot.snapshot(for: originalTargets, providers: providers)
         let recipientChecks = Dictionary(originalTargets.compactMap { target -> (String, @MainActor @Sendable () throws -> Void)? in
             guard let provider = providers.first(where: { $0.id == target.providerID }),
                   let original = connections[target.id],
                   original == AutomaticAIRecipientPlan.Entry.connectionIdentity(for: provider) else { return nil }
             return (target.id, provider.transmissionCheck(for: target.modelID))
         }, uniquingKeysWith: { first, _ in first })
-        let backgroundRecipients = automaticAIPlan ?? automaticAIRecipientPlan(
-            in: conversation, providers: providers, answerTargets: conversation.activeGroupMembers.map(\.target)
+        let backgroundRecipients = automaticAIPlan ?? SendTargetPlanner.automaticAIRecipientPlan(
+            in: conversation,
+            providers: providers,
+            answerTargets: conversation.activeGroupMembers.map(\.target),
+            memoryStore: friendMemoryStore
         )
-        let masterTask = Task { @MainActor in
+
+        sessionStore.startGeneration(for: convID, context: context) { [weak self] token in
+            guard let self else { return }
             var speakingMode = settings.groupSpeakingMode
             let openingAction: GroupOpeningAction
             let prior: [ChatMessage]
@@ -391,8 +504,14 @@ extension ChatEngine {
                 openingAction = .followUp(action)
                 prior = ConversationTree.activeMessages(in: conversation)
             }
-            guard let opening = self.groupOpening(openingAction, in: conversation, providers: providers, prior: prior, speakingMode: speakingMode) else {
-                self.finishGeneration(conversationID: convID, token: token, statuses: [.blocked])
+            guard let opening = self.groupOpening(
+                openingAction,
+                in: conversation,
+                providers: providers,
+                prior: prior,
+                speakingMode: speakingMode
+            ) else {
+                self.sessionStore.finishGeneration(conversationID: convID, token: token, statuses: [.blocked], liveActivity: self.liveActivity)
                 return
             }
             let activeMembers = opening.roster
@@ -419,12 +538,14 @@ extension ChatEngine {
             }
             let omitKnowledge = sourceOptions?.omittedKnowledge ?? false
             let kbVolumeIDs = omitKnowledge ? [] : settings.knowledgeVolumeIDs
-            if !kbVolumeIDs.isEmpty {
-                let q = self.bookQuestion(in: ConversationTree.activeMessages(in: conversation))
-                knowledgeEvidence = try? await ProjectKnowledgeSearch.retrieve(volumeIDs: kbVolumeIDs, in: context, query: q, maxPassages: AppPreferences.shared.automaticPassageLimit, chapterLimits: limits)
-            }
+            knowledgeEvidence = await TurnEvidenceLoader.loadKnowledgeForGroup(
+                volumeIDs: kbVolumeIDs,
+                limits: limits,
+                conversation: conversation,
+                context: context
+            )
 
-            LiveActivityCoordinator.shared.start(
+            self.liveActivity.start(
                 conversationID: convID,
                 chatTitle: conversation.title,
                 modeBadge: String(localized: "圆桌群聊"),
@@ -441,34 +562,20 @@ extension ChatEngine {
                 expectedTitleForAutoGenerate = speakingMode == .mentionOnly ? nil : expectedTitle
 
                 if let sq {
-                    let searchStart = ContinuousClock.now
-                    let searchRecord = RequestRecord(
-                        target: WebSearchClient.ledgerTarget,
-                        spec: nil,
+                    let searchResult = await TurnEvidenceLoader.loadPreFlightWebSearch(
+                        query: sq,
                         conversationID: convID,
                         messageID: userMsg.id,
-                        kind: .webSearch
+                        context: context,
+                        search: self.search
                     )
-                    context.insert(searchRecord)
-                    do {
-                        let ev = try await self.search(sq)
-                        try Task.checkCancellation()
-                        searchRecord.finish(.succeeded, elapsedMs: Self.milliseconds(searchStart.duration(to: .now)))
+                    switch searchResult {
+                    case .succeeded(let ev):
                         searchEvidence = ev
-                    } catch {
-                        let elapsed = Self.milliseconds(searchStart.duration(to: .now))
-                        let errorText: String
-                        if Self.isCancellation(error) {
-                            searchRecord.finish(.cancelled, elapsedMs: elapsed)
-                            errorText = String(localized: "已停止生成")
-                        } else {
-                            if let code = (error as? SearchError)?.httpStatusCode {
-                                searchRecord.httpStatus = code
-                            }
-                            searchRecord.finish(.failed, elapsedMs: elapsed)
-                            errorText = error.localizedDescription
-                        }
-                        if Self.isAlive(conversation), let leadMember = activeMembers.first, let leadTarget = targetByMemberID[leadMember.id] {
+                    case .failed(let errorText, let status):
+                        if ChatExecutionUtilities.isAlive(conversation),
+                           let leadMember = activeMembers.first,
+                           let leadTarget = targetByMemberID[leadMember.id] {
                             let useTree = ConversationTree.usesTree(conversation)
                             let nextSort = conversation.nextMessageSortIndex()
                             let errMsg = ChatMessage(
@@ -502,21 +609,24 @@ extension ChatEngine {
                         } else {
                             try? context.save()
                         }
-                        self.finishGeneration(conversationID: convID, token: token, statuses: [searchRecord.status])
+                        self.sessionStore.finishGeneration(conversationID: convID, token: token, statuses: [status], liveActivity: self.liveActivity)
                         return
                     }
                 }
 
             case .followUp:
                 omitMemory = sourceOptions?.omittedMemory ?? false
-                memoryInfo = self.prepareMemory(conversation: conversation, omitMemory: omitMemory,
-                                                selectedIDs: sourceOptions?.selectedMemoryIDs,
-                                                topic: self.bookQuestion(in: ConversationTree.activeMessages(in: conversation)),
-                                                context: context)
+                memoryInfo = PromptAssembler.prepareMemory(
+                    conversation: conversation,
+                    omitMemory: omitMemory,
+                    selectedIDs: sourceOptions?.selectedMemoryIDs,
+                    topic: PromptAssembler.bookQuestion(in: ConversationTree.activeMessages(in: conversation)),
+                    context: context
+                )
             }
 
-            if Task.isCancelled || !Self.isAlive(conversation) {
-                self.finishGeneration(conversationID: convID, token: token, statuses: [.cancelled])
+            if Task.isCancelled || !ChatExecutionUtilities.isAlive(conversation) {
+                self.sessionStore.finishGeneration(conversationID: convID, token: token, statuses: [.cancelled], liveActivity: self.liveActivity)
                 return
             }
 
@@ -532,7 +642,7 @@ extension ChatEngine {
             let englishPreferred = GroupDiscussionCoordinator.prefersEnglishPrompts(in: ConversationTree.activeMessages(in: conversation))
 
             while var step = nextStep, turnsCompleted < maxRelayTurns {
-                if Task.isCancelled || !Self.isAlive(conversation) { break }
+                if Task.isCancelled || !ChatExecutionUtilities.isAlive(conversation) { break }
                 guard let target = targetByMemberID[step.member.id], conversation.isGroupMode,
                       let current = conversation.activeGroupMembers.first(where: { $0.id == step.member.id && $0.target.id == target.id }) else {
                     nextStep = explicitQueue.isEmpty ? nil : explicitQueue.removeFirst()
@@ -540,15 +650,11 @@ extension ChatEngine {
                 }
                 step.member = current
 
-                GroupRelayRunner.updateActiveSpeaker(
-                    "\(step.member.avatarEmoji) \(step.member.displayLabel)",
-                    in: convID,
-                    activeGroupSpeakers: &self.activeGroupSpeakers,
-                    sessionStore: self.sessionStore
-                )
-                LiveActivityCoordinator.shared.update(
+                let speakerLabel = "\(step.member.avatarEmoji) \(step.member.displayLabel)"
+                self.sessionStore.setActiveGroupSpeaker(speakerLabel, for: convID)
+                self.liveActivity.update(
                     conversationID: convID,
-                    speakerOrModel: "\(step.member.avatarEmoji) \(step.member.displayLabel)",
+                    speakerOrModel: speakerLabel,
                     phaseText: String(localized: "正在发言…"),
                     completedTurns: turnOutcomes.filter { $0 == .succeeded }.count,
                     totalTurns: maxRelayTurns,
@@ -598,11 +704,19 @@ extension ChatEngine {
                 }
                 try? context.save()
 
-                let (systemPrompt, memberHistory) = self.groupPrompt(step: step, priorActive: priorActive, conversation: conversation,
-                    activeMembers: activeMembers, baseSystemPrompt: memoryInfo.systemPrompt, omitMemory: omitMemory,
-                    englishPreferred: englishPreferred, allowPass: step.allowPass || turnsCompleted > 0,
-                    searchEvidence: searchEvidence, knowledgeEvidence: knowledgeEvidence,
-                    recordReferences: { replyMsg.assistanceMetadata.personaExcerpts = $0 })
+                let (systemPrompt, memberHistory) = self.groupPrompt(
+                    step: step,
+                    priorActive: priorActive,
+                    conversation: conversation,
+                    activeMembers: activeMembers,
+                    baseSystemPrompt: memoryInfo.systemPrompt,
+                    omitMemory: omitMemory,
+                    englishPreferred: englishPreferred,
+                    allowPass: step.allowPass || turnsCompleted > 0,
+                    searchEvidence: searchEvidence,
+                    knowledgeEvidence: knowledgeEvidence,
+                    recordReferences: { replyMsg.assistanceMetadata.personaExcerpts = $0 }
+                )
 
                 var slot = StreamSlot(
                     message: replyMsg,
@@ -614,20 +728,26 @@ extension ChatEngine {
                         speakerName: step.member.name,
                         speakerDisplayLabel: step.member.displayLabel
                     ),
-                    bookTurn: step.member.bookFriend.map { BookTurn(friend: Self.restrictedFriend($0, in: conversation), question: self.bookQuestion(in: priorActive), memberID: step.member.id) },
+                    bookTurn: step.member.bookFriend.map {
+                        BookTurn(
+                            friend: SendTargetPlanner.restrictedFriend($0, in: conversation),
+                            question: PromptAssembler.bookQuestion(in: priorActive),
+                            memberID: step.member.id
+                        )
+                    },
                     approvedKnowledgeIDs: omitKnowledge ? nil : Set(kbVolumeIDs),
                     knowledgeChapterLimits: kbVolumeIDs.isEmpty ? nil : limits
                 )
                 slot.approvedRecipientChecks = recipientChecks
                 let memberID = step.member.id
                 slot.validateReviewedHistory = { [weak conversation] in
-                    guard let conversation, Self.isAlive(conversation), conversation.isGroupMode,
+                    guard let conversation, ChatExecutionUtilities.isAlive(conversation), conversation.isGroupMode,
                           conversation.activeGroupMembers.contains(where: { $0.id == memberID && $0.target.id == target.id }) else {
                         throw AppCompliance.RequestChanged()
                     }
                 }
 
-                let directive = await self.runSlotWithFallback(
+                let directive = await self.slotRunner.runSlotWithFallback(
                     slot: slot,
                     historySnapshot: memberHistory,
                     conversation: conversation,
@@ -635,12 +755,12 @@ extension ChatEngine {
                     context: context
                 )
 
-                if Task.isCancelled || !Self.isAlive(conversation) { break }
+                if Task.isCancelled || !ChatExecutionUtilities.isAlive(conversation) { break }
 
                 let finalizedDirective = directive ?? GroupTurnDirective()
                 let canHonorPass = (step.allowPass || turnsCompleted > 0 || !explicitQueue.isEmpty)
                     && finalizedDirective.isPass
-                if canHonorPass, Self.isAlive(replyMsg) {
+                if canHonorPass, ChatExecutionUtilities.isAlive(replyMsg) {
                     ConversationTree.detachBeforeDeleting(replyMsg, in: conversation)
                     conversation.messages.removeAll { $0.id == replyMsg.id }
                     context.delete(replyMsg)
@@ -660,9 +780,9 @@ extension ChatEngine {
                     continue
                 }
 
-                guard Self.isAlive(replyMsg) else { break }
+                guard ChatExecutionUtilities.isAlive(replyMsg) else { break }
 
-                turnOutcomes.append(Self.outcomeStatus(of: replyMsg))
+                turnOutcomes.append(ChatExecutionUtilities.outcomeStatus(of: replyMsg))
                 var updatedMeta = replyMsg.assistanceMetadata
                 if finalizedDirective.asksHost {
                     updatedMeta.groupAskedHost = true
@@ -683,7 +803,7 @@ extension ChatEngine {
 
                 if let reactionEmoji = finalizedDirective.reactionEmoji {
                     let targetForReaction: ChatMessage? = roundMessages.last ?? priorActive.last
-                    if let targetForReaction, Self.isAlive(targetForReaction) {
+                    if let targetForReaction, ChatExecutionUtilities.isAlive(targetForReaction) {
                         var targetMeta = targetForReaction.assistanceMetadata
                         if targetMeta.groupReactions.count < 2,
                            let reaction = GroupDiscussionCoordinator.pickBystanderReaction(
@@ -714,8 +834,8 @@ extension ChatEngine {
 
                     for segIdx in 1..<burstParts.count {
                         try? await Task.sleep(for: .milliseconds(200))
-                        if Task.isCancelled || !Self.isAlive(conversation) {
-                            if Self.isAlive(lastEmittedBubble) {
+                        if Task.isCancelled || !ChatExecutionUtilities.isAlive(conversation) {
+                            if ChatExecutionUtilities.isAlive(lastEmittedBubble) {
                                 if segIdx == 1 {
                                     lastEmittedBubble.content = fullTextForRouting
                                 } else {
@@ -824,21 +944,21 @@ extension ChatEngine {
                 }
             }
 
-            if Self.isAlive(conversation) {
-                self.jobScheduler.finishTurnLifecycle(conversation: conversation, context: context)
+            if ChatExecutionUtilities.isAlive(conversation) {
+                self.mutator.finishTurnLifecycle(conversation: conversation, context: context)
             }
-            self.finishGeneration(conversationID: convID, token: token, statuses: turnOutcomes)
+            self.sessionStore.finishGeneration(conversationID: convID, token: token, statuses: turnOutcomes, liveActivity: self.liveActivity)
 
             guard !Task.isCancelled else { return }
-            if let expectedTitle = expectedTitleForAutoGenerate, Self.isAlive(conversation) {
-                self.scheduleAutoTitleGeneration(
+            if let expectedTitle = expectedTitleForAutoGenerate, ChatExecutionUtilities.isAlive(conversation) {
+                self.jobs.scheduleAutoTitleGeneration(
                     for: conversation,
                     providers: providers,
                     context: context,
                     expectedUnchangedTitle: expectedTitle
                 )
             }
-            if Self.isAlive(conversation) {
+            if ChatExecutionUtilities.isAlive(conversation) {
                 let spokenIDs = Set(roundMessages.compactMap { $0.assistanceMetadata.groupMemberID })
                 let spokenKeys = Set(
                     conversation.groupMembers
@@ -846,7 +966,7 @@ extension ChatEngine {
                         .compactMap { FriendMemorySubject.from(member: $0)?.friendKey }
                 )
                 if !spokenKeys.isEmpty {
-                    self.scheduleFriendMemoryExtractionIfNeeded(
+                    self.jobs.scheduleFriendMemoryExtractionIfNeeded(
                         for: conversation,
                         speakerKeysFilter: spokenKeys,
                         providers: providers,
@@ -856,8 +976,5 @@ extension ChatEngine {
                 }
             }
         }
-
-        activeGenerations[convID] = ActiveGeneration(token: token, task: masterTask, context: context)
-        updateBackgroundExecution()
     }
 }

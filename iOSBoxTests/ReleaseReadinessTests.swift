@@ -131,7 +131,7 @@ final class ReleaseReadinessTests: XCTestCase {
         draft.updateDraftModel(from: ready)
         draft.updateDraftModel(from: ready)
         XCTAssertNil(draft.primaryTarget)
-        XCTAssertNil(ChatEngine().sendTargets(text: "Draft", attachments: [], in: draft, providers: [provider]))
+        XCTAssertNil(SendTargetPlanner.sendTargets(text: "Draft", attachments: [], in: draft, providers: [provider]))
         XCTAssertEqual(ready.map(\.modelID), ["premium"])
         try ProviderModelCatalog.save([high, low], to: provider, in: db.mainContext)
         XCTAssertEqual(ProviderConfig.readyTargets(in: [provider]).first?.modelID, "basic")

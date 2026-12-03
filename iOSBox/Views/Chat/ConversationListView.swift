@@ -21,6 +21,7 @@ struct ConversationListView: View {
         self._pendingMessageRoute = pendingMessageRoute
     }
 
+    @Environment(AppEnvironment.self) var injectedAppEnvironment: AppEnvironment?
     @Environment(WorkspaceNavigation.self) var workspaceNavigation: WorkspaceNavigation?
     @Environment(\.modelContext) var modelContext
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
@@ -40,6 +41,10 @@ struct ConversationListView: View {
     struct SearchRefresh: Equatable {
         let query: HistorySearchQuery
         let revision: Int
+    }
+
+    var chatRuntime: ChatRuntime {
+        (injectedAppEnvironment ?? .shared).chat
     }
 
     var searchQuery: HistorySearchQuery {
@@ -204,7 +209,7 @@ struct ConversationListView: View {
                 try? await Task.sleep(for: .milliseconds(350))
                 guard !Task.isCancelled else { return }
             }
-            guard ChatEngine.shared.activeConversationIDs.isEmpty else { return }
+            guard chatRuntime.sessions.activeConversationIDs.isEmpty else { return }
             let count = refreshBookmarkedIndex()
             WidgetSnapshotService.shared.sync(context: modelContext, bookmarkedCount: count)
             if !searchQuery.text.isEmpty { searchRevision += 1 }
@@ -398,11 +403,11 @@ struct ConversationListView: View {
         .onReceive(NotificationCenter.default.publisher(for: ModelContext.didSave, object: modelContext)) { _ in
             if usesPhoneWorkspace && landingDraft?.modelContext != nil { landingDraft = nil }
             WebDAVAutoSyncCoordinator.shared.markLocalDataChanged()
-            if ChatEngine.shared.activeConversationIDs.isEmpty {
+            if chatRuntime.sessions.activeConversationIDs.isEmpty {
                 schedulePostSaveRefresh()
             }
         }
-        .onChange(of: ChatEngine.shared.activeConversationIDs.isEmpty) { _, isIdle in
+        .onChange(of: chatRuntime.sessions.activeConversationIDs.isEmpty) { _, isIdle in
             if isIdle {
                 schedulePostSaveRefresh(immediate: true)
             }
@@ -790,7 +795,7 @@ struct ConversationListView: View {
     func deleteConversations(_ selected: [Conversation], allowUndo: Bool) {
         let ids = Set(selected.map(\.id))
         Task { @MainActor in
-            for id in ids { await ChatEngine.shared.stopGenerationAndWait(for: id) }
+            for id in ids { await chatRuntime.stopAndWait(for: id) }
             do {
                 try modelContext.save()
                 let remaining = try modelContext.fetch(FetchDescriptor<Conversation>())
