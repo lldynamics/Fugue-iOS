@@ -8,7 +8,7 @@ struct EnglishShadowingSectionView: View {
     let onEvaluateDrill: (UUID, ShadowingEvaluationSummary) -> Void
     let onRequestAICoach: (EnglishShadowingDrill) -> Void
 
-    @State private var speechCoach = EnglishSpeechCoachService.shared
+    @State private var speechCoach = CoachSpeechRuntime.shared
     @State private var preferences = AppPreferences.shared
     @State private var recordingDrillID: UUID?
     @State private var isFinalizingRecording = false
@@ -88,7 +88,7 @@ struct EnglishShadowingSectionView: View {
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("评分") {
-                            let summary = EnglishShadowingEvaluator.evaluate(
+                            let summary = ShadowingEvaluator.evaluate(
                                 expectedSentence: drill.sentence,
                                 spokenTranscript: manualSpokenDraft
                             )
@@ -336,7 +336,7 @@ struct EnglishShadowingSectionView: View {
             return
         }
         emptySpeechNotice = nil
-        let summary = EnglishShadowingEvaluator.evaluate(
+        let summary = ShadowingEvaluator.evaluate(
             expectedSentence: drill.sentence,
             spokenTranscript: trimmed,
             segmentConfidences: segments

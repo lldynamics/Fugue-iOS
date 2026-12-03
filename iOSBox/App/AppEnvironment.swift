@@ -13,6 +13,8 @@ final class AppEnvironment {
     let casStore: CASBlobStore
     let searchIndexer: SearchIndexer
     let sync: CloudSyncRuntime
+    let coach: CoachRuntime
+    let coachSpeech: CoachSpeechRuntime
     let draftStore: ChatDraftStore
     let sessionStore: ConversationSessionStore
     let chat: ChatRuntime
@@ -23,6 +25,8 @@ final class AppEnvironment {
         casStore: CASBlobStore = .shared,
         searchIndexer: SearchIndexer = .shared,
         sync: CloudSyncRuntime = .shared,
+        coach: CoachRuntime = .shared,
+        coachSpeech: CoachSpeechRuntime = .shared,
         draftStore: ChatDraftStore = .shared,
         sessionStore: ConversationSessionStore = .shared,
         chat: ChatRuntime? = nil,
@@ -32,6 +36,8 @@ final class AppEnvironment {
         self.casStore = casStore
         self.searchIndexer = searchIndexer
         self.sync = sync
+        self.coach = coach
+        self.coachSpeech = coachSpeech
         self.draftStore = draftStore
         let resolvedSessions = chat?.sessions ?? sessionStore
         self.sessionStore = resolvedSessions

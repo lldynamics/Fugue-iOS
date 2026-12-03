@@ -22,8 +22,8 @@ struct EnglishTodayLessonView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    @State private var store = EnglishCoachStore.shared
-    @State private var speechCoach = EnglishSpeechCoachService.shared
+    @State private var store = CoachRuntime.shared
+    @State private var speechCoach = CoachSpeechRuntime.shared
     @State private var preferences = AppPreferences.shared
     @State private var containerWidth: CGFloat = 0
 

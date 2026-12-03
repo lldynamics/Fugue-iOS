@@ -31,7 +31,7 @@ struct AboutAndPrivacyView: View {
                     Button("撤回发送授权", role: .destructive) {
                         AppCompliance.setAcceptedAIDisclosure(false)
                         SpeechService.shared.stopDictationIfActive()
-                        EnglishSpeechCoachService.shared.stopRecording()
+                        CoachSpeechRuntime.shared.stopRecording()
                         LiveVoiceRegistry.shared.stopAllForPrivacyLock()
                     }
                 } else {
@@ -49,7 +49,7 @@ struct AboutAndPrivacyView: View {
             .onChange(of: allowsAppleSpeech) { _, allowed in
                 if !allowed {
                     SpeechService.shared.stopDictationIfActive()
-                    EnglishSpeechCoachService.shared.stopRecording()
+                    CoachSpeechRuntime.shared.stopRecording()
                 }
             }
 

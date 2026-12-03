@@ -20,7 +20,7 @@ enum WorkspaceTestContent {
     static func insert(in context: ModelContext) throws {
         if ProcessInfo.processInfo.arguments.contains("-ui-test-voice-practice") {
             AppPreferences.shared.moduleEnglishCoachEnabled = true
-            EnglishCoachStore.shared.completeOnboarding(with: EnglishLearnerProfile())
+            CoachRuntime.shared.completeOnboarding(with: EnglishLearnerProfile())
             let line = LiveVoiceLine(role: .user, text: "Yesterday I go to the bookstore.")
             var profile = PracticeProfile()
             profile.scene = "Bookstore practice"
@@ -40,13 +40,13 @@ enum WorkspaceTestContent {
         }
         if ProcessInfo.processInfo.arguments.contains("-ui-test-learning-journal") &&
             ProcessInfo.processInfo.arguments.contains("-ui-test-sample-lesson") {
-            EnglishCoachStore.shared.completeOnboarding(with: EnglishLearnerProfile())
-            EnglishCoachStore.shared.loadSampleStarterLesson()
+            CoachRuntime.shared.completeOnboarding(with: EnglishLearnerProfile())
+            CoachRuntime.shared.loadSampleStarterLesson()
             if ProcessInfo.processInfo.arguments.contains("-ui-test-unfinished-lesson"),
-               var lesson = EnglishCoachStore.shared.activeLesson {
+               var lesson = CoachRuntime.shared.activeLesson {
                 lesson.title = "Bookshop conversation"
-                try EnglishCoachStore.shared.setActiveLesson(lesson)
-                EnglishCoachStore.shared.appendRoleplayExchange(learnerText: "Do you have a book on local history?",
+                try CoachRuntime.shared.setActiveLesson(lesson)
+                CoachRuntime.shared.appendRoleplayExchange(learnerText: "Do you have a book on local history?",
                     grammarCorrection: nil, nativeRecast: nil, blindspotPattern: nil, tutorReply: "Yes, right here.", tutorHintZh: nil)
             }
         } else if ProcessInfo.processInfo.arguments.contains("-ui-test-learning-journal") &&
@@ -55,7 +55,7 @@ enum WorkspaceTestContent {
                 shadowingCompletedCount: 2, averagePronunciationScore: 80, spokenTurnCount: 1,
                 recastPairs: [EnglishRecastPair(learnerSaid: "I follow up on it.", nativeVersion: "I'll follow up on it.", note: "")],
                 newChunks: ["follow up on", "keep you posted"], tutorSummary: "Saved journal entry")
-            try EnglishCoachStore.shared.mergeImported(.init(journalEntries: [log]))
+            try CoachRuntime.shared.mergeImported(.init(journalEntries: [log]))
         }
         let reviewsMemory = ProcessInfo.processInfo.arguments.contains("-ui-test-review-memory")
         if ProcessInfo.processInfo.arguments.contains("-ui-test-personas") {
@@ -228,8 +228,8 @@ enum WorkspaceTestContent {
             AppPreferences.shared.moduleGroupChatEnabled = true
             AppPreferences.shared.moduleArenaEnabled = true
             AppPreferences.shared.moduleUsageTabEnabled = true
-            EnglishCoachStore.shared.completeOnboarding(with: EnglishLearnerProfile())
-            EnglishCoachStore.shared.loadSampleStarterLesson()
+            CoachRuntime.shared.completeOnboarding(with: EnglishLearnerProfile())
+            CoachRuntime.shared.loadSampleStarterLesson()
 
             for preset in AssistantPreset.defaultPresets {
                 context.insert(preset)

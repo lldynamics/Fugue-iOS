@@ -1,11 +1,24 @@
 import Foundation
 
-extension EnglishCoachStore.PersistedState {
+enum CoachHistoryWriter {
+    static func readHistory(from url: URL) throws -> CoachPersistedState {
+        let data = try Data(contentsOf: url)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode(CoachPersistedState.self, from: data)
+    }
+
+    static func writeHistory(_ state: CoachPersistedState, to url: URL) throws {
+        try state.writeHistory(to: url)
+    }
+}
+
+extension CoachPersistedState {
     private struct Metadata: Encodable {
-        let state: EnglishCoachStore.PersistedState
+        let state: CoachPersistedState
 
         func encode(to encoder: Encoder) throws {
-            var container = encoder.container(keyedBy: EnglishCoachStore.PersistedState.CodingKeys.self)
+            var container = encoder.container(keyedBy: CoachPersistedState.CodingKeys.self)
             try state.encodeMetadata(into: &container)
         }
     }
@@ -19,8 +32,12 @@ extension EnglishCoachStore.PersistedState {
         // The keyed metadata object is nonempty. Append the history arrays before its closing brace.
         header.removeLast()
         let files = FileManager.default
-        let temporaryDirectory = try files.url(for: .itemReplacementDirectory, in: .userDomainMask,
-                                               appropriateFor: url, create: true)
+        let temporaryDirectory = try files.url(
+            for: .itemReplacementDirectory,
+            in: .userDomainMask,
+            appropriateFor: url,
+            create: true
+        )
         defer { try? files.removeItem(at: temporaryDirectory) }
         let staging = temporaryDirectory.appendingPathComponent(url.lastPathComponent)
         try header.write(to: staging, options: [.withoutOverwriting, .completeFileProtectionUntilFirstUserAuthentication])
@@ -48,6 +65,8 @@ extension EnglishCoachStore.PersistedState {
         buffer.append(UInt8(ascii: "}"))
         try file.write(contentsOf: buffer)
         try file.close()
-        guard rename(staging.path, url.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        guard rename(staging.path, url.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
     }
 }

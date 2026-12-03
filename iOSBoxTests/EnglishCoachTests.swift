@@ -9,7 +9,7 @@ final class EnglishCoachTests: XCTestCase {
     func testShadowingExactAndContractionMatch() {
         let expected = "I'll follow up on the fix and keep you posted."
         let spoken = "I will follow up on the fix and keep you posted"
-        let result = EnglishShadowingEvaluator.evaluate(
+        let result = ShadowingEvaluator.evaluate(
             expectedSentence: expected,
             spokenTranscript: spoken
         )
@@ -20,7 +20,7 @@ final class EnglishCoachTests: XCTestCase {
         XCTAssertTrue(result.tokens.allSatisfy { $0.state == .accurate })
 
         // Reverse direction: expected "I will" (2 words) vs spoken "I'll" (1 contraction)
-        let reverse = EnglishShadowingEvaluator.evaluate(
+        let reverse = ShadowingEvaluator.evaluate(
             expectedSentence: "I will keep you posted.",
             spokenTranscript: "I'll keep you posted"
         )
@@ -32,7 +32,7 @@ final class EnglishCoachTests: XCTestCase {
     func testShadowingDetectsMissedAndSubstitutedWords() {
         let expected = "We hit a slight snag with the payment gateway."
         let spoken = "We heat a slight snack with payment"
-        let result = EnglishShadowingEvaluator.evaluate(
+        let result = ShadowingEvaluator.evaluate(
             expectedSentence: expected,
             spokenTranscript: spoken
         )
@@ -53,7 +53,7 @@ final class EnglishCoachTests: XCTestCase {
     func testShadowingFuzzyMinorInflection() {
         let expected = "Nothing major, just an unexpected timeout issue."
         let spoken = "Nothing major just an unexpected timeouts issue"
-        let result = EnglishShadowingEvaluator.evaluate(
+        let result = ShadowingEvaluator.evaluate(
             expectedSentence: expected,
             spokenTranscript: spoken
         )
@@ -65,7 +65,7 @@ final class EnglishCoachTests: XCTestCase {
     // MARK: - Persistent Store, Memory & Study Journal
 
     @MainActor
-    private func transferredState(_ store: EnglishCoachStore) throws -> EnglishCoachStore.PersistedState {
+    private func transferredState(_ store: CoachRuntime) throws -> CoachPersistedState {
         let archive = BackupArchive(formatVersion: BackupArchive.currentFormatVersion, exportedAt: Date(), appVersion: "",
                                     providers: [], presets: [], conversations: [], englishCoach: try store.snapshotForBackup())
         guard case let .full(decoded) = try BackupService.decode(BackupService.encode(archive)) else {
@@ -80,7 +80,7 @@ final class EnglishCoachTests: XCTestCase {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let url = folder.appendingPathComponent("english.json")
-        let original = EnglishCoachStore(fileURL: url)
+        let original = CoachRuntime(fileURL: url)
         original.completeOnboarding(with: EnglishLearnerProfile())
         original.loadSampleStarterLesson()
         try original.finalizeLessonToJournal(tutorSummary: "Keep this lesson", updatedTutorNotes: nil)
@@ -91,7 +91,7 @@ final class EnglishCoachTests: XCTestCase {
         document["profile"] = profile
         let unsupported = try JSONSerialization.data(withJSONObject: document)
         try unsupported.write(to: url)
-        let reopened = EnglishCoachStore(fileURL: url)
+        let reopened = CoachRuntime(fileURL: url)
         XCTAssertNotNil(reopened.loadFailure)
         XCTAssertEqual(reopened.unreadableFileURL, url)
         reopened.completeOnboarding(with: EnglishLearnerProfile())
@@ -110,20 +110,20 @@ final class EnglishCoachTests: XCTestCase {
         try unsupported.write(to: url)
         reopened.reload()
         try reopened.resetAfterExport(of: unsupported)
-        let fresh = EnglishCoachStore(fileURL: url)
+        let fresh = CoachRuntime(fileURL: url)
         XCTAssertNil(fresh.loadFailure)
         XCTAssertFalse(fresh.hasCompletedOnboarding)
         XCTAssertTrue(fresh.journalEntries.isEmpty)
     }
 
     @MainActor
-    func testEnglishCoachStoreLifecycleAndPersistence() throws {
+    func testCoachRuntimeLifecycleAndPersistence() throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("english-coach-tests-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let storeURL = tempDir.appendingPathComponent("coach.json")
 
-        let store = EnglishCoachStore(fileURL: storeURL)
+        let store = CoachRuntime(fileURL: storeURL)
         XCTAssertFalse(store.hasCompletedOnboarding)
         XCTAssertEqual(store.currentStreakDays, 0)
 
@@ -143,7 +143,7 @@ final class EnglishCoachTests: XCTestCase {
 
         // Evaluate a shadowing drill with one mispronounced word
         let firstDrill = lesson.drills[0]
-        let eval = EnglishShadowingEvaluator.evaluate(
+        let eval = ShadowingEvaluator.evaluate(
             expectedSentence: firstDrill.sentence,
             spokenTranscript: "We heat a slight snag with the payment gateway"
         )
@@ -174,7 +174,7 @@ final class EnglishCoachTests: XCTestCase {
         XCTAssertEqual(store.journalEntries.first?.recastPairs.count, 1)
 
         // Reload from disk into a fresh instance to verify atomic JSON persistence
-        let reloaded = EnglishCoachStore(fileURL: storeURL)
+        let reloaded = CoachRuntime(fileURL: storeURL)
         XCTAssertTrue(reloaded.hasCompletedOnboarding)
         XCTAssertEqual(reloaded.profile.level, .b2)
         XCTAssertEqual(reloaded.profile.accent, .uk)
@@ -186,7 +186,7 @@ final class EnglishCoachTests: XCTestCase {
 
     @MainActor
     func testFreeCompletionSeparatesExposureFromIndependentUse() throws {
-        let store = EnglishCoachStore(fileURL: nil)
+        let store = CoachRuntime(fileURL: nil)
         store.loadSampleStarterLesson()
         try store.finalizeLessonToJournal(tutorSummary: "Read the lesson", updatedTutorNotes: nil)
         let lesson = try XCTUnwrap(store.activeLesson)
@@ -219,25 +219,25 @@ final class EnglishCoachTests: XCTestCase {
     func testEditingSummaryKeepsFirstCheckInAcrossReloadAndSync() throws {
         let url = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
-        let store = EnglishCoachStore(fileURL: url)
+        let store = CoachRuntime(fileURL: url)
         store.loadSampleStarterLesson()
         let yesterday = Date(timeIntervalSince1970: 1_800_000_000)
         let today = yesterday.addingTimeInterval(86400)
         try store.finalizeLessonToJournal(tutorSummary: "First", updatedTutorNotes: nil, now: yesterday)
         let first = try XCTUnwrap(store.journalEntries.first)
         let old = try XCTUnwrap(store.snapshotForBackup())
-        let editor = EnglishCoachStore(fileURL: url)
+        let editor = CoachRuntime(fileURL: url)
         try editor.finalizeLessonToJournal(tutorSummary: "Updated", updatedTutorNotes: nil, now: today)
         try editor.mergeImported(old)
-        let peer = EnglishCoachStore(fileURL: nil)
+        let peer = CoachRuntime(fileURL: nil)
         try peer.mergeImported(old)
         try peer.mergeImported(try XCTUnwrap(editor.snapshotForBackup()))
-        for checked in [peer, EnglishCoachStore(fileURL: url)] {
+        for checked in [peer, CoachRuntime(fileURL: url)] {
             XCTAssertEqual(checked.journalEntries.count, 1)
             let log = try XCTUnwrap(checked.journalEntries.first)
             XCTAssertEqual(log.id, first.id)
             XCTAssertEqual(log.createdAt, yesterday)
-            XCTAssertEqual(log.dateKey, EnglishCoachStore.todayDateKey(now: yesterday))
+            XCTAssertEqual(log.dateKey, CoachRuntime.todayDateKey(now: yesterday))
             XCTAssertEqual(log.summaryUpdatedAt, today)
             XCTAssertEqual(log.tutorSummary, "Updated")
         }
@@ -252,13 +252,13 @@ final class EnglishCoachTests: XCTestCase {
 
     @MainActor
     func testSameLessonReconcilesDrillsTurnsAndCompletionEvenAfterRemoteMovesOn() throws {
-        let a = EnglishCoachStore(fileURL: nil)
+        let a = CoachRuntime(fileURL: nil)
         a.loadSampleStarterLesson()
         let lesson = try XCTUnwrap(a.activeLesson)
         let seed = try XCTUnwrap(a.snapshotForBackup())
-        let b = EnglishCoachStore(fileURL: nil)
+        let b = CoachRuntime(fileURL: nil)
         try b.mergeImported(seed)
-        func practice(_ store: EnglishCoachStore, at index: Int, score: Int, utterance: String) {
+        func practice(_ store: CoachRuntime, at index: Int, score: Int, utterance: String) {
             let drill = lesson.drills[index]
             store.recordShadowingEvaluation(drillID: drill.id, evaluation: .init(score: score, spokenTranscript: drill.sentence, tokens: []))
             store.appendRoleplayExchange(learnerText: utterance, grammarCorrection: nil, nativeRecast: nil,
@@ -267,7 +267,7 @@ final class EnglishCoachTests: XCTestCase {
         practice(a, at: 0, score: 90, utterance: "We hit a slight snag.")
         try a.finalizeLessonToJournal(tutorSummary: "A", updatedTutorNotes: nil)
         let completed = try transferredState(a)
-        let receiver = EnglishCoachStore(fileURL: nil)
+        let receiver = CoachRuntime(fileURL: nil)
         try receiver.mergeImported(seed)
         try receiver.mergeImported(completed)
         XCTAssertEqual(receiver.activeLesson?.isCompleted, true)
@@ -309,7 +309,7 @@ final class EnglishCoachTests: XCTestCase {
 
     @MainActor
     func testLegacyArchiveTreatsCatalogAsExposureAndKeepsUnattributedTotals() throws {
-        let source = EnglishCoachStore(fileURL: nil)
+        let source = CoachRuntime(fileURL: nil)
         source.loadSampleStarterLesson()
         try source.finalizeLessonToJournal(tutorSummary: "Legacy", updatedTutorNotes: nil)
         let snapshot = try XCTUnwrap(source.snapshotForBackup())
@@ -331,8 +331,8 @@ final class EnglishCoachTests: XCTestCase {
         rawLesson["activatedPhrases"] = ["keep you posted"]
         rawLesson["isCompleted"] = false
         json["activeLesson"] = rawLesson
-        let old = try JSONDecoder().decode(EnglishCoachStore.PersistedState.self, from: JSONSerialization.data(withJSONObject: json))
-        let store = EnglishCoachStore(fileURL: nil)
+        let old = try JSONDecoder().decode(CoachPersistedState.self, from: JSONSerialization.data(withJSONObject: json))
+        let store = CoachRuntime(fileURL: nil)
         try store.mergeImported(old)
         XCTAssertEqual(store.memory.seenChunks.count, 3)
         XCTAssertEqual(store.independentlyUsedPhraseCount, 0)
@@ -354,7 +354,7 @@ final class EnglishCoachTests: XCTestCase {
         let folder = root.appendingPathComponent("store", isDirectory: true)
         let moved = root.appendingPathComponent("previous-store", isDirectory: true)
         let url = folder.appendingPathComponent("coach.json")
-        let store = EnglishCoachStore(fileURL: url)
+        let store = CoachRuntime(fileURL: url)
         store.loadSampleStarterLesson()
         let lesson = try XCTUnwrap(store.activeLesson)
         store.updateTutorNotes("Existing notes")
@@ -368,7 +368,7 @@ final class EnglishCoachTests: XCTestCase {
         XCTAssertEqual(store.memory.tutorNotes, "Existing notes")
         XCTAssertNotNil(store.storageError)
 
-        let peer = EnglishCoachStore(fileURL: nil)
+        let peer = CoachRuntime(fileURL: nil)
         try peer.mergeImported(try transferredState(store))
         try peer.finalizeLessonToJournal(tutorSummary: "From peer", updatedTutorNotes: nil)
         XCTAssertThrowsError(try store.mergeImported(try transferredState(peer)))
@@ -377,9 +377,9 @@ final class EnglishCoachTests: XCTestCase {
 
         try FileManager.default.removeItem(at: folder)
         try FileManager.default.moveItem(at: moved, to: folder)
-        XCTAssertTrue(EnglishCoachStore(fileURL: url).journalEntries.isEmpty)
+        XCTAssertTrue(CoachRuntime(fileURL: url).journalEntries.isEmpty)
         try store.finalizeLessonToJournal(tutorSummary: "New summary", updatedTutorNotes: "New notes")
-        let reopened = EnglishCoachStore(fileURL: url)
+        let reopened = CoachRuntime(fileURL: url)
         XCTAssertEqual(reopened.journalEntries.map(\.lessonID), [lesson.id])
         XCTAssertEqual(reopened.activeLesson?.isCompleted, true)
         XCTAssertEqual(reopened.memory.tutorNotes, "New notes")
@@ -418,7 +418,7 @@ final class EnglishCoachTests: XCTestCase {
         }
         ```
         """
-        let parsed = try EnglishTutorLLMService.parseLessonJSON(rawLesson, dayNumber: 3)
+        let parsed = try CoachTutorParsers.parseLessonJSON(rawLesson, dayNumber: 3)
         XCTAssertEqual(parsed.dayNumber, 3)
         XCTAssertEqual(parsed.title, "Pushing Back on Scope Creep")
         XCTAssertEqual(parsed.chunks.first?.phrase, "have a full plate")
@@ -428,7 +428,7 @@ final class EnglishCoachTests: XCTestCase {
         <think>Checking learner grammar...</think>
         {"tutorReply":"Fair point! Should we slot it into next sprint instead?","tutorHintZh":"说得有道理，放进下个迭代如何？","grammarCorrection":"","nativeRecast":"","blindspotPattern":"","usedTargetPhrases":["have a full plate"]}
         """
-        let exchange = try EnglishTutorLLMService.parseRoleplayJSON(rawRoleplay)
+        let exchange = try CoachTutorParsers.parseRoleplayJSON(rawRoleplay)
         XCTAssertEqual(exchange.tutorReply, "Fair point! Should we slot it into next sprint instead?")
         XCTAssertEqual(exchange.tutorHintZh, "说得有道理，放进下个迭代如何？")
     }
@@ -437,7 +437,7 @@ final class EnglishCoachTests: XCTestCase {
 
     @MainActor
     func testDualModeRealtimeSyncAndCrossProviderSRSAndLegacyAbsorption() throws {
-        let storeA = EnglishCoachStore(fileURL: nil)
+        let storeA = CoachRuntime(fileURL: nil)
         storeA.loadSampleStarterLesson()
 
         // 1. Sync realtime call turns into active English lesson & apply post-call recast annotations
@@ -482,7 +482,7 @@ final class EnglishCoachTests: XCTestCase {
         let session = storeA.createFreePracticeSession(
             profile: jaProfile,
             mode: .turnBased,
-            initialTutorGreeting: EnglishTutorLLMService.defaultOpeningGreeting(for: jaProfile),
+            initialTutorGreeting: CoachTutorPrompts.defaultOpeningGreeting(for: jaProfile),
             now: now
         )
         XCTAssertEqual(session.targets.map(\.expression), [jaCard.expression])
@@ -501,7 +501,7 @@ final class EnglishCoachTests: XCTestCase {
         XCTAssertEqual(storeA.reviewCards.first(where: { $0.id == session.targets[0].id })?.successes, 1)
 
         // 3. Sync merge across devices preserves SRS progress, free practice sessions, and tombstones
-        let peer = EnglishCoachStore(fileURL: nil)
+        let peer = CoachRuntime(fileURL: nil)
         try peer.mergeImported(try transferredState(storeA))
         XCTAssertEqual(peer.freePracticeSessions.count, 1)
         XCTAssertEqual(peer.freePracticeSessions.first?.learnerTurnCount, 1)
@@ -535,7 +535,7 @@ final class EnglishCoachTests: XCTestCase {
         )
         try ctx.save()
 
-        let migrator = EnglishCoachStore(fileURL: nil)
+        let migrator = CoachRuntime(fileURL: nil)
         migrator.absorbLegacyVoicePracticeIfNeeded(in: ctx, force: true)
         XCTAssertEqual(migrator.freePracticeSessions.map(\.id), [legacyChat.id])
         XCTAssertEqual(migrator.freePracticeSessions.first?.callSeconds, 42)
@@ -549,10 +549,10 @@ final class EnglishCoachTests: XCTestCase {
     func testCoachSpeechDiskCacheEvictsOldestEntriesCleanly() throws {
         let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("tts-cache-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: cacheDir) }
-        let service = EnglishSpeechCoachService(audioSession: .shared, cacheDirectory: cacheDir)
-        let k1 = EnglishSpeechCoachService.cacheKey(baseURL: "https://api.openai.com/v1", model: "tts-1", voice: "nova", text: "Phrase 1")
-        let k2 = EnglishSpeechCoachService.cacheKey(baseURL: "https://api.openai.com/v1", model: "tts-1", voice: "nova", text: "Phrase 2")
-        let k3 = EnglishSpeechCoachService.cacheKey(baseURL: "https://api.openai.com/v1", model: "tts-1", voice: "nova", text: "Phrase 3")
+        let service = CoachSpeechRuntime(audioSession: .shared, cacheDirectory: cacheDir)
+        let k1 = CoachSpeechRuntime.cacheKey(baseURL: "https://api.openai.com/v1", model: "tts-1", voice: "nova", text: "Phrase 1")
+        let k2 = CoachSpeechRuntime.cacheKey(baseURL: "https://api.openai.com/v1", model: "tts-1", voice: "nova", text: "Phrase 2")
+        let k3 = CoachSpeechRuntime.cacheKey(baseURL: "https://api.openai.com/v1", model: "tts-1", voice: "nova", text: "Phrase 3")
 
         service.storeCachedCloudAudio(Data([1, 2, 3]), for: k1, maxEntries: 2)
         Thread.sleep(forTimeInterval: 0.02)

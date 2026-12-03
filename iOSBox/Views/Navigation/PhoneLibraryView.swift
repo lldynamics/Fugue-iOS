@@ -36,7 +36,7 @@ struct PhoneLibraryView: View {
     }
 
     @State private var preferences = AppPreferences.shared
-    @State private var coachStore = EnglishCoachStore.shared
+    @State private var coachStore = CoachRuntime.shared
     @State private var ocrQueue = BackgroundPDFOCRQueue.shared
     @State private var pickingBookFile = false
     @State private var importingBook = false

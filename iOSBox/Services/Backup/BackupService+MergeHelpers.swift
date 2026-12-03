@@ -214,7 +214,7 @@ extension BackupService {
             if let friendMemories = archive.friendMemories { try FriendMemoryStore.validateImported(friendMemories) }
         }
         if isPersistent, case .full(let archive) = backup, archive.englishCoach != nil,
-           let failure = EnglishCoachStore.shared.loadFailure { throw failure }
+           let failure = CoachRuntime.shared.loadFailure { throw failure }
         try context.save()
         try LedgerPriceRecovery.prepareForRead(in: context.container)
         if isPersistent {
@@ -342,7 +342,7 @@ extension BackupService {
         if case .full(let archive) = backup,
            let incomingEnglish = archive.englishCoach,
            !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
-            do { try EnglishCoachStore.shared.mergeImported(incomingEnglish) }
+            do { try CoachRuntime.shared.mergeImported(incomingEnglish) }
             catch { summary.englishCoachWriteFailed = true }
         }
         if case .full(let archive) = backup, isPersistent {

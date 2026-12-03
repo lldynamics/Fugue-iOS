@@ -4,7 +4,7 @@ import XCTest
 
 @MainActor
 final class EnglishCoachDeletionSyncTests: XCTestCase {
-    private func transfer(_ state: EnglishCoachStore.PersistedState) throws -> EnglishCoachStore.PersistedState {
+    private func transfer(_ state: CoachPersistedState) throws -> CoachPersistedState {
         let archive = BackupArchive(formatVersion: BackupArchive.currentFormatVersion, exportedAt: .now,
                                     appVersion: "", providers: [], presets: [], conversations: [], englishCoach: state)
         guard case let .full(decoded) = try BackupService.decode(BackupService.encode(archive)) else {
@@ -16,7 +16,7 @@ final class EnglishCoachDeletionSyncTests: XCTestCase {
     func testOnlyDeletionMarkersSurviveRestartAndMergeInSubsecondOrder() throws {
         let file = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
-        let store = EnglishCoachStore(fileURL: file)
+        let store = CoachRuntime(fileURL: file)
         let originalDate = Date(timeIntervalSince1970: 1_800_000_000.125)
         let deletedDate = originalDate.addingTimeInterval(0.25)
         let newerDate = deletedDate.addingTimeInterval(0.25)
@@ -27,11 +27,11 @@ final class EnglishCoachDeletionSyncTests: XCTestCase {
         XCTAssertEqual(old.reviewCards.first?.updatedAt, originalDate)
         XCTAssertEqual(old.freePracticeSessions.first?.updatedAt, originalDate)
 
-        let receiver = EnglishCoachStore(fileURL: nil)
+        let receiver = CoachRuntime(fileURL: nil)
         try receiver.mergeImported(old)
         store.removeReviewCard(id: card.id, now: deletedDate)
         store.deleteFreePracticeSession(id: session.id, now: deletedDate)
-        let reopened = EnglishCoachStore(fileURL: file)
+        let reopened = CoachRuntime(fileURL: file)
         let deletion = try transfer(XCTUnwrap(reopened.snapshotForBackup()))
         XCTAssertFalse(deletion.hasCompletedOnboarding)
         XCTAssertTrue(deletion.reviewCards.isEmpty)
@@ -56,12 +56,12 @@ final class EnglishCoachDeletionSyncTests: XCTestCase {
         let date = Date(timeIntervalSince1970: 1_800_000_000)
         let card = CoachReviewCard(expression: "Follow up", quote: "", note: "", updatedAt: date)
         let session = CoachPracticeSession(profile: .init(), createdAt: date, updatedAt: date)
-        let state = EnglishCoachStore.PersistedState(reviewCards: [card], removedReviewCards: ["en|old": date],
+        let state = CoachPersistedState(reviewCards: [card], removedReviewCards: ["en|old": date],
                                                      freePracticeSessions: [session], deletedFreeSessionIDs: ["old-session": date])
         let encoded = try BackupService.makeEncoder().encode(state)
         var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
         object.removeValue(forKey: "syncDates")
-        let legacy = try BackupService.makeDecoder().decode(EnglishCoachStore.PersistedState.self,
+        let legacy = try BackupService.makeDecoder().decode(CoachPersistedState.self,
                                                             from: JSONSerialization.data(withJSONObject: object))
         XCTAssertEqual(legacy.reviewCards.first?.updatedAt, date)
         XCTAssertEqual(legacy.freePracticeSessions.first?.updatedAt, date)

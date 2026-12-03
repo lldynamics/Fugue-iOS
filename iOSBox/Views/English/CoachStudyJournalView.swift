@@ -14,8 +14,8 @@ struct CoachStudyJournalView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var containerWidth: CGFloat = 0
-    @State private var store = EnglishCoachStore.shared
-    @State private var speechCoach = EnglishSpeechCoachService.shared
+    @State private var store = CoachRuntime.shared
+    @State private var speechCoach = CoachSpeechRuntime.shared
     @State private var preferences = AppPreferences.shared
 
     private var theme: DS.AccentTheme { preferences.accentTheme }
@@ -227,7 +227,7 @@ struct CoachStudyJournalView: View {
     }
 
     private func freeSessionLogCard(_ session: CoachPracticeSession) -> some View {
-        let locale = EnglishSpeechCoachService.speechLocaleIdentifier(for: session.profile.language)
+        let locale = CoachSpeechRuntime.speechLocaleIdentifier(for: session.profile.language)
         let recasts = session.turns.filter { $0.speaker == .learner && ($0.nativeRecast?.isEmpty == false) }
 
         return VStack(alignment: .leading, spacing: DS.Spacing.sm) {
@@ -304,7 +304,7 @@ struct CoachStudyJournalView: View {
 
             HStack(spacing: DS.Spacing.sm) {
                 Button {
-                    let target = EnglishTutorLLMService.resolveTutorTarget(
+                    let target = CoachTutorClient.resolveTutorTarget(
                         preferredID: store.profile.preferredTargetID,
                         providers: providers
                     )?.target

@@ -22,7 +22,7 @@ struct BackupArchive: Codable {
     var personaProfiles: [GroupMember]? = nil
     var shelfPositions: [ShelfReadingState.Position]? = nil
     var tombstones: [SyncTombstone]? = nil
-    var englishCoach: EnglishCoachStore.PersistedState? = nil
+    var englishCoach: CoachPersistedState? = nil
     var annotations: [ReadingAnnotation.Snapshot]? = nil
     var memoryCollections: [NamedMemoryCollection]? = nil
     var friendMemories: FriendMemoryStore.PersistedState? = nil

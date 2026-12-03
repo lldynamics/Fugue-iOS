@@ -4,22 +4,22 @@ import XCTest
 
 @MainActor
 final class EnglishCoachRetentionTests: XCTestCase {
-    private func archive(_ store: EnglishCoachStore) throws -> BackupArchive {
+    private func archive(_ store: CoachRuntime) throws -> BackupArchive {
         BackupArchive(formatVersion: BackupArchive.currentFormatVersion, exportedAt: Date(), appVersion: "",
                       providers: [], presets: [], conversations: [], englishCoach: try store.snapshotForBackup())
     }
 
     func testPendingTutorRepliesSurviveExitAndRetryExactlyOnce() throws {
         let url = try TestStoreDirectory.make().appendingPathComponent("practice.json")
-        let original = EnglishCoachStore(fileURL: url)
+        let original = CoachRuntime(fileURL: url)
         XCTAssertTrue(original.loadSampleStarterLesson())
         let lessonID = try XCTUnwrap(original.activeLesson?.id)
         let freeID = original.createFreePracticeSession(profile: PracticeProfile(), mode: .turnBased).id
         let text = "Could we follow up tomorrow?"
         for id in [lessonID, freeID] {
-            let first = EnglishCoachStore(fileURL: url)
+            let first = CoachRuntime(fileURL: url)
             let pending = try first.beginTurnBasedReply(sessionID: id, text: text)
-            let resumed = EnglishCoachStore(fileURL: url)
+            let resumed = CoachRuntime(fileURL: url)
             XCTAssertEqual(try resumed.beginTurnBasedReply(sessionID: id, text: text).id, pending.id)
             XCTAssertThrowsError(try resumed.beginTurnBasedReply(sessionID: id, text: "Different"))
             let exchange = RoleplayExchangeResponse(tutorReply: "Of course.", tutorHintZh: nil,
@@ -27,7 +27,7 @@ final class EnglishCoachRetentionTests: XCTestCase {
             XCTAssertThrowsError(try resumed.finishTurnBasedReply(sessionID: id, turnID: UUID(), exchange: exchange))
             try resumed.finishTurnBasedReply(sessionID: id, turnID: pending.id, exchange: exchange)
             XCTAssertThrowsError(try resumed.finishTurnBasedReply(sessionID: id, turnID: pending.id, exchange: exchange))
-            let reopened = EnglishCoachStore(fileURL: url)
+            let reopened = CoachRuntime(fileURL: url)
             let turns = id == lessonID ? reopened.activeLesson?.roleplayTurns : reopened.freeSession(id: id)?.turns
             XCTAssertEqual(turns?.filter { $0.text == text }.map(\.id), [pending.id])
             let completed = try XCTUnwrap(turns?.first { $0.id == pending.id })
@@ -52,11 +52,11 @@ final class EnglishCoachRetentionTests: XCTestCase {
             }
             return CoachPracticeSession(profile: PracticeProfile(), turns: turns, createdAt: date, updatedAt: date)
         }
-        let store = EnglishCoachStore(fileURL: sourceURL)
+        let store = CoachRuntime(fileURL: sourceURL)
         try store.mergeImported(.init(freePracticeSessions: sessions))
         let size = try XCTUnwrap(sourceURL.resourceValues(forKeys: [.fileSizeKey]).fileSize)
         XCTAssertGreaterThan(size, 16 * 1024 * 1024)
-        let source = EnglishCoachStore(fileURL: sourceURL)
+        let source = CoachRuntime(fileURL: sourceURL)
         let payload = EncryptedBackupService.FullPayload(archive: try archive(source), providerSecrets: [], tavilyAPIKey: "")
 
         for password in [nil, "long-history-fixture"] as [String?] {
@@ -65,11 +65,11 @@ final class EnglishCoachRetentionTests: XCTestCase {
             let decoded = try FugueV2Packager.readStreamingArchiveFile(at: backupURL, password: password)
             let history = try XCTUnwrap(decoded.archive.englishCoach)
             let destinationURL = directory.appendingPathComponent(UUID().uuidString)
-            let destination = EnglishCoachStore(fileURL: destinationURL)
+            let destination = CoachRuntime(fileURL: destinationURL)
             let local = destination.createFreePracticeSession(profile: PracticeProfile(), mode: .turnBased)
             try destination.mergeImported(history)
             try destination.mergeImported(history)
-            let reopened = EnglishCoachStore(fileURL: destinationURL)
+            let reopened = CoachRuntime(fileURL: destinationURL)
             XCTAssertNil(reopened.loadFailure)
             XCTAssertEqual(reopened.freePracticeSessions.count, sessions.count + 1)
             XCTAssertNotNil(reopened.freeSession(id: local.id))
@@ -82,7 +82,7 @@ final class EnglishCoachRetentionTests: XCTestCase {
     func testSession101AndCard201PreserveOldPracticeAndSchedulesOnDiskAndImport() throws {
         let file = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
-        let store = EnglishCoachStore(fileURL: file)
+        let store = CoachRuntime(fileURL: file)
         let start = Date(timeIntervalSince1970: 1_800_000_000)
         let profile = PracticeProfile()
         let first = store.createFreePracticeSession(profile: profile, mode: .turnBased, now: start)
@@ -106,11 +106,11 @@ final class EnglishCoachRetentionTests: XCTestCase {
         let latest = store.createFreePracticeSession(profile: profile, mode: .turnBased, now: start.addingTimeInterval(100))
         let latestCard = CoachReviewCard(expression: "Last expression", quote: "", note: "")
         store.upsertReviewCard(latestCard)
-        let reopened = EnglishCoachStore(fileURL: file)
+        let reopened = CoachRuntime(fileURL: file)
         guard case let .full(decoded) = try BackupService.decode(BackupService.encode(archive(reopened))) else {
             return XCTFail("Expected a full backup")
         }
-        let restored = EnglishCoachStore(fileURL: nil)
+        let restored = CoachRuntime(fileURL: nil)
         let backup = try XCTUnwrap(decoded.englishCoach)
         try restored.mergeImported(backup)
         try restored.mergeImported(backup)
@@ -139,13 +139,13 @@ final class EnglishCoachRetentionTests: XCTestCase {
             CoachPracticeTargetOutcome(id: replyID, expression: "Over here.")
         ]
         let session = CoachPracticeSession(profile: PracticeProfile(), turns: turns, targets: targets)
-        let store = EnglishCoachStore(fileURL: nil)
+        let store = CoachRuntime(fileURL: nil)
         try store.mergeImported(.init(freePracticeSessions: [session]))
         guard case let .full(decoded) = try BackupService.decode(BackupService.encode(archive(store))) else {
             return XCTFail("Expected a full backup")
         }
         let backup = try XCTUnwrap(decoded.englishCoach)
-        let restored = EnglishCoachStore(fileURL: nil)
+        let restored = CoachRuntime(fileURL: nil)
         try restored.mergeImported(backup)
         try restored.mergeImported(backup)
         let record = try XCTUnwrap(restored.freeSession(id: session.id))
@@ -160,7 +160,7 @@ final class EnglishCoachRetentionTests: XCTestCase {
             try? FileManager.default.removeItem(at: file)
             try? FileManager.default.removeItem(at: encryptedFile)
         }
-        let store = EnglishCoachStore(fileURL: file)
+        let store = CoachRuntime(fileURL: file)
         XCTAssertTrue(store.loadSampleStarterLesson())
         let original = try XCTUnwrap(store.activeLesson)
         let drill = try XCTUnwrap(original.drills.first)
@@ -173,7 +173,7 @@ final class EnglishCoachRetentionTests: XCTestCase {
         generated.id = UUID()
         generated.title = "New generated lesson"
         try store.setActiveLesson(generated)
-        let reopened = EnglishCoachStore(fileURL: file)
+        let reopened = CoachRuntime(fileURL: file)
         XCTAssertEqual(reopened.activeLesson?.id, generated.id)
         XCTAssertEqual(Set(reopened.pausedLessons.map(\.id)), [original.id, second.id])
         XCTAssertTrue(reopened.journalEntries.isEmpty)
@@ -183,7 +183,7 @@ final class EnglishCoachRetentionTests: XCTestCase {
         try FugueV2Packager.writeStreamingArchiveFile(fullPayload: payload, password: password, to: encryptedFile)
         let decoded = try FugueV2Packager.readStreamingArchiveFile(at: encryptedFile, password: password)
         let backup = try XCTUnwrap(decoded.archive.englishCoach)
-        let restored = EnglishCoachStore(fileURL: nil)
+        let restored = CoachRuntime(fileURL: nil)
         try restored.mergeImported(backup)
         try restored.mergeImported(backup)
         let pausedDrill = try XCTUnwrap(restored.pausedLessons.first { $0.id == original.id })
@@ -208,7 +208,7 @@ final class EnglishCoachRetentionTests: XCTestCase {
     func testLegacyLearningFileWithoutPausedLessonsKeepsActivePractice() throws {
         let file = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
-        let original = EnglishCoachStore(fileURL: file)
+        let original = CoachRuntime(fileURL: file)
         XCTAssertTrue(original.loadSampleStarterLesson())
         original.appendRoleplayExchange(learnerText: "Legacy answer", grammarCorrection: nil, nativeRecast: nil,
                                         blindspotPattern: nil, tutorReply: "OK", tutorHintZh: nil)
@@ -216,7 +216,7 @@ final class EnglishCoachRetentionTests: XCTestCase {
         var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
         legacy.removeValue(forKey: "pausedLessons")
         try JSONSerialization.data(withJSONObject: legacy).write(to: file)
-        let reopened = EnglishCoachStore(fileURL: file)
+        let reopened = CoachRuntime(fileURL: file)
         XCTAssertNil(reopened.loadFailure)
         XCTAssertEqual(reopened.activeLesson?.id, lesson.id)
         XCTAssertTrue(reopened.pausedLessons.isEmpty)
@@ -232,7 +232,7 @@ final class EnglishCoachRetentionTests: XCTestCase {
             try? FileManager.default.removeItem(at: moved)
         }
         let url = folder.appendingPathComponent("learning.json")
-        let store = EnglishCoachStore(fileURL: url)
+        let store = CoachRuntime(fileURL: url)
         XCTAssertTrue(store.loadSampleStarterLesson())
         store.appendRoleplayExchange(learnerText: "Keep this answer", grammarCorrection: nil, nativeRecast: nil,
                                      blindspotPattern: nil, tutorReply: "OK", tutorHintZh: nil)
@@ -245,7 +245,7 @@ final class EnglishCoachRetentionTests: XCTestCase {
         XCTAssertTrue(store.pausedLessons.isEmpty)
         try FileManager.default.removeItem(at: folder)
         try FileManager.default.moveItem(at: moved, to: folder)
-        XCTAssertEqual(EnglishCoachStore(fileURL: url).activeLesson?.id, original.id)
+        XCTAssertEqual(CoachRuntime(fileURL: url).activeLesson?.id, original.id)
         XCTAssertTrue(store.loadSampleStarterLesson())
         XCTAssertEqual(store.pausedLessons.map(\.id), [original.id])
     }

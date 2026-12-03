@@ -53,7 +53,7 @@ final class AppLockController {
                 SystemEntryLocation.invalidateAuthorization()
                 LiveVoiceRegistry.shared.stopAllForPrivacyLock()
                 SpeechService.shared.stopDictationIfActive()
-                EnglishSpeechCoachService.shared.stopRecording()
+                CoachSpeechRuntime.shared.stopRecording()
             }
         }
     }

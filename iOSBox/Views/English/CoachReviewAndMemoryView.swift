@@ -11,8 +11,8 @@ struct CoachReviewAndMemoryView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var containerWidth: CGFloat = 0
-    @State private var store = EnglishCoachStore.shared
-    @State private var speechCoach = EnglishSpeechCoachService.shared
+    @State private var store = CoachRuntime.shared
+    @State private var speechCoach = CoachSpeechRuntime.shared
     @State private var preferences = AppPreferences.shared
     @State private var selectedLanguageFilter: String = "all"
     @State private var cardPendingDeletion: CoachReviewCard?
@@ -153,7 +153,7 @@ struct CoachReviewAndMemoryView: View {
         let isDue = card.isDueNow
         let locale = card.language == "en"
             ? store.profile.accent.localeIdentifier
-            : EnglishSpeechCoachService.speechLocaleIdentifier(for: card.language)
+            : CoachSpeechRuntime.speechLocaleIdentifier(for: card.language)
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 6) {

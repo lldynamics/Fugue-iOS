@@ -8,7 +8,7 @@ final class CoachReviewConsentTests: XCTestCase {
         ProviderConfig(name: name, protocolType: protocolType, baseURL: url, models: [ModelSpec(id: "tutor")])
     }
 
-    private func tutor(_ account: ProviderConfig) -> EnglishTutorLLMService.TutorTarget {
+    private func tutor(_ account: ProviderConfig) -> CoachTutorTarget {
         let spec = account.models[0]
         return (account.makeTarget(for: spec), account, spec)
     }
@@ -49,7 +49,7 @@ final class CoachReviewConsentTests: XCTestCase {
             .init(speaker: .learner, text: "already corrected", grammarCorrection: "correction"),
             .init(speaker: .learner, text: "already recast", nativeRecast: "recast")
         ]
-        XCTAssertEqual(EnglishTutorLLMService.turnsAwaitingReview(in: valid + ignored), Array(valid.suffix(24)))
+        XCTAssertEqual(CoachTutorParsers.turnsAwaitingReview(in: valid + ignored), Array(valid.suffix(24)))
     }
 
     func testSameAccountStillSeparatesAudioAndJournalConsentAndSupportsTranscriptOnly() throws {
@@ -128,7 +128,7 @@ final class CoachReviewConsentTests: XCTestCase {
         provider.baseURL = "http://127.0.0.1:1/changed"
         let turns: [EnglishRoleplayTurn] = [.init(speaker: .learner, text: "A learner sentence")]
         do {
-            _ = try await EnglishTutorLLMService.reviewRealtimeTurns(
+            _ = try await CoachTutorClient.reviewRealtimeTurns(
                 language: "en", level: .b1, sceneTitle: "Bookshop", turns: turns, destination: destination, context: db.mainContext)
             XCTFail("Review sent to a changed backend")
         } catch {
@@ -137,7 +137,7 @@ final class CoachReviewConsentTests: XCTestCase {
         let lesson = EnglishDailyLesson(dateKey: "2026-12-01", dayNumber: 1, title: "Bookshop", scenarioBrief: "",
                                         tutorGreeting: "", roleplayMission: "", chunks: [], drills: [], roleplayTurns: turns)
         do {
-            _ = try await EnglishTutorLLMService.summarizeLessonForJournal(
+            _ = try await CoachTutorClient.summarizeLessonForJournal(
                 lesson: lesson, profile: .init(), memory: .init(), destination: destination, context: db.mainContext)
             XCTFail("Journal sent to a changed backend")
         } catch {

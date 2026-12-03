@@ -8,7 +8,7 @@ struct FreeLanguagePracticeView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var containerWidth: CGFloat = 0
-    @State private var store = EnglishCoachStore.shared
+    @State private var store = CoachRuntime.shared
     @State private var preferences = AppPreferences.shared
     @State private var profile: PracticeProfile
     @State private var preferredMode: CoachPracticeMode = .realtime
@@ -352,7 +352,7 @@ struct FreeLanguagePracticeView: View {
         if let encoded = try? JSONEncoder().encode(clean) {
             UserDefaults.standard.set(encoded, forKey: Self.profileKey)
         }
-        let greeting = preferredMode == .turnBased ? EnglishTutorLLMService.defaultOpeningGreeting(for: clean) : nil
+        let greeting = preferredMode == .turnBased ? CoachTutorPrompts.defaultOpeningGreeting(for: clean) : nil
         let created = store.createFreePracticeSession(
             profile: clean,
             mode: preferredMode,

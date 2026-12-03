@@ -100,7 +100,7 @@ final class AudioAndVoiceTests: XCTestCase {
             XCTAssertNil(error)
             ready.fulfill()
         }
-        let coach = EnglishSpeechCoachService(audioSession: session)
+        let coach = CoachSpeechRuntime(audioSession: session)
         let recorder = AudioRecorderService(audioSession: session)
         coach.stopSpeaking()
         coach.stopRecording()
@@ -124,7 +124,7 @@ final class AudioAndVoiceTests: XCTestCase {
             XCTAssertFalse(Thread.isMainThread)
             released.fulfill()
         })
-        let coach = EnglishSpeechCoachService(audioSession: session, selectVoice: { _ in
+        let coach = CoachSpeechRuntime(audioSession: session, selectVoice: { _ in
             XCTFail("A cancelled coach must not query the system voice catalog")
             return nil
         })

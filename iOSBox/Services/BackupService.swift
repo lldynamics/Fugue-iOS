@@ -183,7 +183,7 @@ enum BackupService {
         let bindings: [String: [UUID]]
         let includeMemoryCollections: Bool
         let tombstones: [SyncTombstone]
-        let english: EnglishCoachStore.PersistedState?
+        let english: CoachPersistedState?
         let friendMemories: FriendMemoryStore.PersistedState?
         let blindCases: [BlindCase]?
         let capabilityProbes: [CapabilityProbe.Snapshot]?
@@ -217,7 +217,7 @@ enum BackupService {
         return SidecarSnapshot(bindings: try knowledgeStore.readableBindings(),
                                includeMemoryCollections: tombstoneStore == nil,
                                tombstones: try tombstoneStore?.allTombstones() ?? [],
-                               english: isPersistent ? try EnglishCoachStore.shared.snapshotForBackup() : nil,
+                               english: isPersistent ? try CoachRuntime.shared.snapshotForBackup() : nil,
                                friendMemories: try (friendMemoryStore ?? (isPersistent ? .shared : nil))?.exportState(),
                                blindCases: blindCases,
                                capabilityProbes: probes,

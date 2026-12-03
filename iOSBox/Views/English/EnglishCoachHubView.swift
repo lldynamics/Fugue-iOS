@@ -35,8 +35,8 @@ struct EnglishCoachHubView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
 
-    @State private var store = EnglishCoachStore.shared
-    @State private var speechCoach = EnglishSpeechCoachService.shared
+    @State private var store = CoachRuntime.shared
+    @State private var speechCoach = CoachSpeechRuntime.shared
     @State private var preferences = AppPreferences.shared
     @State private var consent = AIConsentGate()
 
@@ -79,7 +79,7 @@ struct EnglishCoachHubView: View {
     private var theme: DS.AccentTheme { preferences.accentTheme }
 
     private var resolvedModelTuple: (target: ResolvedModelTarget, provider: ProviderConfig, spec: ModelSpec)? {
-        EnglishTutorLLMService.resolveTutorTarget(
+        CoachTutorClient.resolveTutorTarget(
             preferredID: store.profile.preferredTargetID,
             providers: providers
         )
@@ -736,7 +736,7 @@ struct EnglishCoachHubView: View {
 
     private func generateTodayLesson(customDirective: String? = nil) {
         guard let resolved = resolvedModelTuple else {
-            errorMessage = EnglishTutorError.noReadyModel.localizedDescription
+            errorMessage = CoachTutorError.noReadyModel.localizedDescription
             return
         }
         let recipient = AppCompliance.recipient(
@@ -751,7 +751,7 @@ struct EnglishCoachHubView: View {
                 defer { isGeneratingLesson = false }
                 do {
                     try validate()
-                    let lesson = try await EnglishTutorLLMService.generateDailyLesson(
+                    let lesson = try await CoachTutorClient.generateDailyLesson(
                         profile: store.profile,
                         memory: store.memory,
                         dayNumber: store.nextDayNumber,
@@ -774,7 +774,7 @@ struct EnglishCoachHubView: View {
 
     private func requestShadowingCoach(for drill: EnglishShadowingDrill) {
         guard let resolved = resolvedModelTuple else {
-            errorMessage = EnglishTutorError.noReadyModel.localizedDescription
+            errorMessage = CoachTutorError.noReadyModel.localizedDescription
             return
         }
         let recipient = AppCompliance.recipient(
@@ -793,7 +793,7 @@ struct EnglishCoachHubView: View {
                 defer { coachingDrillID = nil }
                 do {
                     try validate()
-                    let coaching = try await EnglishTutorLLMService.coachShadowingAttempt(
+                    let coaching = try await CoachTutorClient.coachShadowingAttempt(
                         drill: drill,
                         spokenTranscript: spoken,
                         missedWords: missed,
@@ -823,7 +823,7 @@ struct EnglishCoachHubView: View {
 
     private func requestJournalSummary(for lesson: EnglishDailyLesson) {
         guard let destination = CoachReviewDestination(resolving: { resolvedModelTuple }) else {
-            errorMessage = EnglishTutorError.noReadyModel.localizedDescription
+            errorMessage = CoachTutorError.noReadyModel.localizedDescription
             return
         }
         let entry = destination.entry(.lessonJournal)
@@ -837,7 +837,7 @@ struct EnglishCoachHubView: View {
                 guard let currentLesson = store.activeLesson, currentLesson.id == lesson.id else { return }
                 let noteVersion = store.memory.tutorNotesUpdatedAt
                 do {
-                    let result = try await EnglishTutorLLMService.summarizeLessonForJournal(
+                    let result = try await CoachTutorClient.summarizeLessonForJournal(
                         lesson: currentLesson, profile: store.profile, memory: store.memory,
                         destination: destination, context: modelContext
                     )
@@ -878,7 +878,7 @@ struct EnglishCoachHubView: View {
 }
 
 private struct EnglishCoachRecoveryView: View {
-    let store: EnglishCoachStore
+    let store: CoachRuntime
     let failure: Error
     @State private var original: OriginalDocument?
     @State private var exporting = false

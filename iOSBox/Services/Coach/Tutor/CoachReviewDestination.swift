@@ -5,12 +5,12 @@ import FugueCore
 @MainActor
 struct CoachReviewDestination {
     typealias Purpose = AutomaticAIRecipientPlan.Purpose
-    let tutor: EnglishTutorLLMService.TutorTarget
+    let tutor: CoachTutorTarget
     let connection: String
     let recipient: String
-    private let resolve: @MainActor () -> EnglishTutorLLMService.TutorTarget?
+    private let resolve: @MainActor () -> CoachTutorTarget?
 
-    init?(resolving resolve: @escaping @MainActor () -> EnglishTutorLLMService.TutorTarget?) {
+    init?(resolving resolve: @escaping @MainActor () -> CoachTutorTarget?) {
         guard let tutor = resolve() else { return nil }
         self.resolve = resolve
         self.tutor = tutor

@@ -15,15 +15,15 @@ struct FullAuditComprehensiveRegressionTests {
         )
     }
 
-    // MARK: - C-01: EnglishCoachStore reload() Must Never Self-Wipe Persisted Data
+    // MARK: - C-01: CoachRuntime reload() Must Never Self-Wipe Persisted Data
 
-    @Test("EnglishCoachStore reload() suppresses profile didSet autosave so learner progress is never wiped")
+    @Test("CoachRuntime reload() suppresses profile didSet autosave so learner progress is never wiped")
     func englishCoachStoreReloadPreservesPersistedData() throws {
         let fileURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("audit-coach-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: fileURL) }
 
-        let store = EnglishCoachStore(fileURL: fileURL)
+        let store = CoachRuntime(fileURL: fileURL)
         var customProfile = EnglishLearnerProfile()
         customProfile.customInterest = "Distributed Systems & Compilers"
         customProfile.dailyMinutes = 25
@@ -36,7 +36,7 @@ struct FullAuditComprehensiveRegressionTests {
         store.reload()
         store.reload()
 
-        let reopened = EnglishCoachStore(fileURL: fileURL)
+        let reopened = CoachRuntime(fileURL: fileURL)
         reopened.reload()
 
         #expect(reopened.hasCompletedOnboarding)
