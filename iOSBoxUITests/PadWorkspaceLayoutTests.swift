@@ -214,7 +214,7 @@ final class PadWorkspaceLayoutTests: XCTestCase {
         search.tap()
         search.typeText("WebDAV")
         let directory = app.collectionViews["settings.providerList"]
-        let webDAVRow = directory.buttons["WebDAV 加密云同步"]
+        let webDAVRow = directory.buttons["settings.webDAV"]
         XCTAssertTrue(webDAVRow.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertFalse(directory.buttons["阅读与交互偏好"].exists)
 

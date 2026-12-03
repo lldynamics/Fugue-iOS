@@ -155,7 +155,7 @@ final class UIFollowupFixTests: XCTestCase {
     func testWebDAVExplainsDisabledSyncAndKeepsFieldLabels() {
         let app = launch()
         app.openWorkspaceSettings()
-        let webDAV = app.buttons["WebDAV 加密云同步"]
+        let webDAV = app.buttons["settings.webDAV"]
         reveal(webDAV, in: app)
         XCTAssertTrue(webDAV.isHittable, app.debugDescription)
         webDAV.tap()
@@ -172,7 +172,7 @@ final class UIFollowupFixTests: XCTestCase {
     func testIncompleteWebDAVConfigurationStillAllowsTurningSyncOff() {
         let app = launch(["-iosbox.pref.webDAVAutoSyncEnabled", "YES"])
         app.openWorkspaceSettings()
-        let webDAV = app.buttons["WebDAV 加密云同步"]
+        let webDAV = app.buttons["settings.webDAV"]
         reveal(webDAV, in: app)
         XCTAssertTrue(webDAV.isHittable, app.debugDescription)
         webDAV.tap()

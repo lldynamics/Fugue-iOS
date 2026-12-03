@@ -556,6 +556,7 @@ struct PadSettingsSplitView: View {
                 .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
                 .contentShape(Rectangle())
         }
+        .accessibilityIdentifier("settings.\(dest.storageKey)")
         .buttonStyle(.plain)
         .hoverEffect(.highlight)
         .listRowInsets(EdgeInsets(top: 7, leading: 14, bottom: 7, trailing: 14))

@@ -213,6 +213,7 @@ struct ProviderListView: View {
                         Label("WebDAV 加密云同步", systemImage: "icloud.and.arrow.up")
                             .font(.subheadline)
                     }
+                    .accessibilityIdentifier("settings.webDAV")
 
                     NavigationLink {
                         PrivacyLockSettingsView()
