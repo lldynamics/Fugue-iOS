@@ -8,9 +8,14 @@ struct AIDataConsentSheet: View {
     let automaticRecipients: [String]
     let onAccept: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var showFullDataScope = false
 
     static var transmittedDataSummary: String {
         String(localized: "本次及后续主动发起的操作可能发送：对话消息、选用的历史上下文、引用、图片/文档附件与系统提示词；启用个人记忆时适用的记忆条目；圆桌人物参考片段、书中好友选取的原书片段、好友持续记忆中的共同脉络，以及英语陪练中的口语/文本练习与纠错请求。若你主动选择云端语音转写（如 Whisper）或开启云端语音朗读（TTS），相应的录音音频或待朗读回复文本也会发送至你指定的语音服务商（设备本地语音识别与系统朗读默认在本机完成）。")
+    }
+
+    static var compactTransmittedDataSummary: String {
+        String(localized: "• 当前消息、选用上下文、引用、附件与系统提示词\n• 启用后适用的个人记忆、书架/人物参考片段与口语练习文本\n• 仅在你主动启用云端语音时发送对应音频或待朗读文本")
     }
 
     static var webSearchGroundingSummary: String {
@@ -37,11 +42,24 @@ struct AIDataConsentSheet: View {
                         }
                     }
 
-                    disclosureBlock(
-                        icon: "doc.text.magnifyingglass",
-                        title: String(localized: "将发送哪些数据"),
-                        detail: Self.transmittedDataSummary
-                    )
+                    VStack(alignment: .leading, spacing: 8) {
+                        disclosureBlock(
+                            icon: "doc.text.magnifyingglass",
+                            title: String(localized: "将发送哪些数据"),
+                            detail: showFullDataScope ? Self.transmittedDataSummary : Self.compactTransmittedDataSummary
+                        )
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                showFullDataScope.toggle()
+                            }
+                        } label: {
+                            Text(showFullDataScope ? String(localized: "收起完整覆盖范围") : String(localized: "查看完整覆盖范围"))
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(Color.accentColor)
+                                .padding(.leading, 36)
+                        }
+                        .buttonStyle(.plain)
+                    }
 
                     disclosureBlock(
                         icon: "arrow.up.right.square",
@@ -56,14 +74,22 @@ struct AIDataConsentSheet: View {
                         )
                     }
                     if includesWebSearch {
-                        Text(Self.webSearchGroundingSummary)
+                        disclosureBlock(
+                            icon: "globe",
+                            title: String(localized: "联网搜索数据流向"),
+                            detail: Self.webSearchGroundingSummary
+                        )
                     } else {
                         Text("若你在对话中主动开启联网搜索，搜索请求会发往 Tavily 或由所选模型服务商原生联网检索（Web Grounding）处理。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
                     if includesTools {
-                        Text("智能工具可按模型的请求读取公开网址，配置了搜索密钥时还可将模型生成的搜索词发给 Tavily，或配合服务商原生联网能力检索。工具结果会发回模型。")
+                        disclosureBlock(
+                            icon: "wrench.and.screwdriver",
+                            title: String(localized: "智能工具读取与检索"),
+                            detail: String(localized: "智能工具可按模型的请求读取公开网址，配置了搜索密钥时还可将模型生成的搜索词发给 Tavily，或配合服务商原生联网能力检索。工具结果会发回模型。")
+                        )
                     }
                     Text("同意后，今后主动发起的 AI 操作将使用你选择的服务商。你可以在「关于与隐私声明」中撤回授权。")
                         .font(.footnote).foregroundStyle(.secondary)

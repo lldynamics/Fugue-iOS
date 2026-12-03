@@ -17,10 +17,42 @@ extension ChatEngine {
     func resolvePendingWebpageApproval(id: UUID, decision: WebpageApprovalDecision, rememberHost: Bool) {
         guard let index = pendingWebpageApprovals.firstIndex(where: { $0.id == id }) else { return }
         let pending = pendingWebpageApprovals.remove(at: index)
-        if rememberHost, decision == .allow, pending.searchQuery == nil {
-            approvedWebpageHostsByConversation[pending.conversationID, default: []].insert(URLReader.requestIdentity(pending.url))
+        if rememberHost, decision == .allow {
+            if let serverID = pending.mcpServerID {
+                approvedMCPServersByConversation[pending.conversationID, default: [:]][serverID] = pending.url
+            } else if pending.searchQuery == nil {
+                approvedWebpageHostsByConversation[pending.conversationID, default: []].insert(URLReader.requestIdentity(pending.url))
+            }
         }
         pending.continuation.resume(returning: decision)
+    }
+
+    func requestMCPToolApproval(for request: MCPToolApprovalRequest, conversationID: UUID) async -> WebpageApprovalDecision {
+        if approvedMCPServersByConversation[conversationID]?[request.serverID] == request.endpointURL {
+            return .allow
+        }
+        let promptID = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume(returning: .deny)
+                    return
+                }
+                pendingWebpageApprovals.append(PendingWebpageApproval(
+                    id: promptID,
+                    conversationID: conversationID,
+                    url: request.endpointURL,
+                    mcpToolTitle: "\(request.serverName) · \(request.toolName)",
+                    mcpToolDetail: request.argumentsPreview,
+                    mcpServerID: request.serverID,
+                    continuation: continuation
+                ))
+            }
+        } onCancel: {
+            Task { @MainActor in
+                self.resolvePendingWebpageApproval(id: promptID, decision: .deny, rememberHost: false)
+            }
+        }
     }
 
     func requestWebpageApproval(for url: URL, conversationID: UUID, searchQuery: String? = nil) async -> WebpageApprovalDecision {
@@ -196,7 +228,7 @@ extension ChatEngine {
             if let searchQuery, let primaryMessage = workingSlots.first?.message {
                 let searchStart = ContinuousClock.now
                 let searchRecord = RequestRecord(
-                    target: TavilySearchClient.ledgerTarget,
+                    target: WebSearchClient.ledgerTarget,
                     spec: nil,
                     conversationID: convID,
                     messageID: primaryMessage.id,
@@ -235,7 +267,7 @@ extension ChatEngine {
                             slot.message.isStreaming = false
                         }
                     } else {
-                        if case SearchError.http(let code) = error {
+                        if let code = (error as? SearchError)?.httpStatusCode {
                             searchRecord.httpStatus = code
                         }
                         searchRecord.finish(.failed, elapsedMs: elapsed)
@@ -708,7 +740,11 @@ extension ChatEngine {
             reloadSnapshots: { [weak self] ids, convID in
                 self?.reloadKnowledgeSnapshots(volumeIDs: ids, conversationID: convID) ?? []
             },
-            approvalGate: approvalGate
+            approvalGate: approvalGate,
+            mcpApprovalGate: { @MainActor [weak self] req in
+                guard let self else { return .deny }
+                return await self.requestMCPToolApproval(for: req, conversationID: conversationID)
+            }
         )
     }
 
@@ -766,14 +802,21 @@ extension ChatEngine {
               !conversation.isGroupMode else { return }
 
         let convID = conversation.id
+        let useOnDevice = OnDeviceAssistantService.shouldUseForUtilityTasks
         let plan = automaticAIPlan ?? automaticAIRecipientPlan(
             in: conversation, providers: providers, answerTargets: [conversation.primaryTarget].compactMap { $0 }
         )
-        guard let recipient = plan.recipient(for: .rollingSummary, in: convID),
-              let target = rollingSummaryTarget(in: conversation, providers: providers),
-              let provider = providers.first(where: { $0.id == target.providerID && $0.hasConfiguredChatAPI }),
-              let spec = provider.enabledModels.first(where: { $0.id == target.modelID }),
-              recipient.authorizes(target, provider: provider) else { return }
+        let cloudFallback: (recipient: AutomaticAIRecipientPlan.Entry, provider: ProviderConfig, spec: ModelSpec, resolvedTarget: ResolvedModelTarget)? = {
+            guard let recipient = plan.recipient(for: .rollingSummary, in: convID),
+                  let target = rollingSummaryTarget(in: conversation, providers: providers),
+                  let provider = providers.first(where: { $0.id == target.providerID && $0.hasConfiguredChatAPI }),
+                  let spec = provider.enabledModels.first(where: { $0.id == target.modelID }),
+                  recipient.authorizes(target, provider: provider) else {
+                return nil
+            }
+            return (recipient, provider, spec, provider.makeTarget(for: spec))
+        }()
+        guard useOnDevice || cloudFallback != nil else { return }
         if let job = activeSummaryJobs[convID] {
             job.queued = { [weak self] endID in
                 self?.scheduleRollingSummaryIfNeeded(for: conversation, providers: providers, context: context,
@@ -805,10 +848,10 @@ extension ChatEngine {
         let minimum = AppPreferences.shared.batchRollingSummaries ? PromptHistoryWindow.summaryBatchSize : 1
         let finishingBatch = drainThrough.map { id in pending.contains { $0.id == id } } ?? false
         guard pending.count >= minimum || finishingBatch else { return }
-        let batch = RollingContextSummaryStore.nextBatch(previousSummary: validExisting?.summaryText, messages: pending)
+        let batch = RollingContextSummaryStore.nextBatch(previousSummary: validExisting?.summaryText, messages: pending,
+                                                        maximumCharacters: useOnDevice ? OnDeviceAssistantService.maxOnDeviceInputCharacters : nil)
         guard batch.count > 0 else { return }
 
-        let resolvedTarget = provider.makeTarget(for: spec)
         let contextLimit = conversation.contextMessageLimit
         let coveredCount = offset + batch.count
         let covered = Array(dropped.prefix(coveredCount))
@@ -817,33 +860,11 @@ extension ChatEngine {
         let expectedDigest = RollingContextSummaryStore.prefixDigest(for: covered)
         let expectedExisting = validExisting
         let remainingEnd = coveredCount < dropped.count ? dropped.last?.id : nil
-        let effectiveReasoning = spec.supportsReasoning || ModelSpec.inferReasoningSupport(modelID: resolvedTarget.modelID)
-        var request = LLMChatRequest(
-            providerName: provider.name,
-            protocolType: provider.protocolType,
-            baseURL: provider.baseURL,
-            apiKey: provider.apiKey,
-            apiKeys: provider.extraAPIKeys,
-            customHeaders: provider.resolvedCustomHeaders,
-            modelID: resolvedTarget.modelID,
-            supportsReasoning: effectiveReasoning,
-            systemPrompt: RollingContextSummaryStore.systemInstruction,
-            messages: [LLMPromptMessage(role: .user, content: batch.prompt)],
-            temperature: effectiveReasoning ? nil : 0.2,
-            topP: 1.0,
-            maxOutputTokens: effectiveReasoning ? 2048 : 600,
-            enableThinking: false,
-            thinkingBudgetTokens: 1024,
-            idleTimeoutSeconds: provider.customIdleTimeout
-        )
-        let validateTarget = provider.transmissionCheck(for: resolvedTarget.modelID)
-        request.validateBeforeSending = { [weak self, weak conversation] in
-            try validateTarget()
+
+        let validateConversationState: @MainActor @Sendable () throws -> Void = { [weak self, weak conversation] in
             guard let self, let conversation, Self.isAlive(conversation),
                   AppPreferences.shared.autoRollingSummaryEnabled,
                   conversation.contextMessageLimit == contextLimit,
-                  let currentTarget = self.rollingSummaryTarget(in: conversation, providers: providers),
-                  recipient.authorizes(currentTarget, provider: provider),
                   !conversation.isArenaMode, !conversation.isGroupMode else {
                 throw AppCompliance.RequestChanged()
             }
@@ -857,6 +878,41 @@ extension ChatEngine {
                   RollingContextSummaryStore.prefixDigest(for: Array(currentDropped.prefix(coveredCount))) == expectedDigest else {
                 throw AppCompliance.RequestChanged()
             }
+        }
+
+        let cloudRequestAndMeta: (request: LLMChatRequest, resolvedTarget: ResolvedModelTarget, spec: ModelSpec)? = cloudFallback.map { fallback in
+            let effectiveReasoning = fallback.spec.supportsReasoning || ModelSpec.inferReasoningSupport(modelID: fallback.resolvedTarget.modelID)
+            var request = LLMChatRequest(
+                providerName: fallback.provider.name,
+                protocolType: fallback.provider.protocolType,
+                baseURL: fallback.provider.baseURL,
+                apiKey: fallback.provider.apiKey,
+                apiKeys: fallback.provider.extraAPIKeys,
+                customHeaders: fallback.provider.resolvedCustomHeaders,
+                modelID: fallback.resolvedTarget.modelID,
+                supportsReasoning: effectiveReasoning,
+                systemPrompt: RollingContextSummaryStore.systemInstruction,
+                messages: [LLMPromptMessage(role: .user, content: batch.prompt)],
+                temperature: effectiveReasoning ? nil : 0.2,
+                topP: 1.0,
+                maxOutputTokens: effectiveReasoning ? 2048 : 600,
+                enableThinking: false,
+                thinkingBudgetTokens: 1024,
+                idleTimeoutSeconds: fallback.provider.customIdleTimeout
+            )
+            let validateTarget = fallback.provider.transmissionCheck(for: fallback.resolvedTarget.modelID)
+            let recipient = fallback.recipient
+            let provider = fallback.provider
+            request.validateBeforeSending = { [weak self, weak conversation] in
+                try validateTarget()
+                try validateConversationState()
+                guard let self, let conversation,
+                      let currentTarget = self.rollingSummaryTarget(in: conversation, providers: providers),
+                      recipient.authorizes(currentTarget, provider: provider) else {
+                    throw AppCompliance.RequestChanged()
+                }
+            }
+            return (request, fallback.resolvedTarget, fallback.spec)
         }
         let ledgerContext = context ?? conversation.modelContext
         let streamFn = self.stream
@@ -880,6 +936,42 @@ extension ChatEngine {
                     try? ledgerContext.save()
                 }
             }
+            if useOnDevice {
+                do {
+                    try Task.checkCancellation()
+                    try validateConversationState()
+                    let localSummary = try await OnDeviceAssistantService.summarizeConversation(prompt: batch.prompt)
+                    try Task.checkCancellation()
+                    try validateConversationState()
+                    guard RollingContextSummaryStore.shared.summary(for: convID) == expectedExisting else {
+                        return
+                    }
+                    RollingContextSummaryStore.shared.save(
+                        RollingContextSummary(
+                            conversationID: convID,
+                            summaryText: localSummary,
+                            coveredMessageCount: coveredCount,
+                            lastCoveredMessageID: lastID,
+                            updatedAt: Date(),
+                            contextDividerMessageID: latestDividerID,
+                            coveredMessageIDs: coveredIDs,
+                            coveredPrefixDigest: expectedDigest
+                        )
+                    )
+                    saved = true
+                    return
+                } catch {
+                    if Self.isCancellation(error) || error is AppCompliance.RequestChanged {
+                        return
+                    }
+                    // Fall through to authorized cloud fallback if available.
+                }
+            }
+
+            guard let cloud = cloudRequestAndMeta else { return }
+            let request = cloud.request
+            let resolvedTarget = cloud.resolvedTarget
+            let spec = cloud.spec
             var record: RequestRecord?
             var started = ContinuousClock.now
             var collected = ""

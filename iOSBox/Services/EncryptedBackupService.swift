@@ -107,14 +107,39 @@ enum EncryptedBackupService {
         var archive: BackupArchive
         var providerSecrets: [ProviderSecretBundle]
         var tavilyAPIKey: String
+        var extraSearchSecrets: [String: String]? = nil
+        var searxngBaseURL: String? = nil
+        var mcpBearerTokens: [String: String]? = nil
+        var s3SyncConfig: S3SyncConfig? = nil
+        var s3SyncSecrets: [String: String]? = nil
         var drafts: [UUID: ChatDraft]? = nil
 
-        enum CodingKeys: String, CodingKey { case archive, versionedArchive, providerSecrets, tavilyAPIKey, drafts }
+        enum CodingKeys: String, CodingKey {
+            case archive, versionedArchive, providerSecrets, tavilyAPIKey
+            case extraSearchSecrets, searxngBaseURL
+            case mcpBearerTokens, s3SyncConfig, s3SyncSecrets
+            case drafts
+        }
 
-        init(archive: BackupArchive, providerSecrets: [ProviderSecretBundle], tavilyAPIKey: String, drafts: [UUID: ChatDraft]? = nil) {
+        init(
+            archive: BackupArchive,
+            providerSecrets: [ProviderSecretBundle],
+            tavilyAPIKey: String,
+            extraSearchSecrets: [String: String]? = nil,
+            searxngBaseURL: String? = nil,
+            mcpBearerTokens: [String: String]? = nil,
+            s3SyncConfig: S3SyncConfig? = nil,
+            s3SyncSecrets: [String: String]? = nil,
+            drafts: [UUID: ChatDraft]? = nil
+        ) {
             self.archive = archive
             self.providerSecrets = providerSecrets
             self.tavilyAPIKey = tavilyAPIKey
+            self.extraSearchSecrets = extraSearchSecrets
+            self.searxngBaseURL = searxngBaseURL
+            self.mcpBearerTokens = mcpBearerTokens
+            self.s3SyncConfig = s3SyncConfig
+            self.s3SyncSecrets = s3SyncSecrets
             self.drafts = drafts
         }
 
@@ -127,6 +152,11 @@ enum EncryptedBackupService {
             archive = try values.decode(BackupArchive.self, forKey: key)
             providerSecrets = try values.decode([ProviderSecretBundle].self, forKey: .providerSecrets)
             tavilyAPIKey = try values.decode(String.self, forKey: .tavilyAPIKey)
+            extraSearchSecrets = try values.decodeIfPresent([String: String].self, forKey: .extraSearchSecrets)
+            searxngBaseURL = try values.decodeIfPresent(String.self, forKey: .searxngBaseURL)
+            mcpBearerTokens = try values.decodeIfPresent([String: String].self, forKey: .mcpBearerTokens)
+            s3SyncConfig = try values.decodeIfPresent(S3SyncConfig.self, forKey: .s3SyncConfig)
+            s3SyncSecrets = try values.decodeIfPresent([String: String].self, forKey: .s3SyncSecrets)
             drafts = try values.decodeIfPresent([UUID: ChatDraft].self, forKey: .drafts)
         }
 
@@ -139,6 +169,11 @@ enum EncryptedBackupService {
             try values.encode(archive, forKey: archive.formatVersion >= 8 ? .versionedArchive : .archive)
             try values.encode(providerSecrets, forKey: .providerSecrets)
             try values.encode(tavilyAPIKey, forKey: .tavilyAPIKey)
+            try values.encodeIfPresent(extraSearchSecrets, forKey: .extraSearchSecrets)
+            try values.encodeIfPresent(searxngBaseURL, forKey: .searxngBaseURL)
+            try values.encodeIfPresent(mcpBearerTokens, forKey: .mcpBearerTokens)
+            try values.encodeIfPresent(s3SyncConfig, forKey: .s3SyncConfig)
+            try values.encodeIfPresent(s3SyncSecrets, forKey: .s3SyncSecrets)
             try values.encodeIfPresent(drafts, forKey: .drafts)
         }
     }
@@ -225,10 +260,23 @@ enum EncryptedBackupService {
         }
 
         let tavilyKey = KeychainService.shared.loadSecret(account: TavilySearchClient.keychainAccount)
+        let extraSearch = WebSearchClient.exportExtraSearchSecrets()
+        let searxngURL = WebSearchClient.searxngBaseURL()
+        let isPersistent = !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly)
+        let mcpTokens = isPersistent ? MCPServerStore.exportBearerTokens(for: archive.mcpServers ?? []) : [:]
+        let s3Config: S3SyncConfig? = isPersistent && S3FugueSyncCoordinator.isConfigured()
+            ? S3FugueSyncCoordinator.loadConfig()
+            : nil
+        let s3Secrets: [String: String]? = isPersistent ? S3FugueSyncCoordinator.exportCredentialsForBackup() : nil
         return FullPayload(
             archive: archive,
             providerSecrets: bundles,
-            tavilyAPIKey: tavilyKey
+            tavilyAPIKey: tavilyKey,
+            extraSearchSecrets: extraSearch.isEmpty ? nil : extraSearch,
+            searxngBaseURL: searxngURL.isEmpty ? nil : searxngURL,
+            mcpBearerTokens: mcpTokens.isEmpty ? nil : mcpTokens,
+            s3SyncConfig: s3Config,
+            s3SyncSecrets: s3Secrets
         )
     }
 
@@ -305,7 +353,7 @@ enum EncryptedBackupService {
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")
             formatter.dateFormat = "yyyyMMdd-HHmmss"
-            let name = "Fugue-Backup-\(formatter.string(from: Date()))-\(UUID().uuidString).\(FugueV2Constants.backupFileExtension)"
+            let name = "Fugue-Encrypted-\(formatter.string(from: Date()))-\(UUID().uuidString).\(FugueV2Constants.backupFileExtension)"
             let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
             try FugueV2Packager.writeStreamingArchiveFile(
                 fullPayload: payload,
@@ -555,6 +603,20 @@ enum EncryptedBackupService {
             SystemIntegration.shared.refresh(context: context)
         }
         restore(payload.tavilyAPIKey, account: TavilySearchClient.keychainAccount)
+        WebSearchClient.restoreExtraSearchSecrets(payload.extraSearchSecrets)
+        if let incomingSearxng = payload.searxngBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !incomingSearxng.isEmpty,
+           (try? WebSearchClient.validatedSearXNGEndpoint(incomingSearxng)) != nil,
+           AppPreferences.shared.searxngBaseURL.isEmpty {
+            AppPreferences.shared.searxngBaseURL = incomingSearxng
+        }
+        if !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
+            MCPServerStore.shared.restoreBearerTokens(payload.mcpBearerTokens, from: payload.archive.mcpServers ?? [])
+            S3FugueSyncCoordinator.restoreFromEncryptedBackup(
+                config: payload.s3SyncConfig,
+                secrets: payload.s3SyncSecrets
+            )
+        }
         if case .ignore = tombstonePolicy, let drafts = payload.drafts, !drafts.isEmpty {
             let store = draftStore ?? (context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) ? nil : ChatDraftStore.shared)
             if let store {

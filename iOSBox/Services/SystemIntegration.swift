@@ -430,7 +430,11 @@ enum ExternalReceiptImporter {
         lookup.fetchLimit = 1
         guard try context.fetch(lookup).isEmpty else { return }
         try AttachmentProcessor.validate(entry.attachments)
-        let chat = Conversation(id: id, title: String(localized: "分享草稿"))
+        let cleanedTitle = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let chat = Conversation(
+            id: id,
+            title: cleanedTitle.isEmpty ? String(localized: "分享草稿") : cleanedTitle
+        )
         chat.createdAt = entry.createdAt
         chat.updatedAt = entry.createdAt
         try drafts.save(ChatDraft(text: entry.text, attachments: entry.attachments), for: id)

@@ -355,7 +355,7 @@ enum PersistenceController {
         let location = String(localized: "已将旧数据库完整备份到 App 的 Application Support/\(backupFolder.lastPathComponent) 目录。")
         let notice = String(localized: "本地数据库结构损坏无法读取，已为你创建新的数据库。\(location)")
         DataSeeder.resetSeedFlagsForRebuiltStore(in: defaults)
-        WebDAVAutoSyncCoordinator.resetSyncMetadataForRebuiltStore(in: defaults)
+        resetSyncAfterStoreRebuild(in: defaults)
         defaults.set(notice, forKey: pendingRebuildNoticeKey)
 
         do {
@@ -369,6 +369,12 @@ enum PersistenceController {
             schema: schema,
             notice: notice
         )
+    }
+
+    @MainActor
+    static func resetSyncAfterStoreRebuild(in defaults: UserDefaults) {
+        WebDAVAutoSyncCoordinator.resetSyncMetadataForRebuiltStore(in: defaults)
+        S3FugueSyncCoordinator.resetAfterStoreRebuild(in: defaults)
     }
 
     private static func fallbackRecoveryResult(schema: Schema, notice: String) -> Result {

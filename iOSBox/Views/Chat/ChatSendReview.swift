@@ -115,6 +115,7 @@ struct ChatSendReviewSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("发送") { confirm(selected) }
+                        .keyboardShortcut(.return, modifiers: .command)
                 }
             }
         }

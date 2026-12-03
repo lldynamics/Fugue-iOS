@@ -1,6 +1,7 @@
 import Foundation
 import FugueCore
 import SwiftData
+import SwiftUI
 import UIKit
 
 /// Buffered telemetry accumulated in memory during token streaming so `@Model RequestRecord` is
@@ -183,7 +184,17 @@ final class StreamingSlotState {
         }
         stagedContent.append(delta)
         dirtyForCheckpoint = true
-        mathParagraphs.append(delta) { MathRenderer.prewarmAsync(in: $0) }
+        let baseSize = UIFont.preferredFont(forTextStyle: .body).pointSize * AppPreferences.shared.fontScale
+        let blockSize = max(15, baseSize * 1.12)
+        let activeScheme: ColorScheme = UITraitCollection.current.userInterfaceStyle == .dark ? .dark : .light
+        mathParagraphs.append(delta) {
+            MathRenderer.prewarmAsync(
+                in: $0,
+                fontSize: baseSize,
+                displayFontSize: blockSize,
+                colorScheme: activeScheme
+            )
+        }
         scheduleFramePublish(isReasoning: false)
     }
 

@@ -26,7 +26,7 @@ struct LiveTranscriptSection: View {
                         }
                     }
                     Text(line.text)
-                        .font(.system(size: 15.5, weight: line.role == .user ? .medium : .regular, design: .serif))
+                        .font(DS.Typography.prose(.callout, serif: AppPreferences.shared.literarySerifBody, weight: line.role == .user ? .medium : .regular))
                         .lineSpacing(3.5)
                         .foregroundStyle(.primary)
                         .accessibilityIdentifier(line.role == .user ? "liveVoice.transcript.user" : "liveVoice.transcript.assistant")
@@ -272,10 +272,17 @@ struct RealtimeVoiceCallControlBar: View {
     let modelID: String
     let endButtonTitle: String
     var endButtonAccessibilityID: String = "chatLive.end"
+    var onCaptureCamera: (() -> Void)? = nil
+    var onPickPhoto: (() -> Void)? = nil
+    var onShareBookPage: (() -> Void)? = nil
     var onResumeInterrupted: (() -> Void)? = nil
     let onEndCall: () -> Void
 
     private var theme: DS.AccentTheme { AppPreferences.shared.accentTheme }
+
+    private var hasVisionInput: Bool {
+        onCaptureCamera != nil || onPickPhoto != nil || onShareBookPage != nil
+    }
 
     var body: some View {
         VStack(spacing: DS.Spacing.sm) {
@@ -317,9 +324,30 @@ struct RealtimeVoiceCallControlBar: View {
                             DSBadge(text: String(localized: "打断 \(voice.interruptedPlaybackCount)"), style: .neutral)
                                 .accessibilityIdentifier("liveVoice.interruptions")
                         }
+                        if voice.sentImageFrameCount > 0 {
+                            DSBadge(text: String(localized: "画面 \(voice.sentImageFrameCount)"), icon: "photo", style: .neutral)
+                        }
+                        if voice.executedToolCallCount > 0 {
+                            DSBadge(text: String(localized: "工具 \(voice.executedToolCallCount)"), icon: "wrench.and.screwdriver", style: .neutral)
+                        }
                     }
                 }
                 Spacer(minLength: 0)
+            }
+
+            if let toolLabel = voice.activeToolCallLabel {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("正在调用工具：\(toolLabel)")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(theme.readableText)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(theme.softFill, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
             }
 
             if voice.speakerRequiresTapTurns {
@@ -372,6 +400,40 @@ struct RealtimeVoiceCallControlBar: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(voice.isFinishing)
+
+                    if voice.readyForSpeech && hasVisionInput {
+                        Menu {
+                            if let onCaptureCamera {
+                                Button {
+                                    onCaptureCamera()
+                                } label: {
+                                    Label("拍照 / 拍书页", systemImage: "camera")
+                                }
+                            }
+                            if let onPickPhoto {
+                                Button {
+                                    onPickPhoto()
+                                } label: {
+                                    Label("从相册发图", systemImage: "photo.on.rectangle")
+                                }
+                            }
+                            if let onShareBookPage {
+                                Button {
+                                    onShareBookPage()
+                                } label: {
+                                    Label("发送本书 PDF 页", systemImage: "doc.richtext")
+                                }
+                            }
+                        } label: {
+                            Label("发画面", systemImage: "camera.viewfinder")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
+                                .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                        }
+                        .disabled(voice.isFinishing)
+                        .accessibilityIdentifier("chatLive.sendFrame")
+                    }
 
                     if voice.readyForSpeech && !voice.speakerRequiresTapTurns {
                         Button {

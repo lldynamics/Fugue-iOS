@@ -131,7 +131,10 @@ struct SandboxedArtifactWebView: UIViewRepresentable {
         } else {
             ArtifactContentRuleListProvider.load { list in
                 // Fail closed: never load untrusted markup without the network-blocking rule list.
-                guard let list else { return }
+                guard let list else {
+                    coordinator.exportHandle?.markFailed()
+                    return
+                }
                 webView.configuration.userContentController.add(list)
                 coordinator.ruleListInstalled = true
                 let targetHTML = coordinator.pendingHTML ?? initialHTML

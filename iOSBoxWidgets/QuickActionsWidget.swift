@@ -111,59 +111,80 @@ private struct QuickLaunchWidgetEntryView: View {
 
     private var showRecentTitles: Bool { !appLockEnabled && allowsRecentTitles && entry.snapshot.showRecentTitles }
 
+    @ViewBuilder
+    private func quickActionButton<Label: View>(
+        for action: QuickEntryAction,
+        @ViewBuilder label: () -> Label
+    ) -> some View {
+        switch action {
+        case .newChat:
+            Button(intent: QuickNewChatIntent(), label: label)
+                .buttonStyle(.plain)
+        case .voiceNote:
+            Button(intent: QuickVoiceNoteIntent(), label: label)
+                .buttonStyle(.plain)
+        case .scanDocument:
+            Button(intent: QuickScanDocumentIntent(), label: label)
+                .buttonStyle(.plain)
+        case .bookmarks:
+            Button(intent: QuickBookmarksIntent(), label: label)
+                .buttonStyle(.plain)
+        }
+    }
+
     var body: some View {
         switch family {
         case .systemSmall:
-            smallHomeView
-                .containerBackground(for: .widget) { homeWidgetBackground }
-                .widgetURL(entry.action.deepLinkURL)
+            quickActionButton(for: entry.action) {
+                smallHomeView
+            }
+            .containerBackground(for: .widget) { homeWidgetBackground }
 
         case .systemMedium:
             mediumHomeView
                 .containerBackground(for: .widget) { homeWidgetBackground }
-                .widgetURL(QuickEntryAction.newChat.deepLinkURL)
 
         case .systemLarge:
             largeHomeView
                 .containerBackground(for: .widget) { homeWidgetBackground }
-                .widgetURL(QuickEntryAction.newChat.deepLinkURL)
 
         case .systemExtraLarge:
             extraLargeHomeView
                 .containerBackground(for: .widget) { homeWidgetBackground }
-                .widgetURL(QuickEntryAction.newChat.deepLinkURL)
 
         case .accessoryCircular:
-            ZStack {
-                AccessoryWidgetBackground()
-                Image(systemName: entry.action.systemImage)
-                    .font(.title3.weight(.semibold))
-                    .widgetAccentable()
+            quickActionButton(for: entry.action) {
+                ZStack {
+                    AccessoryWidgetBackground()
+                    Image(systemName: entry.action.systemImage)
+                        .font(.title3.weight(.semibold))
+                        .widgetAccentable()
+                }
             }
             .containerBackground(.fill.tertiary, for: .widget)
-            .widgetURL(entry.action.deepLinkURL)
 
         case .accessoryRectangular:
-            HStack(spacing: 8) {
-                Image(systemName: entry.action.systemImage)
-                    .font(.title3.weight(.semibold))
-                    .widgetAccentable()
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("夜奔")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Text(entry.action.title)
-                        .font(.headline)
-                        .lineLimit(1)
-                    Text(entry.action.subtitle)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+            quickActionButton(for: entry.action) {
+                HStack(spacing: 8) {
+                    Image(systemName: entry.action.systemImage)
+                        .font(.title3.weight(.semibold))
+                        .widgetAccentable()
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("夜奔")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Text(entry.action.title)
+                            .font(.headline)
+                            .lineLimit(1)
+                        Text(entry.action.subtitle)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
                 }
-                Spacer(minLength: 0)
             }
             .containerBackground(.fill.tertiary, for: .widget)
-            .widgetURL(entry.action.deepLinkURL)
 
         case .accessoryInline:
             Label("夜奔 · \(entry.action.shortTitle)", systemImage: entry.action.systemImage)
@@ -171,9 +192,10 @@ private struct QuickLaunchWidgetEntryView: View {
                 .widgetURL(entry.action.deepLinkURL)
 
         default:
-            smallHomeView
-                .containerBackground(for: .widget) { homeWidgetBackground }
-                .widgetURL(entry.action.deepLinkURL)
+            quickActionButton(for: entry.action) {
+                smallHomeView
+            }
+            .containerBackground(for: .widget) { homeWidgetBackground }
         }
     }
 
@@ -248,11 +270,13 @@ private struct QuickLaunchWidgetEntryView: View {
             if showRecentTitles && !entry.snapshot.recentConversations.isEmpty {
                 HStack(spacing: 8) {
                     ForEach(QuickEntryAction.allCases) { item in
-                        Link(destination: item.deepLinkURL) {
+                        let isHighlighted = item == entry.action
+                        quickActionButton(for: item) {
                             VStack(spacing: 4) {
                                 Image(systemName: item.systemImage)
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.cyan)
+                                    .widgetAccentable()
                                 Text(item.shortTitle)
                                     .font(.caption2.weight(.medium))
                                     .foregroundStyle(.white)
@@ -260,7 +284,14 @@ private struct QuickLaunchWidgetEntryView: View {
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 8)
-                            .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .background(
+                                isHighlighted ? .cyan.opacity(0.20) : .white.opacity(0.1),
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(isHighlighted ? .cyan.opacity(0.45) : .clear, lineWidth: 1)
+                            )
                         }
                     }
                 }
@@ -387,11 +418,12 @@ private struct QuickLaunchWidgetEntryView: View {
                         .foregroundStyle(.white)
                         .lineLimit(1)
                     Spacer(minLength: 8)
-                    Link(destination: QuickEntryAction.newChat.deepLinkURL) {
+                    quickActionButton(for: entry.action) {
                         HStack(spacing: 4) {
-                            Image(systemName: "plus")
+                            Image(systemName: entry.action.systemImage)
                                 .font(.caption2.weight(.bold))
-                            Text("新建对话")
+                                .widgetAccentable()
+                            Text(entry.action.shortTitle)
                                 .font(.caption2.weight(.semibold))
                         }
                         .foregroundStyle(.cyan)
@@ -439,11 +471,13 @@ private struct QuickLaunchWidgetEntryView: View {
     private func actionGridRow(_ actions: [QuickEntryAction], expandVertically: Bool = true) -> some View {
         HStack(spacing: 8) {
             ForEach(actions) { item in
-                Link(destination: item.deepLinkURL) {
+                let isHighlighted = item == entry.action
+                quickActionButton(for: item) {
                     HStack(spacing: 8) {
                         Image(systemName: item.systemImage)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.cyan)
+                            .widgetAccentable()
                             .frame(width: 28, height: 28)
                             .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         VStack(alignment: .leading, spacing: 1) {
@@ -461,7 +495,14 @@ private struct QuickLaunchWidgetEntryView: View {
                     .padding(.horizontal, 9)
                     .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, maxHeight: expandVertically ? .infinity : nil, alignment: .leading)
-                    .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(
+                        isHighlighted ? .cyan.opacity(0.18) : .white.opacity(0.09),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(isHighlighted ? .cyan.opacity(0.4) : .clear, lineWidth: 1)
+                    )
                 }
             }
         }
@@ -470,11 +511,13 @@ private struct QuickLaunchWidgetEntryView: View {
     private func extraLargeActionRow(_ actions: [QuickEntryAction]) -> some View {
         HStack(spacing: 10) {
             ForEach(actions) { item in
-                Link(destination: item.deepLinkURL) {
+                let isHighlighted = item == entry.action
+                quickActionButton(for: item) {
                     VStack(alignment: .leading, spacing: 8) {
                         Image(systemName: item.systemImage)
-                            .font(.system(size: 18, weight: .semibold))
+                            .font(.title3.weight(.semibold))
                             .foregroundStyle(.cyan)
+                            .widgetAccentable()
                             .frame(width: 34, height: 34)
                             .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
@@ -493,10 +536,13 @@ private struct QuickLaunchWidgetEntryView: View {
                     }
                     .padding(12)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .background(
+                        isHighlighted ? .cyan.opacity(0.18) : .white.opacity(0.09),
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    )
                     .overlay(
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(.white.opacity(0.08), lineWidth: 1)
+                            .strokeBorder(isHighlighted ? .cyan.opacity(0.45) : .white.opacity(0.08), lineWidth: 1)
                     )
                 }
             }
@@ -572,10 +618,11 @@ private struct QuickLaunchWidgetEntryView: View {
 
             Spacer(minLength: 0)
 
-            Link(destination: QuickEntryAction.newChat.deepLinkURL) {
+            quickActionButton(for: .newChat) {
                 HStack(spacing: 6) {
                     Image(systemName: "square.and.pencil")
                         .font(.caption.weight(.semibold))
+                        .widgetAccentable()
                     Text("立即开始新推演")
                         .font(.caption.weight(.semibold))
                 }

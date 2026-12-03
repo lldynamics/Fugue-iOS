@@ -1,4 +1,5 @@
 import Darwin
+import Compression
 import Foundation
 import Network
 import Security
@@ -167,7 +168,8 @@ public enum PinnedHTTPSReader {
         guard target.hasPrefix("/"), target.utf8.count <= 16_384,
               target.utf8.allSatisfy({ (33...126).contains($0) }) else { throw URLReaderError.unsafeURL }
         var fields = ["GET \(target) HTTP/1.1", "Host: \(host)", "Connection: close",
-                      "Accept-Encoding: identity", "User-Agent: Fugue/1.0"]
+                      "Accept-Encoding: gzip, deflate, br",
+                      "User-Agent: Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Fugue/1.0"]
         for name in ["Accept", "Authorization"] {
             guard let value = request.value(forHTTPHeaderField: name) else { continue }
             guard value.utf8.count <= 8_192, value.utf8.allSatisfy({ (32...126).contains($0) }) else {
@@ -293,6 +295,7 @@ public enum PinnedHTTPSReader {
         public let types: Set<String>?
         private var pending = Data()
         private var response: HTTPURLResponse?
+        private var contentEncoding: String = "identity"
         private var body = Data()
         private var phase: Phase = .headers
         private var received = 0
@@ -321,8 +324,13 @@ public enum PinnedHTTPSReader {
                     response = parsed
                     guard (200..<300).contains(parsed.statusCode) else { return (Data(), parsed) }
                     try URLReader.checkResponse(parsed, accepting: types)
-                    let encoding = parsed.value(forHTTPHeaderField: "Content-Encoding")?.lowercased() ?? "identity"
-                    guard encoding == "identity" else { throw URLReaderError.unsupportedType }
+                    let encoding = parsed.value(forHTTPHeaderField: "Content-Encoding")?
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                        .lowercased() ?? "identity"
+                    guard ["identity", "gzip", "x-gzip", "deflate", "br"].contains(encoding) else {
+                        throw URLReaderError.unsupportedType
+                    }
+                    contentEncoding = encoding
                     if parsed.statusCode == 204 || parsed.statusCode == 205 { return (Data(), parsed) }
                     if let transfer = parsed.value(forHTTPHeaderField: "Transfer-Encoding") {
                         guard transfer.lowercased() == "chunked",
@@ -338,12 +346,12 @@ public enum PinnedHTTPSReader {
                 case .fixed(let remaining):
                     let used = min(remaining, pending.count)
                     try consume(used)
-                    if used == remaining { return completed() }
+                    if used == remaining { return try completed() }
                     phase = .fixed(remaining - used)
                     return try waiting(end)
                 case .untilEnd:
                     try consume(pending.count)
-                    return end ? completed() : nil
+                    return end ? try completed() : nil
                 case .chunkSize:
                     guard let marker = pending.range(of: Self.newline) else { return try waiting(end, limit: 1_024) }
                     let count = marker.lowerBound - pending.startIndex
@@ -366,7 +374,7 @@ public enum PinnedHTTPSReader {
                     pending.removeFirst(2)
                     phase = .chunkSize
                 case .trailers:
-                    if pending.starts(with: Self.newline) || pending.range(of: Self.headerEnd) != nil { return completed() }
+                    if pending.starts(with: Self.newline) || pending.range(of: Self.headerEnd) != nil { return try completed() }
                     return try waiting(end, limit: 32_768)
                 }
             }
@@ -384,8 +392,117 @@ public enum PinnedHTTPSReader {
             return nil
         }
 
-        private func completed() -> (Data, HTTPURLResponse)? {
-            response.map { (body, $0) }
+        private func completed() throws -> (Data, HTTPURLResponse)? {
+            guard let response else { return nil }
+            let decoded = try Self.decompress(body, encoding: contentEncoding, maxBytes: URLReader.maximumBytes)
+            return (decoded, response)
+        }
+
+        private static func decompress(_ data: Data, encoding: String, maxBytes: Int) throws -> Data {
+            guard !data.isEmpty, encoding != "identity" else { return data }
+            let algorithm: compression_algorithm
+            let payload: Data
+            switch encoding {
+            case "br":
+                algorithm = COMPRESSION_BROTLI
+                payload = data
+            case "gzip", "x-gzip":
+                algorithm = COMPRESSION_ZLIB
+                payload = try stripGzipEnvelope(data)
+            case "deflate":
+                algorithm = COMPRESSION_ZLIB
+                // RFC 1950 zlib header starts with CMF (low nibble 8) where (CMF*256 + FLG) % 31 == 0.
+                if data.count >= 6,
+                   (data[data.startIndex] & 0x0F) == 8,
+                   ((Int(data[data.startIndex]) << 8) | Int(data[data.index(after: data.startIndex)])) % 31 == 0 {
+                    let hasDict = (data[data.index(after: data.startIndex)] & 0x20) != 0
+                    let headerLen = hasDict ? 6 : 2
+                    guard data.count > headerLen + 4 else { throw URLError(.cannotDecodeContentData) }
+                    payload = data.subdata(in: data.index(data.startIndex, offsetBy: headerLen)..<data.index(data.endIndex, offsetBy: -4))
+                } else {
+                    payload = data
+                }
+            default:
+                throw URLReaderError.unsupportedType
+            }
+            return try inflate(payload, algorithm: algorithm, maxBytes: maxBytes)
+        }
+
+        private static func stripGzipEnvelope(_ data: Data) throws -> Data {
+            let bytes = [UInt8](data)
+            guard bytes.count >= 18, bytes[0] == 0x1F, bytes[1] == 0x8B, bytes[2] == 8 else {
+                throw URLError(.cannotDecodeContentData)
+            }
+            let flags = bytes[3]
+            var index = 10
+            if (flags & 0x04) != 0 {
+                guard index + 2 <= bytes.count else { throw URLError(.cannotDecodeContentData) }
+                let xlen = Int(bytes[index]) | (Int(bytes[index + 1]) << 8)
+                index += 2 + xlen
+            }
+            if (flags & 0x08) != 0 {
+                while index < bytes.count && bytes[index] != 0 { index += 1 }
+                index += 1
+            }
+            if (flags & 0x10) != 0 {
+                while index < bytes.count && bytes[index] != 0 { index += 1 }
+                index += 1
+            }
+            if (flags & 0x02) != 0 {
+                index += 2
+            }
+            guard index < bytes.count - 8 else { throw URLError(.cannotDecodeContentData) }
+            return Data(bytes[index..<(bytes.count - 8)])
+        }
+
+        private static func inflate(_ input: Data, algorithm: compression_algorithm, maxBytes: Int) throws -> Data {
+            var stream = compression_stream(
+                dst_ptr: UnsafeMutablePointer<UInt8>.allocate(capacity: 1),
+                dst_size: 0,
+                src_ptr: UnsafePointer<UInt8>(bitPattern: 1)!,
+                src_size: 0,
+                state: nil
+            )
+            let dummyDst = stream.dst_ptr
+            defer { dummyDst.deallocate() }
+            guard compression_stream_init(&stream, COMPRESSION_STREAM_DECODE, algorithm) == COMPRESSION_STATUS_OK else {
+                throw URLError(.cannotDecodeContentData)
+            }
+            defer { compression_stream_destroy(&stream) }
+
+            let chunkSize = 32 * 1024
+            let dstBuffer = UnsafeMutablePointer<UInt8>.allocate(capacity: chunkSize)
+            defer { dstBuffer.deallocate() }
+            var output = Data()
+
+            try input.withUnsafeBytes { rawBuffer in
+                guard let base = rawBuffer.bindMemory(to: UInt8.self).baseAddress else { return }
+                stream.src_ptr = base
+                stream.src_size = rawBuffer.count
+                while true {
+                    stream.dst_ptr = dstBuffer
+                    stream.dst_size = chunkSize
+                    let status = compression_stream_process(&stream, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
+                    let produced = chunkSize - stream.dst_size
+                    if produced > 0 {
+                        guard output.count + produced <= maxBytes else {
+                            throw URLReaderError.tooLarge
+                        }
+                        output.append(dstBuffer, count: produced)
+                    }
+                    switch status {
+                    case COMPRESSION_STATUS_OK:
+                        if produced == 0 && stream.src_size == 0 {
+                            return
+                        }
+                    case COMPRESSION_STATUS_END:
+                        return
+                    default:
+                        throw URLError(.cannotDecodeContentData)
+                    }
+                }
+            }
+            return output
         }
 
         private func parseHead(_ heading: String) throws -> HTTPURLResponse {

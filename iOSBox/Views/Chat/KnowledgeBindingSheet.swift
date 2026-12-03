@@ -130,10 +130,7 @@ struct KnowledgeBindingSheet: View {
         Task { @MainActor in
             defer { importing = false }
             do {
-                let prepared = try await Task.detached(priority: .userInitiated) {
-                    try BookImporter.read(url)
-                }.value
-                let stored = try BookLibrary.store(prepared, in: modelContext)
+                let stored = try await BookImporter.importToShelf(url, in: modelContext)
                 if !selectedVolumeIDs.contains(stored.id) && selectedVolumeIDs.count < 12 {
                     selectedVolumeIDs.append(stored.id)
                 }

@@ -69,7 +69,7 @@ extension ChatDetailView {
                             }
                             .padding(.horizontal, 16).frame(minHeight: 48)
                             Divider()
-                            timelineAndComposer
+                            practiceTimeline
                                 .onAppear {
                                     if focusOnShowingReadingChat {
                                         focusOnShowingReadingChat = false
@@ -98,7 +98,7 @@ extension ChatDetailView {
         } else if writingFirst {
             if usesPhoneWorkspace { phoneWritingWorkspace } else { writingWorkspace }
         } else {
-            timelineAndComposer
+            practiceTimeline
         }
     }
 
@@ -389,7 +389,24 @@ extension ChatDetailView {
                                         throughChapter: limit,
                                         initialChapter: currentPlace.chapter
                                     )
-                                } : nil) { citation in
+                                } : nil,
+                                onCaptureImage: { attachment in
+                                    let candidate = draft.attachments + [attachment]
+                                    do {
+                                        try AttachmentProcessor.validate(candidate)
+                                        draft.attachments = candidate
+                                        if showsShelfReader {
+                                            pendingReaderCoverDismissAction = focusReadingComposer
+                                            showsShelfReader = false
+                                        } else if sheetHandoff.active == .originalBook {
+                                            dismissActiveSheet(then: focusReadingComposer)
+                                        } else {
+                                            focusReadingComposer()
+                                        }
+                                    } catch {
+                                        presentHistoryError(error.localizedDescription)
+                                    }
+                                }) { citation in
             do { try draft.addReadingCitation(citation) }
             catch { presentHistoryError(error.localizedDescription); return }
             if showsShelfReader {

@@ -50,6 +50,7 @@ struct CoachRoleplayStudioView: View {
     @State private var finishTask: Task<Void, Never>?
 
     @State private var draftInput = ""
+    @State private var dictationPrefix = ""
     @State private var replyTask: Task<Void, Never>?
     @State private var isSending = false
     @State private var isReviewingOrArchiving = false
@@ -57,6 +58,13 @@ struct CoachRoleplayStudioView: View {
     @State private var showHints = false
     @State private var showQuickKeySetup = false
     @State private var errorMessage: String?
+    @State private var reviewFailurePrompt: ReviewFailureState?
+
+    private struct ReviewFailureState: Identifiable {
+        let id = UUID()
+        let message: String
+        let archiveAfterReview: Bool
+    }
 
     init(
         target: CoachStudioTarget,
@@ -186,8 +194,18 @@ struct CoachRoleplayStudioView: View {
                 if realtimeProviderID == nil {
                     realtimeProviderID = freeSession?.preferredProviderID ?? realtimeProviders.first?.id
                 }
+                ensureTurnBasedOpeningGreetingIfNeeded()
                 if mode == .turnBased, sharedTurns.count == 1, let first = sharedTurns.first, first.speaker == .tutor {
                     speakText(first.text, automatic: true)
+                }
+            }
+            .onChange(of: mode) { _, nextMode in
+                if nextMode == .turnBased {
+                    let wasEmpty = sharedTurns.isEmpty
+                    ensureTurnBasedOpeningGreetingIfNeeded()
+                    if wasEmpty, let first = sharedTurns.first, first.speaker == .tutor {
+                        speakText(first.text, automatic: true)
+                    }
                 }
             }
             .onChange(of: voice.running) { _, running in
@@ -210,6 +228,30 @@ struct CoachRoleplayStudioView: View {
             .onDisappear {
                 replyTask?.cancel()
                 tearDownActiveAudio()
+            }
+            .alert(
+                "AI 复盘未完成",
+                isPresented: Binding(
+                    get: { reviewFailurePrompt != nil },
+                    set: { if !$0 { reviewFailurePrompt = nil } }
+                ),
+                presenting: reviewFailurePrompt
+            ) { failure in
+                Button("重试复盘") {
+                    reviewFailurePrompt = nil
+                    finishPractice(archive: failure.archiveAfterReview)
+                }
+                if failure.archiveAfterReview {
+                    Button("仅保存转写并归档") {
+                        reviewFailurePrompt = nil
+                        archivePractice()
+                    }
+                }
+                Button("取消", role: .cancel) {
+                    reviewFailurePrompt = nil
+                }
+            } message: { failure in
+                Text(failure.message)
             }
         }
         .presentationSizing(.page)
@@ -243,17 +285,19 @@ struct CoachRoleplayStudioView: View {
                 }
                 .pickerStyle(.segmented)
 
-                Button {
-                    slowPlayback.toggle()
-                } label: {
-                    Text(slowPlayback ? String(localized: "0.75x 慢速") : String(localized: "1.0x 常速"))
-                        .font(.caption2.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(slowPlayback ? theme.readableText : DS.Surface.inkSecondary)
-                        .padding(.horizontal, 10)
-                        .frame(minHeight: 34)
-                        .background(slowPlayback ? theme.softFill : DS.Surface.subtle, in: Capsule())
+                if mode == .turnBased {
+                    Button {
+                        slowPlayback.toggle()
+                    } label: {
+                        Text(slowPlayback ? String(localized: "0.75x 慢速") : String(localized: "1.0x 常速"))
+                            .font(.caption2.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(slowPlayback ? theme.readableText : DS.Surface.inkSecondary)
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: DS.TouchTarget.minimum)
+                            .background(slowPlayback ? theme.softFill : DS.Surface.subtle, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
 
             Toggle("AI 复盘", isOn: $includesAIReview)
@@ -389,7 +433,6 @@ struct CoachRoleplayStudioView: View {
                 }
             }
             .onChange(of: voice.lines.last?.text) { _, _ in
-                flushVoiceLines(ending: false)
                 proxy.scrollTo("STUDIO_BOTTOM", anchor: .bottom)
             }
         }
@@ -669,52 +712,73 @@ struct CoachRoleplayStudioView: View {
         )
     }
 
+    private func ensureTurnBasedOpeningGreetingIfNeeded() {
+        guard mode == .turnBased, !isDailyLesson, let session = freeSession, session.turns.isEmpty else { return }
+        let greeting = EnglishTutorLLMService.defaultOpeningGreeting(for: session.profile)
+        store.ensureOpeningGreetingForFreeSession(sessionID: session.id, greeting: greeting)
+    }
+
     private func toggleTurnRecording() {
         if speechCoach.isRecording {
             speechCoach.stopRecording()
             return
         }
+        dictationPrefix = draftInput.trimmingCharacters(in: .whitespacesAndNewlines)
         speechCoach.startLanguageRecording(localeIdentifier: activeSpeechLocale) { transcript, _, _ in
-            draftInput = transcript
+            let spoken = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !spoken.isEmpty else { return }
+            if dictationPrefix.isEmpty {
+                draftInput = spoken
+            } else {
+                draftInput = "\(dictationPrefix) \(spoken)"
+            }
         }
     }
 
     private func buildRealtimeInstructionsAndHistory() -> (instructions: String, history: [RealtimeHistoryTurn], tapToTalk: Bool) {
-        let history: [RealtimeHistoryTurn] = sharedTurns
+        let allHistory: [RealtimeHistoryTurn] = sharedTurns
             .filter { $0.interrupted != true && !$0.text.isEmpty }
             .suffix(10)
             .map { RealtimeHistoryTurn(role: $0.speaker == .tutor ? .assistant : .user, text: $0.text) }
 
         if isDailyLesson, let lesson = store.activeLesson {
-            var p = PracticeProfile(
-                language: "en",
-                level: store.profile.level,
-                scene: "\(lesson.title): \(lesson.scenarioBrief) (\(lesson.roleplayMission))",
-                correctDuringCall: false,
-                tapToTalk: false
-            )
-            p.scene = p.trimmedScene
-            let targets = lesson.chunks.prefix(3).map {
-                PracticeTarget(conversationID: lesson.id, messageID: $0.id, expression: $0.phrase)
-            }
-            let inst = p.instructions(
-                targets: Array(targets),
-                helpLanguage: Locale.preferredLanguages.first ?? "zh-Hans",
-                recentDialogue: history.isEmpty ? nil : "Continue naturally from the seeded history."
-            )
+            // If the learner hasn't spoken yet, pass empty history so `LiveVoiceSession.needsGreeting`
+            // triggers an immediate spoken opening instead of starting silent.
+            let history = lesson.learnerTurnCount == 0 ? [] : allHistory
+            let targetPhrases = lesson.chunks.map { "• \($0.phrase) (\($0.meaningZh))" }.joined(separator: "\n")
+            let memorySummary = store.memory.promptContextSummary()
+            let openingGuidance = lesson.learnerTurnCount == 0
+                ? "Start the conversation warmly in character right away (inspired by: \"\(lesson.tutorGreeting)\") and invite the learner to respond."
+                : "Continue the conversation naturally from the prior turns."
+            let inst = """
+            You are an engaging native English speaking coach (\(store.profile.accent.title)) conducting a live voice roleplay.
+            Level: \(store.profile.level.promptDescriptor)
+            Lesson Topic: \(lesson.title)
+            Scenario: \(lesson.scenarioBrief)
+            Learner Mission: \(lesson.roleplayMission)
+            Today's 3 Target Expressions to naturally invite (do not lecture):
+            \(targetPhrases)
+            Learner Memory Context:
+            \(memorySummary)
+            Rules:
+            - Speak naturally in 1-3 concise sentences per turn, ending with a conversational cue or question.
+            - Keep the flow natural during the live call; detailed corrections will be reviewed afterward.
+            - \(openingGuidance)
+            """
             return (inst, history, false)
         } else if let session = freeSession {
             let targets = session.targets.map {
                 PracticeTarget(conversationID: session.id, messageID: $0.id, expression: $0.expression)
             }
+            let history = session.learnerTurnCount == 0 ? [] : allHistory
             let inst = session.profile.instructions(
                 targets: targets,
                 helpLanguage: Locale.preferredLanguages.first ?? "zh-Hans",
-                recentDialogue: history.isEmpty ? nil : "Continue naturally from the seeded history."
+                recentDialogue: nil
             )
             return (inst, history, session.profile.tapToTalk)
         }
-        return ("Be a helpful language conversation partner.", history, false)
+        return ("Be a helpful language conversation partner.", allHistory, false)
     }
 
     private func startRealtimeCall(provider: ProviderConfig) {
@@ -785,7 +849,7 @@ struct CoachRoleplayStudioView: View {
 
     private func flushVoiceLines(ending: Bool) {
         guard !voice.lines.isEmpty else { return }
-        let elapsed = voice.connectedAt.map { max(0, Date().timeIntervalSince($0)) } ?? 0
+        let elapsed = voice.elapsedCallSeconds
         if isDailyLesson {
             store.syncRealtimeLinesToActiveLesson(voice.lines, ending: ending)
         } else if let session = freeSession {
@@ -874,34 +938,35 @@ struct CoachRoleplayStudioView: View {
         }
     }
 
-    private func annotateUnreviewedTurns(using destination: CoachReviewDestination, sessionID: UUID) async {
+    private func annotateUnreviewedTurns(using destination: CoachReviewDestination, sessionID: UUID) async throws {
         let sceneName = isDailyLesson
             ? (store.activeLesson?.title ?? "Daily English")
             : (freeSession?.displayTitle ?? "Language Practice")
         let level = isDailyLesson ? store.profile.level : (freeSession?.profile.level ?? .b1)
 
-        if let batch = try? await EnglishTutorLLMService.reviewRealtimeTurns(
+        let batch = try await EnglishTutorLLMService.reviewRealtimeTurns(
             language: activeLanguage,
             level: level,
             sceneTitle: sceneName,
             turns: sharedTurns,
             destination: destination,
-            context: modelContext
-        ), ledgerSessionID == sessionID {
-            if isDailyLesson {
-                store.applyTurnAnnotationsToActiveLesson(batch.annotations)
-                for card in batch.cards {
-                    store.upsertReviewCard(card, scheduleImmediately: false)
-                }
-            } else if let session = freeSession {
-                store.applyReviewAndFinishFreeSession(
-                    sessionID: session.id,
-                    annotations: batch.annotations,
-                    newCards: batch.cards,
-                    summary: batch.summary,
-                    markCompleted: false
-                )
+            context: modelContext,
+            sessionID: sessionID
+        )
+        guard ledgerSessionID == sessionID else { return }
+        if isDailyLesson {
+            store.applyTurnAnnotationsToActiveLesson(batch.annotations)
+            for card in batch.cards {
+                store.upsertReviewCard(card, scheduleImmediately: false)
             }
+        } else if let session = freeSession {
+            store.applyReviewAndFinishFreeSession(
+                sessionID: session.id,
+                annotations: batch.annotations,
+                newCards: batch.cards,
+                summary: batch.summary,
+                markCompleted: false
+            )
         }
     }
 
@@ -937,21 +1002,32 @@ struct CoachRoleplayStudioView: View {
                 isReviewingOrArchiving = true
                 finishTask = Task { @MainActor in
                     defer { isReviewingOrArchiving = false }
-                    if annotate { await annotateUnreviewedTurns(using: destination, sessionID: sessionID) }
-                    guard !Task.isCancelled, archive, ledgerSessionID == sessionID else { return }
-                    var summary: String?
-                    var updatedNotes: String?
-                    if summarize, let lesson = store.activeLesson {
-                        let noteStamp = store.memory.tutorNotesUpdatedAt
-                        let result = try? await EnglishTutorLLMService.summarizeLessonForJournal(
-                            lesson: lesson, profile: store.profile, memory: store.memory,
-                            destination: destination, context: modelContext
+                    do {
+                        if annotate {
+                            try await annotateUnreviewedTurns(using: destination, sessionID: sessionID)
+                        }
+                        guard !Task.isCancelled, archive, ledgerSessionID == sessionID else { return }
+                        var summary: String?
+                        var updatedNotes: String?
+                        if summarize, let lesson = store.activeLesson {
+                            let noteStamp = store.memory.tutorNotesUpdatedAt
+                            let result = try await EnglishTutorLLMService.summarizeLessonForJournal(
+                                lesson: lesson, profile: store.profile, memory: store.memory,
+                                destination: destination, context: modelContext
+                            )
+                            summary = result.tutorSummary
+                            if noteStamp == store.memory.tutorNotesUpdatedAt { updatedNotes = result.updatedTutorNotes }
+                        }
+                        guard !Task.isCancelled, ledgerSessionID == sessionID else { return }
+                        archivePractice(summary: summary, updatedNotes: updatedNotes)
+                    } catch is CancellationError {
+                    } catch {
+                        guard ledgerSessionID == sessionID else { return }
+                        reviewFailurePrompt = ReviewFailureState(
+                            message: error.localizedDescription,
+                            archiveAfterReview: archive
                         )
-                        summary = result?.tutorSummary
-                        if noteStamp == store.memory.tutorNotesUpdatedAt { updatedNotes = result?.updatedTutorNotes }
                     }
-                    guard !Task.isCancelled, ledgerSessionID == sessionID else { return }
-                    archivePractice(summary: summary, updatedNotes: updatedNotes)
                 }
             }
         }

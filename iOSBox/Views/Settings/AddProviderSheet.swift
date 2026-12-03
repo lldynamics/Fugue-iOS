@@ -33,6 +33,22 @@ struct AddProviderSheet: View {
             Form {
                 if let saveError { Text(saveError).foregroundStyle(DS.StatusText.error) }
                 ProviderSetupPicker(draft: $draft)
+                if draft.serviceID == "custom_openai" || draft.serviceID == "ollama" {
+                    Section {
+                        TextField("Base URL（如 https://api.example.com/v1）", text: $draft.baseURL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                        Text("实际对话端点：\(EndpointResolver.previewChatEndpoint(baseURL: draft.baseURL, protocolType: draft.protocolType))")
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                        InsecureHTTPWarningView(baseURL: draft.baseURL)
+                    } header: {
+                        Text("接口地址")
+                    } footer: {
+                        Text("先填写接口地址，再填入对应 API Key；更改地址域名时会自动清空密钥以防误发。")
+                    }
+                }
                 ProviderSetupKeySection(draft: $draft)
                 Section {
                     DisclosureGroup("高级设置", isExpanded: $showingAdvanced) {

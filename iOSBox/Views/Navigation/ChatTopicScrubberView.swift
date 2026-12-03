@@ -115,7 +115,7 @@ struct ChatTopicScrubberView: View {
                             }
                     )
                 }
-                .frame(width: 24, height: CGFloat(items.count) * 10 + 16)
+                .frame(width: DS.TouchTarget.minimum, height: CGFloat(items.count) * 10 + 16)
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("问题目录")

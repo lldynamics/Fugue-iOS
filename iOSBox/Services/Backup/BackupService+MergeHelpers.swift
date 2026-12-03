@@ -95,7 +95,7 @@ extension BackupService {
         enum Key: String, CodingKey {
             case archive, versionedArchive, formatVersion, conversations, hotConversations, messages, assistanceMetadata, revisions, attachments
             case providers, presets, requests, memories, books, annotations, tombstones
-            case personaProfiles, shelfPositions, memoryCollections
+            case personaProfiles, shelfPositions, memoryCollections, blindCases, capabilityProbes, mcpServers
         }
 
         let recordsUsed: Int
@@ -116,7 +116,7 @@ extension BackupService {
                 let version = try archive.decode(Int.self, forKey: .formatVersion)
                 guard version <= BackupArchive.currentFormatVersion else { throw BackupError.newerFormat(version) }
                 for key in [Key.providers, .presets, .requests, .memories, .books, .annotations, .tombstones,
-                            .personaProfiles, .shelfPositions, .memoryCollections] {
+                            .personaProfiles, .shelfPositions, .memoryCollections, .blindCases, .capabilityProbes, .mcpServers] {
                     if archive.contains(key), try !archive.decodeNil(forKey: key) {
                         let items = try archive.nestedUnkeyedContainer(forKey: key)
                         try Self.count(items, limit: records, budget: &records)
@@ -182,6 +182,7 @@ extension BackupService {
         var clearedHistoryIDs: [UUID] = []
         var removedBookmarks: [(UUID, UUID)] = []
         var deletedBookIDs: [UUID] = []
+        var originalPDFs: [UUID: String] = [:]
         var restoredBookDigests = Set<String>()
         var deletedPresetIDs: [UUID] = []
         var deletedMemoryIDs: [UUID] = []
@@ -268,6 +269,15 @@ extension BackupService {
             throw error
         }
 
+        // Publish immutable originals only for books whose import committed.
+        for (id, digest) in sidecars.originalPDFs {
+            let store = staging?.store ?? CASBlobStore.shared
+            guard let data = store.loadData(forDigest: digest, maximumBytes: BookImporter.maximumFileBytes) else {
+                throw BackupError.unrecognizedFormat
+            }
+            try BookPDFSourceStore.shared.save(pdfData: data, for: id)
+        }
+
         // Only mutate sidecar stores after the SwiftData transaction has committed cleanly.
         if !sidecars.cachePrices.isEmpty {
             try? LedgerPriceRecovery.publish(in: context.container, notify: false)
@@ -301,6 +311,7 @@ extension BackupService {
         }
         for bookID in sidecars.deletedBookIDs {
             BackgroundPDFOCRQueue.shared.cancel(bookID: bookID, in: context.container)
+            BookPDFSourceStore.shared.remove(volumeID: bookID)
             try? knowledgeStore.removeVolume(bookID)
             Task {
                 await ProjectKnowledgeSearch.shared.invalidate(volumeID: bookID)
@@ -333,6 +344,17 @@ extension BackupService {
            !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
             do { try EnglishCoachStore.shared.mergeImported(incomingEnglish) }
             catch { summary.englishCoachWriteFailed = true }
+        }
+        if case .full(let archive) = backup, isPersistent {
+            if let incomingBlind = archive.blindCases, !incomingBlind.isEmpty {
+                _ = try? BlindLibrary.mergeImported(incomingBlind)
+            }
+            if let incomingProbes = archive.capabilityProbes, !incomingProbes.isEmpty {
+                CapabilityProbe.mergeImported(incomingProbes)
+            }
+            if let incomingMCP = archive.mcpServers, !incomingMCP.isEmpty {
+                MCPServerStore.shared.mergeImported(incomingMCP)
+            }
         }
         if case .full(let archive) = backup,
            let targetFriendStore = friendMemoryStore ?? (isPersistent ? FriendMemoryStore.shared : nil) {

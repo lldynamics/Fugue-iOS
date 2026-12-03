@@ -1,5 +1,6 @@
 import Foundation
 import FugueCore
+import FugueLLM
 import FuguePersistence
 import SwiftData
 import os
@@ -28,6 +29,7 @@ enum BackupService {
             }
         }
         for draft in drafts?.values ?? [:].values { try validate(draft.attachments) }
+        for item in archive.blindCases ?? [] { try validate(item.attachments) }
     }
 
     static func countRevisions(in message: MessageBackup, remaining: inout Int) throws {
@@ -114,6 +116,18 @@ enum BackupService {
         var budget = ContentBudget(remaining: limit)
         for chat in archive.conversations { try budget.count(chat) }
         for book in archive.books ?? [] { try budget.count(book) }
+        for item in archive.blindCases ?? [] {
+            try budget.count(item.prompt)
+            try budget.count(item.rubric)
+            for attachment in item.attachments { try budget.countAttachment(attachment) }
+            for round in item.rounds {
+                try budget.count(round.vote)
+                for answer in round.answers {
+                    try budget.count(answer.model)
+                    try budget.count(answer.text)
+                }
+            }
+        }
     }
 
     enum DecodedBackup {
@@ -171,6 +185,9 @@ enum BackupService {
         let tombstones: [SyncTombstone]
         let english: EnglishCoachStore.PersistedState?
         let friendMemories: FriendMemoryStore.PersistedState?
+        let blindCases: [BlindCase]?
+        let capabilityProbes: [CapabilityProbe.Snapshot]?
+        let mcpServers: [MCPServerConfig]?
         let hasDraft: @Sendable (UUID) -> Bool
     }
 
@@ -185,11 +202,26 @@ enum BackupService {
         let isPersistent = !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly)
         let hasDraft: @Sendable (UUID) -> Bool
         if isPersistent { hasDraft = ChatDraftStore.shared.backupDraftPresence() } else { hasDraft = { _ in false } }
+        let blindCases: [BlindCase]? = isPersistent ? {
+            let items = (try? BlindLibrary.read()) ?? []
+            return items.isEmpty ? nil : items
+        }() : nil
+        let probes: [CapabilityProbe.Snapshot]? = isPersistent ? {
+            let items = CapabilityProbe.exportAll()
+            return items.isEmpty ? nil : items
+        }() : nil
+        let mcpServers: [MCPServerConfig]? = isPersistent ? {
+            let items = MCPServerStore.shared.exportSanitizedServers()
+            return items.isEmpty ? nil : items
+        }() : nil
         return SidecarSnapshot(bindings: try knowledgeStore.readableBindings(),
                                includeMemoryCollections: tombstoneStore == nil,
                                tombstones: try tombstoneStore?.allTombstones() ?? [],
                                english: isPersistent ? try EnglishCoachStore.shared.snapshotForBackup() : nil,
                                friendMemories: try (friendMemoryStore ?? (isPersistent ? .shared : nil))?.exportState(),
+                               blindCases: blindCases,
+                               capabilityProbes: probes,
+                               mcpServers: mcpServers,
                                hasDraft: hasDraft)
     }
 
@@ -314,7 +346,10 @@ enum BackupService {
             englishCoach: sidecars.english,
             annotations: try context.fetch(FetchDescriptor<ReadingAnnotation>()).map(\.snapshot),
             memoryCollections: collections.isEmpty ? nil : collections,
-            friendMemories: sidecars.friendMemories
+            friendMemories: sidecars.friendMemories,
+            blindCases: sidecars.blindCases,
+            capabilityProbes: sidecars.capabilityProbes,
+            mcpServers: sidecars.mcpServers
         )
     }
 
@@ -533,6 +568,10 @@ extension BackupService {
             }
             if var books = archive.books {
                 for i in books.indices {
+                    if let digest = books[i].originalPDFDigest {
+                        books[i].originalPDFData = try bytes(digest, inline: books[i].originalPDFData, base64: true)
+                        books[i].originalPDFDigest = nil
+                    }
                     guard let manifest = books[i].chapterManifest, !manifest.isEmpty else { continue }
                     guard manifest.count <= BookManuscript.maximumChapters else { throw BackupError.fileTooLarge }
                     if books[i].chapters.isEmpty {
@@ -548,6 +587,12 @@ extension BackupService {
                     books[i].chapterManifest = nil
                 }
                 archive.books = books
+            }
+            if var blindCases = archive.blindCases {
+                for i in blindCases.indices {
+                    blindCases[i].attachments = try blindCases[i].attachments.map { try attachment($0) }
+                }
+                archive.blindCases = blindCases
             }
         }
 

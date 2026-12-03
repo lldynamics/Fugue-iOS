@@ -4,6 +4,7 @@ struct PDFOCRJobRow: View {
     let job: PDFOCRJobProgress
     let queue: BackgroundPDFOCRQueue
     let theme: DS.AccentTheme
+    @State private var confirmCancel = false
 
     private var tint: Color {
         switch job.status {
@@ -29,7 +30,7 @@ struct PDFOCRJobRow: View {
                 Spacer()
                 switch job.status {
                 case .running:
-                    Button("取消") { queue.cancel(bookID: job.id) }
+                    Button("取消") { confirmCancel = true }
                 case .completed:
                     Button("完成") { queue.dismissFinished(bookID: job.id) }
                 case .failed, .noReadableText:
@@ -38,6 +39,16 @@ struct PDFOCRJobRow: View {
             }
             .buttonStyle(.borderless)
             .frame(minHeight: DS.TouchTarget.minimum)
+            .confirmationDialog(
+                "停止后台文字识别？",
+                isPresented: $confirmCancel,
+                titleVisibility: .visible
+            ) {
+                Button("停止识别", role: .destructive) { queue.cancel(bookID: job.id) }
+                Button("继续识别", role: .cancel) {}
+            } message: {
+                Text("已识别的 \(job.completedPages) 页会保留，剩余页面可稍后在书架中恢复识别。")
+            }
 
             ProgressView(value: job.fractionCompleted).tint(tint)
             if !job.omittedLegacyPages.isEmpty {

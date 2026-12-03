@@ -60,8 +60,8 @@ extension ChatDetailView {
         )
         options.authorizedGroupMentions = plan.mentionOnly ? plan.groupMentions : nil
         let usesTools = !conversation.isArenaMode && !conversation.isGroupMode && conversation.assistanceSettings.enableAgentTools
-        let usesSearch = options.searchQuery != nil || (usesTools && TavilySearchClient.isConfigured)
-        let searchConfigured = TavilySearchClient.isConfigured
+        let usesSearch = options.searchQuery != nil || (usesTools && WebSearchClient.isConfigured)
+        let searchConfigured = WebSearchClient.isConfigured
         let reviewedTurns = ConversationTree.reviewSnapshot(in: conversation)
         let recipientSnapshot = recipientIdentities(for: targets)
         let settingsSnapshot = conversation.assistanceSettingsData
@@ -82,7 +82,7 @@ extension ChatDetailView {
                   memorySnapshot == reviewMemories(),
                   recipientSnapshot == recipientIdentities(for: targets),
                   reviewedTurns == ConversationTree.reviewSnapshot(in: conversation),
-                  !usesSearch || TavilySearchClient.isConfigured == searchConfigured,
+                  !usesSearch || WebSearchClient.isConfigured == searchConfigured,
                   usesTools == (!conversation.isArenaMode && !conversation.isGroupMode && conversation.assistanceSettings.enableAgentTools),
                   let latest = engine.sendTargets(text: text, attachments: attachments, in: conversation,
                                                   providers: providers, override: options.overrideTarget,

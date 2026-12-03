@@ -1,6 +1,8 @@
 import AVFAudio
 import FugueCore
 import FugueLLM
+import PDFKit
+import PhotosUI
 import SwiftData
 import SwiftUI
 
@@ -16,6 +18,7 @@ struct ConversationVoiceView<Timeline: View>: View {
     @Query(sort: \PersonalMemory.createdAt) private var memories: [PersonalMemory]
     @AppStorage("chat.liveVoice.providerID") private var preferredID = ""
     @AppStorage("chat.liveVoice.tapToTalk") private var preferTapToTalk = false
+    @AppStorage("chat.liveVoice.enableTools") private var enableInCallTools = true
 
     @State private var providerID: UUID?
     @State private var excluded = Set<UUID>()
@@ -30,6 +33,11 @@ struct ConversationVoiceView<Timeline: View>: View {
     @State private var visible = false
     @State private var oldIdleTimer: Bool?
     @State private var startTask: Task<Void, Never>?
+    @State private var showCameraPicker = false
+    @State private var showPhotoPicker = false
+    @State private var selectedPhotoItem: PhotosPickerItem?
+    @State private var showBookPagePicker = false
+    @State private var proposedCallMemories: [String] = []
 
     private var theme: DS.AccentTheme { AppPreferences.shared.accentTheme }
 
@@ -49,6 +57,24 @@ struct ConversationVoiceView<Timeline: View>: View {
 
     private var selectedMemoryIDs: Set<UUID> {
         Set(allowedMemories.map(\.id)).subtracting(excluded)
+    }
+
+    private var boundVolumeIDs: [UUID] {
+        LiveVoiceToolCoordinator.boundVolumeIDs(for: chat)
+    }
+
+    private var canProposeMemoryInCall: Bool {
+        !omitMemory && chat.assistanceSettings.usePersonalMemory
+    }
+
+    private var shareablePDFBooks: [(id: UUID, title: String, pdfURL: URL)] {
+        boundVolumeIDs.compactMap { id in
+            guard BookPDFSourceStore.shared.hasOriginalPDF(for: id),
+                  let book = try? BookLibrary.find(id, in: context) else {
+                return nil
+            }
+            return (id: book.id, title: book.title, pdfURL: BookPDFSourceStore.shared.fileURL(for: book.id))
+        }
     }
 
     private func snapshot(_ target: ResolvedModelTarget, now: Date) -> ConversationVoiceContext {
@@ -95,6 +121,27 @@ struct ConversationVoiceView<Timeline: View>: View {
                 preferredID = target.providerID.uuidString
                 providerID = target.providerID
                 connectingAccount = false
+            }
+        }
+        .sheet(isPresented: $showCameraPicker) {
+            CameraPickerView { image in
+                Task { await voice.sendImage(image) }
+            }
+        }
+        .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhotoItem, matching: .images)
+        .onChange(of: selectedPhotoItem) { _, newItem in
+            guard let newItem else { return }
+            selectedPhotoItem = nil
+            Task {
+                if let data = try? await newItem.loadTransferable(type: Data.self),
+                   let image = UIImage(data: data) {
+                    await voice.sendImage(image)
+                }
+            }
+        }
+        .sheet(isPresented: $showBookPagePicker) {
+            LiveCallBookPDFPageSheet(books: shareablePDFBooks) { image, caption in
+                Task { await voice.sendImage(image, caption: caption) }
             }
         }
         .aiConsentSheet(consent)
@@ -215,6 +262,20 @@ struct ConversationVoiceView<Timeline: View>: View {
                             .font(.caption.weight(.semibold))
                         }
 
+                        if !boundVolumeIDs.isEmpty || canProposeMemoryInCall {
+                            Divider().overlay(DS.Surface.hairline)
+                            Toggle(isOn: $enableInCallTools) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("通话中启用本地工具")
+                                        .font(.caption.weight(.semibold))
+                                    Text("允许模型在通话中检索绑定书籍（遵循防剧透进度）或提议记入个人记忆。")
+                                        .font(.caption2)
+                                        .foregroundStyle(DS.Surface.inkSecondary)
+                                }
+                            }
+                            .tint(theme.solidFill)
+                        }
+
                         if let provider = selectedAccount {
                             let chosenModel = RealtimeModelDiscoveryPicker.resolvedModelID(for: provider)
                             Button {
@@ -231,7 +292,7 @@ struct ConversationVoiceView<Timeline: View>: View {
                             .disabled(chosenModel.isEmpty)
                             .accessibilityIdentifier("chatLive.start")
 
-                            Text("仅在前台传送麦克风声音与当前分支近期文字至 \(provider.name)（切后台自动落盘暂停，附件原件不会随通话上传）。")
+                            Text("仅在前台传送麦克风声音与当前分支近期文字至 \(provider.name)（切后台自动落盘暂停；仅在你主动点击「发画面」时上传单帧图片）。")
                                 .font(.caption2)
                                 .foregroundStyle(DS.Surface.inkSecondary)
                         }
@@ -262,12 +323,57 @@ struct ConversationVoiceView<Timeline: View>: View {
                         .foregroundStyle(DS.StatusText.error)
                 }
 
+                if let proposed = proposedCallMemories.first {
+                    HStack(spacing: DS.Spacing.sm) {
+                        Image(systemName: "brain.head.profile")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(theme.readableText)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("模型提议保存记忆")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(DS.Surface.inkSecondary)
+                            Text(proposed)
+                                .font(.caption)
+                                .foregroundStyle(.primary)
+                                .lineLimit(2)
+                        }
+                        Spacer(minLength: 0)
+                        Button("记住") {
+                            saveProposedCallMemory(proposed)
+                        }
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(theme.solidForeground)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(theme.solidFill, in: Capsule())
+                        .buttonStyle(.plain)
+
+                        Button("忽略") {
+                            proposedCallMemories.removeFirst()
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(DS.Surface.inkSecondary)
+                        .buttonStyle(.plain)
+                    }
+                    .padding(DS.Spacing.sm)
+                    .background(DS.Surface.card, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                            .strokeBorder(DS.Surface.hairline, lineWidth: 1)
+                    )
+                    .frame(maxWidth: 760)
+                    .padding(.horizontal, DS.Spacing.md)
+                }
+
                 RealtimeVoiceCallControlBar(
                     voice: voice,
                     providerName: activeProviderName,
                     modelID: activeModelID,
                     endButtonTitle: voice.running ? String(localized: "结束通话") : String(localized: "返回对话"),
                     endButtonAccessibilityID: "chatLive.end",
+                    onCaptureCamera: { showCameraPicker = true },
+                    onPickPhoto: { showPhotoPicker = true },
+                    onShareBookPage: shareablePDFBooks.isEmpty ? nil : { showBookPagePicker = true },
                     onResumeInterrupted: (!voice.running && selectedAccount != nil) ? {
                         if let account = selectedAccount {
                             resumeInSameBranch(account)
@@ -324,7 +430,35 @@ struct ConversationVoiceView<Timeline: View>: View {
             )
             writer = sink
             voice.lines = []
+            proposedCallMemories = []
             voice.checkpoint = { lines in try sink.save(lines) }
+            let boundIDs = boundVolumeIDs
+            let chapterLimits = chat.readingChapterLimits
+            let tools = enableInCallTools
+                ? LiveVoiceToolCoordinator.definitions(
+                    hasBoundBooks: !boundIDs.isEmpty,
+                    allowMemoryProposals: canProposeMemoryInCall
+                )
+                : []
+            if tools.isEmpty {
+                voice.toolHandler = nil
+            } else {
+                voice.toolHandler = { callID, name, argumentsJSON in
+                    await LiveVoiceToolCoordinator.execute(
+                        callID: callID,
+                        name: name,
+                        argumentsJSON: argumentsJSON,
+                        boundVolumeIDs: boundIDs,
+                        chapterLimits: chapterLimits,
+                        context: context,
+                        onProposeMemory: { fact in
+                            if !proposedCallMemories.contains(fact), proposedCallMemories.count < 5 {
+                                proposedCallMemories.append(fact)
+                            }
+                        }
+                    )
+                }
+            }
             SpeechService.shared.stopSpeaking()
             SpeechService.shared.stopDictationIfActive()
             startTask?.cancel()
@@ -336,6 +470,7 @@ struct ConversationVoiceView<Timeline: View>: View {
                     approval: microphone,
                     tapToTalk: preferTapToTalk,
                     chatContext: prepared,
+                    tools: tools,
                     ledgerConversationID: chat.id,
                     isCurrent: current
                 )
@@ -365,6 +500,17 @@ struct ConversationVoiceView<Timeline: View>: View {
         }
     }
 
+    private func saveProposedCallMemory(_ fact: String) {
+        let trimmed = fact.trimmingCharacters(in: .whitespacesAndNewlines)
+        proposedCallMemories.removeAll { $0 == fact }
+        guard !trimmed.isEmpty, memories.count < PersonalMemory.maximumCount else { return }
+        if !memories.contains(where: { $0.content.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            let item = PersonalMemory(content: String(trimmed.prefix(PersonalMemory.maximumCharacters)))
+            context.insert(item)
+            try? context.save()
+        }
+    }
+
     private func stopImmediately() {
         startTask?.cancel()
         startTask = nil
@@ -372,5 +518,130 @@ struct ConversationVoiceView<Timeline: View>: View {
             voice.stop()
         }
         saveAndReleaseAudio()
+    }
+}
+
+private struct LiveCallBookPDFPageSheet: View {
+    let books: [(id: UUID, title: String, pdfURL: URL)]
+    let onSendPage: (UIImage, String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var selectedBookIndex = 0
+    @State private var pageIndex = 0
+    @State private var pageCount = 1
+    @State private var previewImage: UIImage?
+
+    private var theme: DS.AccentTheme { AppPreferences.shared.accentTheme }
+
+    private var activeBook: (id: UUID, title: String, pdfURL: URL)? {
+        guard books.indices.contains(selectedBookIndex) else { return books.first }
+        return books[selectedBookIndex]
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: DS.Spacing.md) {
+                if books.count > 1 {
+                    Picker("选择书籍", selection: $selectedBookIndex) {
+                        ForEach(Array(books.enumerated()), id: \.offset) { idx, book in
+                            Text(book.title).tag(idx)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, DS.Spacing.md)
+                }
+
+                Group {
+                    if let previewImage {
+                        Image(uiImage: previewImage)
+                            .resizable()
+                            .scaledToFit()
+                            .clipShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                                    .strokeBorder(DS.Surface.hairline, lineWidth: 1)
+                            )
+                    } else {
+                        ContentUnavailableView("无法预览此 PDF 页面", systemImage: "doc.questionmark")
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.horizontal, DS.Spacing.md)
+
+                HStack(spacing: DS.Spacing.md) {
+                    Button {
+                        if pageIndex > 0 { pageIndex -= 1 }
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .frame(width: 44, height: 44)
+                            .background(DS.Surface.subtle, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(pageIndex <= 0)
+
+                    Text("第 \(pageIndex + 1) / \(max(1, pageCount)) 页")
+                        .font(.subheadline.monospacedDigit().weight(.semibold))
+
+                    Button {
+                        if pageIndex + 1 < pageCount { pageIndex += 1 }
+                    } label: {
+                        Image(systemName: "chevron.right")
+                            .frame(width: 44, height: 44)
+                            .background(DS.Surface.subtle, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(pageIndex + 1 >= pageCount)
+                }
+
+                Button {
+                    guard let book = activeBook, let previewImage else { return }
+                    let caption = String(localized: "这是《\(book.title)》第 \(pageIndex + 1) 页的画面，请结合当前讨论查看。")
+                    onSendPage(previewImage, caption)
+                    dismiss()
+                } label: {
+                    Label("发送这一页到通话", systemImage: "paperplane.fill")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(theme.solidForeground)
+                        .frame(maxWidth: .infinity, minHeight: 46)
+                        .background(theme.solidFill, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(previewImage == nil)
+                .padding(.horizontal, DS.Spacing.md)
+                .padding(.bottom, DS.Spacing.md)
+            }
+            .padding(.top, DS.Spacing.sm)
+            .background(DS.Surface.grouped.ignoresSafeArea())
+            .navigationTitle("发送书页画面")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+            }
+            .onAppear { reloadBook(resetPage: true) }
+            .onChange(of: selectedBookIndex) { _, _ in reloadBook(resetPage: true) }
+            .onChange(of: pageIndex) { _, _ in reloadBook(resetPage: false) }
+        }
+    }
+
+    private func reloadBook(resetPage: Bool) {
+        guard let book = activeBook else {
+            previewImage = nil
+            pageCount = 0
+            return
+        }
+        if let doc = PDFDocument(url: book.pdfURL) {
+            pageCount = max(1, doc.pageCount)
+            if resetPage || pageIndex >= pageCount {
+                pageIndex = 0
+            }
+        }
+        previewImage = BookPDFSourceStore.renderCroppedRegion(
+            pdfURL: book.pdfURL,
+            pageIndex: pageIndex,
+            normalizedRect: CGRect(x: 0, y: 0, width: 1, height: 1),
+            scale: 1.5
+        )
     }
 }

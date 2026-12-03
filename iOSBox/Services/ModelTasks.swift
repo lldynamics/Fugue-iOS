@@ -139,7 +139,7 @@ enum CapabilityProbe: String, CaseIterable, Identifiable {
         case .json: String(localized: "结构化输出")
         }
     }
-    struct Result: Codable {
+    struct Result: Codable, Equatable, Sendable {
         let passed: Bool?
         let date: Date
         let detail: String
@@ -158,6 +158,55 @@ enum CapabilityProbe: String, CaseIterable, Identifiable {
             guard let passed, let confirmedAt else { return String(localized: "能力待确认") + " · " + latest }
             let previous = passed ? String(localized: "上次通过") : String(localized: "上次未通过校验")
             return previous + " " + confirmedAt.formatted(date: .abbreviated, time: .omitted) + " · " + latest
+        }
+    }
+
+    struct Snapshot: Codable, Equatable, Sendable {
+        var key: String
+        var result: Result
+
+        var isValid: Bool {
+            key.hasPrefix("model.probe.") && key.utf8.count <= 160 && result.detail.utf8.count <= 128
+        }
+    }
+
+    static let maximumExportedProbes = 2_000
+
+    static func exportAll(defaults: UserDefaults = .standard) -> [Snapshot] {
+        let decoder = JSONDecoder()
+        return defaults.dictionaryRepresentation()
+            .compactMap { key, rawValue -> Snapshot? in
+                guard key.hasPrefix("model.probe."),
+                      let data = rawValue as? Data,
+                      let decoded = try? decoder.decode(Result.self, from: data) else {
+                    return nil
+                }
+                let snap = Snapshot(key: key, result: decoded)
+                return snap.isValid ? snap : nil
+            }
+            .sorted { $0.key < $1.key }
+            .prefix(maximumExportedProbes)
+            .map { $0 }
+    }
+
+    static func mergeImported(_ snapshots: [Snapshot], defaults: UserDefaults = .standard) {
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+        for snap in snapshots.prefix(maximumExportedProbes) where snap.isValid {
+            if let existingData = defaults.data(forKey: snap.key),
+               let existing = try? decoder.decode(Result.self, from: existingData) {
+                let existingConfirmed = existing.confirmedAt ?? (existing.isInconclusive ? .distantPast : existing.date)
+                let incomingConfirmed = snap.result.confirmedAt ?? (snap.result.isInconclusive ? .distantPast : snap.result.date)
+                if incomingConfirmed < existingConfirmed {
+                    continue
+                }
+                if incomingConfirmed == existingConfirmed && snap.result.date <= existing.date {
+                    continue
+                }
+            }
+            if let encoded = try? encoder.encode(snap.result) {
+                defaults.set(encoded, forKey: snap.key)
+            }
         }
     }
 

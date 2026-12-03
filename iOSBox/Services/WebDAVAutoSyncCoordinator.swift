@@ -237,11 +237,13 @@ final class WebDAVAutoSyncCoordinator {
     func markLocalDataChanged() {
         guard !isApplyingRemoteMerge else { return }
         localChangeGeneration &+= 1
+        S3FugueSyncCoordinator.shared.markLocalDataChanged()
     }
 
     func markWorkspaceChanged(in context: ModelContext) {
         guard !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) else { return }
         AppPreferences.shared.webDAVWorkspaceChangeID = UUID().uuidString
+        S3FugueSyncCoordinator.shared.markLocalDataChanged()
     }
 
     func checkRemoteStatus(

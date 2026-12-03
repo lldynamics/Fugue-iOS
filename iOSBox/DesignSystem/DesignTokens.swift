@@ -113,6 +113,11 @@ enum DS {
         static func prose(size: CGFloat, serif: Bool, weight: Font.Weight = .regular) -> Font {
             .system(size: size, weight: weight, design: serif ? .serif : .default)
         }
+
+        /// Dynamic-Type-scaling editorial prose font for cards, reasoning notes, and transcripts.
+        static func prose(_ style: Font.TextStyle, serif: Bool, weight: Font.Weight = .regular) -> Font {
+            .system(style, design: serif ? .serif : .default, weight: weight)
+        }
     }
 
     /// Readable foregrounds for status text on the standard system surfaces.

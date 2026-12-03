@@ -1,0 +1,74 @@
+import Foundation
+import FugueCore
+import FugueLLM
+import Testing
+
+@Suite("Remote MCP Protocol Client Tests")
+struct RemoteMCPClientTests {
+    @Test("Endpoint validation allows HTTPS and LAN HTTP while rejecting public HTTP and credentialed URLs")
+    func endpointValidation() throws {
+        let https = try RemoteMCPClient.validateEndpoint("https://mcp.example.com/v1/mcp")
+        #expect(https.absoluteString == "https://mcp.example.com/v1/mcp")
+
+        let lan = try RemoteMCPClient.validateEndpoint("http://192.168.1.10:3000/mcp")
+        #expect(lan.host == "192.168.1.10")
+
+        #expect(throws: RemoteMCPError.insecurePublicHTTP) {
+            _ = try RemoteMCPClient.validateEndpoint("http://mcp.example.com/mcp")
+        }
+        #expect(throws: RemoteMCPError.invalidEndpoint) {
+            _ = try RemoteMCPClient.validateEndpoint("https://user:secret@mcp.example.com/mcp")
+        }
+    }
+
+    @Test("JSON-RPC parser decodes direct JSON and SSE event streams and surfaces RPC errors")
+    func parseJSONAndSSEResponses() throws {
+        let directJSON = """
+        {"jsonrpc":"2.0","id":"req-1","result":{"content":[{"type":"text","text":"Issue #42 created"}]}}
+        """
+        let direct = try RemoteMCPClient.parseJSONRPCResponse(
+            data: Data(directJSON.utf8),
+            contentType: "application/json",
+            expectedID: "req-1"
+        )
+        let directResult = try #require(direct["result"] as? [String: Any])
+        #expect(RemoteMCPClient.extractResultText(from: directResult) == "Issue #42 created")
+
+        let ssePayload = """
+        event: message
+        data: {"jsonrpc":"2.0","method":"notifications/progress","params":{"progress":1}}
+
+        event: message
+        data: {"jsonrpc":"2.0","id":"req-2","result":{"content":[{"type":"text","text":"Streamed MCP result"}]}}
+
+        """
+        let sse = try RemoteMCPClient.parseJSONRPCResponse(
+            data: Data(ssePayload.utf8),
+            contentType: "text/event-stream",
+            expectedID: "req-2"
+        )
+        let sseResult = try #require(sse["result"] as? [String: Any])
+        #expect(RemoteMCPClient.extractResultText(from: sseResult) == "Streamed MCP result")
+
+        let errorPayload = """
+        {"jsonrpc":"2.0","id":"req-3","error":{"code":-32602,"message":"Invalid params"}}
+        """
+        #expect(throws: RemoteMCPError.rpcError(-32602, "Invalid params")) {
+            _ = try RemoteMCPClient.parseJSONRPCResponse(
+                data: Data(errorPayload.utf8),
+                contentType: "application/json",
+                expectedID: "req-3"
+            )
+        }
+    }
+
+    @Test("Namespaced tool IDs stay within 64 ASCII characters without collisions")
+    func namespacedToolNaming() {
+        let server = MCPServerConfig(name: "GitHub", endpointURL: "https://mcp.github.example/mcp")
+        let longName = "create_or_update_repository_pull_request_review_comment_with_extra_long_suffix"
+        let toolID = server.namespacedToolName(for: longName)
+        #expect(toolID.count <= 64)
+        #expect(toolID.hasPrefix("mcp__\(server.shortPrefix)__"))
+        #expect(toolID.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") })
+    }
+}

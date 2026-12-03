@@ -30,6 +30,7 @@ enum PDFOCRService {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = true
+        request.automaticallyDetectsLanguage = true
         request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US", "ja-JP"]
 
         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])

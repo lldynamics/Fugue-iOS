@@ -96,9 +96,10 @@ public enum AnthropicAdapter {
                 }
                 return false
             },
-            consumeStream: { bytes, _, touch, continuation in
+            consumeStream: { bytes, response, touch, continuation in
                 try await consumeAcceptedResponse(
                     bytes: bytes,
+                    response: response,
                     onActivity: touch,
                     continuation: continuation
                 )
@@ -108,9 +109,20 @@ public enum AnthropicAdapter {
 
     private static func consumeAcceptedResponse(
         bytes: URLSession.AsyncBytes,
+        response: URLResponse,
         onActivity: @escaping @Sendable () -> Void,
         continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
     ) async throws {
+        let contentType = (response as? HTTPURLResponse)?
+            .value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
+        if contentType.contains("application/json") && !contentType.contains("event-stream") {
+            continuation.yield(.nonStreamingResponse)
+            let fullData = try await OpenAIResponsesAdapter.readNonStreamingData(bytes, onActivity: onActivity)
+            for event in try parseNonStreamingResponse(fullData) {
+                continuation.yield(event)
+            }
+            return
+        }
         var completed = false
         var baseInputTokens: Int?
         var inputTokens: Int?
@@ -318,6 +330,90 @@ public enum AnthropicAdapter {
         }
         let resolvedID = entry.id.isEmpty ? UUID().uuidString : entry.id
         continuation.yield(.toolCall(LLMToolCall(id: resolvedID, name: trimmedName, argumentsJSON: finalJSON)))
+    }
+
+    public static func parseNonStreamingResponse(_ data: Data) throws -> [LLMStreamEvent] {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw LLMError.emptyResponse
+        }
+        if let err = obj["error"] as? [String: Any], let msg = err["message"] as? String {
+            throw LLMError.apiError(msg)
+        }
+        var events: [LLMStreamEvent] = []
+        if let blocks = obj["content"] as? [[String: Any]] {
+            for block in blocks {
+                let blockType = block["type"] as? String ?? ""
+                switch blockType {
+                case "text":
+                    if let text = block["text"] as? String, !text.isEmpty {
+                        events.append(.contentDelta(text))
+                    }
+                case "thinking":
+                    let thinking = block["thinking"] as? String ?? ""
+                    let sig = block["signature"] as? String
+                    if !thinking.isEmpty {
+                        events.append(.reasoningDelta(thinking))
+                    }
+                    if !thinking.isEmpty || (sig?.isEmpty == false) {
+                        events.append(.thinkingBlock(LLMThinkingBlock(
+                            thinking: thinking,
+                            signature: (sig?.isEmpty == false) ? sig : nil
+                        )))
+                    }
+                case "redacted_thinking":
+                    if let redacted = block["data"] as? String, !redacted.isEmpty, redacted.utf8.count <= 256 * 1024 {
+                        events.append(.thinkingBlock(LLMThinkingBlock(redactedData: redacted)))
+                    }
+                case "tool_use":
+                    if let name = block["name"] as? String {
+                        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmedName.isEmpty, trimmedName.utf8.count <= 128 else { continue }
+                        let rawID = (block["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        let resolvedID = rawID.isEmpty ? UUID().uuidString : rawID
+                        let finalJSON: String
+                        if let inputObj = block["input"], JSONSerialization.isValidJSONObject(inputObj),
+                           let encoded = try? JSONSerialization.data(withJSONObject: inputObj),
+                           encoded.count <= 64 * 1024 {
+                            finalJSON = String(decoding: encoded, as: UTF8.self)
+                        } else {
+                            finalJSON = "{}"
+                        }
+                        events.append(.toolCall(LLMToolCall(id: resolvedID, name: trimmedName, argumentsJSON: finalJSON)))
+                    }
+                case "web_search_tool_result":
+                    if let items = block["content"] as? [[String: Any]] {
+                        for item in items where (item["type"] as? String) == "web_search_result" {
+                            if let url = item["url"] as? String, !url.isEmpty {
+                                let title = (item["title"] as? String) ?? url
+                                events.append(.groundingSource(title: title, url: url))
+                            }
+                        }
+                    }
+                default:
+                    break
+                }
+            }
+        }
+        if let usage = obj["usage"] as? [String: Any] {
+            let baseIn = LLMUsage.valid(usage["input_tokens"] as? Int)
+            let cacheRead = LLMUsage.valid(usage["cache_read_input_tokens"] as? Int)
+            let cacheWrite = LLMUsage.valid(usage["cache_creation_input_tokens"] as? Int)
+            let inputTok = LLMUsage.combined(baseIn, cacheRead, cacheWrite)
+            let outputTok = LLMUsage.valid(usage["output_tokens"] as? Int)
+            if inputTok != nil || outputTok != nil {
+                events.append(.usage(promptTokens: inputTok, completionTokens: outputTok))
+            }
+            if (cacheRead ?? 0) > 0 || (cacheWrite ?? 0) > 0 {
+                events.append(.cacheUsage(
+                    cachedTokens: (cacheRead ?? 0) > 0 ? cacheRead : nil,
+                    cacheWriteTokens: (cacheWrite ?? 0) > 0 ? cacheWrite : nil
+                ))
+            }
+        }
+        if let reason = LLMFinishReason.fromProviderValue(obj["stop_reason"] as? String) {
+            events.append(.finished(reason))
+        }
+        return events
     }
 
     public static func buildRequestBody(

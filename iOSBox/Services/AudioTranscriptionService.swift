@@ -769,7 +769,48 @@ enum CloudSpeechSynthesizer {
     static let maxAudioResponseBytes = 16 * 1024 * 1024
 
     static let presetModels = ["tts-1", "tts-1-hd", "gpt-4o-mini-tts"]
-    static let presetVoices = ["alloy", "nova", "shimmer", "echo", "fable", "onyx"]
+    static let presetVoices = ["alloy", "nova", "shimmer", "echo", "fable", "onyx", "coral", "sage", "ash", "ballad", "verse"]
+
+    /// Splits arbitrarily long cleaned text into sentence-aligned chunks so Cloud TTS starts playing
+    /// quickly (short first chunk) and never truncates beyond the 4,096-character API ceiling.
+    static func splitForStreaming(
+        _ cleanedSpeechText: String,
+        firstChunkMax: Int = 520,
+        subsequentMax: Int = 3200
+    ) -> [String] {
+        var remaining = cleanedSpeechText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !remaining.isEmpty else { return [] }
+        let capFirst = min(maxInputCharacters, max(120, firstChunkMax))
+        let capNext = min(maxInputCharacters, max(400, subsequentMax))
+        if remaining.count <= capFirst { return [remaining] }
+
+        var chunks: [String] = []
+        let sentenceBoundary = CharacterSet(charactersIn: "。！？.!?\n")
+        let clauseBoundary = CharacterSet(charactersIn: "，,;；:： ")
+        while !remaining.isEmpty {
+            let limit = chunks.isEmpty ? capFirst : capNext
+            if remaining.count <= limit {
+                chunks.append(remaining)
+                break
+            }
+            let prefix = String(remaining.prefix(limit))
+            let minAccept = max(60, limit / 3)
+            var splitEnd: String.Index?
+            if let range = prefix.rangeOfCharacter(from: sentenceBoundary, options: .backwards),
+               prefix.distance(from: prefix.startIndex, to: range.upperBound) >= minAccept {
+                splitEnd = range.upperBound
+            } else if let range = prefix.rangeOfCharacter(from: clauseBoundary, options: .backwards),
+                      prefix.distance(from: prefix.startIndex, to: range.upperBound) >= minAccept {
+                splitEnd = range.upperBound
+            }
+            let cutCount = splitEnd.map { prefix.distance(from: prefix.startIndex, to: $0) } ?? limit
+            let cutIndex = remaining.index(remaining.startIndex, offsetBy: cutCount)
+            let piece = String(remaining[..<cutIndex]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !piece.isEmpty { chunks.append(piece) }
+            remaining = String(remaining[cutIndex...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return chunks
+    }
 
     static func prepareInputText(_ cleanedSpeechText: String, maxCharacters: Int = maxInputCharacters) -> String {
         let trimmed = cleanedSpeechText.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -580,16 +580,39 @@ public enum LLMClient {
     }
 
     private static func startStream(_ request: LLMChatRequest, session: URLSession) -> AsyncThrowingStream<LLMStreamEvent, Error> {
-        var remaining = 2 * MessageAttachment.maximumEncodedBytesPerMessage
-        for message in request.messages {
-            guard let size = MessageAttachment.encodedPayloadSize(message.attachments, in: .shared), size <= remaining else {
-                return AsyncThrowingStream {
-                    $0.finish(throwing: LLMError.apiError(String(localized: "附件总量过大，请减少附件后重试。")))
+        let needsAsyncPrep = request.messages.contains { !$0.attachments.isEmpty }
+        guard needsAsyncPrep else {
+            return dispatchAdapterStream(request, session: session)
+        }
+        return AsyncThrowingStream { continuation in
+            let task = Task.detached(priority: .userInitiated) {
+                var remaining = 2 * MessageAttachment.maximumEncodedBytesPerMessage
+                for message in request.messages {
+                    guard let size = MessageAttachment.encodedPayloadSize(message.attachments, in: .shared), size <= remaining else {
+                        continuation.finish(throwing: LLMError.apiError(String(localized: "附件总量过大，请减少附件后重试。")))
+                        return
+                    }
+                    remaining -= size
+                }
+                let hydratedRequest = hydrateCASAttachmentsIfNeeded(request)
+                let inner = dispatchAdapterStream(hydratedRequest, session: session)
+                do {
+                    for try await event in inner {
+                        try Task.checkCancellation()
+                        continuation.yield(event)
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
                 }
             }
-            remaining -= size
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
         }
-        let hydratedRequest = hydrateCASAttachmentsIfNeeded(request)
+    }
+
+    private static func dispatchAdapterStream(_ hydratedRequest: LLMChatRequest, session: URLSession) -> AsyncThrowingStream<LLMStreamEvent, Error> {
         switch hydratedRequest.protocolType {
         case .openAICompatible:
             return OpenAICompatibleAdapter.streamChat(hydratedRequest, session: session)
@@ -900,8 +923,8 @@ public enum LLMClient {
                                     continue
                                 }
                             }
-                            if [429, 502, 503, 504, 529].contains(code),
-                               transientRetriesUsed == 0,
+                            if [408, 429, 500, 502, 503, 504, 529].contains(code),
+                               transientRetriesUsed < 2,
                                let waitSec = transientRetryDelay(
                                    statusCode: code,
                                    retryAfter: statusErr.retryAfterSeconds,
@@ -918,7 +941,8 @@ public enum LLMClient {
                                 }
                                 transientRetriesUsed += 1
                                 continuation.yield(.retrying(httpStatus: code))
-                                let waitMs = max(1, Int((waitSec * 1000).rounded()))
+                                let multiplier = transientRetriesUsed == 1 ? 1.0 : 1.8
+                                let waitMs = max(1, Int((min(maxRetryAfterWaitSeconds, waitSec * multiplier) * 1000).rounded()))
                                 try await Task.sleep(for: .milliseconds(waitMs))
                                 continue
                             }
@@ -931,10 +955,10 @@ public enum LLMClient {
                             }
                             if !acceptedFlag.isAccepted,
                                !Task.isCancelled,
-                               transientRetriesUsed == 0,
+                               transientRetriesUsed < 2,
                                isTransientConnectionDrop(error) {
                                 transientRetriesUsed += 1
-                                try await Task.sleep(for: .milliseconds(200))
+                                try await Task.sleep(for: .milliseconds(200 * transientRetriesUsed))
                                 continue
                             }
                             throw error
@@ -1180,7 +1204,7 @@ public enum LLMClient {
     public static func composeTextWithDocuments(text: String, attachments: [MessageAttachment], includePDFText: Bool) -> String {
         var blocks: [String] = []
         for item in attachments where item.kind == .document {
-            if item.mimeType == "application/pdf" && !includePDFText && item.hasBinaryPayload {
+            if item.mimeType == "application/pdf" && !includePDFText && item.dataBase64 != nil {
                 continue
             }
             let safeName = xmlEscapedAttribute(item.fileName)

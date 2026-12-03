@@ -98,13 +98,20 @@ extension ChatEngine {
         let plan = automaticAIPlan ?? automaticAIRecipientPlan(
             in: conversation, providers: providers, answerTargets: answerTargets, memoryStore: store
         )
+        let useOnDevice = OnDeviceAssistantService.shouldUseForUtilityTasks
         for subject in subjects {
             let rec = store.record(for: subject)
             guard rec.isEnabled && rec.autoExtractEnabled else { continue }
-            guard let recipient = plan.recipient(for: .friendMemory, friendKey: subject.friendKey, in: conversation.id),
-                  let target = resolveFriendTarget(for: subject, in: conversation, providers: providers),
-                  let provider = providers.first(where: { $0.id == target.providerID }),
-                  recipient.authorizes(target, provider: provider) else { continue }
+            let authorizedRecipient: AutomaticAIRecipientPlan.Entry? = {
+                guard let recipient = plan.recipient(for: .friendMemory, friendKey: subject.friendKey, in: conversation.id),
+                      let target = resolveFriendTarget(for: subject, in: conversation, providers: providers),
+                      let provider = providers.first(where: { $0.id == target.providerID }),
+                      recipient.authorizes(target, provider: provider) else {
+                    return nil
+                }
+                return recipient
+            }()
+            guard useOnDevice || authorizedRecipient != nil else { continue }
             let relevant = relevantMessagesForFriendMemory(subject: subject, in: conversation)
             let hasAssistantTurn = relevant.contains { $0.role == .assistant }
             let hasUserTurn = relevant.contains { $0.role == .user }
@@ -145,7 +152,7 @@ extension ChatEngine {
                     providers: providers,
                     context: context,
                     store: store,
-                    automaticRecipient: recipient
+                    automaticRecipient: authorizedRecipient
                 )
             }
             activeFriendMemoryTasks[taskKey] = task
@@ -213,15 +220,25 @@ extension ChatEngine {
         automaticRecipient: AutomaticAIRecipientPlan.Entry? = nil
     ) async throws -> Bool {
         guard Self.isAlive(conversation) else { return false }
-        guard let resolvedTarget = resolveFriendTarget(for: subject, in: conversation, providers: providers),
-              let provider = providers.first(where: { $0.id == resolvedTarget.providerID && $0.isEnabled && !$0.isDeleted }) else {
-            if force { throw LLMError.unavailableModel }
-            return false
-        }
-        let isLocalHost = NetworkLocation.isLocalOrPrivate(baseURL: provider.baseURL)
-        guard force || automaticRecipient?.authorizes(resolvedTarget, provider: provider) == true else { return false }
-        guard provider.hasAuthentication || isLocalHost else {
-            if force { throw LLMError.missingAPIKey(provider.name) }
+        let useOnDevice = OnDeviceAssistantService.shouldUseForUtilityTasks
+        let cloudCandidate: (target: ResolvedModelTarget, provider: ProviderConfig)? = {
+            guard let resolvedTarget = resolveFriendTarget(for: subject, in: conversation, providers: providers),
+                  let provider = providers.first(where: { $0.id == resolvedTarget.providerID && $0.isEnabled && !$0.isDeleted }) else {
+                return nil
+            }
+            let isLocalHost = NetworkLocation.isLocalOrPrivate(baseURL: provider.baseURL)
+            guard force || automaticRecipient?.authorizes(resolvedTarget, provider: provider) == true else { return nil }
+            guard provider.hasAuthentication || isLocalHost else { return nil }
+            return (resolvedTarget, provider)
+        }()
+        if !useOnDevice && cloudCandidate == nil {
+            if force {
+                if let resolvedTarget = resolveFriendTarget(for: subject, in: conversation, providers: providers),
+                   let provider = providers.first(where: { $0.id == resolvedTarget.providerID && $0.isEnabled && !$0.isDeleted }) {
+                    throw LLMError.missingAPIKey(provider.name)
+                }
+                throw LLMError.unavailableModel
+            }
             return false
         }
 
@@ -295,11 +312,67 @@ extension ChatEngine {
         \(transcript)
         """
 
+        let convID = conversation.id
+        let relevantSnapshot = RollingContextSummaryStore.prefixDigest(for: relevantMessages)
+
+        if useOnDevice {
+            do {
+                try Task.checkCancellation()
+                guard Self.isAlive(conversation),
+                      store.records[subject.friendKey] == originalRecord,
+                      RollingContextSummaryStore.prefixDigest(for: self.relevantMessagesForFriendMemory(subject: subject, in: conversation)) == relevantSnapshot else {
+                    return false
+                }
+                let raw = try await OnDeviceAssistantService.extractFriendMemory(
+                    systemPrompt: systemPrompt,
+                    userPayload: userPayload
+                )
+                try Task.checkCancellation()
+                guard Self.isAlive(conversation),
+                      store.records[subject.friendKey] == originalRecord,
+                      RollingContextSummaryStore.prefixDigest(for: self.relevantMessagesForFriendMemory(subject: subject, in: conversation)) == relevantSnapshot else {
+                    return false
+                }
+                if let payload = FriendMemoryStore.parseExtractionPayload(from: raw) {
+                    let checkpoint = FriendConversationCheckpoint(
+                        lastProcessedMessageID: lastMessageID,
+                        processedRelevantCount: relevantMessages.count,
+                        updatedAt: Date()
+                    )
+                    let changed = store.applyExtraction(
+                        payload,
+                        for: subject,
+                        conversationID: convID,
+                        checkpoint: checkpoint
+                    )
+                    if !changed {
+                        store.updateCheckpoint(checkpoint, conversationID: convID, for: subject)
+                    }
+                    return changed
+                }
+            } catch {
+                if Self.isCancellation(error) {
+                    if force { throw error }
+                    return false
+                }
+                if cloudCandidate == nil {
+                    if force { throw error }
+                    return false
+                }
+            }
+        }
+
+        guard let cloud = cloudCandidate else {
+            if force { throw LLMError.unavailableModel }
+            return false
+        }
+        let resolvedTarget = cloud.target
+        let provider = cloud.provider
+
         let ledgerContext = context ?? conversation.modelContext
         let spec = provider.enabledModels.first { $0.id == resolvedTarget.modelID }
         let effectiveReasoning = (spec?.supportsReasoning == true) || ModelSpec.inferReasoningSupport(modelID: resolvedTarget.modelID)
 
-        let convID = conversation.id
         var request = LLMChatRequest(
             providerName: provider.name,
             protocolType: provider.protocolType,
@@ -321,7 +394,6 @@ extension ChatEngine {
         )
 
         let validateRecipient = provider.transmissionCheck(for: resolvedTarget.modelID)
-        let relevantSnapshot = RollingContextSummaryStore.prefixDigest(for: relevantMessages)
         request.validateBeforeSending = { [weak self, weak conversation] in
             try validateRecipient()
             guard let self, let conversation, Self.isAlive(conversation) else { throw AppCompliance.RequestChanged() }

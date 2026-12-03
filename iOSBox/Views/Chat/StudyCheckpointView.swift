@@ -1,0 +1,214 @@
+import SwiftData
+import SwiftUI
+
+struct StudyHomeButton: View {
+    let conversation: Conversation?
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: DS.Spacing.sm) {
+                Image(systemName: "book.pages").foregroundStyle(.tint).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("接着学").font(.headline)
+                    if let checkpoint = conversation?.assistanceSettings.studyCheckpoint {
+                        Text(verbatim: checkpoint.goal).font(.subheadline).lineLimit(2)
+                        if !checkpoint.stickingPoint.isEmpty {
+                            Text("上次卡在「\(checkpoint.stickingPoint)」").font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                    } else {
+                        Text("设定一个学习目标").font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary).accessibilityHidden(true)
+            }
+            .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("study.home")
+    }
+}
+
+struct StudyCheckpointEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
+    @State private var entry: StudyCheckpoint
+    @State private var error: String?
+    @State private var consent = AIConsentGate()
+    @State private var questionRequest: QuestionRequest?
+    @State private var suggestion: String?
+    let chat: Conversation
+    let original: StudyCheckpoint?
+    let lastAttempt: String?
+    let save: (StudyCheckpoint) throws -> Void
+
+    private struct QuestionRequest: Identifiable {
+        let id = UUID()
+        let source: StudyQuestionGenerator
+        let input: StudyCheckpoint
+    }
+
+    init(chat: Conversation, original: StudyCheckpoint?, lastAttempt: String? = nil,
+         save: @escaping (StudyCheckpoint) throws -> Void) {
+        _entry = State(initialValue: original ?? StudyCheckpoint())
+        self.chat = chat
+        self.original = original
+        self.lastAttempt = lastAttempt
+        self.save = save
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("学习目标") {
+                    TextField("你想独立做到什么？", text: $entry.goal, axis: .vertical)
+                        .accessibilityIdentifier("study.goal")
+                }
+                Section("上次卡住的地方") {
+                    TextField("哪一步还需要提示？", text: $entry.stickingPoint, axis: .vertical)
+                        .accessibilityIdentifier("study.stickingPoint")
+                    if let lastAttempt, !lastAttempt.isEmpty {
+                        Button("用我刚才的回答填写", action: { entry.stickingPoint = lastAttempt })
+                            .accessibilityIdentifier("study.useAttempt")
+                    }
+                }
+                Section("下次练习（可选）") {
+                    TextField("留一道下次想练的题", text: $entry.nextQuestion, axis: .vertical)
+                        .accessibilityIdentifier("study.nextQuestion")
+                    if questionRequest != nil {
+                        ProgressView("正在出题…")
+                    } else {
+                        Button(suggestion == nil ? String(localized: "帮我出一道题") : String(localized: "换一道题"),
+                               action: requestQuestion)
+                            .disabled(entry.normalized.goal.isEmpty || entry.isTooLong)
+                            .accessibilityIdentifier("study.generateQuestion")
+                    }
+                    if let suggestion {
+                        Text(verbatim: suggestion)
+                            .accessibilityIdentifier("study.suggestion")
+                        Button("用这道题") {
+                            entry.nextQuestion = suggestion
+                            self.suggestion = nil
+                        }
+                        .accessibilityIdentifier("study.useSuggestion")
+                    }
+                }
+                if entry.isTooLong { Text("每项最多可写 2,000 个字符。").foregroundStyle(.secondary) }
+                if let error { Text(verbatim: error).foregroundStyle(.red) }
+            }
+            .navigationTitle(original == nil ? String(localized: "接着学") : String(localized: "学习进度"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(original == nil ? String(localized: "开始练习") : String(localized: "保存")) {
+                        do { try save(entry); dismiss() }
+                        catch { self.error = error.localizedDescription }
+                    }
+                    .disabled(entry.normalized.goal.isEmpty || entry.isTooLong)
+                    .accessibilityIdentifier("study.save")
+                }
+            }
+        }
+        .aiConsentSheet(consent)
+        .task(id: questionRequest?.id) { [questionRequest] in
+            if let questionRequest { await generateQuestion(questionRequest) }
+        }
+        .onChange(of: entry) {
+            questionRequest = nil
+            suggestion = nil
+            error = nil
+        }
+    }
+
+    private func requestQuestion() {
+        guard let source = StudyQuestionGenerator.available(for: chat, providers: providers) else {
+            error = String(localized: "请先在对话中选择可用模型，也可以自己填写练习题。")
+            return
+        }
+        let current = entry.normalized
+        var input = current
+        if let suggestion { input.nextQuestion = suggestion }
+        let request = QuestionRequest(source: source, input: input)
+        error = nil
+        if case .chatModel(let model) = source {
+            consent.perform(recipients: [model.recipient], isCurrent: {
+                !chat.isDeleted && chat.assistanceSettings.studyCheckpoint == original && entry.normalized == current &&
+                chat.primaryTarget?.providerID == model.provider.id && chat.primaryTarget?.modelID == model.spec.id &&
+                (try? model.recipientCheck()) != nil
+            }) { questionRequest = request }
+        } else {
+            questionRequest = request
+        }
+    }
+
+    private func generateQuestion(_ request: QuestionRequest) async {
+        guard !Task.isCancelled, questionRequest?.id == request.id else { return }
+        defer { if questionRequest?.id == request.id { questionRequest = nil } }
+        do {
+            let question = try await request.source.question(for: request.input, conversationID: chat.id)
+            guard !Task.isCancelled, questionRequest?.id == request.id else { return }
+            suggestion = question
+        } catch {
+            if !Task.isCancelled, questionRequest?.id == request.id { self.error = error.localizedDescription }
+        }
+    }
+}
+
+struct StudyPracticeHeader: View {
+    @Environment(\.modelContext) private var context
+    @State private var editing: StudyCheckpoint?
+    @ScaledMetric(relativeTo: .callout) private var questionHeight: CGFloat = 84
+    let chat: Conversation
+    let checkpoint: StudyCheckpoint
+    let lastAttempt: () -> String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
+            HStack(spacing: DS.Spacing.sm) {
+                Text("本次练习").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Spacer()
+                Button { editing = checkpoint } label: {
+                    Label("记录卡点", systemImage: "pencil").font(.subheadline)
+                        .frame(minHeight: DS.TouchTarget.minimum)
+                }
+                .accessibilityIdentifier("study.edit")
+            }
+            ViewThatFits(in: .vertical) {
+                exerciseText.fixedSize(horizontal: false, vertical: true)
+                ScrollView { exerciseText }.scrollBounceBehavior(.basedOnSize)
+            }
+            .frame(maxHeight: questionHeight, alignment: .topLeading)
+        }
+        .padding(.horizontal, DS.Spacing.lg)
+        .padding(.bottom, DS.Spacing.sm)
+        .sheet(item: $editing) { original in
+            StudyCheckpointEditor(chat: chat, original: original, lastAttempt: lastAttempt()) { updated in
+                try updated.save(to: chat, replacing: original, in: context)
+            }
+        }
+    }
+
+    private var exerciseText: some View {
+        Text(verbatim: checkpoint.exercise)
+            .font(.callout)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("study.exercise")
+    }
+}
+
+#Preview {
+    let example: Conversation = {
+        let chat = Conversation()
+        chat.assistanceSettings.studyCheckpoint = .init(goal: "解释机会成本", stickingPoint: "比较两个方案")
+        return chat
+    }()
+    VStack {
+        StudyHomeButton(conversation: nil) {}
+        Divider()
+        StudyHomeButton(conversation: example) {}
+    }
+    .padding()
+}

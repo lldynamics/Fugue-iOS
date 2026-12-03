@@ -31,6 +31,19 @@ extension ProviderDetailView {
         return true
     }
 
+    func requestConnectionAddressChange(_ raw: String, newProtocol: APIProtocolType? = nil) {
+        let address = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let changingOrigin = !ProviderSetupDraft.sameOrigin(provider.baseURL, address)
+        let hasSensitiveSecrets = provider.hasAuthentication || !provider.customHeaders.isEmpty
+        if changingOrigin && hasSensitiveSecrets {
+            pendingOriginChange = (address: address, newProtocol: newProtocol)
+            return
+        }
+        if commitConnectionAddress(address), let newProtocol {
+            provider.protocolType = newProtocol
+        }
+    }
+
     @ViewBuilder
     var fullSettingsSections: some View {
         if let saveError { Text(saveError).foregroundStyle(DS.StatusText.error) }
@@ -79,7 +92,7 @@ extension ProviderDetailView {
                         from: oldProtocol,
                         to: newProtocol
                     )
-                    if commitConnectionAddress(address) { provider.protocolType = newProtocol }
+                    requestConnectionAddressChange(address, newProtocol: newProtocol)
                 }
             )) {
                 ForEach(APIProtocolType.allCases) { proto in
@@ -88,6 +101,7 @@ extension ProviderDetailView {
             }
 
             VStack(alignment: .leading, spacing: 6) {
+                let previewURL = editedAddress ?? provider.baseURL
                 Text("Base URL")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -97,16 +111,44 @@ extension ProviderDetailView {
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
                     .font(.subheadline.monospaced())
-                    .onSubmit { _ = commitConnectionAddress(editedAddress ?? provider.baseURL) }
+                    .onSubmit { requestConnectionAddressChange(editedAddress ?? provider.baseURL) }
                 if let editedAddress, editedAddress != provider.baseURL {
-                    Button("保存") { _ = commitConnectionAddress(editedAddress) }
+                    HStack(spacing: DS.Spacing.sm) {
+                        Button("保存地址") { requestConnectionAddressChange(editedAddress) }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        Button("放弃修改") { self.editedAddress = nil }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    }
                 }
 
-                Text("请求预览：\(EndpointResolver.previewChatEndpoint(baseURL: provider.baseURL, protocolType: provider.protocolType, sampleModel: provider.models.first?.id ?? "model-id"))")
+                Text("请求预览：\(EndpointResolver.previewChatEndpoint(baseURL: previewURL, protocolType: provider.protocolType, sampleModel: provider.models.first?.id ?? "model-id"))")
                     .font(.caption2.monospaced())
                     .foregroundStyle(.secondary)
 
-                InsecureHTTPWarningView(baseURL: provider.baseURL)
+                InsecureHTTPWarningView(baseURL: previewURL)
+            }
+            .confirmationDialog(
+                "修改服务器域名会清除已保存密钥",
+                isPresented: Binding(
+                    get: { pendingOriginChange != nil },
+                    set: { if !$0 { pendingOriginChange = nil } }
+                ),
+                titleVisibility: .visible,
+                presenting: pendingOriginChange
+            ) { change in
+                Button("确认修改并清除密钥", role: .destructive) {
+                    if commitConnectionAddress(change.address), let proto = change.newProtocol {
+                        provider.protocolType = proto
+                    }
+                    pendingOriginChange = nil
+                }
+                Button("取消", role: .cancel) {
+                    pendingOriginChange = nil
+                }
+            } message: { _ in
+                Text("出于安全保护，切换不同域名或协议会自动移除当前服务商的主 Key、备用 Key 池与自定义请求头，避免误发到其他服务器。")
             }
 
             if ProviderBalanceService.supportsBalanceQuery(protocolType: provider.protocolType, baseURL: provider.baseURL) {

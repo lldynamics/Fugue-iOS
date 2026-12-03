@@ -62,7 +62,7 @@ actor ConversationHistorySearch {
         let hasConversations = container.schema.entities.contains { $0.name == "Conversation" }
         let hasBooks = container.schema.entities.contains { $0.name == "BookVolume" }
         let wantConversations = hasConversations && (request.scope == .all || request.scope == .conversations)
-        let wantBooks = hasBooks && (request.scope == .all || request.scope == .books) && request.tag == nil && !request.bookmarkedChatsOnly
+        let wantBooks = hasBooks && (request.scope == .books || (request.scope == .all && request.tag == nil && !request.bookmarkedChatsOnly))
         if wantBooks {
             let repaired = try await index.booksWithAvailableMissingChapters(in: bookStore)
             if !repaired.isEmpty {

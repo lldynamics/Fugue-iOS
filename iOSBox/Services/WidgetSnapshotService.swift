@@ -52,7 +52,7 @@ final class WidgetSnapshotService {
                     }
                     return lhs.updatedAt > rhs.updatedAt
                 }
-            recent = sorted.prefix(3).map { conv in
+            recent = sorted.prefix(5).map { conv in
                 WidgetRecentConversation(
                     id: conv.id,
                     title: conv.title,

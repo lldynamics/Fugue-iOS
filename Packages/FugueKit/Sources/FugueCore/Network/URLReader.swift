@@ -75,16 +75,17 @@ public enum URLReader {
         authorizeRedirect: RedirectAuthorization? = nil
     ) async throws -> ReadablePage {
         var request = URLRequest(url: url)
-        request.setValue("text/html, text/plain;q=0.9", forHTTPHeaderField: "Accept")
+        request.setValue("text/html, text/markdown;q=0.9, text/plain;q=0.8, application/json;q=0.7", forHTTPHeaderField: "Accept")
         let (data, response) = try await fetch(
             request,
-            accepting: ["text/html", "application/xhtml+xml", "text/plain"],
+            accepting: ["text/html", "application/xhtml+xml", "text/plain", "text/markdown", "application/json"],
             session: suppliedSession,
             authorizeRedirect: authorizeRedirect
         )
         let finalURL = response.url ?? url
+        let mime = response.mimeType?.lowercased() ?? ""
         let source = decode(data, charset: response.textEncodingName)
-        if response.mimeType?.lowercased() == "text/plain" {
+        if ["text/plain", "text/markdown", "application/json"].contains(mime) {
             let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { throw URLReaderError.empty }
             return ReadablePage(
@@ -167,14 +168,35 @@ public enum URLReader {
     }
 
     public static func decode(_ data: Data, charset: String?) -> String {
-        if let charset {
-            let cf = CFStringConvertIANACharSetNameToEncoding(charset as CFString)
+        let resolvedCharset = charset ?? sniffHTMLCharset(in: data)
+        if let resolvedCharset {
+            let cf = CFStringConvertIANACharSetNameToEncoding(resolvedCharset as CFString)
             if cf != kCFStringEncodingInvalidId {
                 let encoding = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(cf))
                 if let text = String(data: data, encoding: encoding) { return text }
             }
         }
-        return String(data: data, encoding: .utf8) ?? String(data: data, encoding: .windowsCP1252) ?? ""
+        if let utf8 = String(data: data, encoding: .utf8) { return utf8 }
+        let gb18030 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
+        if let gbText = String(data: data, encoding: gb18030) { return gbText }
+        return String(data: data, encoding: .windowsCP1252) ?? ""
+    }
+
+    private static func sniffHTMLCharset(in data: Data) -> String? {
+        let head = String(decoding: data.prefix(2048), as: UTF8.self).lowercased()
+        let patterns = [
+            #"<meta[^>]+charset\s*=\s*["']?([a-z0-9_\-]+)"#,
+            #"content\s*=\s*["'][^"']*charset\s*=\s*([a-z0-9_\-]+)"#
+        ]
+        for pattern in patterns {
+            if let regex = try? NSRegularExpression(pattern: pattern),
+               let match = regex.firstMatch(in: head, range: NSRange(head.startIndex..., in: head)),
+               match.numberOfRanges >= 2,
+               let range = Range(match.range(at: 1), in: head) {
+                return String(head[range])
+            }
+        }
+        return nil
     }
 }
 

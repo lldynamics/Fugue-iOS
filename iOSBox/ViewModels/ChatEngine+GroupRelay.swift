@@ -443,7 +443,7 @@ extension ChatEngine {
                 if let sq {
                     let searchStart = ContinuousClock.now
                     let searchRecord = RequestRecord(
-                        target: TavilySearchClient.ledgerTarget,
+                        target: WebSearchClient.ledgerTarget,
                         spec: nil,
                         conversationID: convID,
                         messageID: userMsg.id,
@@ -462,7 +462,7 @@ extension ChatEngine {
                             searchRecord.finish(.cancelled, elapsedMs: elapsed)
                             errorText = String(localized: "已停止生成")
                         } else {
-                            if case SearchError.http(let code) = error {
+                            if let code = (error as? SearchError)?.httpStatusCode {
                                 searchRecord.httpStatus = code
                             }
                             searchRecord.finish(.failed, elapsedMs: elapsed)

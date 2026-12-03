@@ -63,7 +63,8 @@ struct DSBadge: View {
         HStack(spacing: 3) {
             if let icon {
                 Image(systemName: icon)
-                    .font(.system(size: 9, weight: .semibold))
+                    .font(.caption2.weight(.semibold))
+                    .imageScale(.small)
                     .accessibilityHidden(true)
             }
             labelView

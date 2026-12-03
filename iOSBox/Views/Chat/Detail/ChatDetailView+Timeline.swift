@@ -33,7 +33,14 @@ extension ChatDetailView {
                     LazyVStack(spacing: 18) {
                         if hiddenEarlier > 0 {
                             Button {
+                                let anchorID = items.first?.id
                                 session.expandEarlierPage()
+                                if let anchorID {
+                                    Task { @MainActor in
+                                        await Task.yield()
+                                        proxy.scrollTo(anchorID, anchor: .top)
+                                    }
+                                }
                             } label: {
                                 Label("加载更早的 \(hiddenEarlier) 条消息", systemImage: "clock.arrow.circlepath")
                                     .font(.caption.weight(.medium))
@@ -51,7 +58,7 @@ extension ChatDetailView {
                             partialUnreadyCard(unreadyPeerSummary)
                         }
 
-                        if items.isEmpty && voice != nil {
+                        if items.isEmpty && (voice != nil || conversation.assistanceSettings.studyCheckpoint != nil) {
                             EmptyView()
                         } else if items.isEmpty && conversation.readingVolumeID != nil {
                             Text("可以就原文提问，也可以长按段落引用。")
@@ -103,6 +110,15 @@ extension ChatDetailView {
                                         },
                                         onSynthesize: {
                                             presentSheet(.synthesis(gid))
+                                        },
+                                        availableCompareTargets: compareTargets,
+                                        onOpenCitation: { openCitation($0) },
+                                        onToggleSpeak: { toggleSpeechWithOptionalCloud(for: $0) },
+                                        onRegenerateWithOverride: { single, chosen in
+                                            retry(single, override: chosen)
+                                        },
+                                        onDeleteMessage: { single in
+                                            messageActions(for: single).onDeleteMessage?()
                                         }
                                     )
                                     .id(entry.id)
@@ -185,9 +201,7 @@ extension ChatDetailView {
                     ChatTopicScrubberView(milestones: promptMilestones, openDirectory: { presentSheet(.questionDirectory) }) { targetMessageID in
                         questionNavigationAnchor = targetMessageID
                         isPinnedToBottom = false
-                        withAnimation(.snappy(duration: 0.22)) {
-                            proxy.scrollTo(targetMessageID.uuidString, anchor: .top)
-                        }
+                        pendingScrollMessageID = targetMessageID
                     }
                     .frame(maxHeight: .infinity, alignment: .center)
                     .padding(.trailing, 2)
@@ -249,6 +263,22 @@ extension ChatDetailView {
                         }
                 }
             }
+        }
+    }
+
+    @ViewBuilder var practiceTimeline: some View {
+        if let checkpoint = conversation.assistanceSettings.studyCheckpoint {
+            VStack(spacing: 0) {
+                StudyPracticeHeader(chat: conversation, checkpoint: checkpoint) {
+                    let current = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !current.isEmpty { return current }
+                    return PromptAssembler.eligiblePromptContext(activeMessages).last { $0.role == .user && !$0.content.isEmpty }?.content
+                }
+                Divider()
+                timelineAndComposer
+            }
+        } else {
+            timelineAndComposer
         }
     }
 
@@ -405,6 +435,8 @@ extension ChatDetailView {
     func quickSuggestionButton(_ prompt: String) -> some View {
         Button {
             draft.text = prompt
+            draft.save()
+            inputFocused = true
         } label: {
             HStack(spacing: DS.Spacing.sm) {
                 Text(prompt)

@@ -35,6 +35,7 @@ struct DetachedArtifactWindowView: View {
     @State private var followLatest: Bool
     @State private var coordinator = SceneWindowCoordinator.shared
     @State private var lockController = AppLockController.shared
+    @State private var shieldCoordinator = MultiSceneLockShieldCoordinator.shared
     @State private var preferences = AppPreferences.shared
 
     init(payload: ArtifactWindowPayload) {
@@ -79,16 +80,26 @@ struct DetachedArtifactWindowView: View {
     }
 
     var body: some View {
-        ArtifactDockedCanvasView(
-            artifact: displayedArtifact,
-            isDetachedWindow: true,
-            followLatest: payload.sourceConversationID != nil ? $followLatest : nil,
-            onPopOutToWindow: nil,
-            onClose: { dismiss() }
-        )
-        .opacity(shouldHideForLock ? 0 : 1)
-        .allowsHitTesting(!shouldHideForLock)
-        .accessibilityHidden(shouldHideForLock)
+        ZStack {
+            ArtifactDockedCanvasView(
+                artifact: displayedArtifact,
+                isDetachedWindow: true,
+                followLatest: payload.sourceConversationID != nil ? $followLatest : nil,
+                onPopOutToWindow: nil,
+                onClose: { dismiss() }
+            )
+            .opacity(shouldHideForLock ? 0 : 1)
+            .allowsHitTesting(!shouldHideForLock)
+            .accessibilityHidden(shouldHideForLock)
+
+            if shouldHideForLock && shieldCoordinator.mountedWindowCount == 0 {
+                AppLockOverlayView(controller: lockController)
+            }
+        }
+        .onChange(of: shouldHideForLock, initial: true) { _, visible in
+            SceneWindowCoordinator.shared.refreshAllWindowTitles()
+            _ = shieldCoordinator.update(visible: visible, controller: lockController)
+        }
         .tint(preferences.accentTheme.tintColor)
         .background {
             WindowSceneObserver { resolved in

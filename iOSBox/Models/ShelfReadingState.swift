@@ -72,20 +72,34 @@ struct BookFriendHistory: Identifiable {
 }
 
 extension BookLibrary {
-    static func readingState(for book: BookVolume, companionID: UUID, in context: ModelContext) throws -> ShelfReadingState? {
-        guard PersistenceController.canCommitUserData(in: context),
-              let chat = try context.fetch(FetchDescriptor<Conversation>(predicate: #Predicate { $0.id == companionID })).first,
-              chat.isCompanion(for: book.id) else { return nil }
-        let state = try ShelfReadingState.find(book.id, in: context) ?? ShelfReadingState(bookID: book.id)
-        if state.conversationID != companionID {
-            let previous = state.conversationID
-            let isNew = state.modelContext == nil
-            if isNew { context.insert(state) }
-            state.conversationID = companionID
-            do { try context.save() } catch {
-                if isNew { context.delete(state) } else { state.conversationID = previous }
-                throw error
+    static func readingState(for book: BookVolume, companionID: UUID?, in context: ModelContext) throws -> ShelfReadingState? {
+        guard PersistenceController.canCommitUserData(in: context) else { return nil }
+        if let companionID {
+            guard let chat = try context.fetch(FetchDescriptor<Conversation>(predicate: #Predicate { $0.id == companionID })).first,
+                  chat.isCompanion(for: book.id) else { return nil }
+            let state = try ShelfReadingState.find(book.id, in: context) ?? ShelfReadingState(bookID: book.id)
+            if state.conversationID != companionID {
+                let previous = state.conversationID
+                let isNew = state.modelContext == nil
+                if isNew { context.insert(state) }
+                state.conversationID = companionID
+                do { try context.save() } catch {
+                    if isNew { context.delete(state) } else { state.conversationID = previous }
+                    throw error
+                }
             }
+            return state
+        }
+        if let existing = try ShelfReadingState.find(book.id, in: context) {
+            return existing
+        }
+        let state = ShelfReadingState(bookID: book.id)
+        context.insert(state)
+        do {
+            try context.save()
+        } catch {
+            context.delete(state)
+            throw error
         }
         return state
     }

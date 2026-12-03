@@ -164,6 +164,10 @@ struct WebDAVDraftConfig: Equatable, Codable {
 struct WebDAVSyncView: View {
     @State private var enteredSnapshotCode = ""
     @State private var confirmLegacyRecovery = false
+    @State private var showAdvancedSync = false
+    @State private var revealPassword = false
+    @State private var revealPassphrase = false
+    @State private var copiedSnapshotCode = false
     @Environment(\.modelContext) private var modelContext
     @State private var preferences = AppPreferences.shared
     @State private var coordinator = WebDAVAutoSyncCoordinator.shared
@@ -210,12 +214,30 @@ struct WebDAVSyncView: View {
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     Text("WebDAV 密码 / 应用专用密码").font(.caption).foregroundStyle(.secondary)
-                    SecureField("请输入密码", text: $draft.password)
+                    HStack(spacing: 8) {
+                        Group {
+                            if revealPassword {
+                                TextField("请输入密码", text: $draft.password)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                            } else {
+                                SecureField("请输入密码", text: $draft.password)
+                            }
+                        }
                         .accessibilityLabel("WebDAV 密码 / 应用专用密码")
+                        Button {
+                            revealPassword.toggle()
+                        } label: {
+                            Image(systemName: revealPassword ? "eye.slash" : "eye")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(revealPassword ? String(localized: "隐藏密码") : String(localized: "显示密码"))
+                    }
                 }
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("远端文件路径").font(.caption).foregroundStyle(.secondary)
-                    TextField("例如：Fugue/fugue-sync.enc.json", text: $draft.remotePath)
+                    Text("远端同步目录前缀").font(.caption).foregroundStyle(.secondary)
+                    TextField("例如：Fugue/fugue-sync.enc.json（v2 同步写入同级 v2/ 目录）", text: $draft.remotePath)
                         .accessibilityLabel("远端文件路径")
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -223,14 +245,32 @@ struct WebDAVSyncView: View {
             } header: {
                 Text("服务器连接")
             } footer: {
-                Text("支持坚果云、Nextcloud、群晖 NAS 等标准 WebDAV。连接其他设备时请使用 HTTPS。")
+                Text("支持坚果云、Nextcloud、群晖 NAS 等标准 WebDAV。修改服务器域名或账号后出于安全保护需重新输入密码；连接其他设备时请使用 HTTPS。")
             }
 
             Section {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("同步加密密码（至少 8 位）").font(.caption).foregroundStyle(.secondary)
-                    SecureField("请输入加密密码", text: $draft.syncPassphrase)
+                    HStack(spacing: 8) {
+                        Group {
+                            if revealPassphrase {
+                                TextField("请输入加密密码", text: $draft.syncPassphrase)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                            } else {
+                                SecureField("请输入加密密码", text: $draft.syncPassphrase)
+                            }
+                        }
                         .accessibilityLabel("同步加密密码（至少 8 位）")
+                        Button {
+                            revealPassphrase.toggle()
+                        } label: {
+                            Image(systemName: revealPassphrase ? "eye.slash" : "eye")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(revealPassphrase ? String(localized: "隐藏加密密码") : String(localized: "显示加密密码"))
+                    }
                 }
 
                 if let validationError = draft.validationError {
@@ -300,7 +340,7 @@ struct WebDAVSyncView: View {
             } header: {
                 Text("自动同步")
             } footer: {
-                Text("使用与手工加密备份一致的单文件加密格式，并携带删除墓碑记录以防已删对话复活，预留跨平台数据互通。开启自动同步后，进入或离开「夜奔」超过间隔时会自动双向合并。")
+                Text("采用 v2 分片加密同步目录（Fugue/v2/），支持按内容寻址增量去重并携带删除墓碑以防已删对话复活。开启自动同步后，进入或离开「夜奔」超过间隔时会自动双向合并。")
             }
 
             Section {
@@ -311,7 +351,7 @@ struct WebDAVSyncView: View {
                 }
                 .disabled(!canSyncEncrypted || activeBusy || !PersistenceController.canCommitUserData(in: modelContext))
 
-                DisclosureGroup("高级同步操作") {
+                DisclosureGroup("高级同步操作", isExpanded: $showAdvancedSync) {
                     Button {
                         Task { await runCheckRemoteStatus() }
                     } label: {
@@ -333,14 +373,31 @@ struct WebDAVSyncView: View {
                     }
                     .disabled(!canSyncEncrypted || activeBusy || !PersistenceController.canCommitUserData(in: modelContext))
 
-                    TextField("可信设备的快照校验码", text: $enteredSnapshotCode)
+                    TextField("可信设备的快照校验码（新设备首次配对）", text: $enteredSnapshotCode)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     if let code = try? coordinator.trustedSnapshotCode(serverURL: savedDraft.normalizedServerURL,
                                                                        remotePath: savedDraft.normalizedRemotePath,
                                                                        username: savedDraft.normalizedUsername) {
-                        LabeledContent("本机快照校验码") {
-                            Text(code.uuidString).font(.footnote.monospaced()).textSelection(.enabled)
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("本机快照校验码")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Text(code.uuidString)
+                                    .font(.caption2.monospaced())
+                                    .textSelection(.enabled)
+                            }
+                            Spacer()
+                            Button {
+                                UIPasteboard.general.string = code.uuidString
+                                copiedSnapshotCode = true
+                            } label: {
+                                Label(copiedSnapshotCode ? String(localized: "已复制") : String(localized: "复制"),
+                                      systemImage: copiedSnapshotCode ? "checkmark" : "doc.on.doc")
+                                    .font(.caption.weight(.medium))
+                            }
+                            .buttonStyle(.borderless)
                         }
                     }
                     Button("恢复旧版单文件备份…") { confirmLegacyRecovery = true }
@@ -352,6 +409,7 @@ struct WebDAVSyncView: View {
 
             if activeBusy
                 || statusMessage != nil
+                || (coordinator.lastSyncError?.isEmpty == false)
                 || coordinator.remoteMetadata != nil
                 || !preferences.webDAVLastAutoSyncSummary.isEmpty
                 || preferences.webDAVLastSyncAt != nil {
@@ -555,10 +613,23 @@ struct WebDAVSyncView: View {
     private func runSmartBidirectionalSync() async {
         guard saveConfig() else { return }
         statusMessage = nil
+        let trimmedCode = enteredSnapshotCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedCode.isEmpty {
+            await runEncryptedDownloadAndMerge()
+            if !statusIsError {
+                enteredSnapshotCode = ""
+            }
+            return
+        }
         await coordinator.syncIfNeeded(trigger: .manualSmart, context: modelContext, preferences: preferences)
         if let err = coordinator.lastSyncError, !err.isEmpty {
             statusIsError = true
             statusMessage = err
+            if err == WebDAVSyncError.snapshotTrustRequired.localizedDescription {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    showAdvancedSync = true
+                }
+            }
         } else {
             statusIsError = false
             statusMessage = coordinator.lastStatusMessage ?? String(localized: "智能双向同步已完成。")

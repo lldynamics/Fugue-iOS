@@ -7,6 +7,7 @@ struct AboutAndPrivacyView: View {
     @AppStorage(AppCompliance.appleSpeechConsentKey, store: AppCompliance.consentDefaults) private var allowsAppleSpeech = false
     @AppStorage(SpotlightIndexService.enabledKey) private var spotlightEnabled = false
     @AppStorage(WidgetSnapshotService.showRecentTitlesKey) private var widgetShowRecentTitles = false
+    @State private var preferences = AppPreferences.shared
 
     private var appVersion: String {
         let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
@@ -57,26 +58,35 @@ struct AboutAndPrivacyView: View {
                     get: { LiveActivityCoordinator.shared.showsPreviews },
                     set: { LiveActivityCoordinator.shared.setShowsPreviews($0) }
                 ))
-                Text("默认仅显示生成进度。开启后，新的实时活动可显示标题、发言者和回答片段。")
+                .disabled(preferences.appLockEnabled)
+                Text(preferences.appLockEnabled
+                     ? String(localized: "已开启隐私锁：锁屏与灵动岛将始终隐藏对话标题与回答预览。")
+                     : String(localized: "默认仅显示生成进度。开启后，新的实时活动可显示标题、发言者和回答片段。"))
                     .font(.footnote).foregroundStyle(.secondary)
             }
 
             Section("桌面与锁屏小组件") {
-                Toggle("在中号桌面小组件显示最近对话标题", isOn: Binding(
+                Toggle("在桌面小组件显示最近对话标题", isOn: Binding(
                     get: { widgetShowRecentTitles },
                     set: { enabled in
                         widgetShowRecentTitles = enabled
                         WidgetSnapshotService.shared.setShowsRecentTitles(enabled, context: modelContext)
                     }
                 ))
-                Text("默认关闭。仅开启后才会在桌面中号小组件显示最多 3 条最近对话标题，且会自动响应系统隐私隐藏开关。")
+                .disabled(preferences.appLockEnabled)
+                Text(preferences.appLockEnabled
+                     ? String(localized: "已开启隐私锁：桌面小组件将始终隐藏最近对话标题与收藏数量。")
+                     : String(localized: "默认关闭。开启后，中号（2 条）、大号（4 条）及 iPad 超大号（5 条）桌面小组件会显示最近对话标题，且会自动响应系统隐私隐藏开关。"))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
 
             Section("系统搜索与本地索引") {
                 Toggle("允许系统 Spotlight 索引对话", isOn: $spotlightEnabled)
-                Text("默认关闭。开启后，最近对话标题与收藏片段会写入本机 CoreSpotlight 以便从系统桌面搜索直达；关闭时会立即清空已写入的系统索引。")
+                    .disabled(preferences.appLockEnabled)
+                Text(preferences.appLockEnabled
+                     ? String(localized: "已开启隐私锁：系统 Spotlight 对话索引已自动暂停并隐藏。")
+                     : String(localized: "默认关闭。开启后，最近对话标题与收藏片段会写入本机 CoreSpotlight 以便从系统桌面搜索直达；关闭时会立即清空已写入的系统索引。"))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -121,6 +131,8 @@ struct AboutAndPrivacyView: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(DS.Surface.grouped)
         .navigationTitle("关于与隐私声明")
         .navigationBarTitleDisplayMode(.inline)
     }

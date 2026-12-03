@@ -57,7 +57,8 @@ public enum RealtimeVoiceHostPolicy {
     public static func backend(protocolType: APIProtocolType, baseURL: String) -> RealtimeVoiceBackend? {
         guard let host = officialHost(for: baseURL) else { return nil }
         switch protocolType {
-        case .openAIResponses where host == "api.openai.com":
+        case .openAIResponses where host == "api.openai.com",
+             .openAICompatible where host == "api.openai.com":
             return .openAI
         case .gemini where host == "generativelanguage.googleapis.com":
             return .gemini
@@ -125,6 +126,7 @@ public struct RealtimeSessionConfiguration: Equatable, Sendable {
     public var practiceLanguage: String?
     public var builtInSpeakerActive: Bool
     public var needsInitialGreeting: Bool
+    public var tools: [LLMToolDefinition]
 
     public init(
         model: String,
@@ -135,7 +137,8 @@ public struct RealtimeSessionConfiguration: Equatable, Sendable {
         isInChat: Bool = false,
         practiceLanguage: String? = nil,
         builtInSpeakerActive: Bool = false,
-        needsInitialGreeting: Bool = false
+        needsInitialGreeting: Bool = false,
+        tools: [LLMToolDefinition] = []
     ) {
         self.model = model
         self.instructions = instructions
@@ -146,6 +149,7 @@ public struct RealtimeSessionConfiguration: Equatable, Sendable {
         self.practiceLanguage = practiceLanguage
         self.builtInSpeakerActive = builtInSpeakerActive
         self.needsInitialGreeting = needsInitialGreeting
+        self.tools = tools
     }
 }
 
@@ -163,6 +167,8 @@ public enum RealtimeServerEvent: Equatable, Sendable {
     case audioDelta(itemID: String, responseID: String?, contentIndex: Int, pcm24kMonoInt16: Data)
     case audioDone(itemID: String)
     case interrupted(itemID: String?)
+    case toolCall(callID: String, name: String, argumentsJSON: String)
+    case toolCallCancelled(callIDs: [String])
     case responseFinished(
         responseID: String?,
         status: RequestStatus,
@@ -223,8 +229,24 @@ public protocol RealtimeVoiceProtocolAdapter: Sendable {
     /// Audio truncation frame when local barge-in cuts off assistant playback mid-utterance.
     func truncateItemFrame(itemID: String, contentIndex: Int, playedMilliseconds: Int) -> [String: Any]?
 
+    /// Frames sent to share a camera/book-page JPEG image snapshot mid-call.
+    func imageInputFrames(jpegData: Data, caption: String?, triggerResponse: Bool) -> [[String: Any]]
+
+    /// Frames sent to return the output of an in-call tool invocation back to the model.
+    func toolResultFrames(callID: String, name: String, outputJSON: String) -> [[String: Any]]
+
     /// Decodes a raw JSON object from the WebSocket into normalized `RealtimeServerEvent` values.
     mutating func decodeServerFrame(_ event: [String: Any], rates: PracticeAudioRates?) -> [RealtimeServerEvent]
+}
+
+public extension RealtimeVoiceProtocolAdapter {
+    func imageInputFrames(jpegData: Data, caption: String?, triggerResponse: Bool) -> [[String: Any]] {
+        []
+    }
+
+    func toolResultFrames(callID: String, name: String, outputJSON: String) -> [[String: Any]] {
+        []
+    }
 }
 
 public enum RealtimeVoiceAdapterFactory {

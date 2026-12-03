@@ -121,16 +121,17 @@ extension ChatEngine {
             ))
         }
 
-        if AppPreferences.shared.autoRollingSummaryEnabled, conversation.contextMessageLimit > 0,
+        let useOnDeviceUtilities = OnDeviceAssistantService.shouldUseForUtilityTasks
+        if !useOnDeviceUtilities, AppPreferences.shared.autoRollingSummaryEnabled, conversation.contextMessageLimit > 0,
            !conversation.isArenaMode, !conversation.isGroupMode {
             add(rollingSummaryTarget(in: conversation, providers: providers),
                 purpose: .rollingSummary, usualProviders: answerProviders)
         }
-        if includeAutoTitle, conversation.assistanceSettings.autoGenerateTitle {
+        if !useOnDeviceUtilities, includeAutoTitle, conversation.assistanceSettings.autoGenerateTitle {
             add(titleTarget(in: conversation, providers: providers), purpose: .automaticTitle,
                 usualProviders: Set(answerTargets.map(\.providerID)))
         }
-        if !omitMemory, AppPreferences.shared.friendMemoryInterval > 0 {
+        if !useOnDeviceUtilities, !omitMemory, AppPreferences.shared.friendMemoryInterval > 0 {
             let answerIDs = Set(answerTargets.map(\.id))
             let store = memoryStore ?? friendMemoryStore
             for subject in FriendMemorySubject.subjects(in: conversation) {

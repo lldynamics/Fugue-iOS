@@ -20,6 +20,7 @@ struct PadCommandPaletteSheet: View {
     var onToggleSidebar: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var modelContext
     @Environment(\.openWindow) private var openWindow
     @Query(sort: \PersonaProfile.name) private var personas: [PersonaProfile]
     @State private var query = ""
@@ -120,7 +121,7 @@ struct PadCommandPaletteSheet: View {
         actions.append(.toggleInspector)
         if onToggleSidebar != nil { actions.append(.toggleSidebar) }
         if UIApplication.shared.supportsMultipleScenes { actions.append(.newWindow) }
-        guard !trimmedQuery.isEmpty else { return Array(actions.prefix(4)) }
+        guard !trimmedQuery.isEmpty else { return actions }
         return actions.filter {
             $0.title.localizedStandardContains(trimmedQuery)
                 || $0.keywords.localizedStandardContains(trimmedQuery)
@@ -586,10 +587,19 @@ struct PadCommandPaletteSheet: View {
         case .book(let id):
             guard let book = filteredBooks.first(where: { $0.id == id })
                 ?? books.first(where: { $0.id == id }) else { return false }
+            let companionID = conversations.first(where: { $0.isCompanion(for: book.id) })?.id
+            let savedChapter = try? ShelfReadingState.find(book.id, in: modelContext)?.chapter
             hasExecuted = true
             dismiss()
             if !SceneWindowCoordinator.shared.activateExistingReaderWindow(forBookVolumeID: book.id) {
-                openWindow(id: SceneWindowID.reader, value: ReaderWindowPayload(volumeID: book.id))
+                openWindow(
+                    id: SceneWindowID.reader,
+                    value: ReaderWindowPayload(
+                        volumeID: book.id,
+                        initialChapter: savedChapter,
+                        sourceConversationID: companionID
+                    )
+                )
             }
             return true
         default:

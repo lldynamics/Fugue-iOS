@@ -258,6 +258,11 @@ extension ConversationListView {
                 onToggleDrawer: toggleDrawer
             )
             .id(chat.id)
+            .safeAreaInset(edge: .top) {
+                if columnVisibility == .detailOnly || horizontalSizeClass == .compact {
+                    studyEntry.padding(.horizontal, DS.Spacing.lg)
+                }
+            }
         }
     }
 

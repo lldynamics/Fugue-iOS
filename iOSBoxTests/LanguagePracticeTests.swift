@@ -690,3 +690,76 @@ extension LanguagePracticeTests {
         XCTAssertEqual(geminiRecords.first?.practiceMeter?.audioInput, 60)
     }
 }
+
+extension LanguagePracticeTests {
+    func testGeminiRotatingTurnModeKeepsTranscriptRowsDistinct() async throws {
+        let db = try container()
+        defer { withExtendedLifetime(db) {} }
+        let model = "gemini-3.8-live"
+        let provider = ProviderConfig(name: "Gemini rotation fixture", protocolType: .gemini,
+                                      baseURL: "https://generativelanguage.googleapis.com/v1beta",
+                                      models: [ModelSpec(id: model)])
+        db.mainContext.insert(provider)
+        try db.mainContext.save()
+        let oldConsent = AppCompliance.hasAcceptedAIDisclosure()
+        AppCompliance.setAcceptedAIDisclosure(true)
+        XCTAssertTrue(KeychainService.shared.saveAPIKey("synthetic-rotation", for: provider.credentialID))
+        defer {
+            KeychainService.shared.deleteAPIKey(for: provider.credentialID)
+            AppCompliance.setAcceptedAIDisclosure(oldConsent)
+        }
+
+        let sockets = [PracticeSocketFixture(), PracticeSocketFixture(), PracticeSocketFixture()]
+        var socketCount = 0
+        let mic = AsyncStream<Data>.makeStream()
+        let voice = LiveVoiceSession(pcmInput: mic.stream) { _, _ in
+            defer { socketCount += 1 }
+            return sockets[min(socketCount, sockets.count - 1)]
+        }
+        defer { mic.continuation.finish(); voice.stop() }
+        let approval = LiveVoiceSession.microphoneApproval(provider: provider, model: model, coaching: true)
+        AppCompliance.acceptAutomaticRecipients([approval.scope])
+        await voice.start(provider: provider, model: model, approval: approval,
+                          practiceInstructions: "Repeat the learner's words.", practiceLanguage: "en",
+                          practiceHistory: [.init(role: .assistant, text: "Start when ready.")])
+        XCTAssertEqual(socketCount, 1, voice.lastFailure ?? "The initial socket was not created.")
+        try sockets[0].deliver(["setupComplete": [:] as [String: Any]])
+        try await eventually { voice.readyForSpeech }
+        try sockets[0].deliver(["serverContent": [
+            "inputTranscription": ["text": "First turn.", "finished": true],
+            "outputTranscription": ["text": "First reply."],
+            "turnComplete": true
+        ]])
+        try await eventually { voice.lines.count == 2 && voice.lines.allSatisfy(\.isFinal) }
+
+        await voice.switchToTapTurns()
+        XCTAssertEqual(socketCount, 2, voice.lastFailure ?? "Gemini did not rotate the connection.")
+        XCTAssertTrue(voice.usesTapTurns)
+        try sockets[1].deliver(["setupComplete": [:] as [String: Any]])
+        try await eventually { sockets[1].events.contains { $0["clientContent"] != nil } }
+        await voice.beginManualTurn()
+        var capturedAudio = false
+        voice.observeMicrophone = { _ in capturedAudio = true }
+        mic.continuation.yield(Data(repeating: 2, count: 9_600))
+        try await eventually { capturedAudio }
+        await voice.submitManualTurn()
+        try await eventually {
+            sockets[1].events.contains { ($0["realtimeInput"] as? [String: Any])?["activityEnd"] != nil }
+        }
+        try sockets[1].deliver(["serverContent": [
+            "inputTranscription": ["text": "Second turn.", "finished": true],
+            "outputTranscription": ["text": "Second reply."],
+            "turnComplete": true
+        ]])
+        try await eventually { voice.lines.contains { $0.text.contains("Second reply.") } }
+        XCTAssertEqual(voice.lines.map(\.text), ["First turn.", "First reply.", "Second turn.", "Second reply."])
+        await voice.switchToAutomaticTurns()
+        XCTAssertEqual(socketCount, 3)
+        try sockets[2].deliver(["setupComplete": [:] as [String: Any]])
+        try await eventually { sockets[2].events.contains { $0["clientContent"] != nil } }
+        let history = try XCTUnwrap(sockets[2].events.compactMap { $0["clientContent"] as? [String: Any] }.first)
+        let turns = try XCTUnwrap(history["turns"] as? [[String: Any]])
+        let texts = turns.compactMap { ($0["parts"] as? [[String: String]])?.first?["text"] }
+        XCTAssertEqual(texts, ["Start when ready.", "First turn.", "First reply.", "Second turn.", "Second reply."])
+    }
+}

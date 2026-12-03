@@ -55,7 +55,17 @@ struct SearchEvidence: Codable, Sendable {
 }
 
 enum SearchError: LocalizedError {
-    case missingKey, invalidQuery, invalidResponse, tooLarge, noResults, http(Int)
+    case missingKey, invalidQuery, invalidResponse, tooLarge, noResults, http(Int), httpDetail(Int, String)
+
+    var httpStatusCode: Int? {
+        switch self {
+        case .http(let code), .httpDetail(let code, _):
+            return code
+        default:
+            return nil
+        }
+    }
+
     var errorDescription: String? {
         switch self {
         case .missingKey: return String(localized: "请先在「设置 → 联网搜索」配置 Tavily API Key。")
@@ -63,7 +73,8 @@ enum SearchError: LocalizedError {
         case .invalidResponse: return String(localized: "搜索服务返回了无法读取的数据。")
         case .tooLarge: return String(localized: "搜索结果超过大小限制。")
         case .noResults: return String(localized: "没有找到可用的网页来源，请修改搜索词或关闭联网搜索后重试。")
-        case .http(let code): return String(localized: "搜索请求失败（HTTP \(code)），未调用模型。")
+        case .http(let code): return String(localized: "搜索请求失败（HTTP \(code)）。")
+        case .httpDetail(let code, let detail): return String(localized: "搜索请求失败（HTTP \(code)）：\(detail)")
         }
     }
 }
@@ -115,7 +126,19 @@ enum TavilySearchClient {
         let (bytes, response) = try await (session ?? Self.session).bytes(for: request, delegate: SearchRedirectDelegate())
         defer { bytes.task.cancel() }
         guard let http = response as? HTTPURLResponse else { throw SearchError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else { throw SearchError.http(http.statusCode) }
+        guard (200..<300).contains(http.statusCode) else {
+            var errorBody = Data()
+            do {
+                for try await byte in bytes {
+                    errorBody.append(byte)
+                    if errorBody.count >= 4096 { break }
+                }
+            } catch {}
+            if let detail = extractErrorMessage(from: errorBody) {
+                throw SearchError.httpDetail(http.statusCode, detail)
+            }
+            throw SearchError.http(http.statusCode)
+        }
         guard response.expectedContentLength <= maximumBytes else { throw SearchError.tooLarge }
         var data = Data()
         for try await byte in bytes {
@@ -149,6 +172,27 @@ enum TavilySearchClient {
         guard !sources.isEmpty else { throw SearchError.noResults }
         let credits = response.usage?.credits.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
         return SearchEvidence(query: query, searchedAt: now, sources: sources, credits: credits)
+    }
+
+    private static func extractErrorMessage(from data: Data) -> String? {
+        guard !data.isEmpty,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        if let detailDict = json["detail"] as? [String: Any],
+           let err = (detailDict["error"] as? String) ?? (detailDict["message"] as? String),
+           !err.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return String(err.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
+        }
+        for key in ["detail", "error", "message"] {
+            if let value = json[key] as? String {
+                let cleaned = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cleaned.isEmpty {
+                    return String(cleaned.prefix(200))
+                }
+            }
+        }
+        return nil
     }
 }
 

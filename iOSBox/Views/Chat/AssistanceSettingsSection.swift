@@ -96,12 +96,15 @@ private struct ModelRoutingSettings: View {
                 Toggle("启用故障降级", isOn: Binding(get: { hasUsableBackup && conversation.assistanceSettings.fallbackEnabled },
                     set: { conversation.assistanceSettings.fallbackEnabled = $0 }))
                     .disabled(!hasUsableBackup)
+                if hasUsableBackup && conversation.assistanceSettings.fallbackEnabled {
+                    Toggle("余额不足 (402) / 模型不存在 (404) / 500 故障时也切换", isOn: $conversation.assistanceSettings.fallbackOnExtendedErrors)
+                }
                 if conversation.primaryTarget == nil {
                     Text("请先选择主回答模型。").foregroundStyle(.secondary)
                 } else if !hasUsableBackup {
                     Text("选择备用模型后即可启用故障降级。").foregroundStyle(.secondary)
                 }
-                ForEach(Array(backups.enumerated()), id: \.offset) { index, target in
+                ForEach(Array(backups.enumerated()), id: \.element.id) { index, target in
                     HStack {
                         VStack(alignment: .leading) {
                             Text("\(index + 1). \(target.providerName) · \(target.modelDisplayName)")
@@ -117,6 +120,9 @@ private struct ModelRoutingSettings: View {
                             }
                         } label: { Image(systemName: "minus.circle") }.accessibilityLabel("移除备用模型")
                     }
+                }
+                .onMove { source, destination in
+                    conversation.assistanceSettings.fallbackTargets.move(fromOffsets: source, toOffset: destination)
                 }
                 if backups.count < AssistancePolicy.maxFallbackTargets {
                     let choices = alternatives.filter { target in !backups.contains(where: { $0.id == target.id }) }
@@ -136,7 +142,16 @@ private struct ModelRoutingSettings: View {
             } header: { Text("备用链路（按顺序）") } footer: {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("备用模型适用于单聊的发送、重新生成和继续生成。快捷指令发送、圆桌和多模型对比固定使用指定模型。")
-                    Text("限流、服务暂时不可用或超时且尚无输出时，按顺序尝试备用模型。上下文及本次选用的记忆会发送给备用服务商，每次尝试独立记账。")
+                    Text("限流、服务暂时不可用或超时且尚无输出时，按顺序尝试备用模型；开启扩展故障切换后，402/404/500 等错误也会顺延尝试。上下文及本次选用的记忆会发送给备用服务商，每次尝试独立记账。")
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(DS.Surface.grouped)
+        .toolbar {
+            if backups.count > 1 {
+                ToolbarItem(placement: .topBarTrailing) {
+                    EditButton()
                 }
             }
         }

@@ -98,6 +98,9 @@ final class ChatDraftStore {
         #if DEBUG && targetEnvironment(simulator)
         let arguments = ProcessInfo.processInfo.arguments
         if arguments.contains("-ui-test-workspaces") || arguments.contains("-ui-test-model-picker") {
+            if let directory = WorkspaceTestContent.persistentDirectory {
+                return ChatDraftStore(directory: directory.appendingPathComponent("Drafts", isDirectory: true))
+            }
             return ChatDraftStore(directory: URL.temporaryDirectory.appendingPathComponent(UUID().uuidString))
         }
         #endif
@@ -127,12 +130,14 @@ final class ChatDraftStore {
         writeGenerations.withLock { $0[id] == generation }
     }
 
-    private nonisolated static func writeDraftToDisk(_ draft: ChatDraft, directory: URL, url: URL) throws {
+    @discardableResult
+    private nonisolated static func writeDraftToDisk(_ draft: ChatDraft, directory: URL, url: URL) throws -> ChatDraft {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         if draft.isEmpty {
             if FileManager.default.fileExists(atPath: url.path) {
                 try FileManager.default.removeItem(at: url)
             }
+            return draft
         } else {
             var externalizedDraft = draft
             if !externalizedDraft.attachments.isEmpty {
@@ -144,6 +149,7 @@ final class ChatDraftStore {
                 to: url,
                 options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
             )
+            return externalizedDraft
         }
     }
 
@@ -295,7 +301,7 @@ final class ChatDraftStore {
     /// never block `@MainActor` during typing autosave, while preserving strict linearizability
     /// against synchronous `save`, `remove`, and `load` calls.
     @discardableResult
-    func saveAsync(_ draft: ChatDraft, for id: UUID) async throws -> Bool {
+    func saveAsync(_ draft: ChatDraft, for id: UUID) async throws -> ChatDraft? {
         let preview = ChatDraftPreview(text: draft.text, attachmentCount: draft.attachments.count, quotedText: draft.quotedText)
         if previews[id] != preview { previews[id] = preview }
         draftDates[id] = preview == .empty ? nil : Date()
@@ -306,27 +312,27 @@ final class ChatDraftStore {
         let generations = writeGenerations
 
         do {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let committed: ChatDraft? = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<ChatDraft?, Error>) in
                 ioQueue.async {
                     let isCurrent = generations.withLock { $0[id] == generation }
                     guard isCurrent else {
-                        continuation.resume(returning: ())
+                        continuation.resume(returning: nil)
                         return
                     }
                     do {
-                        try Self.writeDraftToDisk(draft, directory: dir, url: url)
-                        continuation.resume(returning: ())
+                        let persisted = try Self.writeDraftToDisk(draft, directory: dir, url: url)
+                        continuation.resume(returning: persisted)
                     } catch {
                         continuation.resume(throwing: error)
                     }
                 }
             }
-            guard isCurrentGeneration(generation, for: id) else { return false }
+            guard let committed, isCurrentGeneration(generation, for: id) else { return nil }
             unsaved[id] = nil
-            return true
+            return committed
         } catch {
             // If a newer save/remove already superseded this write, do not report a stale error.
-            guard isCurrentGeneration(generation, for: id) else { return false }
+            guard isCurrentGeneration(generation, for: id) else { return nil }
             unsaved[id] = draft
             throw error
         }
@@ -494,14 +500,35 @@ final class ChatDraftState {
         let snapshot = ChatDraft(text: text, attachments: attachments, quotedText: quotedText, pickedMentions: pickedMentions)
         guard snapshot != lastSavedDraft || persistenceError != nil || store.hasPendingWrite(for: id) else { return }
         do {
-            let didCommitLatest = try await store.saveAsync(snapshot, for: id)
-            guard didCommitLatest, !isDeleted else { return }
-            lastSavedDraft = snapshot
-            savedText = snapshot.text
+            guard let persisted = try await store.saveAsync(snapshot, for: id), !isDeleted else { return }
+            adoptExternalizedAttachments(from: persisted.attachments)
+            lastSavedDraft = persisted
+            savedText = persisted.text
             persistenceError = nil
         } catch {
             guard !isDeleted else { return }
             persistenceError = error.localizedDescription
+        }
+    }
+
+    /// Replaces in-memory inline base64 payloads with their persisted CAS digests once written,
+    /// avoiding redundant base64 decode, SHA-256 hashing, and thumbnail regeneration on every autosave.
+    private func adoptExternalizedAttachments(from persisted: [MessageAttachment]) {
+        guard !persisted.isEmpty, !attachments.isEmpty else { return }
+        let byID = Dictionary(uniqueKeysWithValues: persisted.map { ($0.id, $0) })
+        var updated = attachments
+        var changed = false
+        for idx in updated.indices {
+            guard let ext = byID[updated[idx].id],
+                  (updated[idx].dataBase64 != nil && ext.blobDigest != nil)
+                    || (updated[idx].extractedText != nil && ext.extractedTextDigest != nil) else {
+                continue
+            }
+            updated[idx] = ext
+            changed = true
+        }
+        if changed {
+            attachments = updated
         }
     }
 
@@ -524,8 +551,11 @@ final class ChatDraftState {
 
     func insertGroupMention(_ token: String, memberID: UUID? = nil) {
         var prefix = text
-        if prefix.hasSuffix("@") {
-            prefix.removeLast()
+        if let atIndex = prefix.lastIndex(of: "@") {
+            let tail = prefix[prefix.index(after: atIndex)...]
+            if !tail.contains(where: \.isWhitespace) && !tail.contains("@") {
+                prefix = String(prefix[..<atIndex])
+            }
         }
         if let last = prefix.last, !last.isWhitespace {
             prefix.append(" ")

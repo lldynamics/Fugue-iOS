@@ -85,11 +85,12 @@ extension ChatEngine {
         let toolsToAttach: [LLMToolDefinition]
         if !isInArena && groupPersona == nil && conversation.assistanceSettings.enableAgentTools {
             let omitKnowledge = prevMeta.omittedKnowledge
-            let hasSearchEngine = TavilySearchClient.isConfigured
+            let hasSearchEngine = WebSearchClient.isConfigured
             let hasKB = !omitKnowledge && !conversation.assistanceSettings.knowledgeVolumeIDs.isEmpty
             toolsToAttach = AgentToolRunner.definitions(
                 hasTavilyKey: hasSearchEngine,
-                hasKnowledgeBase: hasKB
+                hasKnowledgeBase: hasKB,
+                mcpTools: MCPServerStore.shared.activeToolDefinitions()
             )
         } else {
             toolsToAttach = []
@@ -374,7 +375,10 @@ extension ChatEngine {
         )
         forked.assistanceSettings = conversation.assistanceSettings
         forked.assistanceSettings.voicePractice = nil
+        forked.assistanceSettings.studyCheckpoint = nil
         forked.folderTag = conversation.folderTag
+        forked.isGroupMode = conversation.isGroupMode
+        forked.groupMembers = conversation.groupMembers
         guard PersistenceController.canCommitUserData(in: context) else { return conversation }
         context.insert(forked)
 

@@ -70,6 +70,7 @@ enum DocumentOCRService {
             let request = VNRecognizeTextRequest()
             request.recognitionLevel = .accurate
             request.usesLanguageCorrection = true
+            request.automaticallyDetectsLanguage = true
             request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US", "ja-JP"]
 
             let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
@@ -89,6 +90,7 @@ enum DocumentOCRService {
         var request = RecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = true
+        request.automaticallyDetectsLanguage = true
         request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US", "ja-JP"].map { Locale.Language(identifier: $0) }
         let observations = try await request.perform(on: image)
         try Task.checkCancellation()
@@ -125,7 +127,7 @@ enum DocumentOCRService {
     static func convertImageAttachmentsToOCRDocument(
         _ attachments: [MessageAttachment]
     ) async -> (document: MessageAttachment?, convertedIDs: [UUID]) {
-        let imageItems = attachments.filter { $0.kind == .image && $0.dataBase64 != nil }
+        let imageItems = attachments.filter { $0.kind == .image && $0.hasBinaryPayload }
         guard !imageItems.isEmpty else { return (nil, []) }
 
         return await Task.detached(priority: .userInitiated) {
@@ -134,11 +136,14 @@ enum DocumentOCRService {
 
             for item in imageItems {
                 if Task.isCancelled { break }
-                guard let uiImage = item.withBoundedImagePayload.cachedImage ?? ({
-                    guard let base64 = item.withBoundedImagePayload.dataBase64,
-                          let data = Data(base64Encoded: base64) else { return nil }
+                let fullResImage: UIImage? = {
+                    guard let data = item.hydratedData(from: .shared, maximumBytes: MessageAttachment.maximumEncodedImageBytes),
+                          MessageAttachment.boundedImageSource(data: data) != nil else {
+                        return nil
+                    }
                     return UIImage(data: data)
-                })() else {
+                }()
+                guard let uiImage = fullResImage ?? item.withBoundedImagePayload.cachedImage else {
                     continue
                 }
                 if let pixels = normalizedCGImage(from: uiImage), let text = try? await recognizePageImage(pixels), !text.isEmpty {

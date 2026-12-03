@@ -43,6 +43,19 @@ struct QuickKeySetupSheet: View {
             Form {
                 if continuesToGroup { Text("连接后将继续选择群成员。").foregroundStyle(.secondary) }
                 ProviderSetupPicker(draft: $draft)
+                if draft.serviceID == "custom_openai" || draft.serviceID == "ollama" {
+                    Section {
+                        TextField("Base URL（如 https://api.example.com/v1）", text: $draft.baseURL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                        InsecureHTTPWarningView(baseURL: draft.baseURL)
+                    } header: {
+                        Text("接口地址")
+                    } footer: {
+                        Text("先填写接口地址，再填入对应 API Key；更改地址域名时会自动清空密钥以防误发。")
+                    }
+                }
                 ProviderSetupKeySection(draft: $draft)
                 if !matchingAccounts.isEmpty {
                     Section {
@@ -67,7 +80,7 @@ struct QuickKeySetupSheet: View {
                         Button { showingQRScanner = true } label: {
                             Label("扫码或从相册识别二维码配置", systemImage: "qrcode.viewfinder")
                         }
-                        HStack {
+                        HStack(alignment: .top, spacing: 8) {
                             SecureField("或粘贴含 URL / Key 的整段文本…", text: $pasteInput)
                                 .focused($pasteInputFocused)
                                 .accessibilityIdentifier("quickSetup.configInput")
@@ -357,9 +370,15 @@ struct QuickKeySetupSheet: View {
             statusBanner = (false, error.localizedDescription)
             return
         }
-        let fallbackSpec = provider.enabledModels.first ?? ModelSpec(id: manual.isEmpty ? "default" : manual)
-        dismiss()
-        onConnected(provider, provider.makeTarget(for: fallbackSpec))
+        let fallbackSpec = provider.enabledModels.first ?? (!manual.isEmpty ? ModelSpec(id: manual) : nil)
+        if let fallbackSpec {
+            let target = provider.makeTarget(for: fallbackSpec)
+            if setDefault { AppPreferences.shared.defaultTargetID = target.id }
+            dismiss()
+            onConnected(provider, target)
+        } else {
+            dismiss()
+        }
     }
 
     private func finishConnection(_ provider: ProviderConfig, target: ResolvedModelTarget) {

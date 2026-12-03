@@ -566,6 +566,7 @@ struct MainTabView: View {
         navigation.requestedMessageID = nil
         let descriptor = FetchDescriptor<Conversation>(predicate: #Predicate { $0.id == id })
         if let conversation = try? modelContext.fetch(descriptor).first {
+            sceneDetachedBookIDRaw = ""
             navigation.openChat()
             if let targetMsgID {
                 pendingMessageRouteToOpen = ConversationMessageRoute(conversation: conversation, messageID: targetMsgID)
@@ -580,6 +581,7 @@ struct MainTabView: View {
         if navigation.isActiveCommandTarget(fallbackScenePhase: scenePhase) {
             entryRouter.drainPendingInbox()
             if entryRouter.pendingQuickAction != nil {
+                sceneDetachedBookIDRaw = ""
                 navigation.openChat()
             }
         }
@@ -603,6 +605,7 @@ struct MainTabView: View {
         let targetMsgID = entryRouter.messageID
         let descriptor = FetchDescriptor<Conversation>(predicate: #Predicate { $0.id == id })
         if let conversation = try? modelContext.fetch(descriptor).first {
+            sceneDetachedBookIDRaw = ""
             navigation.openChat()
             if let targetMsgID {
                 pendingMessageRouteToOpen = ConversationMessageRoute(conversation: conversation, messageID: targetMsgID)

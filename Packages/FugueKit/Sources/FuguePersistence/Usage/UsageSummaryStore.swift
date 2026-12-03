@@ -81,17 +81,24 @@ public final class UsageSummaryStore: Sendable {
     public static let shared = UsageSummaryStore(fileURL: UsageSummaryStore.defaultFileURL())
 
     private static let maxVelocitySamples = 200
+    private static let persistQueue = DispatchQueue(label: "com.fugue.usage-summary-persist", qos: .utility)
     private let fileURL: URL?
     private let state: Mutex<UsageSummarySnapshot>
 
     public init(fileURL: URL? = nil) {
         self.fileURL = fileURL
         let loaded: UsageSummarySnapshot
-        if let fileURL,
-           let data = try? Data(contentsOf: fileURL),
-           var decoded = try? JSONDecoder().decode(UsageSummarySnapshot.self, from: data) {
-            decoded.rollOver(to: Self.currentMonthIdentifier())
-            loaded = decoded
+        if let fileURL {
+            let diskData: Data? = Self.persistQueue.sync {
+                try? Data(contentsOf: fileURL)
+            }
+            if let data = diskData,
+               var decoded = try? JSONDecoder().decode(UsageSummarySnapshot.self, from: data) {
+                decoded.rollOver(to: Self.currentMonthIdentifier())
+                loaded = decoded
+            } else {
+                loaded = UsageSummarySnapshot()
+            }
         } else {
             loaded = UsageSummarySnapshot()
         }
@@ -132,7 +139,7 @@ public final class UsageSummaryStore: Sendable {
     ) {
         let nowMonth = Self.currentMonthIdentifier()
         let requestMonth = Self.currentMonthIdentifier(date: startedAt)
-        state.withLock { s in
+        let updatedSnapshot: UsageSummarySnapshot = state.withLock { s in
             s.rollOver(to: nowMonth)
             s.allTimeRequestCount += 1
             let safeIn = max(0, promptTokens ?? 0)
@@ -173,8 +180,9 @@ public final class UsageSummaryStore: Sendable {
 
             s.isBootstrapped = true
             s.updatedAt = Date()
-            persist(s)
+            return s
         }
+        schedulePersist(updatedSnapshot)
     }
 
     public func replaceSummary(_ snapshot: UsageSummarySnapshot) {
@@ -183,20 +191,30 @@ public final class UsageSummaryStore: Sendable {
         copy.updatedAt = Date()
         state.withLock {
             $0 = copy
-            persist(copy)
         }
+        schedulePersist(copy)
     }
 
     public func reset() {
         let fresh = UsageSummarySnapshot()
         state.withLock {
             $0 = fresh
-            if let fileURL { try? FileManager.default.removeItem(at: fileURL) }
+        }
+        guard let fileURL else { return }
+        Self.persistQueue.async {
+            try? FileManager.default.removeItem(at: fileURL)
         }
     }
 
-    private func persist(_ snapshot: UsageSummarySnapshot) {
+    private func schedulePersist(_ snapshot: UsageSummarySnapshot) {
         guard let fileURL else { return }
+        Self.persistQueue.async {
+            let latest = self.state.withLock { $0 }
+            Self.writeSnapshot(latest, to: fileURL)
+        }
+    }
+
+    private static func writeSnapshot(_ snapshot: UsageSummarySnapshot, to fileURL: URL) {
         do {
             try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             let data = try JSONEncoder().encode(snapshot)

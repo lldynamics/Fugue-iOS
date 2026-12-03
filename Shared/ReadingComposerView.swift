@@ -1,6 +1,9 @@
 import FugueCore
 import FugueLLM
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 struct ReadingComposerView: View {
     @State var input: ReadingInput
@@ -10,19 +13,51 @@ struct ReadingComposerView: View {
     let saveDraft: (SharedDraftEntry) throws -> Void
     let close: (UUID?) -> Void
 
+    @Environment(\.openURL) private var openURL
     @State private var selection = ""
     @State private var didInitialize = false
     @State private var consent = AIConsentGate()
     @State private var action: ReadingAction = .summarize
-    @State private var language = String(localized: "简体中文")
+    @State private var language = Self.defaultTargetLanguage
     @State private var customQuestion = ""
     @State private var urlText = ""
     @State private var isReading = false
+    @State private var copiedResult = false
     @State private var error: String?
     @State private var readTask: Task<Void, Never>?
     @State private var session = ReadingSession()
 
+    private static var defaultTargetLanguage: String {
+        let code = (Locale.preferredLanguages.first ?? "zh-Hans").lowercased()
+        if code.hasPrefix("zh-hant") || code.hasPrefix("zh-tw") || code.hasPrefix("zh-hk") {
+            return String(localized: "繁体中文")
+        }
+        if code.hasPrefix("zh") {
+            return String(localized: "简体中文")
+        }
+        if code.hasPrefix("ja") {
+            return String(localized: "日语")
+        }
+        return String(localized: "英语")
+    }
+
     private var hasPDF: Bool { input.attachments.contains { $0.mimeType == "application/pdf" } }
+
+    private var needsURLFetchBeforeProcessing: Bool {
+        !urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        input.attachments.isEmpty
+    }
+
+    private func formattedMarkdownText(_ raw: String) -> Text {
+        if let attributed = try? AttributedString(
+            markdown: raw,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        ) {
+            return Text(attributed)
+        }
+        return Text(raw)
+    }
 
     var body: some View {
         NavigationStack {
@@ -109,6 +144,11 @@ struct ReadingComposerView: View {
                         if !hasPDF {
                             Button("开始处理") { start() }
                                 .disabled(isReading || models.isEmpty || (input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && input.attachments.isEmpty))
+                            if needsURLFetchBeforeProcessing {
+                                Text("已填入网页链接，请先点击上方「读取网页正文」，或直接「存为草稿」稍后在「夜奔」中处理。")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     } footer: {
                         if !hasPDF && !models.isEmpty {
@@ -119,15 +159,53 @@ struct ReadingComposerView: View {
 
                 if let receipt = session.receipt {
                     Section("处理结果") {
-                        if session.isRunning { HStack { ProgressView(); Text("正在生成…") } }
-                        if !receipt.answer.isEmpty { Text(receipt.answer).textSelection(.enabled) }
+                        if session.isRunning {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                Text(receipt.answer.isEmpty && !receipt.reasoning.isEmpty
+                                     ? String(localized: "正在深度思考…")
+                                     : String(localized: "正在生成…"))
+                            }
+                        }
+                        if !receipt.answer.isEmpty {
+                            formattedMarkdownText(receipt.answer)
+                                .textSelection(.enabled)
+                        }
                         if let reason = receipt.finishReason.flatMap(LLMFinishReason.init(rawValue:)) {
                             Text(reason.userNotice).foregroundStyle(.orange)
                         }
                         if let error = receipt.error { Text(error).foregroundStyle(.orange) }
                         if session.isRunning { Button("停止生成", role: .destructive) { session.cancel() } }
                         else {
-                            if !receipt.answer.isEmpty { ShareLink(item: receipt.answer) { Label("分享结果", systemImage: "square.and.arrow.up") } }
+                            if !receipt.answer.isEmpty {
+                                HStack(spacing: 16) {
+                                    Button {
+                                        #if canImport(UIKit)
+                                        UIPasteboard.general.string = receipt.answer
+                                        #endif
+                                        copiedResult = true
+                                    } label: {
+                                        Label(
+                                            copiedResult ? String(localized: "已复制") : String(localized: "复制结果"),
+                                            systemImage: copiedResult ? "checkmark" : "doc.on.doc"
+                                        )
+                                    }
+                                    .buttonStyle(.borderless)
+
+                                    ShareLink(item: receipt.answer) {
+                                        Label("分享结果", systemImage: "square.and.arrow.up")
+                                    }
+                                    .buttonStyle(.borderless)
+                                }
+                            }
+                            if let deepLink = URL(string: "iosbox://conversation/\(receipt.id.uuidString)") {
+                                Button {
+                                    openURL(deepLink)
+                                    close(receipt.id)
+                                } label: {
+                                    Label("在「夜奔」中继续对话", systemImage: "arrow.up.forward.app")
+                                }
+                            }
                             Text("关闭后可在「夜奔」的对话和用量中查看。")
                                 .font(.caption).foregroundStyle(.secondary)
                         }

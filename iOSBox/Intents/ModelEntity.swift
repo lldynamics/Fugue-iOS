@@ -9,7 +9,10 @@ struct ModelEntity: AppEntity {
     var provider: String
     var supportsVision: Bool
     var displayRepresentation: DisplayRepresentation {
-        DisplayRepresentation(title: "\(name)", subtitle: "\(provider)")
+        let detail = supportsVision
+            ? "\(provider) · \(String(localized: "识图"))"
+            : provider
+        return DisplayRepresentation(title: "\(name)", subtitle: "\(detail)")
     }
 }
 

@@ -144,6 +144,33 @@ struct RequestLedgerView: View {
         let ledger = Group {
             List {
                 Section {
+                    Picker("统计周期", selection: $period) {
+                        ForEach(LedgerPeriod.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("usage.periodPicker")
+
+                    if period == .today {
+                        DatePicker("统计日期", selection: $referenceDate, displayedComponents: [.date])
+                    } else if period == .month {
+                        HStack {
+                            monthButton(offset: -1, title: "上个月", icon: "chevron.backward")
+                            Spacer()
+                            Text(periodTitle)
+                                .font(.subheadline.weight(.semibold))
+                                .accessibilityIdentifier("usage.period")
+                            Spacer()
+                            monthButton(offset: 1, title: "下个月", icon: "chevron.forward")
+                        }
+                    } else {
+                        Text(periodTitle)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("usage.period")
+                    }
+                }
+
+                Section {
                     let speedSummary = overallMedianTPS(in: modelRows)
                     let speedText = speedSummary.map { "\($0.tps.formatted(.number.precision(.fractionLength(1)))) tok/s" } ?? "—"
                     let speedDetail = speedSummary.map { String(localized: "\($0.count) 样本") }
@@ -183,17 +210,49 @@ struct RequestLedgerView: View {
                         Text(emptyMessage).foregroundStyle(.primary)
                             .accessibilityIdentifier("usage.empty")
                     }
-                } header: {
-                    Text(periodTitle).foregroundStyle(.primary).accessibilityIdentifier("usage.period")
                 }
 
-                if budgetEval.level == .warning || budgetEval.level == .exceeded {
+                if budgetEval.level != .unconfigured {
+                    let otherCurrencies = RequestLedger.sortedCurrencies(monthSpentByCurrency)
+                        .filter { $0.caseInsensitiveCompare(budgetEval.currency) != .orderedSame && (monthSpentByCurrency[$0] ?? 0) > 0 }
+                    let ratio = min(1.0, max(0.0, budgetEval.limit > 0 ? budgetEval.spent / budgetEval.limit : 0))
+                    let barTint: Color = {
+                        switch budgetEval.level {
+                        case .exceeded: return DS.StatusText.error
+                        case .warning: return DS.StatusText.warning
+                        default: return theme.tintColor
+                        }
+                    }()
                     Section {
                         Button(action: openBudgetEditor) {
-                            Label(budgetStatusLine(for: budgetEval), systemImage: "exclamationmark.circle.fill")
-                                .foregroundStyle(.primary)
+                            VStack(alignment: .leading, spacing: DS.Spacing.xs) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: budgetEval.level == .normal ? "gauge.with.dots.needle.50percent" : "exclamationmark.circle.fill")
+                                        .foregroundStyle(barTint)
+                                    Text(budgetStatusLine(for: budgetEval))
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                    Spacer()
+                                    Text("\(RequestLedger.costText(budgetEval.spent, currency: budgetEval.currency)) / \(RequestLedger.costText(budgetEval.limit, currency: budgetEval.currency))")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                                ProgressView(value: ratio)
+                                    .tint(barTint)
+                                if !otherCurrencies.isEmpty {
+                                    Text("本月另有 \(otherCurrencies.joined(separator: "、")) 支出，未计入 \(budgetEval.currency) 预算。")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .padding(.vertical, 2)
                         }
-                        .accessibilityIdentifier("usage.budgetWarning")
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier(
+                            (budgetEval.level == .warning || budgetEval.level == .exceeded)
+                                ? "usage.budgetWarning"
+                                : "usage.budgetProgress"
+                        )
                     }
                 }
 
@@ -368,6 +427,14 @@ struct RequestLedgerView: View {
                                         .font(.caption2).foregroundStyle(.secondary)
                                 }
                             }
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                Button(role: .destructive) {
+                                    modelContext.delete(record)
+                                    try? modelContext.save()
+                                } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
+                            }
                             .contextMenu {
                                 if let rowPricingTarget {
                                     Button {
@@ -375,6 +442,12 @@ struct RequestLedgerView: View {
                                     } label: {
                                         Label("设置模型单价并补算…", systemImage: "creditcard")
                                     }
+                                }
+                                Button(role: .destructive) {
+                                    modelContext.delete(record)
+                                    try? modelContext.save()
+                                } label: {
+                                    Label("删除此条记录", systemImage: "trash")
                                 }
                             }
                         }
@@ -511,20 +584,6 @@ struct RequestLedgerView: View {
     private var filterSection: some View {
         Section {
             DisclosureGroup(isExpanded: $showsFilters) {
-                Picker("统计周期", selection: $period) {
-                    ForEach(LedgerPeriod.allCases) { Text($0.title).tag($0) }
-                }.pickerStyle(.segmented)
-                if period == .today {
-                    DatePicker("统计日期", selection: $referenceDate, displayedComponents: [.date])
-                } else if period == .month {
-                    HStack {
-                        monthButton(offset: -1, title: "上个月", icon: "chevron.backward")
-                        Spacer()
-                        Text(periodTitle)
-                        Spacer()
-                        monthButton(offset: 1, title: "下个月", icon: "chevron.forward")
-                    }
-                }
                 Picker("服务商", selection: $providerID) {
                     Text("全部").tag(UUID?.none)
                     ForEach(providerOptions, id: \.0) { id, name in Text(name).tag(Optional(id)) }
@@ -533,9 +592,15 @@ struct RequestLedgerView: View {
                     Text("全部").tag(String?.none)
                     ForEach(modelOptions, id: \.self) { Text($0).tag(Optional($0)) }
                 }
+                if providerID != nil || modelID != nil {
+                    Button("清除筛选", role: .destructive) {
+                        providerID = nil
+                        modelID = nil
+                    }
+                }
             } label: {
                 HStack {
-                    Label("筛选", systemImage: "line.3.horizontal.decrease")
+                    Label("按服务商与模型筛选", systemImage: "line.3.horizontal.decrease")
                     Spacer()
                     Text(verbatim: [providerOptions.first { $0.0 == providerID }?.1, modelID]
                         .compactMap { $0 }.joined(separator: " · "))

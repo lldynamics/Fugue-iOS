@@ -436,16 +436,19 @@ final class EnglishCoachStore {
               let idx = lesson.drills.firstIndex(where: { $0.id == drillID }) else { return }
         let previousBest = lesson.drills[idx].bestScore ?? 0
         lesson.drills[idx].bestScore = max(previousBest, evaluation.score)
+        lesson.drills[idx].lastScore = evaluation.score
         lesson.drills[idx].lastAttemptAt = Date()
         lesson.drills[idx].lastSpokenTranscript = evaluation.spokenTranscript
         lesson.drills[idx].lastEvaluationTokens = evaluation.tokens
         activeLesson = lesson
         reconcileActiveLesson()
 
-        for token in evaluation.tokens where token.state == .missed {
-            let cleaned = EnglishShadowingEvaluator.cleanToken(token.expectedWord)
-            guard cleaned.count >= 2 else { continue }
-            recordWeakWord(cleaned, heardAs: token.heardWord)
+        if !evaluation.spokenTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            for token in evaluation.tokens where token.state == .missed {
+                let cleaned = EnglishShadowingEvaluator.cleanToken(token.expectedWord)
+                guard cleaned.count >= 2 else { continue }
+                recordWeakWord(cleaned, heardAs: token.heardWord)
+            }
         }
         save()
     }
@@ -611,6 +614,17 @@ final class EnglishCoachStore {
                 )
             }
         }
+        // Keep turns stably ordered chronologically so late-arriving user Whisper transcriptions
+        // never appear below the tutor's reply to them.
+        lesson.roleplayTurns = lesson.roleplayTurns.enumerated()
+            .sorted { lhs, rhs in
+                if lhs.element.createdAt != rhs.element.createdAt {
+                    return lhs.element.createdAt < rhs.element.createdAt
+                }
+                return lhs.offset < rhs.offset
+            }
+            .map(\.element)
+        guard lesson != activeLesson else { return }
         activeLesson = lesson
         reconcileActiveLesson()
         save()
@@ -674,7 +688,7 @@ final class EnglishCoachStore {
 
     var resumableFreeSession: CoachPracticeSession? {
         freePracticeSessions
-            .filter(\.isResumable)
+            .filter { $0.isResumable && ($0.learnerTurnCount > 0 || !$0.turns.isEmpty) }
             .max { $0.updatedAt < $1.updatedAt }
     }
 
@@ -758,6 +772,28 @@ final class EnglishCoachStore {
                 )
             }
         }
+        session.turns = session.turns.enumerated()
+            .sorted { lhs, rhs in
+                if lhs.element.createdAt != rhs.element.createdAt {
+                    return lhs.element.createdAt < rhs.element.createdAt
+                }
+                return lhs.offset < rhs.offset
+            }
+            .map(\.element)
+        guard session != freePracticeSessions[sIdx] else { return }
+        session.updatedAt = now
+        freePracticeSessions[sIdx] = session
+        save()
+    }
+
+    func ensureOpeningGreetingForFreeSession(sessionID: UUID, greeting: String, now: Date = Date()) {
+        guard let sIdx = freePracticeSessions.firstIndex(where: { $0.id == sessionID }) else { return }
+        var session = freePracticeSessions[sIdx]
+        guard session.turns.isEmpty else { return }
+        let trimmed = greeting.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        session.lastMode = .turnBased
+        session.turns.append(EnglishRoleplayTurn(speaker: .tutor, text: trimmed, createdAt: now))
         session.updatedAt = now
         freePracticeSessions[sIdx] = session
         save()

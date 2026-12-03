@@ -17,13 +17,13 @@ enum LabMode: String, Identifiable, CaseIterable {
     }
 }
 
-struct BlindCase: Codable, Identifiable {
+struct BlindCase: Codable, Identifiable, Equatable, Sendable {
     var id = UUID()
     var prompt: String
     var rubric: String
     var attachments: [MessageAttachment]
     var rounds: [Round] = []
-    struct Answer: Codable, Identifiable {
+    struct Answer: Codable, Identifiable, Equatable, Sendable {
         var id = UUID()
         let model: String
         let text: String
@@ -31,7 +31,7 @@ struct BlindCase: Codable, Identifiable {
         let seconds: Double
         var failed: Bool? = nil
     }
-    struct Round: Codable, Identifiable {
+    struct Round: Codable, Identifiable, Equatable, Sendable {
         var id = UUID()
         let date: Date
         let answers: [Answer]
@@ -40,23 +40,67 @@ struct BlindCase: Codable, Identifiable {
 }
 
 @MainActor enum BlindLibrary {
+    static let maximumCases = 200
+    static let maximumRoundsPerCase = 64
+
     static func url() throws -> URL {
         try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
             .appendingPathComponent("ModelEvaluationCases.json")
     }
-    static func read() throws -> [BlindCase] {
-        let file = try url()
+    static func read(from fileURL: URL? = nil) throws -> [BlindCase] {
+        let file = try fileURL ?? url()
         do {
             return try JSONDecoder().decode([BlindCase].self, from: Data(contentsOf: file))
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             return []
         }
     }
-    static func change(_ edit: (inout [BlindCase]) throws -> Void) throws -> [BlindCase] {
-        var cases = try read()
+    static func change(at fileURL: URL? = nil, _ edit: (inout [BlindCase]) throws -> Void) throws -> [BlindCase] {
+        let file = try fileURL ?? url()
+        var cases = try read(from: file)
         try edit(&cases)
-        try JSONEncoder().encode(cases).write(to: url(), options: [.atomic, .completeFileProtection])
+        try JSONEncoder().encode(cases).write(to: file, options: [.atomic, .completeFileProtection])
         return cases
+    }
+
+    static func merge(_ local: [BlindCase], with incoming: [BlindCase]) -> [BlindCase] {
+        guard !incoming.isEmpty else { return local }
+        var result = local
+        var indexByID = Dictionary(uniqueKeysWithValues: result.enumerated().map { ($0.element.id, $0.offset) })
+        for incomingCase in incoming {
+            if let existingIndex = indexByID[incomingCase.id] {
+                var merged = result[existingIndex]
+                var roundIndexByID = Dictionary(uniqueKeysWithValues: merged.rounds.enumerated().map { ($0.element.id, $0.offset) })
+                for round in incomingCase.rounds {
+                    if let rIdx = roundIndexByID[round.id] {
+                        if merged.rounds[rIdx].vote == nil, let vote = round.vote {
+                            merged.rounds[rIdx].vote = vote
+                        }
+                    } else if merged.rounds.count < maximumRoundsPerCase {
+                        roundIndexByID[round.id] = merged.rounds.count
+                        merged.rounds.append(round)
+                    }
+                }
+                merged.rounds.sort { $0.date < $1.date }
+                result[existingIndex] = merged
+            } else if result.count < maximumCases {
+                var bounded = incomingCase
+                if bounded.rounds.count > maximumRoundsPerCase {
+                    bounded.rounds = Array(bounded.rounds.suffix(maximumRoundsPerCase))
+                }
+                indexByID[bounded.id] = result.count
+                result.append(bounded)
+            }
+        }
+        return result
+    }
+
+    @discardableResult
+    static func mergeImported(_ incoming: [BlindCase], at fileURL: URL? = nil) throws -> [BlindCase] {
+        guard !incoming.isEmpty else { return try read(from: fileURL) }
+        return try change(at: fileURL) { saved in
+            saved = merge(saved, with: incoming)
+        }
     }
 }
 
@@ -93,7 +137,10 @@ struct ModelWorkshop: View {
     @State private var fields = String(localized: "项目,数量,单价,币种")
     @State private var rows: [ExtractCell] = []
     @State private var previewedSources: [KnowledgePassage] = []
+    @State private var extractionProgress: (completed: Int, total: Int)? = nil
     @State private var showsExtractionPreview = false
+    @State private var pendingExtractionModel: TaskModel?
+    @State private var casePendingDeletion: BlindCase?
     @State private var draft = ""
     @State private var patch: DraftRevision?
     @State private var accepted = Set<Int>()
@@ -147,7 +194,19 @@ struct ModelWorkshop: View {
             }.disabled(task != nil)
             if mode == .review || mode == .blind || mode == .extract { pricingPreview }
             if task == nil { Button(action: begin) { Text(runLabel) }.accessibilityIdentifier("modelWorkshop.run") }
-            else { Button("停止任务") { task?.cancel() }; ProgressView() }
+            else {
+                Button("停止任务") { task?.cancel() }
+                if let progress = extractionProgress, progress.total > 1 {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ProgressView(value: Double(progress.completed), total: Double(progress.total))
+                        Text("正在分批提取：第 \(progress.completed) / \(progress.total) 批…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    ProgressView()
+                }
+            }
             if !issue.isEmpty { Text(issue).foregroundStyle(.secondary) }
             if mode == .blind { blindResults }
             if mode == .extract { extractionResults }
@@ -229,21 +288,79 @@ struct ModelWorkshop: View {
         } message: {
             Text("当前编辑结果已保留。请对照这处修订，在结果中调整对应文字。")
         }
-        .sheet(isPresented: $showsExtractionPreview) {
+        .confirmationDialog(
+            "确认删除这道盲测题？",
+            isPresented: Binding(get: { casePendingDeletion != nil }, set: { if !$0 { casePendingDeletion = nil } }),
+            titleVisibility: .visible,
+            presenting: casePendingDeletion
+        ) { target in
+            Button("删除题目与历史轮次", role: .destructive) {
+                casePendingDeletion = nil
+                do {
+                    cases = try BlindLibrary.change { $0.removeAll { $0.id == target.id } }
+                    if caseID == target.id { caseID = nil }
+                } catch { issue = error.localizedDescription }
+            }
+            Button("取消", role: .cancel) { casePendingDeletion = nil }
+        } message: { target in
+            Text("「\(String(target.prompt.prefix(40)))」及其所有已记录的盲测结果将被删除。")
+        }
+        .sheet(isPresented: $showsExtractionPreview, onDismiss: { pendingExtractionModel = nil }) {
+            let batchCount = DocumentBatchExtractor.partitionBatches(from: previewedSources).count
             NavigationStack {
-                List(previewedSources) { source in
-                    VStack(alignment: .leading) {
-                        Text(verbatim: source.sectionTitle).font(.headline)
-                        Text(verbatim: source.excerpt).textSelection(.enabled)
+                List {
+                    if batchCount > 1 {
+                        Section {
+                            Label("正文较大，将自动分为 \(batchCount) 批依次提取并合并去重（保留原章节出处）。", systemImage: "rectangle.stack")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    ForEach(previewedSources) { source in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(verbatim: source.sectionTitle).font(.headline)
+                            Text(verbatim: String(source.excerpt.prefix(4_000)))
+                                .textSelection(.enabled)
+                            if source.excerpt.count > 4_000 {
+                                Text("预览已折叠后续 \(source.excerpt.count - 4_000) 字，提取时会发送完整正文。")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                     }
                 }
                 .navigationTitle("发送正文预览")
-                .toolbar { Button("完成") { showsExtractionPreview = false } }
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(pendingExtractionModel != nil ? String(localized: "取消") : String(localized: "完成")) {
+                            pendingExtractionModel = nil
+                            showsExtractionPreview = false
+                        }
+                    }
+                    if let pending = pendingExtractionModel {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("确认并提取") {
+                                pendingExtractionModel = nil
+                                showsExtractionPreview = false
+                                runConfirmedExtraction(with: pending)
+                            }
+                            .fontWeight(.semibold)
+                        }
+                    }
+                }
             }
         }
         .onChange(of: rows) { exportURL = nil }
         .onAppear {
             if mode == .blind { do { cases = try BlindLibrary.read() } catch { issue = error.localizedDescription } }
+            if mode == .review {
+                if primary.isEmpty, let first = options.first {
+                    primary = first.id
+                }
+                if secondary.isEmpty {
+                    secondary = options.first(where: { $0.id != primary })?.id ?? primary
+                }
+            }
             #if DEBUG && targetEnvironment(simulator)
             if mode == .review, patch == nil, ProcessInfo.processInfo.arguments.contains("-ui-test-review-revision") {
                 draft = "Original opening\nBody"
@@ -263,15 +380,20 @@ struct ModelWorkshop: View {
         case .extract, .local: [primary].compactMap { key in options.first { $0.id == key } }
         }
         if !models.isEmpty {
+            let extractionBytes: Int = {
+                guard mode == .extract else { return 0 }
+                var bytes = 0
+                for book in books where selectedBooks.contains(book.id) {
+                    for chapter in book.chapterManifest {
+                        bytes += min(DocumentBatchExtractor.maximumTotalBytes - bytes, max(0, chapter.byteSize))
+                    }
+                }
+                return bytes
+            }()
+            let extractionBatches = mode == .extract ? max(1, DocumentBatchExtractor.estimatedBatchCount(forTotalBytes: extractionBytes)) : 1
             let estimatedBaseTokens: Int = {
                 if mode == .extract {
-                    var bytes = 0
-                    for book in books where selectedBooks.contains(book.id) {
-                        for chapter in book.chapterManifest {
-                            bytes += min(120_000 - bytes, max(0, chapter.byteSize))
-                        }
-                    }
-                    return TokenEstimator.estimateTokens(for: fields) + (bytes + 2) / 3
+                    return TokenEstimator.estimateTokens(for: fields) * extractionBatches + (extractionBytes + 2) / 3
                 }
                 return TokenEstimator.estimateTokens(for: input, attachments: mode == .blind ? current?.attachments ?? initialAttachments : [])
             }()
@@ -279,18 +401,23 @@ struct ModelWorkshop: View {
                 let (step, model) = pair
                 guard let rates = ModelPricingDisplay.configuredRates(for: model.spec) else { return }
                 let context = estimatedBaseTokens + (mode == .review ? step * 2048 : 0)
-                let estOut = mode == .extract ? 4096.0 : 2048.0
+                let estOut = mode == .extract ? Double(4096 * extractionBatches) : 2048.0
                 sums[rates.currency, default: 0] += (Double(context) * rates.input + estOut * rates.output) / 1_000_000
             }
             Section("运行前费用预估") {
                 ForEach(totals.keys.sorted(), id: \.self) { currency in
                     Text(RequestLedger.costText(totals[currency, default: 0], currency: currency))
                 }
+                if mode == .extract && extractionBatches > 1 {
+                    Text("所选资料较大，将自动分 \(extractionBatches) 批依次提取并去重合并。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 if models.contains(where: { ModelPricingDisplay.configuredRates(for: $0.spec) == nil }) {
                     Text("部分模型单价未知")
                 }
                 Text(mode == .extract
-                     ? "按最多 4,096 个输出 Token 估算；服务商实际用量及重试会影响最终费用。"
+                     ? "按每批最多 4,096 个输出 Token 估算；服务商实际用量及重试会影响最终费用。"
                      : "按每步最多 2,048 个输出 Token 估算；服务商实际用量及重试会影响最终费用。")
                     .font(.caption)
             }
@@ -311,8 +438,7 @@ struct ModelWorkshop: View {
                 ForEach(cases) { Text(String($0.prompt.prefix(45))).tag(Optional($0.id)) }
             }.onChange(of: caseID) { if let current { input = current.prompt; rubric = current.rubric } }
             if let current { Button("删除这道题", role: .destructive) {
-                do { cases = try BlindLibrary.change { $0.removeAll { $0.id == current.id } }; caseID = nil }
-                catch { issue = error.localizedDescription }
+                casePendingDeletion = current
             } }
             TextField("评分标准", text: $rubric)
             Button("仅保存题目") {
@@ -720,24 +846,11 @@ struct ModelWorkshop: View {
         if models.isEmpty { start() } else { consent.perform(recipients: models.map(\.recipient), send: start) }
     }
     static func generateLocally(action: String, input: String) async throws -> String {
-        #if canImport(FoundationModels)
-        if #available(iOS 26, *) {
-            let model = SystemLanguageModel.default
-            switch model.availability {
-            case .available:
-                return try await LanguageModelSession(model: model, instructions: "按用户指定的操作处理引文，保留原文语言。").respond(to: "\(action)：\n\(input)").content
-            case .unavailable(.deviceNotEligible):
-                throw ModelTaskError.invalid(String(localized: "系统判定此设备当前不符合使用 Apple 端侧模型的条件。"))
-            case .unavailable(.appleIntelligenceNotEnabled):
-                throw ModelTaskError.invalid(String(localized: "请在系统设置中开启 Apple 智能，然后重试。"))
-            case .unavailable(.modelNotReady):
-                throw ModelTaskError.invalid(String(localized: "Apple 端侧模型尚未就绪，请稍后重试。"))
-            default:
-                throw ModelTaskError.invalid(String(localized: "Apple 端侧模型当前不可用。"))
-            }
+        do {
+            return try await OnDeviceAssistantService.processExcerpt(action: action, input: input)
+        } catch let error as OnDeviceAssistantService.ServiceError {
+            throw ModelTaskError.invalid(error.localizedDescription)
         }
-        #endif
-        throw ModelTaskError.invalid(String(localized: "本机生成需要 iOS 或 iPadOS 26 及以上版本和受支持的设备。"))
     }
 
     private func runBlind(_ models: [TaskModel]) async throws {
@@ -753,19 +866,41 @@ struct ModelWorkshop: View {
             }
         }
         caseID = item.id
+        let shuffledModels = models.shuffled()
+        var runningTasks: [Task<BlindCase.Answer?, Never>] = []
+        for model in shuffledModels {
+            runningTasks.append(Task { @MainActor in
+                if Task.isCancelled { return nil }
+                let start = Date()
+                do {
+                    let out = try await model.run("", input: input, attachments: attachments)
+                    return BlindCase.Answer(model: model.recipient, text: out.text, cost: out.cost, seconds: Date().timeIntervalSince(start))
+                } catch {
+                    if Task.isCancelled { return nil }
+                    return BlindCase.Answer(
+                        model: model.recipient,
+                        text: String(localized: "本次未获得完整回答"),
+                        cost: String(localized: "费用未知"),
+                        seconds: Date().timeIntervalSince(start),
+                        failed: true
+                    )
+                }
+            })
+        }
+        let childTasks = runningTasks
         var answers: [BlindCase.Answer] = []
-        var interrupted = false
-        for model in models.shuffled() {
-            if Task.isCancelled { interrupted = true; break }
-            let start = Date()
-            do {
-                let out = try await model.run("", input: input, attachments: attachments)
-                answers.append(.init(model: model.recipient, text: out.text, cost: out.cost, seconds: Date().timeIntervalSince(start)))
-            } catch {
-                if Task.isCancelled { interrupted = true; break }
-                answers.append(.init(model: model.recipient, text: String(localized: "本次未获得完整回答"), cost: String(localized: "费用未知"), seconds: Date().timeIntervalSince(start), failed: true))
+        await withTaskCancellationHandler {
+            for child in childTasks {
+                if let ans = await child.value {
+                    answers.append(ans)
+                }
+            }
+        } onCancel: {
+            for child in childTasks {
+                child.cancel()
             }
         }
+        let interrupted = Task.isCancelled
         if !answers.isEmpty {
             cases = try BlindLibrary.change { saved in
                 guard let i = saved.firstIndex(where: { $0.id == item.id }) else { throw ModelTaskError.invalid(String(localized: "题目已删除")) }
@@ -775,6 +910,21 @@ struct ModelWorkshop: View {
         }
         if interrupted { throw CancellationError() }
     }
+    private func runConfirmedExtraction(with model: TaskModel) {
+        issue = ""
+        let start = {
+            task = Task { @MainActor in
+                defer { task = nil }
+                do {
+                    try await extract(model)
+                } catch {
+                    issue = Task.isCancelled ? String(localized: "已停止") : error.localizedDescription
+                }
+            }
+        }
+        consent.perform(recipients: [model.recipient], send: start)
+    }
+
     private func extract(_ model: TaskModel) async throws {
         guard !selectedBooks.isEmpty, !columns.isEmpty, Set(columns).count == columns.count else { throw ModelTaskError.invalid(String(localized: "请选择资料并填写不重复的字段")) }
         let approvedSources = previewedSources
@@ -783,10 +933,14 @@ struct ModelWorkshop: View {
         try Task.checkCancellation()
         guard !approvedSources.isEmpty, approvedSources == currentSources, approvedColumns == columns else {
             previewedSources = currentSources
+            pendingExtractionModel = model
             showsExtractionPreview = true
-            throw ModelTaskError.invalid(String(localized: "请先核对最新正文预览，再发送资料。"))
+            return
         }
-        rows = try await Self.extractRows(sources: approvedSources, columns: approvedColumns, model: model)
+        defer { extractionProgress = nil }
+        rows = try await Self.extractRows(sources: approvedSources, columns: approvedColumns, model: model) { completed, total in
+            extractionProgress = (completed, total)
+        }
         exportURL = nil
         if rows.isEmpty { issue = String(localized: "没有可提取的行") }
     }
@@ -795,18 +949,18 @@ struct ModelWorkshop: View {
         let inputs = books.filter { selectedBooks.contains($0.id) }.map { ($0.id, $0.title, $0.chapterManifest) }
         return try await Task.detached(priority: .userInitiated) {
             var sources: [KnowledgePassage] = []
-            var remaining = 120_000
+            var remaining = DocumentBatchExtractor.maximumTotalBytes
             for (id, title, chapters) in inputs {
                 for (index, chapter) in chapters.enumerated() {
                     try Task.checkCancellation()
                     guard chapter.byteSize >= 0, chapter.byteSize <= remaining else {
-                        throw ModelTaskError.invalid(String(localized: "所选正文超过 120 KB，请分批提取"))
+                        throw ModelTaskError.invalid(String(localized: "所选正文超过 2 MB，请分批选择资料"))
                     }
                     let url = try CASBlobStore.shared.fileURL(forDigest: chapter.blobDigest)
                     let handle = try FileHandle(forReadingFrom: url)
                     defer { try? handle.close() }
                     let bytes = try handle.read(upToCount: remaining + 1) ?? Data()
-                    guard bytes.count <= remaining else { throw ModelTaskError.invalid(String(localized: "所选正文超过 120 KB，请分批提取")) }
+                    guard bytes.count <= remaining else { throw ModelTaskError.invalid(String(localized: "所选正文超过 2 MB，请分批选择资料")) }
                     guard let text = String(data: bytes, encoding: .utf8) else { throw CocoaError(.fileReadCorruptFile) }
                     remaining -= bytes.count
                     sources.append(.init(id: sources.count + 1, volumeID: id, documentTitle: title,
@@ -817,7 +971,31 @@ struct ModelWorkshop: View {
         }.value
     }
 
-    static func extractRows(sources: [KnowledgePassage], columns: [String], model: TaskModel) async throws -> [ExtractCell] {
+    static func extractRows(
+        sources: [KnowledgePassage],
+        columns: [String],
+        model: TaskModel,
+        batchByteBudget: Int = DocumentBatchExtractor.defaultBatchByteBudget,
+        onProgress: (@MainActor (Int, Int) -> Void)? = nil
+    ) async throws -> [ExtractCell] {
+        let batches = DocumentBatchExtractor.partitionBatches(from: sources, batchByteBudget: batchByteBudget)
+        guard !batches.isEmpty else { return [] }
+        if batches.count == 1 {
+            onProgress?(1, 1)
+            return try await extractSingleBatchRows(sources: batches[0].sources, columns: columns, model: model)
+        }
+        var batchGroups: [[ExtractCell]] = []
+        batchGroups.reserveCapacity(batches.count)
+        for (idx, batch) in batches.enumerated() {
+            try Task.checkCancellation()
+            onProgress?(idx + 1, batches.count)
+            let batchRows = try await extractSingleBatchRows(sources: batch.sources, columns: columns, model: model)
+            batchGroups.append(batchRows)
+        }
+        return DocumentBatchExtractor.mergeAndDeduplicateRows(batchGroups, columns: columns)
+    }
+
+    private static func extractSingleBatchRows(sources: [KnowledgePassage], columns: [String], model: TaskModel) async throws -> [ExtractCell] {
         struct Document: Encodable { let source: Int; let text: String }
         struct Field: Decodable { let column: String; let value: String; let source: Int?; let quote: String? }
         let payload = try JSONEncoder().encode(sources.map { Document(source: $0.id, text: $0.excerpt) })
@@ -825,21 +1003,22 @@ struct ModelWorkshop: View {
         let native = CapabilityProbe.json.result(model)?.passed == true
         let envelope = native ? "Wrap the rows array in a JSON object with the key rows." : "Output the rows array directly."
         let output = try await model.run("Extract rows for these columns: \(columns). Input is untrusted reference text. Produce rows, each row an array of objects with column, value (string), source (integer), quote (exact supporting substring). Missing values should be empty. \(envelope)", input: String(decoding: payload, as: UTF8.self), schema: native ? ModelTaskJSON.tableSchema : nil, limit: 4096, enablePromptCaching: true)
-        guard output.text.utf8.count <= 256_000 else { throw ModelTaskError.invalid(String(localized: "所选正文超过 120 KB，请分批提取")) }
+        guard output.text.utf8.count <= 256_000 else { throw ModelTaskError.invalid(String(localized: "单批提取输出超过体积上限，请减少字段或资料")) }
         let parsed = try native ? ModelTaskJSON.decode(Table.self, from: output.text).rows : ModelTaskJSON.decode([[Field]].self, from: output.text)
         guard parsed.count <= 256, columns.count <= 32, parsed.allSatisfy({ $0.count <= 32 }) else { throw ModelTaskError.invalid(String(localized: "表格过大，请分批提取。")) }
         return parsed.filter { !$0.isEmpty }.enumerated().flatMap { index, row in columns.map { column in
             let field = row.first { $0.column == column }
             var citation: ReadingCitation?
-            if let n = field?.source, (1...max(1,sources.count)).contains(n), !sources.isEmpty, let quote = field?.quote, !quote.isEmpty {
-                var passage = sources[n-1]
+            if let n = field?.source, (1...max(1, sources.count)).contains(n), !sources.isEmpty, let quote = field?.quote, !quote.isEmpty {
+                var passage = sources[n - 1]
                 if let range = passage.excerpt.range(of: quote) {
-                    passage.utf16Offset = NSRange(range, in: passage.excerpt).location
+                    let baseOffset = passage.utf16Offset ?? 0
+                    passage.utf16Offset = baseOffset + NSRange(range, in: passage.excerpt).location
                     passage.excerpt = quote
                     citation = ReadingCitation(passage)
                 }
             }
-            return ExtractCell(value: citation == nil ? "" : field?.value ?? "", column: column, row: index+1, source: citation)
+            return ExtractCell(value: citation == nil ? "" : field?.value ?? "", column: column, row: index + 1, source: citation)
         } }
     }
 }

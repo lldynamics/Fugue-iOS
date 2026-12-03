@@ -6,28 +6,60 @@ extension ChatEngine {
 
     struct AutoTitleApproval {
         let previousTitle: String
-        let target: ResolvedModelTarget
-        let validate: @MainActor @Sendable () throws -> Void
+        let target: ResolvedModelTarget?
+        let validate: (@MainActor @Sendable () throws -> Void)?
         var recipient: AutomaticAIRecipientPlan.Entry?
+        var usesOnDevice: Bool = false
+        var allowCloudFallback: Bool = true
     }
 
     func autoTitleApproval(for conversation: Conversation, providers: [ProviderConfig]) -> AutoTitleApproval? {
-        guard conversation.assistanceSettings.autoGenerateTitle,
-              let target = titleTarget(in: conversation, providers: providers),
-              let provider = providers.first(where: { $0.id == target.providerID }) else { return nil }
-        return AutoTitleApproval(previousTitle: conversation.title, target: target, validate: provider.transmissionCheck(for: target.modelID))
+        guard conversation.assistanceSettings.autoGenerateTitle else { return nil }
+        let cloudTarget = titleTarget(in: conversation, providers: providers)
+        let cloudProvider = cloudTarget.flatMap { target in providers.first(where: { $0.id == target.providerID }) }
+        let cloudValidate = cloudTarget.flatMap { target in cloudProvider?.transmissionCheck(for: target.modelID) }
+        if OnDeviceAssistantService.shouldUseForUtilityTasks {
+            return AutoTitleApproval(
+                previousTitle: conversation.title,
+                target: cloudTarget,
+                validate: cloudValidate,
+                usesOnDevice: true,
+                allowCloudFallback: cloudTarget != nil && cloudProvider != nil
+            )
+        }
+        guard let target = cloudTarget, let validate = cloudValidate else { return nil }
+        return AutoTitleApproval(previousTitle: conversation.title, target: target, validate: validate)
     }
 
     func approvedAutoTitle(for conversation: Conversation, providers: [ProviderConfig], answerTargets: [ResolvedModelTarget],
                            plan: AutomaticAIRecipientPlan?) -> AutoTitleApproval? {
-        guard var approval = autoTitleApproval(for: conversation, providers: providers),
-              let provider = providers.first(where: { $0.id == approval.target.providerID }) else { return nil }
+        guard var approval = autoTitleApproval(for: conversation, providers: providers) else { return nil }
         let answerProviders = Set(answerTargets.filter { target in
             providers.contains { $0.id == target.providerID && $0.isReadyForChat && $0.enabledModels.contains { $0.id == target.modelID } }
         }.map(\.providerID))
+        if approval.usesOnDevice {
+            if let target = approval.target,
+               let provider = providers.first(where: { $0.id == target.providerID }) {
+                if answerProviders == [provider.id] {
+                    approval.allowCloudFallback = true
+                } else if let entry = plan?.recipient(for: .automaticTitle, in: conversation.id),
+                          entry.requiresConsent,
+                          entry.authorizes(target, provider: provider) {
+                    approval.recipient = entry
+                    approval.allowCloudFallback = true
+                } else {
+                    approval.allowCloudFallback = false
+                }
+            } else {
+                approval.allowCloudFallback = false
+            }
+            return approval
+        }
+        guard let target = approval.target,
+              let provider = providers.first(where: { $0.id == target.providerID }) else { return nil }
         if answerProviders == [provider.id] { return approval }
         guard let entry = plan?.recipient(for: .automaticTitle, in: conversation.id), entry.requiresConsent,
-              entry.authorizes(approval.target, provider: provider) else { return nil }
+              entry.authorizes(target, provider: provider) else { return nil }
         approval.recipient = entry
         return approval
     }
@@ -78,14 +110,66 @@ extension ChatEngine {
             return nil
         }
 
+        let userExcerpt = String(firstUser.content.prefix(400))
+        let assistantExcerpt = String(firstAssistant.content.prefix(500))
+
+        func commitGeneratedTitle(_ bounded: String) -> String? {
+            guard Self.isAlive(conversation) else { return nil }
+            if let expectedUnchangedTitle, conversation.title != expectedUnchangedTitle {
+                return nil
+            }
+            let current = self.eligiblePromptContext(ConversationTree.activeMessages(in: conversation)).filter { !$0.content.isEmpty }
+            guard current.first(where: { $0.role == .user })?.id == firstUser.id,
+                  current.first(where: { $0.role == .assistant })?.id == firstAssistant.id,
+                  String(firstUser.content.prefix(400)) == userExcerpt,
+                  String(firstAssistant.content.prefix(500)) == assistantExcerpt else {
+                return nil
+            }
+            let previousTitle = conversation.title
+            let previousEdits = conversation.backupState.organizationEdits
+            conversation.rename(to: bounded)
+            do { try context.save() } catch {
+                conversation.title = previousTitle
+                conversation.backupState.organizationEdits = previousEdits
+                return nil
+            }
+            SpotlightIndexService.shared.indexConversation(conversation)
+            SearchIndexer.shared.markMessagesChanged([], conversationID: conversation.id, in: context.container)
+            return bounded
+        }
+
+        if OnDeviceAssistantService.shouldUseForUtilityTasks,
+           automaticApproval == nil || automaticApproval?.usesOnDevice == true {
+            do {
+                if let automaticApproval {
+                    guard conversation.assistanceSettings.autoGenerateTitle,
+                          expectedUnchangedTitle == nil || conversation.title == expectedUnchangedTitle else { return nil }
+                    _ = automaticApproval
+                }
+                let localTitle = try await OnDeviceAssistantService.generateTitle(
+                    userExcerpt: userExcerpt,
+                    assistantExcerpt: assistantExcerpt
+                )
+                try Task.checkCancellation()
+                if let saved = commitGeneratedTitle(localTitle) {
+                    return saved
+                }
+                return nil
+            } catch {
+                if Self.isCancellation(error) { return nil }
+                if automaticApproval?.allowCloudFallback == false { return nil }
+            }
+        }
+
         let target = titleTarget(in: conversation, providers: providers)
         guard let target,
               let provider = providers.first(where: { $0.id == target.providerID && $0.isEnabled }) else {
             return nil
         }
         if let automaticApproval {
-            guard conversation.assistanceSettings.autoGenerateTitle, automaticApproval.target == target,
-                  (try? automaticApproval.validate()) != nil else { return nil }
+            guard automaticApproval.allowCloudFallback,
+                  conversation.assistanceSettings.autoGenerateTitle, automaticApproval.target == target,
+                  (try? automaticApproval.validate?()) != nil else { return nil }
             if let recipient = automaticApproval.recipient, !recipient.authorizes(target, provider: provider) { return nil }
         }
         let apiKey = provider.apiKey
@@ -95,8 +179,6 @@ extension ChatEngine {
 
         let spec = provider.enabledModels.first { $0.id == target.modelID }
         let effectiveReasoning = (spec?.supportsReasoning == true) || ModelSpec.inferReasoningSupport(modelID: target.modelID)
-        let userExcerpt = String(firstUser.content.prefix(400))
-        let assistantExcerpt = String(firstAssistant.content.prefix(500))
         var request = LLMChatRequest(
             providerName: provider.name,
             protocolType: provider.protocolType,
@@ -124,8 +206,9 @@ extension ChatEngine {
             try validateRecipient()
             guard let self, let conversation, Self.isAlive(conversation) else { throw AppCompliance.RequestChanged() }
             if let automaticApproval {
-                try automaticApproval.validate()
-                guard conversation.assistanceSettings.autoGenerateTitle,
+                try automaticApproval.validate?()
+                guard automaticApproval.allowCloudFallback,
+                      conversation.assistanceSettings.autoGenerateTitle,
                       self.titleTarget(in: conversation, providers: providers) == automaticApproval.target else { throw AppCompliance.RequestChanged() }
                 if let entry = automaticApproval.recipient {
                     guard let provider, entry.authorizes(target, provider: provider) else { throw AppCompliance.RequestChanged() }

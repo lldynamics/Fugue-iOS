@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 extension ChatDetailView {
     var writingFirst: Bool {
-        conversation.messages.isEmpty && !conversation.isArenaMode && !conversation.isGroupMode &&
+        conversation.messages.isEmpty && conversation.assistanceSettings.studyCheckpoint == nil && !conversation.isArenaMode && !conversation.isGroupMode &&
         conversation.activeBookFriend == nil && conversation.assistanceSettings.knowledgeVolumeIDs.isEmpty &&
         clearedHistory == nil
     }
@@ -192,7 +192,19 @@ extension ChatDetailView {
 
     var phoneWritingWorkspace: some View {
         VStack(spacing: 0) {
-            Spacer(minLength: 0)
+            if !draft.hasContent {
+                ScrollView {
+                    VStack(spacing: DS.Spacing.md) {
+                        emptyWelcomeView
+                            .padding(.top, DS.Spacing.xl)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, DS.Spacing.lg)
+                }
+                .scrollDismissesKeyboard(.interactively)
+            } else {
+                Spacer(minLength: 0)
+            }
             composer(writingFirst: true).padding(.bottom, DS.Spacing.sm)
         }
     }
@@ -389,16 +401,25 @@ extension ChatDetailView {
 
     func webpageApprovalBar(_ request: ChatEngine.PendingWebpageApproval) -> some View {
         VStack(alignment: .leading, spacing: DS.Spacing.xs) {
-            Text(request.searchQuery == nil ? "确认读取外部网页？" : "确认发送搜索词？").font(.headline)
+            let titleText: String = {
+                if request.mcpToolTitle != nil { return String(localized: "确认调用外部 MCP 工具？") }
+                return request.searchQuery == nil ? String(localized: "确认读取外部网页？") : String(localized: "确认发送搜索词？")
+            }()
+            Text(titleText).font(.headline)
             ScrollView {
                 Group {
-                    if let query = request.searchQuery { Text(verbatim: "Tavily\n" + query) }
-                    else { Text("AI 请求访问你未直接输入的外部链接：\n\(request.url.absoluteString)") }
+                    if let mcpTitle = request.mcpToolTitle {
+                        Text(verbatim: "\(mcpTitle)\n\(request.url.absoluteString)\n\(request.mcpToolDetail ?? "{}")")
+                    } else if let query = request.searchQuery {
+                        Text(verbatim: "\(WebSearchClient.ledgerTarget.providerName)\n" + query)
+                    } else {
+                        Text("AI 请求访问你未直接输入的外部链接：\n\(request.url.absoluteString)")
+                    }
                 }
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxHeight: 76)
+            .frame(maxHeight: 88)
             HStack {
                 Button("允许本次") {
                     engine.resolvePendingWebpageApproval(id: request.id, decision: .allow, rememberHost: false)
@@ -408,7 +429,11 @@ extension ChatDetailView {
                 }
             }
             .buttonStyle(.bordered)
-            if request.searchQuery == nil && request.url.query == nil {
+            if request.mcpServerID != nil {
+                Button("本对话信任此 MCP 服务") {
+                    engine.resolvePendingWebpageApproval(id: request.id, decision: .allow, rememberHost: true)
+                }
+            } else if request.searchQuery == nil && request.url.query == nil {
                 Button("本对话记住此链接") {
                     engine.resolvePendingWebpageApproval(id: request.id, decision: .allow, rememberHost: true)
                 }

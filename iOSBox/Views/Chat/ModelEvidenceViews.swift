@@ -159,6 +159,9 @@ struct CapabilityChecks: View {
 }
 
 struct SemanticShelfView: View {
+    @Query private var providers: [ProviderConfig]
+    @State private var consent = AIConsentGate()
+
     @Query(sort: \BookVolume.title) private var books: [BookVolume]
     @Environment(\.modelContext) private var context
     @State private var selection = Set<UUID>()
@@ -189,20 +192,17 @@ struct SemanticShelfView: View {
                         } catch { notice = error.localizedDescription }
                     }
                 }.disabled(task != nil)
-                Text("下载前使用全文和内置同义词检索。书籍正文始终留在本机。").font(.footnote)
+                Text("本机搜索在下载前使用全文和内置同义词检索。").font(.footnote)
             }
             Button(task == nil ? "按意思搜索" : "取消搜索") {
                 if let task { task.cancel(); return }
-                let snapshots = ProjectKnowledgeSearch.snapshots(for: Array(selection), in: context)
-                hits = []; notice = ""
-                task = Task {
-                    defer { task = nil }
-                    do {
-                        hits = try await ProjectKnowledgeSearch.shared.retrieve(from: snapshots, query: query, maxPassages: 12, semantic: true).passages
-                        if hits.isEmpty { notice = String(localized: "未找到相关原文") }
-                    } catch { if !Task.isCancelled { notice = error.localizedDescription } }
-                }
+                search(using: nil)
             }.disabled(selection.isEmpty || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            if let target = KnowledgeEmbeddingConfig.shared.resolveTarget(in: providers) {
+                Button("将查询和所选书目未缓存的正文发送至 \(target.providerName)（\(URL(string: target.baseURL)?.host ?? target.baseURL)）检索") {
+                    consent.perform(recipients: [target.providerName]) { search(using: target) }
+                }.disabled(task != nil || selection.isEmpty || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
             if !notice.isEmpty { Text(notice) }
             ForEach(hits) { hit in
                 NavigationLink { SourceReader(source: ReadingCitation(hit)) } label: {
@@ -210,7 +210,19 @@ struct SemanticShelfView: View {
                 }
                 .accessibilityIdentifier("semanticSearch.result.\(hit.id)")
             }
-        }.navigationTitle("书架语义检索").onDisappear { task?.cancel() }
+        }.aiConsentSheet(consent).navigationTitle("书架语义检索").onDisappear { task?.cancel() }
+    }
+
+    private func search(using target: ResolvedEmbeddingTarget?) {
+        let snapshots = ProjectKnowledgeSearch.snapshots(for: Array(selection), in: context)
+        hits = []; notice = ""
+        task = Task {
+            defer { task = nil }
+            do {
+                hits = try await ProjectKnowledgeSearch.shared.retrieve(from: snapshots, query: query, maxPassages: 12, semantic: true, embeddingTarget: target).passages
+                if hits.isEmpty { notice = String(localized: "未找到相关原文") }
+            } catch { if !Task.isCancelled { notice = error.localizedDescription } }
+        }
     }
 }
 
@@ -297,15 +309,33 @@ struct ClaimCheckSheet: View {
                                 Text(record.model + " · " + record.date.formatted()).font(.caption).foregroundStyle(.secondary)
                                 ForEach(record.statements.indices, id: \.self) { index in
                                     let line = record.statements[index]
-                                    Text(line.text)
-                                    if let source = line.citation, let quote = line.quote, source.excerpt.contains(quote),
-                                       allowedBook == nil || source.volumeID == allowedBook,
-                                       chapterLimits[source.volumeID].map({ limit in source.chapterIndex.map { $0 >= 0 && $0 <= limit } ?? false }) ?? true {
-                                        Text(line.verdict == "原文支持" ? "原文支持" : "原文相悖").bold()
-                                        Text(quote).font(.callout)
-                                        if let open { Button("查看原文") { dismiss(); open(source) } }
-                                        else { NavigationLink("查看原文") { SourceReader(source: source, limit: chapterLimits[source.volumeID]) } }
-                                    } else { Text("材料不足").foregroundStyle(.secondary) }
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(line.text)
+                                            .font(.subheadline)
+                                        if let source = line.citation, let quote = line.quote, source.excerpt.contains(quote),
+                                           allowedBook == nil || source.volumeID == allowedBook,
+                                           chapterLimits[source.volumeID].map({ limit in source.chapterIndex.map { $0 >= 0 && $0 <= limit } ?? false }) ?? true {
+                                            if line.verdict == "原文支持" {
+                                                DSBadge(text: "原文支持", icon: "checkmark.seal.fill", style: .accent(.teal))
+                                            } else {
+                                                DSBadge(text: "原文相悖", icon: "exclamationmark.triangle.fill", style: .accent(.vermilion))
+                                            }
+                                            Text(quote)
+                                                .font(.callout)
+                                                .foregroundStyle(DS.Surface.inkSecondary)
+                                                .padding(.leading, 8)
+                                                .overlay(alignment: .leading) {
+                                                    RoundedRectangle(cornerRadius: 1)
+                                                        .fill(line.verdict == "原文支持" ? DS.AccentTheme.teal.solidFill : DS.AccentTheme.vermilion.solidFill)
+                                                        .frame(width: 2)
+                                                }
+                                            if let open { Button("查看原文") { dismiss(); open(source) }.font(.caption.weight(.semibold)) }
+                                            else { NavigationLink("查看原文") { SourceReader(source: source, limit: chapterLimits[source.volumeID]) }.font(.caption.weight(.semibold)) }
+                                        } else {
+                                            DSBadge(text: "材料不足", icon: "questionmark.circle", style: .neutral)
+                                        }
+                                    }
+                                    .padding(.vertical, 2)
                                 }
                             }.padding(.vertical, 4)
                         }
@@ -360,8 +390,11 @@ struct ClaimCheckSheet: View {
                     }.disabled(claim.isEmpty || evidence.isEmpty || task != nil)
                 }
                 if task != nil { ProgressView() }
-                if let problem { Text(problem).foregroundStyle(.red) }
-            }.navigationTitle("逐条核对出处").toolbar { Button("完成") { dismiss() } }
+                if let problem { Text(problem).foregroundStyle(DS.StatusText.error) }
+            }
+            .scrollContentBackground(.hidden)
+            .background(DS.Surface.grouped)
+            .navigationTitle("逐条核对出处").toolbar { Button("完成") { dismiss() } }
         }.aiConsentSheet(consent).onDisappear { task?.cancel() }
         .onChange(of: claim) { extra = []; task?.cancel() }
     }

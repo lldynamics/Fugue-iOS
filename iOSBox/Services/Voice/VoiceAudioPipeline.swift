@@ -359,39 +359,57 @@ final class VoiceAudioPipeline {
         inputWatchdog?.cancel()
         inputWatchdog = Task { [weak self] in
             var previousFrames = 0
+            // Fast-path startup readiness: announce ready as soon as initial audio frames arrive (~50-150ms)
+            // instead of forcing a 2-second stall on every voice call, while preserving the 2-second stall fallback.
+            let startupDeadline = ContinuousClock.now + .seconds(2)
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(2))
-                guard !Task.isCancelled, let self else { return }
-                if self.isReconfiguringRoute { continue }
-                let currentFrames = captureFrames()
-                if currentFrames - previousFrames >= captureRate / 2 {
-                    if !self.announcedReady {
+                guard let self else { return }
+                if !self.announcedReady {
+                    let currentFrames = captureFrames()
+                    if currentFrames > 0 {
                         self.announcedReady = true
+                        previousFrames = currentFrames
                         do {
                             try await onFirstAudioCaptured()
                         } catch {
                             onFatalError(error.localizedDescription)
                             return
                         }
+                        break
                     }
+                    if ContinuousClock.now >= startupDeadline {
+                        if voiceProcessing {
+                            do {
+                                try await self.activateSessionAndBuildGraph(
+                                    voiceProcessing: false,
+                                    onFirstAudioCaptured: onFirstAudioCaptured,
+                                    onRouteChanged: onRouteChanged,
+                                    onFatalError: onFatalError
+                                )
+                            } catch {
+                                onFatalError(error.localizedDescription)
+                            }
+                        } else {
+                            onFatalError(String(localized: "麦克风没有提供音频，请检查输入设备后重试。"))
+                        }
+                        return
+                    }
+                    try? await Task.sleep(for: .milliseconds(80))
+                    continue
+                }
+                break
+            }
+
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled, let self else { return }
+                if self.isReconfiguringRoute { continue }
+                let currentFrames = captureFrames()
+                if currentFrames - previousFrames >= captureRate / 2 {
                     previousFrames = currentFrames
                     continue
                 }
-                // A duplex graph can render a single buffer before its input clock stalls; fall back seamlessly.
-                if voiceProcessing && !self.announcedReady {
-                    do {
-                        try await self.activateSessionAndBuildGraph(
-                            voiceProcessing: false,
-                            onFirstAudioCaptured: onFirstAudioCaptured,
-                            onRouteChanged: onRouteChanged,
-                            onFatalError: onFatalError
-                        )
-                    } catch {
-                        onFatalError(error.localizedDescription)
-                    }
-                } else {
-                    onFatalError(String(localized: "麦克风没有提供音频，请检查输入设备后重试。"))
-                }
+                onFatalError(String(localized: "麦克风没有提供音频，请检查输入设备后重试。"))
                 return
             }
         }

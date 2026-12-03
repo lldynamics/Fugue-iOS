@@ -84,7 +84,7 @@ private struct MarkdownBlockView: View, Equatable {
             CodeBlockCard(language: language, code: code, cacheable: !isStreaming)
 
         case .mathBlock(let tex):
-            MathBlockCard(tex: tex, isStreaming: isStreaming)
+            MathBlockCard(tex: tex, isStreaming: isStreaming, fontSize: max(15, bodySize * 1.12))
 
         case .table(let table):
             MarkdownTableView(table: table, cacheable: !isStreaming)
@@ -181,6 +181,16 @@ private struct InlineMarkdownText: View {
     @Environment(\.readingReferences) private var references
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var mathRevision = 0
+
+    private var effectiveMathFontSize: CGFloat {
+        if let size { return size }
+        let base = UIFont.preferredFont(
+            forTextStyle: .body,
+            compatibleWith: UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))
+        ).pointSize
+        return base * AppPreferences.shared.fontScale
+    }
 
     var body: some View {
         let segments = InlineMathParser.split(raw)
@@ -196,22 +206,50 @@ private struct InlineMarkdownText: View {
                                     weight: weight, color: color, followUp: selection)
             } else { Text(attributed) }
         } else {
-            composedText(segments)
+            let mathSize = effectiveMathFontSize
+            let missingFormulas: [(String, Bool)] = cacheable
+                ? segments.compactMap { segment in
+                    guard case .math(let tex, let display) = segment else { return nil }
+                    return MathRenderer.cached(
+                        latex: tex,
+                        fontSize: mathSize,
+                        colorScheme: colorScheme,
+                        displayStyle: display
+                    ) == nil ? (tex, display) : nil
+                }
+                : []
+            let taskKey = "\(raw)|\(mathSize)|\(colorScheme == .dark ? "d" : "l")|\(cacheable)"
+            let _ = mathRevision
+            composedText(segments, fontSize: mathSize)
+                .task(id: taskKey) {
+                    guard !missingFormulas.isEmpty else { return }
+                    let scheme = colorScheme
+                    await Task.detached(priority: .userInitiated) {
+                        for (tex, display) in missingFormulas {
+                            if Task.isCancelled { return }
+                            _ = MathRenderer.render(
+                                latex: tex,
+                                fontSize: mathSize,
+                                colorScheme: scheme,
+                                displayStyle: display
+                            )
+                        }
+                    }.value
+                    guard !Task.isCancelled else { return }
+                    mathRevision &+= 1
+                }
         }
     }
 
-    private func composedText(_ segments: [InlineMathSegment]) -> Text {
-        let fontSize = UIFont.preferredFont(
-            forTextStyle: .body,
-            compatibleWith: UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))
-        ).pointSize
-
+    private func composedText(_ segments: [InlineMathSegment], fontSize: CGFloat) -> Text {
         return segments.reduce(Text(verbatim: "")) { partial, segment in
             switch segment {
             case .text(let text):
                 return partial + markdownText(text)
             case .math(let tex, let display):
-                if cacheable, let rendered = MathRenderer.render(latex: tex, fontSize: fontSize, colorScheme: colorScheme, displayStyle: display) {
+                if cacheable,
+                   let hit = MathRenderer.cached(latex: tex, fontSize: fontSize, colorScheme: colorScheme, displayStyle: display),
+                   let rendered = hit {
                     return partial + Text(Image(uiImage: rendered.image)).baselineOffset(-rendered.descent)
                 }
                 return partial + Text(verbatim: display ? "$$\(tex)$$" : "$\(tex)$")
@@ -449,7 +487,7 @@ private struct CodeBlockCard: View {
                                 .lineSpacing(3)
                         }
 
-                        Text(SyntaxHighlighter.highlight(code: displayCode, cacheable: cacheable))
+                        Text(SyntaxHighlighter.highlight(code: displayCode, language: language, cacheable: cacheable))
                             .font(.footnote.monospaced())
                             .lineSpacing(3)
                             .textSelection(.enabled)
@@ -496,27 +534,59 @@ private struct CodeBlockCard: View {
 private struct MathBlockCard: View {
     let tex: String
     var isStreaming: Bool = false
+    var fontSize: CGFloat = 19
     @Environment(\.colorScheme) private var colorScheme
-    @ScaledMetric(relativeTo: .body) private var fontSize: CGFloat = 19
+    @State private var asyncRendered: MathRenderer.Rendered?
+    @State private var asyncKey = ""
+
+    private var renderKey: String {
+        "\(tex)|\(fontSize)|\(colorScheme == .dark ? "d" : "l")|\(isStreaming)"
+    }
+
+    private var resolvedRendered: MathRenderer.Rendered? {
+        guard !isStreaming else { return nil }
+        if let hit = MathRenderer.cached(latex: tex, fontSize: fontSize, colorScheme: colorScheme, displayStyle: true) {
+            return hit
+        }
+        return asyncKey == renderKey ? asyncRendered : nil
+    }
 
     var body: some View {
-        if !isStreaming, let rendered = MathRenderer.render(latex: tex, fontSize: fontSize, colorScheme: colorScheme, displayStyle: true) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                Image(uiImage: rendered.image)
-                    .padding(.vertical, 6)
-                    .padding(.horizontal, 2)
-            }
-            .contextMenu {
-                Button {
-                    UIPasteboard.general.string = tex
-                } label: {
-                    Label("复制 LaTeX 源码", systemImage: "doc.on.doc")
+        Group {
+            if let rendered = resolvedRendered {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    Image(uiImage: rendered.image)
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 2)
                 }
+                .contextMenu {
+                    Button {
+                        UIPasteboard.general.string = tex
+                    } label: {
+                        Label("复制 LaTeX 源码", systemImage: "doc.on.doc")
+                    }
+                }
+                .accessibilityElement()
+                .accessibilityLabel(String(localized: "公式：\(tex)"))
+            } else {
+                sourceCard
             }
-            .accessibilityElement()
-            .accessibilityLabel(String(localized: "公式：\(tex)"))
-        } else {
-            sourceCard
+        }
+        .task(id: renderKey) {
+            guard !isStreaming else { return }
+            if MathRenderer.cached(latex: tex, fontSize: fontSize, colorScheme: colorScheme, displayStyle: true) != nil {
+                return
+            }
+            let key = renderKey
+            let rendered = await MathRenderer.renderAsync(
+                latex: tex,
+                fontSize: fontSize,
+                colorScheme: colorScheme,
+                displayStyle: true
+            )
+            guard !Task.isCancelled else { return }
+            asyncKey = key
+            asyncRendered = rendered
         }
     }
 
@@ -594,11 +664,11 @@ private struct MarkdownTableView: View {
 private extension View {
     func cardStyle() -> some View {
         self
-            .background(Color(.secondarySystemBackground))
+            .background(DS.Surface.subtle)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                    .strokeBorder(DS.Surface.hairline, lineWidth: 1)
             )
     }
 }
@@ -1168,14 +1238,34 @@ enum SyntaxHighlighter {
         options: [.anchorsMatchLines]
     )
 
-    static func highlight(code: String, cacheable: Bool = true) -> AttributedString {
+    private static let stringForegroundColor = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.94, green: 0.56, blue: 0.40, alpha: 1.0)
+            : UIColor(red: 0.72, green: 0.24, blue: 0.11, alpha: 1.0)
+    })
+
+    private static let plainTextLanguages: Set<String> = [
+        "txt", "text", "plain", "plaintext", "md", "markdown", "log", "csv", "tsv", "diff", "patch"
+    ]
+
+    private static let dataFormatLanguages: Set<String> = [
+        "json", "jsonc", "json5", "yaml", "yml", "toml", "xml", "plist", "ini", "env"
+    ]
+
+    private static let jsonLiteralKeywords: Set<String> = ["true", "false", "null"]
+
+    static func highlight(code: String, language: String = "", cacheable: Bool = true) -> AttributedString {
         guard code.count < 40_000 else { return AttributedString(code) }
+        let normalizedLang = language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if plainTextLanguages.contains(normalizedLang) {
+            return AttributedString(code)
+        }
         // Defer expensive multi-pass regex & AttributedString range conversion on large trailing blocks
         // while tokens are actively streaming; full highlighting runs as soon as the fence closes.
         if !cacheable && code.count > 1_200 {
             return AttributedString(code)
         }
-        let cacheKey = code as NSString
+        let cacheKey = "\(normalizedLang)|\(code)" as NSString
         if cacheable, let hit = cache.object(forKey: cacheKey) {
             return hit.value
         }
@@ -1185,9 +1275,15 @@ enum SyntaxHighlighter {
         let fullRange = NSRange(location: 0, length: nsString.length)
 
         let stringRanges = stringRegex?.matches(in: code, range: fullRange).map(\.range) ?? []
-        let commentRanges = commentRegex?.matches(in: code, range: fullRange).map(\.range).filter { range in
-            !containsLocation(range.location, inSortedRanges: stringRanges)
-        } ?? []
+        let isDataFormat = dataFormatLanguages.contains(normalizedLang)
+        let commentRanges: [NSRange]
+        if normalizedLang == "json" {
+            commentRanges = []
+        } else {
+            commentRanges = commentRegex?.matches(in: code, range: fullRange).map(\.range).filter { range in
+                !containsLocation(range.location, inSortedRanges: stringRanges)
+            } ?? []
+        }
 
         if let numberRegex {
             for match in numberRegex.matches(in: code, range: fullRange) {
@@ -1199,10 +1295,11 @@ enum SyntaxHighlighter {
             }
         }
 
+        let activeKeywords = isDataFormat ? jsonLiteralKeywords : keywords
         if let wordRegex {
             for match in wordRegex.matches(in: code, range: fullRange) {
                 let word = nsString.substring(with: match.range)
-                guard keywords.contains(word) else { continue }
+                guard activeKeywords.contains(word) else { continue }
                 let inside = containsLocation(match.range.location, inSortedRanges: stringRanges)
                     || containsLocation(match.range.location, inSortedRanges: commentRanges)
                 if !inside, let swiftRange = Range(match.range, in: result) {
@@ -1213,7 +1310,7 @@ enum SyntaxHighlighter {
 
         for range in stringRanges {
             if let swiftRange = Range(range, in: result) {
-                result[swiftRange].foregroundColor = Color(red: 0.80, green: 0.32, blue: 0.16)
+                result[swiftRange].foregroundColor = stringForegroundColor
             }
         }
 

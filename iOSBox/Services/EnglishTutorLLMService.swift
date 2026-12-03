@@ -224,7 +224,8 @@ enum EnglishTutorLLMService {
             target: target,
             provider: provider,
             spec: spec,
-            context: context
+            context: context,
+            sessionID: lesson.id
         )
         return try parseRoleplayJSON(raw)
     }
@@ -272,6 +273,7 @@ enum EnglishTutorLLMService {
             provider: destination.tutor.provider,
             spec: destination.tutor.spec,
             context: context,
+            sessionID: lesson.id,
             validateReview: { try destination.validate(.lessonJournal) }
         )
         let cleaned = extractJSONObject(from: raw)
@@ -356,7 +358,8 @@ enum EnglishTutorLLMService {
             target: target,
             provider: provider,
             spec: spec,
-            context: context
+            context: context,
+            sessionID: session.id
         )
         return try parseRoleplayJSON(raw)
     }
@@ -382,7 +385,8 @@ enum EnglishTutorLLMService {
         sceneTitle: String,
         turns: [EnglishRoleplayTurn],
         destination: CoachReviewDestination,
-        context: ModelContext
+        context: ModelContext,
+        sessionID: UUID? = nil
     ) async throws -> BatchSessionReviewResult {
         let selectedTurns = turnsAwaitingReview(in: turns)
         guard !selectedTurns.isEmpty else {
@@ -436,6 +440,7 @@ enum EnglishTutorLLMService {
             spec: destination.tutor.spec,
             context: context,
             kind: .practiceReview,
+            sessionID: sessionID,
             validateReview: { try destination.validate(.practiceReview) }
         )
 
@@ -515,6 +520,7 @@ enum EnglishTutorLLMService {
         spec: ModelSpec,
         context: ModelContext,
         kind: RequestKind = .studyGeneration,
+        sessionID: UUID? = nil,
         validateReview: (@MainActor @Sendable () throws -> Void)? = nil
     ) async throws -> String {
         let apiKey = provider.apiKey
@@ -556,7 +562,7 @@ enum EnglishTutorLLMService {
         var record = RequestRecord(
             target: target,
             spec: spec,
-            conversationID: UUID(),
+            conversationID: sessionID ?? UUID(),
             messageID: UUID(),
             kind: kind
         )

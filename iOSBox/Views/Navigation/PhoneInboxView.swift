@@ -7,6 +7,7 @@ enum PhoneComposeEntry {
 struct PhoneInboxView<Preview: View>: View {
     let conversations: [Conversation]
     let theme: DS.AccentTheme
+    let studyEntry: StudyHomeButton
     let preview: (Conversation) -> Preview
     let openConversation: (Conversation) -> Void
     let resumeDraft: (Conversation) -> Void
@@ -19,24 +20,29 @@ struct PhoneInboxView<Preview: View>: View {
     @Environment(\.calendar) private var calendar
     private let drafts = ChatDraftStore.shared
 
-    private var latestDraft: Conversation? {
+    private func latestDraft(excluding studyID: UUID?) -> Conversation? {
         let dates = drafts.draftDates
         guard !dates.isEmpty else { return nil }
-        return conversations.lazy.filter { dates[$0.id] != nil }
+        return conversations.lazy.filter { $0.id != studyID && dates[$0.id] != nil }
             .max { dates[$0.id, default: .distantPast] < dates[$1.id, default: .distantPast] }
     }
 
     var body: some View {
-        let draft = latestDraft
-        let recent = conversations.lazy.filter { $0.id != draft?.id && $0.messageCount > 0 }.prefix(3)
+        let studyID = studyEntry.conversation?.id
+        let draft = latestDraft(excluding: studyID)
+        let otherChats = conversations.lazy.filter { $0.id != draft?.id && $0.id != studyID }
+        let activeRecent = Array(otherChats.filter { $0.messageCount > 0 }.prefix(3))
+        let recent = activeRecent.isEmpty ? Array(otherChats.prefix(3)) : activeRecent
         VStack(spacing: 0) {
             if conversations.isEmpty {
                 searchButton.padding(.horizontal, DS.Spacing.xl)
+                studyEntry.padding(.horizontal, DS.Spacing.xl).padding(.top, DS.Spacing.sm)
                 emptyState
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: DS.Spacing.xxl) {
                         searchButton
+                        studyEntry
                         if let draft, let summary = drafts.previews[draft.id]?.summary {
                             draftButton(summary: summary) { resumeDraft(draft) }
                         }

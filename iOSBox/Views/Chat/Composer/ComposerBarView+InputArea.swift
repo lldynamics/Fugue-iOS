@@ -184,10 +184,10 @@ extension ComposerBarView {
                     Text("首次发送前，先连接一个模型。")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.primary)
-                    Button(modelActionTitle, action: onOpenModelPicker)
-                        .hoverEffect(.highlight)
-                        .accessibilityIdentifier("chatComposer.model")
                 }
+                Button(modelActionTitle, action: onOpenModelPicker)
+                    .hoverEffect(.highlight)
+                    .accessibilityIdentifier("chatComposer.model")
             } else {
                 if widthClass == .regular {
                     Text(verbatim: preferences.hardwareKeyboardReturnToSend ? "↩" : "⌘↩")
@@ -211,9 +211,31 @@ extension ComposerBarView {
         .controlSize(.large)
     }
     func handleHardwareReturnKey(_ press: KeyPress) -> KeyPress.Result {
-        guard !usesPhoneWorkspace,
-              preferences.hardwareKeyboardReturnToSend,
-              press.modifiers.isEmpty,
+        guard !usesPhoneWorkspace, press.modifiers.isEmpty else {
+            return .ignored
+        }
+        if showSlashPopover {
+            let match = SlashCommandPopover.topMatch(
+                for: draft.text,
+                presets: conversation.isGroupMode ? [] : presets
+            )
+            if let cmd = match.command {
+                if cmd.id == "clear-context" {
+                    draft.text = ""
+                    onInsertContextDivider()
+                } else {
+                    draft.text = cmd.templatePrefix
+                }
+                return .handled
+            } else if let preset = match.preset {
+                conversation.applyPreset(preset)
+                try? modelContext.save()
+                draft.text = ""
+                preferences.triggerLightHaptic()
+                return .handled
+            }
+        }
+        guard preferences.hardwareKeyboardReturnToSend,
               canSend,
               !isGenerating || conversation.isGroupMode,
               !writingFirst || !needsModel else {
@@ -351,7 +373,7 @@ extension ComposerBarView {
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(theme.readableText)
             TextField(
-                "搜索词（发送给 \(TavilySearchClient.ledgerTarget.providerName)）",
+                "搜索词（发送给 \(WebSearchClient.ledgerTarget.providerName)）",
                 text: Binding(
                     get: { requestOptions.searchQuery },
                     set: {
@@ -441,21 +463,36 @@ extension ComposerBarView {
     }
 
     var mentionPopover: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        let query = (activeMentionQuery ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let matchingMembers = conversation.activeGroupMembers.filter { member in
+            guard !query.isEmpty else { return true }
+            return member.displayLabel.lowercased().contains(query)
+                || member.mentionToken.lowercased().contains(query)
+                || member.name.lowercased().contains(query)
+        }
+        let matchingTargets = availableTargets.filter { target in
+            guard !query.isEmpty else { return true }
+            return target.modelDisplayName.lowercased().contains(query)
+                || target.modelID.lowercased().contains(query)
+                || target.providerName.lowercased().contains(query)
+        }
+        return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: DS.Spacing.sm) {
                 if conversation.isGroupMode {
-                    Button {
-                        draft.insertGroupMention(String(localized: "@所有人 ").trimmingCharacters(in: .whitespacesAndNewlines))
-                    } label: {
-                        Text("📣 所有人")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(.regularMaterial, in: Capsule())
+                    if query.isEmpty || "所有人".contains(query) || "all".contains(query) {
+                        Button {
+                            draft.insertGroupMention(String(localized: "@所有人 ").trimmingCharacters(in: .whitespacesAndNewlines))
+                        } label: {
+                            Text("📣 所有人")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(.regularMaterial, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
 
-                    ForEach(conversation.activeGroupMembers) { member in
+                    ForEach(matchingMembers) { member in
                         Button {
                             draft.insertGroupMention("@\(member.mentionToken)", memberID: member.id)
                         } label: {
@@ -472,11 +509,11 @@ extension ComposerBarView {
                         .buttonStyle(.plain)
                     }
                 } else {
-                    ForEach(availableTargets) { target in
+                    ForEach(matchingTargets) { target in
                         Button {
                             temporaryTarget = target
-                            if draft.text.hasSuffix("@") {
-                                draft.text.removeLast()
+                            if let atIndex = draft.text.lastIndex(of: "@") {
+                                draft.text = String(draft.text[..<atIndex])
                             }
                         } label: {
                             HStack(spacing: 5) {

@@ -99,9 +99,10 @@ public enum GeminiAdapter {
                 }
                 return false
             },
-            consumeStream: { bytes, _, touch, continuation in
+            consumeStream: { bytes, response, touch, continuation in
                 try await consumeAcceptedResponse(
                     bytes: bytes,
+                    response: response,
                     onActivity: touch,
                     continuation: continuation
                 )
@@ -111,9 +112,20 @@ public enum GeminiAdapter {
 
     private static func consumeAcceptedResponse(
         bytes: URLSession.AsyncBytes,
+        response: URLResponse,
         onActivity: @escaping @Sendable () -> Void,
         continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
     ) async throws {
+        let contentType = (response as? HTTPURLResponse)?
+            .value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
+        if contentType.contains("application/json") && !contentType.contains("event-stream") {
+            continuation.yield(.nonStreamingResponse)
+            let fullData = try await OpenAIResponsesAdapter.readNonStreamingData(bytes, maximumBytes: 20 * 1024 * 1024, onActivity: onActivity)
+            for event in try parseNonStreamingResponse(fullData) {
+                continuation.yield(event)
+            }
+            return
+        }
         var completed = false
         var reportedFinish = false
         var accumulatedThought = ""
@@ -247,6 +259,124 @@ public enum GeminiAdapter {
         }
 
         guard completed else { throw LLMError.interruptedStream }
+    }
+
+    public static func parseNonStreamingResponse(_ data: Data) throws -> [LLMStreamEvent] {
+        guard let rawJSON = try? JSONSerialization.jsonObject(with: data) else {
+            throw LLMError.emptyResponse
+        }
+        let objects: [[String: Any]]
+        if let single = rawJSON as? [String: Any] {
+            objects = [single]
+        } else if let array = rawJSON as? [[String: Any]] {
+            objects = array
+        } else {
+            throw LLMError.emptyResponse
+        }
+        var events: [LLMStreamEvent] = []
+        var reportedFinish = false
+        var accumulatedThought = ""
+
+        for obj in objects {
+            if let err = obj["error"] as? [String: Any], let msg = err["message"] as? String {
+                throw LLMError.apiError(msg)
+            }
+            if let feedback = obj["promptFeedback"] as? [String: Any],
+               let blockReason = feedback["blockReason"] as? String, !blockReason.isEmpty {
+                throw LLMError.apiError(String(localized: "提问内容被 Gemini 安全策略拦截（\(blockReason)），请调整后重试。"))
+            }
+            if let candidates = obj["candidates"] as? [[String: Any]], let first = candidates.first {
+                if let content = first["content"] as? [String: Any],
+                   let parts = content["parts"] as? [[String: Any]] {
+                    for part in parts {
+                        if let fnCall = part["functionCall"] as? [String: Any],
+                           let name = fnCall["name"] as? String, !name.isEmpty {
+                            let argsJSON: String
+                            if let argsObj = fnCall["args"], JSONSerialization.isValidJSONObject(argsObj),
+                               let encoded = try? JSONSerialization.data(withJSONObject: argsObj) {
+                                argsJSON = String(decoding: encoded, as: UTF8.self)
+                            } else {
+                                argsJSON = "{}"
+                            }
+                            events.append(.toolCall(LLMToolCall(
+                                id: UUID().uuidString,
+                                name: name,
+                                argumentsJSON: argsJSON,
+                                thoughtSignature: part["thoughtSignature"] as? String
+                            )))
+                            continue
+                        }
+                        if let inline = part["inlineData"] as? [String: Any],
+                           let dataB64 = inline["data"] as? String, !dataB64.isEmpty {
+                            let mime = (inline["mimeType"] as? String) ?? "image/png"
+                            if mime.lowercased().hasPrefix("image/") {
+                                let ext = mime.lowercased().contains("jpeg") || mime.lowercased().contains("jpg")
+                                    ? "jpg"
+                                    : (mime.lowercased().contains("webp") ? "webp" : "png")
+                                let padding = dataB64.hasSuffix("==") ? 2 : (dataB64.hasSuffix("=") ? 1 : 0)
+                                let byteCount = max(0, dataB64.utf8.count / 4 * 3 - padding)
+                                let attachment = MessageAttachment(
+                                    kind: .image,
+                                    fileName: "generated.\(ext)",
+                                    mimeType: mime,
+                                    dataBase64: dataB64,
+                                    extractedText: nil,
+                                    byteSize: byteCount
+                                ).withBoundedImagePayload
+                                if attachment.dataBase64 != nil { events.append(.attachmentDelta(attachment)) }
+                                continue
+                            }
+                        }
+                        let text = (part["text"] as? String) ?? ""
+                        let isThought = (part["thought"] as? Bool) ?? false
+                        let sig = part["thoughtSignature"] as? String
+                        if isThought {
+                            if !text.isEmpty {
+                                accumulatedThought += text
+                                events.append(.reasoningDelta(text))
+                            }
+                            if let sig, !sig.isEmpty {
+                                events.append(.thinkingBlock(LLMThinkingBlock(thinking: accumulatedThought, signature: sig)))
+                                accumulatedThought = ""
+                            }
+                        } else {
+                            if let sig, !sig.isEmpty {
+                                events.append(.thinkingBlock(LLMThinkingBlock(thinking: accumulatedThought, signature: sig)))
+                                accumulatedThought = ""
+                            }
+                            if !text.isEmpty {
+                                events.append(.contentDelta(text))
+                            }
+                        }
+                    }
+                }
+                if let grounding = first["groundingMetadata"] as? [String: Any],
+                   let chunks = grounding["groundingChunks"] as? [[String: Any]] {
+                    for chunk in chunks {
+                        if let web = chunk["web"] as? [String: Any],
+                           let uri = web["uri"] as? String, !uri.isEmpty {
+                            events.append(.groundingSource(title: (web["title"] as? String) ?? uri, url: uri))
+                        }
+                    }
+                }
+                if !reportedFinish,
+                   let reason = LLMFinishReason.fromProviderValue(first["finishReason"] as? String) {
+                    reportedFinish = true
+                    events.append(.finished(reason))
+                }
+            }
+            if let usage = obj["usageMetadata"] as? [String: Any] {
+                let promptTok = LLMUsage.combined(usage["promptTokenCount"] as? Int, usage["toolUsePromptTokenCount"] as? Int)
+                let completionTok = LLMUsage.combined(usage["candidatesTokenCount"] as? Int, usage["thoughtsTokenCount"] as? Int)
+                if promptTok != nil || completionTok != nil {
+                    events.append(.usage(promptTokens: promptTok, completionTokens: completionTok))
+                }
+                if let cachedTok = LLMUsage.valid(usage["cachedContentTokenCount"] as? Int), cachedTok > 0 {
+                    events.append(.cacheUsage(cachedTokens: cachedTok, cacheWriteTokens: nil))
+                }
+            }
+        }
+        return events
     }
 
     public static func buildRequestBody(

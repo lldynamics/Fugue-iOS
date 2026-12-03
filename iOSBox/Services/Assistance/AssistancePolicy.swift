@@ -1,6 +1,7 @@
 import Foundation
 
 struct AssistanceSettings: Codable, Equatable {
+    var studyCheckpoint: StudyCheckpoint?
     var voicePractice: PracticeLesson?
     var scopedMemoryIDs: Set<UUID>?
     var usePersonalMemory = false
@@ -61,6 +62,7 @@ struct AssistanceSettings: Codable, Equatable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        studyCheckpoint = try c.decodeIfPresent(StudyCheckpoint.self, forKey: .studyCheckpoint)
         voicePractice = try? c.decode(PracticeLesson.self, forKey: .voicePractice)
         scopedMemoryIDs = try c.decodeIfPresent(Set<UUID>.self, forKey: .scopedMemoryIDs)
         usePersonalMemory = try c.decodeIfPresent(Bool.self, forKey: .usePersonalMemory) ?? false

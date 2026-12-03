@@ -24,6 +24,9 @@ final class ChatEngine {
         let conversationID: UUID
         let url: URL
         var searchQuery: String? = nil
+        var mcpToolTitle: String? = nil
+        var mcpToolDetail: String? = nil
+        var mcpServerID: UUID? = nil
         let continuation: CheckedContinuation<WebpageApprovalDecision, Never>
         var host: String { url.host ?? url.absoluteString }
     }
@@ -108,6 +111,7 @@ final class ChatEngine {
     @ObservationIgnored let persistNewTurn: (ModelContext) throws -> Void
     @ObservationIgnored var customWebpageApprovalHandler: (@MainActor (URL, UUID) async -> WebpageApprovalDecision)?
     @ObservationIgnored var approvedWebpageHostsByConversation: [UUID: Set<String>] = [:]
+    @ObservationIgnored var approvedMCPServersByConversation: [UUID: [UUID: URL]] = [:]
     @ObservationIgnored let sessionStore: ConversationSessionStore
     @ObservationIgnored let toolCoordinator = ToolExecutionCoordinator()
     @ObservationIgnored let jobScheduler: PostTurnJobScheduler
@@ -147,8 +151,7 @@ final class ChatEngine {
 
     nonisolated private static func defaultSearch(_ query: String) async throws -> SearchEvidence {
         try AppCompliance.requireConsent()
-        let key = KeychainService.shared.loadSecret(account: TavilySearchClient.keychainAccount)
-        return try await TavilySearchClient.search(query: query, apiKey: key)
+        return try await WebSearchClient.search(query: query)
     }
 
     func isGenerating(in conversationID: UUID) -> Bool {
@@ -495,11 +498,12 @@ final class ChatEngine {
         let toolsToAttach: [LLMToolDefinition]
         if !isArena && kind == .answer && conversation.assistanceSettings.enableAgentTools {
             let omitKnowledge = options.omitKnowledge
-            let hasSearchEngine = TavilySearchClient.isConfigured
+            let hasSearchEngine = WebSearchClient.isConfigured
             let hasKB = !omitKnowledge && !conversation.assistanceSettings.knowledgeVolumeIDs.isEmpty
             toolsToAttach = AgentToolRunner.definitions(
                 hasTavilyKey: hasSearchEngine,
-                hasKnowledgeBase: hasKB
+                hasKnowledgeBase: hasKB,
+                mcpTools: MCPServerStore.shared.activeToolDefinitions()
             )
         } else {
             toolsToAttach = []

@@ -189,7 +189,15 @@ final class Conversation {
 
     var assistanceSettings: AssistanceSettings {
         get { storedSettings.settings }
-        set { storedSettings.settings = newValue }
+        set {
+            storedSettings.settings = newValue
+            updateMode(using: newValue)
+        }
+    }
+
+    private func updateMode(using settings: AssistanceSettings) {
+        let mode = settings.studyCheckpoint != nil ? "study" : (settings.isGroupMode ? "group" : (isArenaMode ? "arena" : "single"))
+        if modeRaw != mode { modeRaw = mode }
     }
 
     var backupState: ConversationBackupState {
@@ -260,7 +268,6 @@ final class Conversation {
             if newValue {
                 isArenaMode = false
             }
-            modeRaw = newValue ? "group" : (isArenaMode ? "arena" : "single")
         }
     }
 
@@ -382,7 +389,7 @@ final class Conversation {
         }
         bookmarkedCount = bookmarks
         attachmentCount = attachments
-        modeRaw = isGroupMode ? "group" : (isArenaMode ? "arena" : "single")
+        updateMode(using: assistanceSettings)
         updateSummaryPreview(eligible.last(where: Self.hasPreview) ?? eligible.last)
     }
 
@@ -394,7 +401,7 @@ final class Conversation {
         appendedSummaryReplyID = reply.id
         messageCount += 2
         attachmentCount += user.attachmentCount
-        modeRaw = "single"
+        updateMode(using: assistanceSettings)
         updateSummaryPreview(user)
         return true
     }

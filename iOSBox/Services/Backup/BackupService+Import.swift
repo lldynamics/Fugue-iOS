@@ -99,6 +99,22 @@ extension BackupService {
             guard unique(collections.map(\.id)), collections.allSatisfy(\.isValid) else { throw BackupError.unrecognizedFormat }
             let annotations = archive.annotations ?? []
             guard unique(annotations.map(\.id)), annotations.allSatisfy(\.isValid) else { throw BackupError.unrecognizedFormat }
+            let blindCases = archive.blindCases ?? []
+            guard blindCases.count <= BlindLibrary.maximumCases,
+                  unique(blindCases.map(\.id)),
+                  blindCases.allSatisfy({ $0.rounds.count <= BlindLibrary.maximumRoundsPerCase && MessageAttachment.encodedPayloadSize($0.attachments, in: importBlobStore) != nil }) else {
+                throw BackupError.unrecognizedFormat
+            }
+            let capabilityProbes = archive.capabilityProbes ?? []
+            guard capabilityProbes.count <= CapabilityProbe.maximumExportedProbes,
+                  capabilityProbes.allSatisfy(\.isValid) else {
+                throw BackupError.unrecognizedFormat
+            }
+            let incomingMCPServers = archive.mcpServers ?? []
+            guard incomingMCPServers.count <= MCPServerStore.maximumServers,
+                  unique(incomingMCPServers.map(\.id)) else {
+                throw BackupError.unrecognizedFormat
+            }
 
             guard unique(archive.providers.map(\.id)),
                   unique(archive.presets.map(\.id)),
@@ -246,6 +262,22 @@ extension BackupService {
                 let prepared = try book.validatedManuscript(casStore: importBlobStore)
                 if isBlockedByTombstone(kind: .book, id: book.id, timestamp: book.importedAt) {
                     continue
+                }
+                if book.originalPDFDigest != nil || book.originalPDFData != nil {
+                    let bytes = book.originalPDFData ?? book.originalPDFDigest.flatMap {
+                        importBlobStore.loadData(forDigest: $0, maximumBytes: BookImporter.maximumFileBytes)
+                    }
+                    guard let bytes, bytes.count <= BookImporter.maximumFileBytes,
+                          UUID(contentOf: bytes) == book.id,
+                          bytes.prefix(1024).range(of: Data("%PDF-".utf8)) != nil else {
+                        throw BackupError.unrecognizedFormat
+                    }
+                    if let digest = book.originalPDFDigest {
+                        guard CASBlobStore.sha256Hex(of: bytes) == digest else { throw BackupError.unrecognizedFormat }
+                        sidecars.originalPDFs[book.id] = digest
+                    } else {
+                        sidecars.originalPDFs[book.id] = try importBlobStore.storeData(bytes)
+                    }
                 }
                 if let local = try BookLibrary.find(book.id, in: txContext) {
                     // Imported OCR text cannot establish that new pages came from the local PDF.
@@ -581,6 +613,7 @@ extension BackupService {
                         throw BackupError.conversationMessageLimit
                     }
                     var updatedExisting = mergeOrganization(c, into: local)
+                    let checkpoint = StudyCheckpoint.newest(local.assistanceSettings.studyCheckpoint, c.assistanceSettings?.studyCheckpoint)
                     let version = local.backupState.lastImportedSettings
                     let localConfiguration = snapshot(local, includeMessages: false)
                     c.preserveLocalRecipients(from: localConfiguration)
@@ -603,6 +636,10 @@ extension BackupService {
                         if let incomingSettings = c.assistanceSettings {
                             local.assistanceSettings = incomingSettings
                         }
+                        updatedExisting = true
+                    }
+                    if local.assistanceSettings.studyCheckpoint != checkpoint {
+                        local.assistanceSettings.studyCheckpoint = checkpoint
                         updatedExisting = true
                     }
                     if acceptConfiguration || currentDigest == incomingDigest,

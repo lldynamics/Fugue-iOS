@@ -632,6 +632,10 @@ final class EnglishSpeechCoachService: NSObject, AVSpeechSynthesizerDelegate, AV
         }
     }
 
+    var isCaptureActive: Bool {
+        isRecording || captureToken != nil
+    }
+
     func stopRecording() {
         let token = captureToken
         captureToken = nil
@@ -644,6 +648,24 @@ final class EnglishSpeechCoachService: NSObject, AVSpeechSynthesizerDelegate, AV
         recognitionTask = nil
         isRecording = false
         if let token { audioSession.release(owner: token) }
+    }
+
+    /// Ends audio capture and gives `SFSpeechRecognizer` a brief window (~550ms) to deliver its
+    /// final pass (which includes real per-segment confidence scores for `.fuzzy` detection) before cancelling.
+    func stopRecordingGracefully(graceMilliseconds: Int = 550) async {
+        guard let token = captureToken else { return }
+        audioEngine?.stop()
+        audioEngine?.inputNode.removeTap(onBus: 0)
+        audioEngine = nil
+        recognitionRequest?.endAudio()
+        isRecording = false
+        let deadline = ContinuousClock.now + .milliseconds(max(100, graceMilliseconds))
+        while captureToken == token && recognitionTask != nil && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        if captureToken == token {
+            stopRecording()
+        }
     }
 
     private func beginCaptureSession(

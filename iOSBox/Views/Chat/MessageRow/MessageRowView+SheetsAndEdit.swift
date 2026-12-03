@@ -1,3 +1,4 @@
+import PDFKit
 import SwiftUI
 import UIKit
 
@@ -91,35 +92,202 @@ struct IdentifiableImage: Identifiable {
     let image: UIImage
 }
 
+struct ZoomableImageView: UIViewRepresentable {
+    let image: UIImage
+
+    final class Coordinator: NSObject, UIScrollViewDelegate {
+        weak var imageView: UIImageView?
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+            imageView
+        }
+
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            centerImage(in: scrollView)
+        }
+
+        func centerImage(in scrollView: UIScrollView) {
+            guard let imageView else { return }
+            let boundsSize = scrollView.bounds.size
+            let contentSize = scrollView.contentSize
+            let offsetX = max((boundsSize.width - contentSize.width) * 0.5, 0)
+            let offsetY = max((boundsSize.height - contentSize.height) * 0.5, 0)
+            imageView.center = CGPoint(x: contentSize.width * 0.5 + offsetX, y: contentSize.height * 0.5 + offsetY)
+        }
+
+        @objc func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
+            guard let scrollView = gesture.view as? UIScrollView else { return }
+            if scrollView.zoomScale > scrollView.minimumZoomScale + 0.05 {
+                scrollView.setZoomScale(scrollView.minimumZoomScale, animated: true)
+            } else {
+                let point = gesture.location(in: imageView)
+                let targetScale = min(scrollView.maximumZoomScale, 2.5)
+                let width = scrollView.bounds.width / targetScale
+                let height = scrollView.bounds.height / targetScale
+                let zoomRect = CGRect(x: point.x - width * 0.5, y: point.y - height * 0.5, width: width, height: height)
+                scrollView.zoom(to: zoomRect, animated: true)
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIScrollView {
+        let scrollView = UIScrollView()
+        scrollView.delegate = context.coordinator
+        scrollView.minimumZoomScale = 1.0
+        scrollView.maximumZoomScale = 6.0
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.showsVerticalScrollIndicator = false
+        scrollView.backgroundColor = .black
+        scrollView.contentInsetAdjustmentBehavior = .never
+
+        let imageView = UIImageView(image: image)
+        imageView.contentMode = .scaleAspectFit
+        imageView.translatesAutoresizingMaskIntoConstraints = true
+        scrollView.addSubview(imageView)
+        context.coordinator.imageView = imageView
+
+        let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleDoubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        scrollView.addGestureRecognizer(doubleTap)
+        return scrollView
+    }
+
+    func updateUIView(_ scrollView: UIScrollView, context: Context) {
+        guard let imageView = context.coordinator.imageView else { return }
+        if imageView.image !== image {
+            imageView.image = image
+            scrollView.setZoomScale(1.0, animated: false)
+        }
+        let boundsSize = scrollView.bounds.size
+        guard boundsSize.width > 0, boundsSize.height > 0 else { return }
+        if scrollView.zoomScale <= 1.01 {
+            imageView.frame = CGRect(origin: .zero, size: boundsSize)
+            scrollView.contentSize = boundsSize
+        }
+        context.coordinator.centerImage(in: scrollView)
+    }
+}
+
 struct ImageFullScreenSheet: View {
     let image: UIImage
     @Environment(\.dismiss) private var dismiss
+    @State private var copied = false
 
     var body: some View {
         NavigationStack {
-            GeometryReader { geo in
-                ScrollView([.horizontal, .vertical]) {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: geo.size.width, height: geo.size.height)
-                }
-            }
-            .background(Color.black.ignoresSafeArea())
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    let swiftUIImage = Image(uiImage: image)
-                    ShareLink(item: swiftUIImage, preview: SharePreview(String(localized: "图片"), image: swiftUIImage)) {
-                        Image(systemName: "square.and.arrow.up")
+            ZoomableImageView(image: image)
+                .ignoresSafeArea()
+                .background(Color.black.ignoresSafeArea())
+                .toolbar {
+                    ToolbarItemGroup(placement: .topBarLeading) {
+                        let swiftUIImage = Image(uiImage: image)
+                        ShareLink(item: swiftUIImage, preview: SharePreview(String(localized: "图片"), image: swiftUIImage)) {
+                            Image(systemName: "square.and.arrow.up")
+                                .foregroundStyle(.white)
+                        }
+                        Button {
+                            UIPasteboard.general.image = image
+                            copied = true
+                        } label: {
+                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                .foregroundStyle(copied ? .green : .white)
+                        }
+                        .accessibilityLabel(copied ? String(localized: "已复制") : String(localized: "复制图片"))
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("关闭") { dismiss() }
                             .foregroundStyle(.white)
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("关闭") { dismiss() }
-                        .foregroundStyle(.white)
+        }
+    }
+}
+
+private struct ReadOnlyPDFPreview: UIViewRepresentable {
+    let data: Data
+
+    func makeUIView(context: Context) -> PDFView {
+        let view = PDFView()
+        view.autoScales = true
+        view.displayMode = .singlePageContinuous
+        view.displayDirection = .vertical
+        view.backgroundColor = .clear
+        view.document = PDFDocument(data: data)
+        return view
+    }
+
+    func updateUIView(_ uiView: PDFView, context: Context) {}
+}
+
+struct SentDocumentPreviewSheet: View {
+    let attachment: MessageAttachment
+    @Environment(\.dismiss) private var dismiss
+    @State private var pdfData: Data?
+    @State private var textContent: String?
+    @State private var isLoading = true
+    @State private var copied = false
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if isLoading {
+                    ProgressView(String(localized: "正在加载文档…"))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if let pdfData, attachment.mimeType == "application/pdf" {
+                    ReadOnlyPDFPreview(data: pdfData)
+                        .ignoresSafeArea(edges: .bottom)
+                } else if let textContent, !textContent.isEmpty {
+                    ScrollView {
+                        Text(verbatim: textContent)
+                            .font(.callout)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding()
+                    }
+                } else {
+                    ContentUnavailableView {
+                        Label("暂无可预览内容", systemImage: "doc.text")
+                    } description: {
+                        Text(verbatim: "\(attachment.fileName) · \(attachment.formattedSize)")
+                    }
                 }
             }
+            .background(DS.Surface.canvas)
+            .navigationTitle(attachment.fileName)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+                if let textContent, !textContent.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            UIPasteboard.general.string = textContent
+                            copied = true
+                        } label: {
+                            Label(copied ? String(localized: "已复制") : String(localized: "复制"), systemImage: copied ? "checkmark" : "doc.on.doc")
+                        }
+                    }
+                }
+            }
+            .task(id: attachment.id) {
+                let item = attachment
+                let (loadedPDF, loadedText) = await Task.detached(priority: .userInitiated) {
+                    let pdf = item.mimeType == "application/pdf"
+                        ? item.hydratedData(from: .shared, maximumBytes: MessageAttachment.maximumRequestBinaryBytes)
+                        : nil
+                    let text = item.hydratedExtractedText(from: .shared)
+                    return (pdf, text)
+                }.value
+                guard !Task.isCancelled else { return }
+                pdfData = loadedPDF
+                textContent = loadedText
+                isLoading = false
+            }
         }
+        .presentationSizing(.page)
     }
 }
 

@@ -90,7 +90,8 @@ final class MultiSceneLockShieldCoordinator {
     private func syncWindow(for scene: UIWindowScene) {
         let key = ObjectIdentifier(scene)
         let sceneIsInactive = resigningScenes.contains(key) || scene.activationState != .foregroundActive
-        if (isVisible || AppPreferences.shared.appLockEnabled && sceneIsInactive), let controller = activeController {
+        let shouldBlurInactive = (AppPreferences.shared.appLockEnabled || AppPreferences.shared.privacyBlurOnBackground) && sceneIsInactive
+        if (isVisible || shouldBlurInactive), let controller = activeController {
             let overlay: UIWindow
             if let existing = sceneWindows[key], existing.windowScene === scene {
                 overlay = existing
@@ -161,8 +162,19 @@ struct iOSBoxApp: App {
         #if DEBUG && targetEnvironment(simulator)
         if testingPicker || testingWorkspaces {
             let schema = Schema(versionedSchema: CurrentSchema.self)
-            let container = try! ModelContainer(for: schema, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+            let configuration: ModelConfiguration
+            if let directory = WorkspaceTestContent.persistentDirectory {
+                try! FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                let url = directory.appendingPathComponent("workspace.store")
+                configuration = ModelConfiguration(schema: schema, url: url, cloudKitDatabase: .none)
+            } else {
+                configuration = ModelConfiguration(isStoredInMemoryOnly: true)
+            }
+            let container = try! ModelContainer(for: schema, configurations: configuration)
             _runtime = State(initialValue: AppRuntime(store: .init(container: container, startupNotice: nil)))
+            if testingWorkspaces, let question = ProcessInfo.processInfo.environment["UI_TEST_STUDY_QUESTION"] {
+                OnDeviceAssistantService.setTestHooks(availability: .available) { _, _ in question }
+            }
             if testingWorkspaces && !ProcessInfo.processInfo.arguments.contains("-ui-test-empty-workspace") {
                 try! WorkspaceTestContent.insert(in: container.mainContext)
             }
@@ -382,12 +394,14 @@ struct iOSBoxApp: App {
                 .keyboardShortcut("2", modifiers: .command)
                 .disabled(shortcutsBlocked)
 
-                Button("好友") {
-                    guard !lockController.effectiveIsLocked() && !lockController.isPrivacyShieldVisible else { return }
-                    NotificationCenter.default.post(name: .fugueSwitchPadSpace, object: WorkspaceNavigation.PadSpace.friends.rawValue)
+                if AppPreferences.shared.showsBookFriends {
+                    Button("好友") {
+                        guard !lockController.effectiveIsLocked() && !lockController.isPrivacyShieldVisible else { return }
+                        NotificationCenter.default.post(name: .fugueSwitchPadSpace, object: WorkspaceNavigation.PadSpace.friends.rawValue)
+                    }
+                    .keyboardShortcut("3", modifiers: .command)
+                    .disabled(shortcutsBlocked)
                 }
-                .keyboardShortcut("3", modifiers: .command)
-                .disabled(shortcutsBlocked)
 
                 Button("工作台") {
                     guard !lockController.effectiveIsLocked() && !lockController.isPrivacyShieldVisible else { return }
@@ -430,6 +444,7 @@ struct iOSBoxApp: App {
                     try? LedgerPriceRecovery.prepareForRead(in: container)
                     Task {
                         await WebDAVAutoSyncCoordinator.shared.syncIfNeeded(trigger: .foreground, context: context)
+                        await S3FugueSyncCoordinator.shared.syncIfNeeded(trigger: .foreground, context: context)
                     }
                     Task.detached(priority: .background) {
                         await ForegroundCASMaintenance.shared.runIfNeeded(in: container)
@@ -443,6 +458,7 @@ struct iOSBoxApp: App {
                 WidgetSnapshotService.shared.sync(context: context)
                 Task {
                     await WebDAVAutoSyncCoordinator.shared.syncIfNeeded(trigger: .background, context: context)
+                    await S3FugueSyncCoordinator.shared.syncIfNeeded(trigger: .background, context: context)
                 }
             }
         }
@@ -457,6 +473,7 @@ struct iOSBoxApp: App {
                 try? LedgerPriceRecovery.prepareForRead(in: context.container)
                 Task {
                     await WebDAVAutoSyncCoordinator.shared.syncIfNeeded(trigger: .foreground, context: context)
+                    await S3FugueSyncCoordinator.shared.syncIfNeeded(trigger: .foreground, context: context)
                 }
             }
         }

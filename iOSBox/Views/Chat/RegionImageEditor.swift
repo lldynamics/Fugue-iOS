@@ -20,6 +20,8 @@ struct RegionImageEditor: View {
     @State private var issue = ""
     @State private var share: ExportSharePayload?
     @State private var consent = AIConsentGate()
+    @State private var activeImage: UIImage?
+    @State private var parentImage: UIImage?
 
     private var theme: DS.AccentTheme { AppPreferences.shared.accentTheme }
     private var usesPadStudioLayout: Bool { horizontalSizeClass == .regular && containerWidth >= 680 }
@@ -31,6 +33,10 @@ struct RegionImageEditor: View {
     }
     private var hasValidSelection: Bool { selection.width >= 0.01 && selection.height >= 0.01 }
     private var isComparingVersion: Bool { compare && selected != nil }
+    private var trimmedInstruction: String { instruction.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var imageLoadKey: String {
+        "\(selected?.uuidString ?? "orig")|\(versions.count)|\(compare)"
+    }
 
     private func picture(_ id: UUID?) -> UIImage? {
         let bytes: Data?
@@ -38,6 +44,30 @@ struct RegionImageEditor: View {
         else { bytes = item?.hydratedData(from: .shared, maximumBytes: MessageAttachment.maximumEncodedImageBytes) }
         guard let data = bytes, MessageAttachment.boundedImageSource(data: data) != nil else { return nil }
         return UIImage(data: data)
+    }
+
+    private func reloadCachedImages() async {
+        let currentItem = item
+        let currentVersions = versions
+        let selectedID = selected
+        let parentID = version?.parent
+        let needsParent = isComparingVersion
+        let (decodedActive, decodedParent) = await Task.detached(priority: .userInitiated) {
+            func decode(_ id: UUID?) -> UIImage? {
+                let bytes: Data?
+                if let id {
+                    bytes = currentVersions.first(where: { $0.id == id })?.hydratedPNG(from: .shared)
+                } else {
+                    bytes = currentItem?.hydratedData(from: .shared, maximumBytes: MessageAttachment.maximumEncodedImageBytes)
+                }
+                guard let data = bytes, MessageAttachment.boundedImageSource(data: data) != nil else { return nil }
+                return UIImage(data: data)
+            }
+            return (decode(selectedID), needsParent ? decode(parentID) : nil)
+        }.value
+        guard !Task.isCancelled else { return }
+        activeImage = decodedActive
+        parentImage = decodedParent
     }
 
     var body: some View {
@@ -72,6 +102,9 @@ struct RegionImageEditor: View {
         .sheet(item: $share) { payload in
             ReplyActivityShareSheet(items: [payload.url])
         }
+        .task(id: imageLoadKey) {
+            await reloadCachedImages()
+        }
         .onDisappear { task?.cancel() }
     }
 
@@ -93,7 +126,7 @@ struct RegionImageEditor: View {
 
     private var studioCanvasPane: some View {
         VStack(spacing: DS.Spacing.md) {
-            if let image = picture(selected) {
+            if let image = activeImage {
                 HStack(spacing: DS.Spacing.sm) {
                     DSBadge(
                         text: canvasDimensionSummary(for: image),
@@ -196,7 +229,7 @@ struct RegionImageEditor: View {
                 if selected != nil {
                     Toggle("与编辑前对照", isOn: $compare)
                 }
-                if let image = picture(selected) {
+                if let image = activeImage {
                     interactiveImageStage(image: image)
                 }
                 if hasValidSelection && !isComparingVersion {
@@ -229,13 +262,19 @@ struct RegionImageEditor: View {
 
     @ViewBuilder
     private func sendAndStatusControls(eligible: [ProviderConfig]) -> some View {
+        if isComparingVersion {
+            Button("结束对照以继续选区") {
+                compare = false
+            }
+            .buttonStyle(.bordered)
+        }
         if let model = TaskModel.options(eligible).first(where: { $0.id == choice }) {
             Button("发送选区给 \(model.recipient)") {
                 triggerEdit(with: model)
             }
             .keyboardShortcut(.return, modifiers: .command)
             .accessibilityIdentifier("regionEditor.send")
-            .disabled(task != nil || compare || !hasValidSelection || instruction.isEmpty)
+            .disabled(task != nil || compare || !hasValidSelection || trimmedInstruction.isEmpty)
         } else {
             Text("请选择支持图片编辑的 Gemini 模型或支持图像生成工具的 Responses 模型。")
         }
@@ -259,7 +298,7 @@ struct RegionImageEditor: View {
             ZStack(alignment: .leading) {
                 Image(uiImage: image)
                     .resizable()
-                if isComparingVersion, let parent = picture(version?.parent) {
+                if isComparingVersion, let parent = parentImage {
                     Image(uiImage: parent)
                         .resizable()
                         .mask(alignment: .leading) {
@@ -390,9 +429,11 @@ struct RegionImageEditor: View {
     }
 
     private func edit(_ model: TaskModel) async throws {
-        guard let base = picture(selected) else { throw LLMError.emptyResponse }
+        guard let base = activeImage ?? picture(selected) else { throw LLMError.emptyResponse }
+        let prompt = trimmedInstruction
         let id = try await Self.edit(model, message: message, attachmentID: attachmentID, base: base,
-                                     parent: selected, selection: selection, prompt: instruction, context: context)
+                                     parent: selected, selection: selection, prompt: prompt, context: context)
+        instruction = ""
         selected = id
         compare = true
     }

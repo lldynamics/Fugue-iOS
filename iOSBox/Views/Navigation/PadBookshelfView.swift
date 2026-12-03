@@ -17,7 +17,7 @@ struct PadBookshelfView: View {
         let chapters = savedChapterMap
         let dates = lastReadDateMap
         return PadBookshelfContent(books: books, conversations: conversations, chapterMap: chapters,
-                                   readDates: dates, recentSession: activeReadingSession(chapterMap: chapters))
+                                   readDates: dates, recentSession: activeReadingSession(chapterMap: chapters, readDates: dates))
     }
 
     private var savedChapterMap: [UUID: Int] {
@@ -26,6 +26,11 @@ struct PadBookshelfView: View {
 
     private var lastReadDateMap: [UUID: Date] {
         var map: [UUID: Date] = [:]
+        for state in readingStates {
+            if let ts = state.updatedTimestamp, ts > 0 {
+                map[state.bookID] = Date(timeIntervalSince1970: ts)
+            }
+        }
         for chat in conversations {
             guard let id = chat.readingVolumeID else { continue }
             if let existing = map[id] {
@@ -37,18 +42,21 @@ struct PadBookshelfView: View {
         return map
     }
 
-    private func activeReadingSession(chapterMap: [UUID: Int]) -> ReadingSession? {
+    private func activeReadingSession(chapterMap: [UUID: Int], readDates: [UUID: Date]) -> ReadingSession? {
         guard !books.isEmpty else { return nil }
         let byID = Dictionary(books.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        for chat in conversations {
+        let candidates = conversations.lazy.compactMap { chat -> (BookVolume, Conversation, Date)? in
             guard let id = chat.readingVolumeID,
                   let book = byID[id],
-                  chat.isCompanion(for: id) else { continue }
-            let index = chapterMap[id].map { min(max(0, $0), max(0, book.chapterTitles.count - 1)) }
-            let chapter = index.flatMap { book.chapterTitles.indices.contains($0) ? book.chapterTitles[$0] : nil }
-            return (book, chat, chapter, index)
+                  chat.isCompanion(for: id) else { return nil }
+            let stamp = max(chat.updatedAt, readDates[id] ?? .distantPast)
+            return (book, chat, stamp)
         }
-        return nil
+        guard let best = candidates.max(by: { $0.2 < $1.2 }) else { return nil }
+        let (book, chat, _) = best
+        let index = chapterMap[book.id].map { min(max(0, $0), max(0, book.chapterTitles.count - 1)) }
+        let chapter = index.flatMap { book.chapterTitles.indices.contains($0) ? book.chapterTitles[$0] : nil }
+        return (book, chat, chapter, index)
     }
 }
 

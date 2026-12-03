@@ -194,8 +194,21 @@ struct PhoneFriendsView: View {
         .scrollContentBackground(.hidden)
         .background(DS.Surface.canvas)
         .overlay {
+            let trimmedQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
             if EmptyFriendsView.isNeeded(profiles: profiles, conversations: conversations, showsGroupChat: preferences.showsGroupChat) {
                 EmptyFriendsView()
+            } else if !trimmedQuery.isEmpty,
+                      filteredGroupChats.isEmpty,
+                      !profiles.contains(where: { profile in
+                          let member = try? profile.member()
+                          return profile.name.localizedStandardContains(trimmedQuery)
+                              || (member?.title.localizedStandardContains(trimmedQuery) ?? false)
+                              || (member?.rolePrompt.localizedStandardContains(trimmedQuery) ?? false)
+                      }),
+                      !BookFriendHistory.grouped(conversations).contains(where: {
+                          $0.friend.name.localizedStandardContains(trimmedQuery) || $0.friend.bookTitle.localizedStandardContains(trimmedQuery)
+                      }) {
+                ContentUnavailableView.search(text: searchText)
             }
         }
         .navigationTitle("好友")

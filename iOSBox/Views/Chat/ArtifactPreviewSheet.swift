@@ -12,6 +12,7 @@ struct ArtifactPreviewSheet: View {
     @State var svgExportURL: URL?
     @State var sharePayload: ArtifactSharePayload?
     @State var isExporting = false
+    @State var exportError: String?
 
     struct ArtifactSharePayload: Identifiable {
         let id = UUID()
@@ -21,21 +22,44 @@ struct ArtifactPreviewSheet: View {
     var body: some View {
         let normalizedLang = language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         NavigationStack {
-            VStack(spacing: 0) {
+            ZStack {
+                SandboxedArtifactWebView(
+                    html: ArtifactDocumentBuilder.htmlDocument(language: language, code: code),
+                    allowsJavaScript: ArtifactDocumentBuilder.allowsJavaScript(for: language),
+                    exportHandle: webViewHandle
+                )
+                .opacity(showSource ? 0 : 1)
+                .allowsHitTesting(!showSource)
+                .accessibilityHidden(showSource)
+
                 if showSource {
                     ScrollView([.horizontal, .vertical]) {
                         Text(SyntaxHighlighter.highlight(code: code, cacheable: true))
                             .font(.footnote.monospaced())
                             .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .textSelection(.enabled)
                     }
-                } else {
-                    SandboxedArtifactWebView(
-                        html: ArtifactDocumentBuilder.htmlDocument(language: language, code: code),
-                        allowsJavaScript: ArtifactDocumentBuilder.allowsJavaScript(for: language),
-                        exportHandle: webViewHandle
-                    )
+                    .background(DS.Surface.card)
+                } else if webViewHandle.loadFailed {
+                    ContentUnavailableView {
+                        Label("安全沙箱加载失败", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text("无法初始化离线拦截规则，已切换保护模式。你可以查看或复制源码。")
+                    }
+                    .background(DS.Surface.canvas)
                 }
+            }
+            .alert(
+                "导出失败",
+                isPresented: Binding(
+                    get: { exportError != nil },
+                    set: { if !$0 { exportError = nil } }
+                )
+            ) {
+                Button("好", role: .cancel) { exportError = nil }
+            } message: {
+                Text(exportError ?? "")
             }
             .navigationTitle(language.uppercased())
             .navigationBarTitleDisplayMode(.inline)

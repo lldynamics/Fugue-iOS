@@ -385,7 +385,7 @@ extension MessageRowView {
                     Label("使用当前所选模型重答", systemImage: "arrow.triangle.2.circlepath")
                 }
             }
-            if let onRegenerateWithOverride = actions.onRegenerateWithOverride, groupPersona != nil, !availableCompareTargets.isEmpty {
+            if let onRegenerateWithOverride = actions.onRegenerateWithOverride, !availableCompareTargets.isEmpty {
                 let others = availableCompareTargets.filter {
                     $0.modelID != message.modelID || $0.providerID != message.providerID
                 }
@@ -441,29 +441,34 @@ extension MessageRowView {
         onPrev: @escaping () -> Void,
         onNext: @escaping () -> Void
     ) -> some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 2) {
             Button(action: onPrev) {
                 Image(systemName: "chevron.left")
-                    .font(.system(size: 10, weight: .bold))
+                    .font(.caption2.weight(.bold))
+                    .frame(minWidth: 32, minHeight: DS.TouchTarget.minimum)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .hoverEffect(.highlight)
             .disabled(current <= 0)
+            .accessibilityLabel("上一版本")
 
             Text("\(current + 1)/\(total)")
                 .font(.caption2.monospacedDigit())
 
             Button(action: onNext) {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .bold))
+                    .font(.caption2.weight(.bold))
+                    .frame(minWidth: 32, minHeight: DS.TouchTarget.minimum)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .hoverEffect(.highlight)
             .disabled(current + 1 >= total)
+            .accessibilityLabel("下一版本")
         }
         .foregroundStyle(.secondary)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2)
+        .padding(.horizontal, 4)
         .background(DS.Surface.neutralChipFill, in: Capsule())
     }
 

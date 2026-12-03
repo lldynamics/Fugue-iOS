@@ -36,6 +36,7 @@ struct BackupRecoveryPlan: Identifiable {
     var existingProviders = 0
     var credentialConflicts: [String] = []
     var skippedCredentialCount = 0
+    var originalPDFCount = 0
     var annotationCount = 0
     var readingPositionCount = 0
     var memoryCollectionCount = 0
@@ -73,7 +74,10 @@ struct BackupRecoveryPlan: Identifiable {
             }
             let byID = Dictionary(uniqueKeysWithValues: localProviders.map { ($0.id, $0) })
             let archived = Dictionary(archive.providers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            var credentialCount = full.tavilyAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0 : 1
+            var credentialCount = (full.tavilyAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0 : 1)
+                + (full.extraSearchSecrets?.values.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count ?? 0)
+                + (full.mcpBearerTokens?.values.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count ?? 0)
+                + ((full.s3SyncSecrets?.isEmpty == false) ? 1 : 0)
             for bundle in full.providerSecrets {
                 let id = bundle.providerID
                 let match = EncryptedBackupService.credentialMatch(bundle, source: archived[id], local: byID[id])
@@ -87,6 +91,7 @@ struct BackupRecoveryPlan: Identifiable {
         }
         counts[.conversations] = archive.conversations.count
         counts[.books] = archive.books?.count ?? 0
+        originalPDFCount = archive.books?.filter { $0.originalPDFDigest != nil || $0.originalPDFData != nil }.count ?? 0
         annotationCount = archive.annotations?.count ?? 0
         readingPositionCount = archive.shelfPositions?.count ?? 0
         counts[.people] = archive.presets.count + (archive.personaProfiles?.count ?? 0)
@@ -116,7 +121,7 @@ struct BackupRecoveryPlan: Identifiable {
             if !selected.contains(.books) { copy.books = nil; copy.annotations = nil; copy.shelfPositions = nil }
             if !selected.contains(.people) { copy.presets = []; copy.personaProfiles = nil }
             if !selected.contains(.memories) { copy.memories = nil; copy.memoryCollections = nil }
-            if !selected.contains(.providers) { copy.providers = [] }
+            if !selected.contains(.providers) { copy.providers = []; copy.mcpServers = nil }
             if !selected.contains(.requests) { copy.requests = nil }
             if !selected.contains(.friendMemories) {
                 copy.friendMemories = nil
@@ -135,8 +140,14 @@ struct BackupRecoveryPlan: Identifiable {
             if !selected.contains(.credentials) {
                 payload.providerSecrets = []
                 payload.tavilyAPIKey = ""
+                payload.extraSearchSecrets = nil
+                payload.searxngBaseURL = nil
+                payload.mcpBearerTokens = nil
+                payload.s3SyncConfig = nil
+                payload.s3SyncSecrets = nil
             } else if !selected.contains(.providers) {
                 payload.providerSecrets = []
+                payload.mcpBearerTokens = nil
             }
             if !selected.contains(.drafts) || !selected.contains(.conversations) { payload.drafts = nil }
             return try EncryptedBackupService.applyDecryptedPayload(payload, to: context, knowledgeStore: knowledgeStore, staging: staging)
@@ -183,6 +194,9 @@ struct BackupRecoverySheet: View {
                                 if group == .books {
                                     Text("书籍 \(plan.counts[.books] ?? 0) 本 · 摘录 \(plan.annotationCount) 条 · 阅读位置 \(plan.readingPositionCount) 处")
                                         .font(.caption).foregroundStyle(.secondary)
+                                }
+                                if group == .books && plan.originalPDFCount > 0 {
+                                    Text("含原版 PDF \(plan.originalPDFCount) 份").font(.caption).foregroundStyle(.secondary)
                                 }
                                 if group == .memories && plan.memoryCollectionCount > 0 {
                                     Text("记忆 \(plan.counts[.memories] ?? 0) 条 · 集合 \(plan.memoryCollectionCount) 个")

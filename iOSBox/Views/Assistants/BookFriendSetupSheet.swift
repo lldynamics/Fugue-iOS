@@ -146,10 +146,8 @@ struct BookFriendSetupSheet: View {
 
     private func importBook(_ url: URL) {
         perform {
-            let reader = Task.detached(priority: .userInitiated) { try BookImporter.read(url) }
-            let prepared = try await withTaskCancellationHandler { try await reader.value } onCancel: { reader.cancel() }
+            let stored = try await BookImporter.importToShelf(url, in: context)
             try Task.checkCancellation()
-            let stored = try BookLibrary.store(prepared, in: context)
             selectBook(stored.id)
         }
     }

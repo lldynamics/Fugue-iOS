@@ -3,9 +3,20 @@ import Foundation
 import SwiftData
 import UIKit
 
-/// Content for the explicitly launched, in-memory UI test scene.
+/// Content for the explicitly launched UI test scene.
 @MainActor
 enum WorkspaceTestContent {
+    // Most UI tests use a fresh store per launch. Relaunch tests share a unique scope across processes.
+    static let persistentDirectory: URL? = {
+        let process = ProcessInfo.processInfo
+        let prefix = "-ui-test-workspace-store="
+        let argument = process.arguments.first { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) }
+        guard let value = argument ?? process.environment["UI_TEST_WORKSPACE_STORE_ID"],
+              let id = UUID(uuidString: value) else { return nil }
+        return URL.applicationSupportDirectory.appendingPathComponent("WorkspaceUITests", isDirectory: true)
+            .appendingPathComponent(id.uuidString, isDirectory: true)
+    }()
+
     static func insert(in context: ModelContext) throws {
         if ProcessInfo.processInfo.arguments.contains("-ui-test-voice-practice") {
             AppPreferences.shared.moduleEnglishCoachEnabled = true

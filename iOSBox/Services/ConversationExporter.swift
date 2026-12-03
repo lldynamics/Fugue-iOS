@@ -21,7 +21,8 @@ enum ConversationExporter {
     }
 
     private static func exportTitle(_ conversation: Conversation, selectedIDs: Set<UUID>?) -> String {
-        selectedIDs == nil ? conversation.title : String(localized: "对话")
+        let trimmed = conversation.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? String(localized: "对话") : trimmed
     }
 
     static func makeMarkdown(for conversation: Conversation, options: Options = .archive, forPDF: Bool = false) -> String {
@@ -368,7 +369,7 @@ private struct ShareConversationCardView: View {
                                     .background(cardFill, in: RoundedRectangle(cornerRadius: 7))
                             }
 
-                            Text(verbatim: entry.text)
+                            renderedCardText(entry.text)
                                 .font(.system(size: 14, design: .serif))
                                 .lineSpacing(4.5)
                                 .foregroundStyle(.primary)
@@ -404,4 +405,18 @@ private struct ShareConversationCardView: View {
         }
     }
 
+    @ViewBuilder
+    private func renderedCardText(_ raw: String) -> some View {
+        let cleaned = raw
+            .replacingOccurrences(of: #"(?m)^#{1,6}\s+"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"(?m)^```[^\n]*\n?"#, with: "", options: .regularExpression)
+        if let attributed = try? AttributedString(
+            markdown: cleaned,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        ) {
+            Text(attributed)
+        } else {
+            Text(verbatim: raw)
+        }
+    }
 }

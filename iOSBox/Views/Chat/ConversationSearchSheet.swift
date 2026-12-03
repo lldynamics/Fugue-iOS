@@ -53,8 +53,40 @@ struct ConversationSearchSheet: View {
                     Toggle("仅显示已收藏消息", isOn: $onlyBookmarked)
                 }
 
-                if completed != current && (!current.query.isEmpty || current.bookmarksOnly) {
+                let isFiltering = !current.query.isEmpty || current.bookmarksOnly
+                if completed != current && isFiltering {
                     ProgressView("正在搜索…")
+                } else if !isFiltering {
+                    let prompts = messages.filter { $0.role == .user && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                    if prompts.isEmpty {
+                        ContentUnavailableView(
+                            String(localized: "输入关键词查找消息"),
+                            systemImage: "magnifyingglass",
+                            description: Text("支持按内容关键词检索，或开启上方「仅显示已收藏消息」。")
+                        )
+                    } else {
+                        Section("问题目录 (\(prompts.count))") {
+                            ForEach(Array(prompts.enumerated()), id: \.element.id) { idx, msg in
+                                Button {
+                                    onSelectMessage(msg.id)
+                                    dismiss()
+                                } label: {
+                                    HStack(alignment: .top, spacing: 8) {
+                                        Text("\(idx + 1)")
+                                            .font(.caption2.monospacedDigit().weight(.semibold))
+                                            .foregroundStyle(.secondary)
+                                            .frame(minWidth: 20, alignment: .trailing)
+                                        Text(msg.content.trimmingCharacters(in: .whitespacesAndNewlines))
+                                            .font(.subheadline)
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(2)
+                                    }
+                                    .padding(.vertical, 2)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
                 } else if matches.isEmpty || completed != current {
                     ContentUnavailableView(
                         onlyBookmarked && query.isEmpty ? String(localized: "暂无收藏消息") : String(localized: "未找到匹配消息"),

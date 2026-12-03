@@ -7,6 +7,7 @@ public struct GeminiLiveVoiceAdapter: RealtimeVoiceProtocolAdapter {
     public let outputSampleRate: Int = 24_000
     public let supportsInPlaceTurnModeSwitch: Bool = false
 
+    private let connectionID = UUID().uuidString
     private var nextTurnSequence: Int = 0
     private var activeUserItemID: String?
     private var activeModelItemID: String?
@@ -59,6 +60,24 @@ public struct GeminiLiveVoiceAdapter: RealtimeVoiceProtocolAdapter {
             setup["historyConfig"] = [
                 "initialHistoryInClientContent": true
             ]
+        }
+
+        if !config.tools.isEmpty {
+            let isGemini38 = rawModel.lowercased().contains("3.8")
+            let declarations: [[String: Any]] = config.tools.map { tool in
+                var decl: [String: Any] = [
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": tool.parametersObject
+                ]
+                if isGemini38 {
+                    decl["behavior"] = "NON_BLOCKING"
+                }
+                return decl
+            }
+            setup["tools"] = [[
+                "functionDeclarations": declarations
+            ]]
         }
 
         return [["setup": setup]]
@@ -145,10 +164,63 @@ public struct GeminiLiveVoiceAdapter: RealtimeVoiceProtocolAdapter {
         nil
     }
 
+    public func imageInputFrames(jpegData: Data, caption: String?, triggerResponse: Bool) -> [[String: Any]] {
+        guard !jpegData.isEmpty else { return [] }
+        var frames: [[String: Any]] = [[
+            "realtimeInput": [
+                "video": [
+                    "mimeType": "image/jpeg",
+                    "data": jpegData.base64EncodedString()
+                ]
+            ]
+        ]]
+        let trimmedCaption = caption?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if triggerResponse {
+            let promptText = trimmedCaption.isEmpty
+                ? "I just shared an image frame. Please inspect it and respond briefly."
+                : trimmedCaption
+            frames.append([
+                "clientContent": [
+                    "turns": [[
+                        "role": "user",
+                        "parts": [["text": promptText]]
+                    ]],
+                    "turnComplete": true
+                ]
+            ])
+        } else if !trimmedCaption.isEmpty {
+            frames.append([
+                "realtimeInput": [
+                    "text": trimmedCaption
+                ]
+            ])
+        }
+        return frames
+    }
+
+    public func toolResultFrames(callID: String, name: String, outputJSON: String) -> [[String: Any]] {
+        let responsePayload: [String: Any]
+        if let data = outputJSON.data(using: .utf8),
+           let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            responsePayload = parsed
+        } else {
+            responsePayload = ["result": outputJSON]
+        }
+        return [[
+            "toolResponse": [
+                "functionResponses": [[
+                    "id": callID,
+                    "name": name,
+                    "response": responsePayload
+                ]]
+            ]
+        ]]
+    }
+
     private mutating func ensureUserItemID(out: inout [RealtimeServerEvent]) -> String {
         if let existing = activeUserItemID { return existing }
         nextTurnSequence += 1
-        let id = "gemini-user-\(nextTurnSequence)"
+        let id = "gemini-user-\(connectionID)-\(nextTurnSequence)"
         activeUserItemID = id
         out.append(.itemRegistered(itemID: id))
         return id
@@ -161,7 +233,7 @@ public struct GeminiLiveVoiceAdapter: RealtimeVoiceProtocolAdapter {
         }
         if let existing = activeModelItemID { return existing }
         nextTurnSequence += 1
-        let id = "gemini-model-\(nextTurnSequence)"
+        let id = "gemini-model-\(connectionID)-\(nextTurnSequence)"
         activeModelItemID = id
         out.append(.itemRegistered(itemID: id))
         out.append(.responseCreated(responseID: id))
@@ -194,6 +266,30 @@ public struct GeminiLiveVoiceAdapter: RealtimeVoiceProtocolAdapter {
             } else if activityType == "ACTIVITY_END" {
                 out.append(.speechStopped)
             }
+        }
+
+        if let toolCall = event["toolCall"] as? [String: Any],
+           let functionCalls = toolCall["functionCalls"] as? [[String: Any]] {
+            for call in functionCalls {
+                guard let name = call["name"] as? String, !name.isEmpty else { continue }
+                let callID = (call["id"] as? String) ?? UUID().uuidString
+                let argsJSON: String
+                if let args = call["args"],
+                   JSONSerialization.isValidJSONObject(args),
+                   let data = try? JSONSerialization.data(withJSONObject: args),
+                   let str = String(data: data, encoding: .utf8) {
+                    argsJSON = str
+                } else {
+                    argsJSON = "{}"
+                }
+                out.append(.toolCall(callID: callID, name: name, argumentsJSON: argsJSON))
+            }
+        }
+
+        if let cancellation = event["toolCallCancellation"] as? [String: Any],
+           let ids = cancellation["ids"] as? [String],
+           !ids.isEmpty {
+            out.append(.toolCallCancelled(callIDs: ids))
         }
 
         guard let content = event["serverContent"] as? [String: Any] else {

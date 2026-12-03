@@ -33,11 +33,12 @@ final class AppLockWindowPresenter {
 
 struct AppLockOverlayView: View {
     var controller: AppLockController
+    @State private var preferences = AppPreferences.shared
 
     var body: some View {
         ZStack {
             if controller.isLocked {
-                Color(uiColor: .systemBackground)
+                DS.Surface.canvas
                     .ignoresSafeArea()
             }
             Rectangle()
@@ -48,11 +49,11 @@ struct AppLockOverlayView: View {
                 VStack(spacing: 20) {
                     ZStack {
                         Circle()
-                            .fill(Color.accentColor.opacity(0.14))
+                            .fill(preferences.accentTheme.tintColor.opacity(0.14))
                             .frame(width: 82, height: 82)
                         Image(systemName: controller.biometryKind.systemImage)
                             .font(.system(size: 36, weight: .semibold))
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(preferences.accentTheme.tintColor)
                     }
 
                     VStack(spacing: 8) {
@@ -107,6 +108,7 @@ struct AppLockOverlayView: View {
                 .padding()
             }
         }
+        .tint(preferences.accentTheme.tintColor)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
         .accessibilityElement(children: .contain)

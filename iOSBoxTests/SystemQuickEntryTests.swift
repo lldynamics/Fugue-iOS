@@ -186,7 +186,7 @@ final class SystemQuickEntryTests: XCTestCase {
         XCTAssertTrue(visibleSnapshot.showRecentTitles)
         XCTAssertEqual(
             visibleSnapshot.recentConversations.map(\.id),
-            [pinned.id, newer.id, fourth.id]
+            [pinned.id, newer.id, fourth.id, older.id]
         )
 
         try store.save(visibleSnapshot)

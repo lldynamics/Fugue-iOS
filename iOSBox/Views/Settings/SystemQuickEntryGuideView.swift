@@ -9,6 +9,7 @@ struct SystemQuickEntryGuideView: View {
     @Environment(\.modelContext) private var modelContext
     @AppStorage(WidgetSnapshotService.showRecentTitlesKey) private var showsRecentTitles = false
     @State private var isTriggeringQuickAction = false
+    @State private var preferences = AppPreferences.shared
 
     @MainActor
     static func triggerQuickEntryPreview(
@@ -76,17 +77,20 @@ struct SystemQuickEntryGuideView: View {
                         WidgetSnapshotService.shared.setShowsRecentTitles(enabled, context: modelContext)
                     }
                 ))
+                .disabled(preferences.appLockEnabled)
             } header: {
                 Text("小组件隐私设置")
             } footer: {
-                Text("默认关闭。开启后，中号桌面小组件除 4 个快捷动作外，还会额外展示最多 3 条最近对话标题（优先显示置顶对话），并在锁屏/隐私场景自动隐藏。")
+                Text(preferences.appLockEnabled
+                     ? String(localized: "已开启隐私锁：桌面小组件将始终隐藏最近对话标题与收藏数量。")
+                     : String(localized: "默认关闭。开启后，中号（2 条）、大号（4 条）及 iPad 超大号（5 条）桌面小组件会展示最近对话标题（优先显示置顶对话），并在锁屏/隐私场景自动隐藏。"))
             }
 
             Section("添加方式指南") {
                 guideRow(
                     icon: "rectangle.3.group",
                     title: String(localized: "桌面与锁屏小组件"),
-                    detail: String(localized: "在主屏幕或锁屏长按空白处点击「+」，搜索「夜奔」，可选小号/中号桌面小组件或锁屏圆角/矩形小组件；长按小号小组件点「编辑小组件」可切换默认直达功能。")
+                    detail: String(localized: "在主屏幕或锁屏长按空白处点击「+」，搜索「夜奔」，可选小号/中号/大号/iPad 超大号桌面小组件或锁屏圆角/矩形小组件；长按小组件点「编辑小组件」可切换默认直达或高亮动作。")
                 )
 
                 guideRow(
@@ -105,6 +109,8 @@ struct SystemQuickEntryGuideView: View {
                     .shortcutsLinkStyle(.automatic)
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(DS.Surface.grouped)
         .navigationTitle("系统快捷入口")
         .navigationBarTitleDisplayMode(.inline)
     }

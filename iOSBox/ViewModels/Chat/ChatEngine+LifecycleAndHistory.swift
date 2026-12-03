@@ -117,7 +117,8 @@ extension ChatEngine {
         topic: String = "",
         context: ModelContext
     ) -> (systemPrompt: String, count: Int) {
-        let base = conversation.systemPrompt
+        let base = conversation.assistanceSettings.studyCheckpoint?.tutoringPrompt(base: conversation.systemPrompt)
+            ?? conversation.systemPrompt
         guard conversation.assistanceSettings.usePersonalMemory, !omitMemory else {
             return (base, 0)
         }

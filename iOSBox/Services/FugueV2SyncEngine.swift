@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import FugueCore
+import FugueLLM
 import FuguePersistence
 import SwiftData
 
@@ -24,8 +25,16 @@ struct FugueV2HotStatePayload: Codable {
     var annotations: [ReadingAnnotation.Snapshot]?
     var memoryCollections: [NamedMemoryCollection]?
     var friendMemories: FriendMemoryStore.PersistedState?
+    var blindCases: [BlindCase]? = nil
+    var capabilityProbes: [CapabilityProbe.Snapshot]? = nil
+    var mcpServers: [MCPServerConfig]? = nil
     var providerSecrets: [EncryptedBackupService.ProviderSecretBundle]?
     var tavilyAPIKey: String?
+    var extraSearchSecrets: [String: String]? = nil
+    var searxngBaseURL: String? = nil
+    var mcpBearerTokens: [String: String]? = nil
+    var s3SyncConfig: S3SyncConfig? = nil
+    var s3SyncSecrets: [String: String]? = nil
     var drafts: [UUID: ChatDraft]?
 }
 
@@ -121,6 +130,11 @@ enum FugueV2Packager {
 
         if var books = archive.books {
             for bi in books.indices {
+                if let data = books[bi].originalPDFData {
+                    books[bi].originalPDFDigest = try casStore.storeData(data)
+                    books[bi].originalPDFData = nil
+                }
+                if let digest = books[bi].originalPDFDigest { referenced.insert(digest) }
                 if let manifest = books[bi].chapterManifest, !manifest.isEmpty {
                     for meta in manifest {
                         let d = meta.blobDigest.lowercased()
@@ -142,6 +156,13 @@ enum FugueV2Packager {
                 }
             }
             archive.books = books
+        }
+
+        if var blindCases = archive.blindCases {
+            for i in blindCases.indices where !blindCases[i].attachments.isEmpty {
+                blindCases[i].attachments = blindCases[i].attachments.map(absorb)
+            }
+            archive.blindCases = blindCases
         }
 
         if var draftMap = drafts {
@@ -209,8 +230,16 @@ enum FugueV2Packager {
             annotations: mutableArchive.annotations,
             memoryCollections: mutableArchive.memoryCollections,
             friendMemories: mutableArchive.friendMemories,
+            blindCases: mutableArchive.blindCases,
+            capabilityProbes: mutableArchive.capabilityProbes,
+            mcpServers: mutableArchive.mcpServers,
             providerSecrets: isEncrypted ? fullPayload.providerSecrets : nil,
             tavilyAPIKey: isEncrypted ? fullPayload.tavilyAPIKey : nil,
+            extraSearchSecrets: isEncrypted ? fullPayload.extraSearchSecrets : nil,
+            searxngBaseURL: isEncrypted ? fullPayload.searxngBaseURL : nil,
+            mcpBearerTokens: isEncrypted ? fullPayload.mcpBearerTokens : nil,
+            s3SyncConfig: isEncrypted ? fullPayload.s3SyncConfig : nil,
+            s3SyncSecrets: isEncrypted ? fullPayload.s3SyncSecrets : nil,
             drafts: isEncrypted ? mutableDrafts : nil
         )
 
@@ -296,9 +325,11 @@ enum FugueV2Packager {
             }
         }
         for book in archive.books ?? [] {
+            if let digest = book.originalPDFDigest { digests.insert(digest) }
             for chapter in book.chapterManifest ?? [] { digests.insert(chapter.blobDigest.lowercased()) }
         }
         if let drafts { for draft in drafts.values { collect(draft.attachments) } }
+        for item in archive.blindCases ?? [] { collect(item.attachments) }
         return digests
     }
 
@@ -370,7 +401,10 @@ enum FugueV2Packager {
             englishCoach: hot.englishCoach,
             annotations: hot.annotations,
             memoryCollections: hot.memoryCollections,
-            friendMemories: hot.friendMemories
+            friendMemories: hot.friendMemories,
+            blindCases: hot.blindCases,
+            capabilityProbes: hot.capabilityProbes,
+            mcpServers: hot.mcpServers
         )
         if let manifest {
             let hotIDs = hot.hotConversations.map(\.id)
@@ -385,6 +419,11 @@ enum FugueV2Packager {
             archive: archive,
             providerSecrets: hot.providerSecrets ?? [],
             tavilyAPIKey: hot.tavilyAPIKey ?? "",
+            extraSearchSecrets: hot.extraSearchSecrets,
+            searxngBaseURL: hot.searxngBaseURL,
+            mcpBearerTokens: hot.mcpBearerTokens,
+            s3SyncConfig: hot.s3SyncConfig,
+            s3SyncSecrets: hot.s3SyncSecrets,
             drafts: hot.drafts
         )
     }

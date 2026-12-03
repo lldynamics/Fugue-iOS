@@ -8,6 +8,27 @@ struct SlashCommandPopover: View {
 
     private var theme: DS.AccentTheme { AppPreferences.shared.accentTheme }
 
+    static func topMatch(
+        for query: String,
+        presets: [AssistantPreset]
+    ) -> (command: SlashPromptCommand?, preset: AssistantPreset?) {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let bare = q.hasPrefix("/") ? String(q.dropFirst()) : q
+        guard !q.isEmpty else { return (nil, nil) }
+        let commands = bare.isEmpty
+            ? SlashPromptCommand.builtIns
+            : SlashPromptCommand.builtIns.filter {
+                $0.command.lowercased().contains(q)
+                    || $0.title.lowercased().contains(bare)
+                    || $0.subtitle.lowercased().contains(bare)
+            }
+        if let first = commands.first { return (first, nil) }
+        let matchedPresets = bare.isEmpty
+            ? Array(presets.prefix(5))
+            : presets.filter { $0.name.lowercased().contains(bare) }
+        return (nil, matchedPresets.first)
+    }
+
     private var highlightsFirstMatch: Bool {
         !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }

@@ -22,6 +22,7 @@ struct DetachedReaderWindowView: View {
     @State private var toastToken = UUID()
     @State private var coordinator = SceneWindowCoordinator.shared
     @State private var lockController = AppLockController.shared
+    @State private var shieldCoordinator = MultiSceneLockShieldCoordinator.shared
     @State private var preferences = AppPreferences.shared
 
     init(payload: ReaderWindowPayload) {
@@ -93,6 +94,14 @@ struct DetachedReaderWindowView: View {
                     .padding(.bottom, DS.Spacing.lg)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+
+            if shouldHideForLock && shieldCoordinator.mountedWindowCount == 0 {
+                AppLockOverlayView(controller: lockController)
+            }
+        }
+        .onChange(of: shouldHideForLock, initial: true) { _, visible in
+            SceneWindowCoordinator.shared.refreshAllWindowTitles()
+            _ = shieldCoordinator.update(visible: visible, controller: lockController)
         }
         .tint(preferences.accentTheme.tintColor)
         .background {

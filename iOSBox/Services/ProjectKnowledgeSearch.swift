@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import FugueLLM
 import os
 import SwiftData
 import UIKit
@@ -204,13 +205,13 @@ actor ProjectKnowledgeSearch {
         from documents: [KnowledgeDocumentSnapshot],
         query: String,
         maxPassages: Int = 5,
-        chapterLimits: [UUID: Int] = [:], semantic: Bool = false
+        chapterLimits: [UUID: Int] = [:], semantic: Bool = false, embeddingTarget: ResolvedEmbeddingTarget? = nil
     ) async throws -> KnowledgeEvidence {
         try await retrieveCheckingCache(
             from: documents,
             query: query,
             maxPassages: maxPassages,
-            chapterLimits: chapterLimits, semantic: semantic
+            chapterLimits: chapterLimits, semantic: semantic, embeddingTarget: embeddingTarget
         ).evidence
     }
 
@@ -220,7 +221,7 @@ actor ProjectKnowledgeSearch {
         from documents: [KnowledgeDocumentSnapshot],
         query: String,
         maxPassages: Int = 5,
-        chapterLimits: [UUID: Int] = [:], semantic: Bool = false
+        chapterLimits: [UUID: Int] = [:], semantic: Bool = false, embeddingTarget: ResolvedEmbeddingTarget? = nil
     ) async throws -> (evidence: KnowledgeEvidence, missingVolumeIDs: [UUID]) {
         try Task.checkCancellation()
         let cleanQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -372,39 +373,49 @@ actor ProjectKnowledgeSearch {
         }
 
         if semantic {
-            let scorer = semantics.scorer(for: searchText)
-            var hits: [(String, Double)] = []
-            for start in stride(from: 0, to: allChunks.count, by: 48) {
-                let batch = allChunks[start..<min(start+48, allChunks.count)]
-                let stored: [String: FullTextSearchIndex.StoredVector]
-                if let model = scorer.model {
-                    stored = try await storage.passageVectors(ids: batch.map(\.chunkID), model: model)
-                } else { stored = [:] }
-                var updates: [String: FullTextSearchIndex.StoredVector] = [:]
-                for chunk in batch {
-                    try Task.checkCancellation()
-                    let row = stored[chunk.chunkID]
-                    let textHash = FullTextSearchIndex.textHashHex(chunk.text)
-                    let result = scorer.evaluate(chunk.text, row?.textHash == textHash ? row?.values : nil)
-                    if result.score > 0.48 { hits.append((chunk.chunkID, result.score)) }
-                    if let vector = result.computed { updates[chunk.chunkID] = .init(textHash: textHash, values: vector) }
+            if let embeddingTarget, let byokHits = await retrieveBYOKSemanticHits(
+                target: embeddingTarget,
+                query: searchText,
+                allChunks: allChunks
+            ) {
+                for (rank, hit) in byokHits.prefix(60).enumerated() {
+                    scoresByID[hit.0, default: 0] += hit.1 / (rrfK + Double(rank + 1))
                 }
-                if let model = scorer.model { try await storage.storePassageVectors(updates, model: model) }
-            }
-            hits.sort { $0.1 > $1.1 }
-            if let wordScore = PassageSemantics.chineseWordScore(for: searchText) {
-                let lexical = Set(lexicalIDs)
-                hits = try hits.enumerated().compactMap { index, hit in
-                    guard index < 120 || lexical.contains(hit.0) else { return nil }
-                    try Task.checkCancellation()
-                    guard hit.1 < 1, let text = chunkByID[hit.0]?.text else { return hit }
-                    let words = wordScore(text) ?? 0
-                    return (hit.0, 0.15 * hit.1 + 0.85 * words)
+            } else {
+                let scorer = semantics.scorer(for: searchText)
+                var hits: [(String, Double)] = []
+                for start in stride(from: 0, to: allChunks.count, by: 48) {
+                    let batch = allChunks[start..<min(start+48, allChunks.count)]
+                    let stored: [String: FullTextSearchIndex.StoredVector]
+                    if let model = scorer.model {
+                        stored = try await storage.passageVectors(ids: batch.map(\.chunkID), model: model)
+                    } else { stored = [:] }
+                    var updates: [String: FullTextSearchIndex.StoredVector] = [:]
+                    for chunk in batch {
+                        try Task.checkCancellation()
+                        let row = stored[chunk.chunkID]
+                        let textHash = FullTextSearchIndex.textHashHex(chunk.text)
+                        let result = scorer.evaluate(chunk.text, row?.textHash == textHash ? row?.values : nil)
+                        if result.score > 0.48 { hits.append((chunk.chunkID, result.score)) }
+                        if let vector = result.computed { updates[chunk.chunkID] = .init(textHash: textHash, values: vector) }
+                    }
+                    if let model = scorer.model { try await storage.storePassageVectors(updates, model: model) }
                 }
                 hits.sort { $0.1 > $1.1 }
-            }
-            for (rank, hit) in hits.prefix(60).enumerated() {
-                scoresByID[hit.0, default: 0] += hit.1 / (rrfK + Double(rank + 1))
+                if let wordScore = PassageSemantics.chineseWordScore(for: searchText) {
+                    let lexical = Set(lexicalIDs)
+                    hits = try hits.enumerated().compactMap { index, hit in
+                        guard index < 120 || lexical.contains(hit.0) else { return nil }
+                        try Task.checkCancellation()
+                        guard hit.1 < 1, let text = chunkByID[hit.0]?.text else { return hit }
+                        let words = wordScore(text) ?? 0
+                        return (hit.0, 0.15 * hit.1 + 0.85 * words)
+                    }
+                    hits.sort { $0.1 > $1.1 }
+                }
+                for (rank, hit) in hits.prefix(60).enumerated() {
+                    scoresByID[hit.0, default: 0] += hit.1 / (rrfK + Double(rank + 1))
+                }
             }
         }
         let chosen = selectDiversePassages(
@@ -455,6 +466,72 @@ actor ProjectKnowledgeSearch {
             maxPassages: maxPassages,
             chapterLimits: chapterLimits
         )
+    }
+
+    // MARK: - BYOK Embedding Semantic Channel
+
+    private func retrieveBYOKSemanticHits(
+        target: ResolvedEmbeddingTarget,
+        query: String,
+        allChunks: [Chunk]
+    ) async -> [(String, Double)]? {
+        do {
+            let queryVectors = try await KnowledgeEmbeddingConfig.embedTexts([query], target: target)
+            guard let rawQueryVec = queryVectors.first,
+                  let unitQuery = VectorSimilarity.unitNormalized(rawQueryVec) else {
+                return nil
+            }
+            let modelKey = target.cacheModelKey
+            let batchSize = EmbeddingClient.defaultBatchSize
+            var hits: [(String, Double)] = []
+
+            for start in stride(from: 0, to: allChunks.count, by: batchSize) {
+                try Task.checkCancellation()
+                let slice = Array(allChunks[start..<min(start + batchSize, allChunks.count)])
+                let stored = (try? await storage.passageVectors(ids: slice.map(\.chunkID), model: modelKey)) ?? [:]
+
+                var missingIndices: [Int] = []
+                var hashes: [String] = []
+                hashes.reserveCapacity(slice.count)
+                for (i, chunk) in slice.enumerated() {
+                    let hash = FullTextSearchIndex.textHashHex(chunk.text)
+                    hashes.append(hash)
+                    if let cached = stored[chunk.chunkID],
+                       cached.textHash == hash,
+                       cached.values.count == unitQuery.count {
+                        let sim = VectorSimilarity.cosineWithUnitQuery(unitQuery, candidate: cached.values)
+                        if sim > 0.25 { hits.append((chunk.chunkID, sim)) }
+                    } else {
+                        missingIndices.append(i)
+                    }
+                }
+
+                if !missingIndices.isEmpty {
+                    let texts = missingIndices.map { slice[$0].text }
+                    let computed = try await KnowledgeEmbeddingConfig.embedTexts(texts, target: target)
+                    guard computed.count == missingIndices.count else { return nil }
+                    var updates: [String: FullTextSearchIndex.StoredVector] = [:]
+                    for (vecIdx, chunkIdx) in missingIndices.enumerated() {
+                        let chunk = slice[chunkIdx]
+                        let vec = computed[vecIdx]
+                        if vec.count == unitQuery.count {
+                            let sim = VectorSimilarity.cosineWithUnitQuery(unitQuery, candidate: vec)
+                            if sim > 0.25 { hits.append((chunk.chunkID, sim)) }
+                            updates[chunk.chunkID] = .init(textHash: hashes[chunkIdx], values: vec)
+                        }
+                    }
+                    if !updates.isEmpty {
+                        try? await storage.storePassageVectors(updates, model: modelKey)
+                    }
+                }
+            }
+
+            hits.sort { $0.1 > $1.1 }
+            return hits
+        } catch {
+            // Gracefully fall back to local Apple NLEmbedding when BYOK endpoint is offline/unavailable.
+            return nil
+        }
     }
 
     // MARK: - Persistent Chunking Internals

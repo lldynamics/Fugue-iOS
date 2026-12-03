@@ -36,10 +36,14 @@ final class AppLockController {
 
     nonisolated static func syncSharedAppLockState(_ enabled: Bool) {
         let defaults = UserDefaults(suiteName: SystemEntryLocation.groupID)
-        if defaults?.bool(forKey: sharedAppLockFlagKey) != enabled {
+        let hadStoredValue = defaults?.object(forKey: sharedAppLockFlagKey) != nil
+        let previousValue = defaults?.bool(forKey: sharedAppLockFlagKey) ?? false
+        if !hadStoredValue || previousValue != enabled {
             defaults?.set(enabled, forKey: sharedAppLockFlagKey)
-            SystemEntryLocation.setAuthorizationDeadline(nil)
-            SystemEntryLocation.invalidateAuthorization()
+            if previousValue != enabled {
+                SystemEntryLocation.setAuthorizationDeadline(nil)
+                SystemEntryLocation.invalidateAuthorization()
+            }
         }
     }
 
@@ -65,7 +69,9 @@ final class AppLockController {
     var biometryKind: BiometryKind {
         let context = LAContext()
         var error: NSError?
-        _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
+        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) else {
+            return .passcodeOnly
+        }
         switch context.biometryType {
         case .faceID: return .faceID
         case .touchID: return .touchID

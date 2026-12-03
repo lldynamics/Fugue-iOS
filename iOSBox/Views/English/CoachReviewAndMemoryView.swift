@@ -15,6 +15,8 @@ struct CoachReviewAndMemoryView: View {
     @State private var speechCoach = EnglishSpeechCoachService.shared
     @State private var preferences = AppPreferences.shared
     @State private var selectedLanguageFilter: String = "all"
+    @State private var cardPendingDeletion: CoachReviewCard?
+    @State private var justRequeuedCardID: UUID?
 
     private var theme: DS.AccentTheme { preferences.accentTheme }
     private var usesTwoColumnDesk: Bool {
@@ -33,8 +35,17 @@ struct CoachReviewAndMemoryView: View {
     }
 
     private var filteredCards: [CoachReviewCard] {
-        guard selectedLanguageFilter != "all" else { return store.reviewCards }
-        return store.reviewCards.filter { $0.language.caseInsensitiveCompare(selectedLanguageFilter) == .orderedSame }
+        let base: [CoachReviewCard] = {
+            guard selectedLanguageFilter != "all" else { return store.reviewCards }
+            return store.reviewCards.filter { $0.language.caseInsensitiveCompare(selectedLanguageFilter) == .orderedSame }
+        }()
+        return base.sorted { lhs, rhs in
+            let lhsRank = lhs.isDueNow ? 0 : (lhs.due == nil ? 1 : 2)
+            let rhsRank = rhs.isDueNow ? 0 : (rhs.due == nil ? 1 : 2)
+            if lhsRank != rhsRank { return lhsRank < rhsRank }
+            if let ld = lhs.due, let rd = rhs.due, ld != rd { return ld < rd }
+            return lhs.updatedAt > rhs.updatedAt
+        }
     }
 
     var body: some View {
@@ -66,6 +77,22 @@ struct CoachReviewAndMemoryView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { containerWidth = $0 }
+        .confirmationDialog(
+            "确认移除这条复习卡？",
+            isPresented: Binding(get: { cardPendingDeletion != nil }, set: { if !$0 { cardPendingDeletion = nil } }),
+            titleVisibility: .visible,
+            presenting: cardPendingDeletion
+        ) { card in
+            Button("移除复习卡", role: .destructive) {
+                store.removeReviewCard(id: card.id)
+                cardPendingDeletion = nil
+            }
+            Button("取消", role: .cancel) {
+                cardPendingDeletion = nil
+            }
+        } message: { card in
+            Text("「\(card.expression)」的间隔复习记录将被删除。")
+        }
     }
 
     // MARK: - 1. Cross-Provider Multi-Language SRS Review Pool
@@ -112,10 +139,10 @@ struct CoachReviewAndMemoryView: View {
             selectedLanguageFilter = code
         } label: {
             Text(title)
-                .font(.caption2.weight(.semibold))
+                .font(.caption.weight(.semibold))
                 .foregroundStyle(active ? theme.solidForeground : .primary)
-                .padding(.horizontal, 10)
-                .frame(minHeight: 30)
+                .padding(.horizontal, 12)
+                .frame(minHeight: DS.TouchTarget.minimum)
                 .background(active ? theme.solidFill : DS.Surface.subtle, in: Capsule())
         }
         .buttonStyle(.plain)
@@ -139,6 +166,11 @@ struct CoachReviewAndMemoryView: View {
                             Text("下次：\(due.formatted(date: .abbreviated, time: .omitted))")
                                 .font(.caption2)
                                 .foregroundStyle(DS.Surface.inkSecondary)
+                        }
+                        if card.successes > 0 {
+                            Text("掌握 \(min(card.successes, 5))/5")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(DS.AccentTheme.teal.readableText)
                         }
                     }
                     Text(card.expression)
@@ -177,28 +209,43 @@ struct CoachReviewAndMemoryView: View {
                     .lineLimit(2)
             }
 
+            if justRequeuedCardID == card.id {
+                Label("已重置复习间隔，明天将继续巩固", systemImage: "arrow.clockwise.circle.fill")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(theme.readableText)
+            }
+
             HStack(spacing: DS.Spacing.xs) {
                 if isDue {
                     Button {
+                        if justRequeuedCardID == card.id { justRequeuedCardID = nil }
                         store.rateReviewCard(cardID: card.id, recalled: true)
                     } label: {
                         Label("已掌握 · 推迟", systemImage: "checkmark.circle.fill")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(DS.AccentTheme.teal.readableText)
-                            .padding(.horizontal, 10)
-                            .frame(minHeight: 34)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: DS.TouchTarget.minimum)
                             .background(DS.AccentTheme.teal.softFill, in: Capsule())
                     }
                     .buttonStyle(.plain)
 
                     Button {
                         store.rateReviewCard(cardID: card.id, recalled: false)
+                        justRequeuedCardID = card.id
+                        let targetID = card.id
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .seconds(2.2))
+                            if justRequeuedCardID == targetID {
+                                justRequeuedCardID = nil
+                            }
+                        }
                     } label: {
                         Text("再巩固")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.primary)
-                            .padding(.horizontal, 10)
-                            .frame(minHeight: 34)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: DS.TouchTarget.minimum)
                             .background(DS.Surface.card, in: Capsule())
                     }
                     .buttonStyle(.plain)
@@ -209,8 +256,8 @@ struct CoachReviewAndMemoryView: View {
                         Text(isScheduled ? String(localized: "暂停复习") : String(localized: "加入复习计划"))
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(isScheduled ? DS.Surface.inkSecondary : theme.readableText)
-                            .padding(.horizontal, 10)
-                            .frame(minHeight: 34)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: DS.TouchTarget.minimum)
                             .background(isScheduled ? DS.Surface.card : theme.softFill, in: Capsule())
                     }
                     .buttonStyle(.plain)
@@ -220,12 +267,12 @@ struct CoachReviewAndMemoryView: View {
                 Spacer()
 
                 Button {
-                    store.removeReviewCard(id: card.id)
+                    cardPendingDeletion = card
                 } label: {
                     Image(systemName: "trash")
                         .font(.caption)
                         .foregroundStyle(DS.Surface.inkSecondary)
-                        .frame(width: 34, height: 34)
+                        .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("移除复习卡 \(card.expression)")
@@ -289,7 +336,7 @@ struct CoachReviewAndMemoryView: View {
                     ? String(localized: "完成微课结课后，AI 外教会在此自动归纳你的语感优势与待强化细节；你也可以手动补充希望外教重点关注的方向。")
                     : store.memory.tutorNotes
             )
-            .font(DS.Typography.prose(size: 14, serif: preferences.literarySerifBody))
+            .font(DS.Typography.prose(.subheadline, serif: preferences.literarySerifBody))
             .foregroundStyle(store.memory.tutorNotes.isEmpty ? DS.Surface.inkSecondary : .primary)
             .lineSpacing(4)
         }

@@ -54,15 +54,25 @@ struct PhoneLibraryView: View {
 
     private var readingSession: (book: BookVolume, chat: Conversation, chapterTitle: String?, chapterIndex: Int)? {
         guard !books.isEmpty else { return nil }
-        for chat in conversations {
+        let stateDates = Dictionary(
+            readingStates.compactMap { state -> (UUID, Date)? in
+                guard let ts = state.updatedTimestamp, ts > 0 else { return nil }
+                return (state.bookID, Date(timeIntervalSince1970: ts))
+            },
+            uniquingKeysWith: max
+        )
+        let candidates = conversations.compactMap { chat -> (BookVolume, Conversation, Date)? in
             guard let id = chat.readingVolumeID,
                   let book = books.first(where: { $0.id == id }),
-                  chat.isCompanion(for: id) else { continue }
-            let index = savedChapterMap[id] ?? 0
-            let chapter = book.chapterTitles.indices.contains(index) ? book.chapterTitles[index] : nil
-            return (book, chat, chapter, index)
+                  chat.isCompanion(for: id) else { return nil }
+            let stamp = max(chat.updatedAt, stateDates[id] ?? .distantPast)
+            return (book, chat, stamp)
         }
-        return nil
+        guard let best = candidates.max(by: { $0.2 < $1.2 }) else { return nil }
+        let (book, chat, _) = best
+        let index = savedChapterMap[book.id] ?? 0
+        let chapter = book.chapterTitles.indices.contains(index) ? book.chapterTitles[index] : nil
+        return (book, chat, chapter, index)
     }
 
     private var pausedPracticeSession: CoachPracticeSession? {

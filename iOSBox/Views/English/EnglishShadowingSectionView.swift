@@ -11,6 +11,8 @@ struct EnglishShadowingSectionView: View {
     @State private var speechCoach = EnglishSpeechCoachService.shared
     @State private var preferences = AppPreferences.shared
     @State private var recordingDrillID: UUID?
+    @State private var isFinalizingRecording = false
+    @State private var emptySpeechNotice: String?
     @State private var liveTranscript: String = ""
     @State private var liveSegments: [(word: String, confidence: Float)] = []
     @State private var manualPracticeDrill: EnglishShadowingDrill?
@@ -30,13 +32,26 @@ struct EnglishShadowingSectionView: View {
                     .foregroundStyle(DS.Surface.inkSecondary)
             }
 
-            if let err = speechCoach.speechError {
-                Text(err)
-                    .font(.caption)
-                    .foregroundStyle(DS.StatusText.warning)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+            if let err = speechCoach.speechError ?? emptySpeechNotice {
+                HStack(spacing: 8) {
+                    Text(err)
+                        .font(.caption)
+                        .foregroundStyle(DS.StatusText.warning)
+                    Spacer(minLength: 0)
+                    Button {
+                        speechCoach.speechError = nil
+                        emptySpeechNotice = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(DS.StatusText.warning)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("关闭提示")
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
             }
 
             ForEach(Array(drills.enumerated()), id: \.element.id) { index, drill in
@@ -90,7 +105,7 @@ struct EnglishShadowingSectionView: View {
 
     @ViewBuilder
     private func drillCard(_ drill: EnglishShadowingDrill, number: Int) -> some View {
-        let isRecordingThis = recordingDrillID == drill.id && speechCoach.isRecording
+        let isRecordingThis = recordingDrillID == drill.id && (speechCoach.isCaptureActive || isFinalizingRecording)
 
         VStack(alignment: .leading, spacing: DS.Spacing.sm) {
             HStack {
@@ -101,11 +116,15 @@ struct EnglishShadowingSectionView: View {
                     .padding(.vertical, 2)
                     .background(theme.softFill, in: Capsule())
 
-                if let score = drill.bestScore {
+                if let best = drill.bestScore {
+                    let displayScore = drill.lastScore ?? best
+                    let badgeText = (drill.lastScore != nil && drill.lastScore != best)
+                        ? String(localized: "本次 \(displayScore)% · 最佳 \(best)%")
+                        : String(localized: "识别文本匹配度 \(best)%")
                     DSBadge(
-                        text: String(localized: "识别文本匹配度 \(score)%"),
-                        icon: score >= 85 ? "checkmark.seal.fill" : "arrow.clockwise",
-                        style: score >= 85 ? .accent(.teal) : .accent(.amber)
+                        text: badgeText,
+                        icon: displayScore >= 85 ? "checkmark.seal.fill" : "arrow.clockwise",
+                        style: displayScore >= 85 ? .accent(.teal) : .accent(.amber)
                     )
                 }
 
@@ -162,11 +181,13 @@ struct EnglishShadowingSectionView: View {
                 .background(theme.softFill, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
             } else if let tokens = drill.lastEvaluationTokens {
                 let wrongPairs = tokens.compactMap { t -> String? in
-                    guard t.state == .missed else { return nil }
+                    guard t.state == .missed || t.state == .fuzzy else { return nil }
                     if let heard = t.heardWord, !heard.isEmpty {
                         return String(localized: "\(t.expectedWord) → 识别为“\(heard)”")
                     }
-                    return String(localized: "未匹配：\(t.expectedWord)")
+                    return t.state == .fuzzy
+                        ? String(localized: "模糊：\(t.expectedWord)")
+                        : String(localized: "未匹配：\(t.expectedWord)")
                 }
                 if !wrongPairs.isEmpty {
                     Text(wrongPairs.prefix(4).joined(separator: "  ·  "))
@@ -181,7 +202,7 @@ struct EnglishShadowingSectionView: View {
                         .fill(theme.solidFill)
                         .frame(width: 2.5)
                     Text(feedback)
-                        .font(DS.Typography.prose(size: 13.5, serif: preferences.literarySerifBody))
+                        .font(DS.Typography.prose(.footnote, serif: preferences.literarySerifBody))
                         .foregroundStyle(.primary)
                         .lineSpacing(4)
                 }
@@ -190,8 +211,8 @@ struct EnglishShadowingSectionView: View {
                 .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
             }
 
-            // Action Bar (44pt minimum touch targets)
-            HStack(spacing: DS.Spacing.xs) {
+            // Action Bar (wrapping layout prevents overflow on narrow iPhones, 44pt minimum touch targets)
+            WrappingWordFlowLayout(spacing: DS.Spacing.xs, lineSpacing: DS.Spacing.xs) {
                 Button {
                     preferences.triggerSelectionHaptic()
                     speechCoach.speakEnglish(drill.sentence, accent: accent, slow: false)
@@ -222,7 +243,9 @@ struct EnglishShadowingSectionView: View {
                     toggleDrillRecording(drill)
                 } label: {
                     Label(
-                        isRecordingThis ? String(localized: "完成评分") : String(localized: "跟读"),
+                        isRecordingThis
+                            ? (isFinalizingRecording ? String(localized: "评分中…") : String(localized: "完成评分"))
+                            : String(localized: "跟读"),
                         systemImage: isRecordingThis ? "stop.fill" : "mic.fill"
                     )
                     .font(.caption.weight(.bold))
@@ -232,8 +255,7 @@ struct EnglishShadowingSectionView: View {
                     .background(isRecordingThis ? Color.red : theme.solidFill, in: Capsule())
                 }
                 .buttonStyle(.plain)
-
-                Spacer(minLength: 0)
+                .disabled(isFinalizingRecording)
 
                 if drill.lastSpokenTranscript != nil {
                     Button {
@@ -307,34 +329,71 @@ struct EnglishShadowingSectionView: View {
         }
     }
 
-    private func toggleDrillRecording(_ drill: EnglishShadowingDrill) {
-        if recordingDrillID == drill.id && speechCoach.isRecording {
-            speechCoach.stopRecording()
-            let summary = EnglishShadowingEvaluator.evaluate(
-                expectedSentence: drill.sentence,
-                spokenTranscript: liveTranscript,
-                segmentConfidences: liveSegments
-            )
-            onEvaluateDrill(drill.id, summary)
-            recordingDrillID = nil
+    private func finalizeCapturedDrill(_ drill: EnglishShadowingDrill, transcript: String, segments: [(word: String, confidence: Float)]) {
+        let trimmed = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            emptySpeechNotice = String(localized: "未检测到有效语音，请靠近麦克风重试。")
             return
+        }
+        emptySpeechNotice = nil
+        let summary = EnglishShadowingEvaluator.evaluate(
+            expectedSentence: drill.sentence,
+            spokenTranscript: trimmed,
+            segmentConfidences: segments
+        )
+        onEvaluateDrill(drill.id, summary)
+    }
+
+    private func toggleDrillRecording(_ drill: EnglishShadowingDrill) {
+        guard !isFinalizingRecording else { return }
+        emptySpeechNotice = nil
+
+        // Stop current drill gracefully (preserving final ASR confidence pass).
+        if recordingDrillID == drill.id && speechCoach.isCaptureActive {
+            isFinalizingRecording = true
+            let targetDrill = drill
+            Task { @MainActor in
+                await speechCoach.stopRecordingGracefully()
+                defer {
+                    isFinalizingRecording = false
+                    if recordingDrillID == targetDrill.id {
+                        recordingDrillID = nil
+                    }
+                }
+                // Only evaluate manually if the recognizer's `isFinal` callback hasn't already finished this drill.
+                if recordingDrillID == targetDrill.id {
+                    finalizeCapturedDrill(targetDrill, transcript: liveTranscript, segments: liveSegments)
+                }
+            }
+            return
+        }
+
+        // Switching from another active drill: cleanly stop & evaluate previous drill before starting the new one.
+        if let previousID = recordingDrillID, previousID != drill.id, speechCoach.isCaptureActive {
+            let previousDrill = drills.first { $0.id == previousID }
+            let previousTranscript = liveTranscript
+            let previousSegments = liveSegments
+            speechCoach.stopRecording()
+            recordingDrillID = nil
+            if let previousDrill, !previousTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                finalizeCapturedDrill(previousDrill, transcript: previousTranscript, segments: previousSegments)
+            }
+        } else if speechCoach.isCaptureActive {
+            speechCoach.stopRecording()
         }
 
         liveTranscript = ""
         liveSegments = []
         recordingDrillID = drill.id
         preferences.triggerSelectionHaptic()
+        let capturedDrillID = drill.id
         speechCoach.startEnglishRecording(accent: accent) { transcript, segments, isFinal in
+            guard recordingDrillID == capturedDrillID else { return }
             liveTranscript = transcript
             liveSegments = segments
             if isFinal {
-                let summary = EnglishShadowingEvaluator.evaluate(
-                    expectedSentence: drill.sentence,
-                    spokenTranscript: transcript,
-                    segmentConfidences: segments
-                )
-                onEvaluateDrill(drill.id, summary)
                 recordingDrillID = nil
+                finalizeCapturedDrill(drill, transcript: transcript, segments: segments)
             }
         }
     }

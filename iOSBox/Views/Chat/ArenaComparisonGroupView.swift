@@ -19,6 +19,11 @@ struct ArenaComparisonGroupView: View {
     let onToggleBookmark: (@MainActor (ChatMessage) -> Void)?
     let onForkConversation: (@MainActor (ChatMessage) -> Void)?
     let onSynthesize: @MainActor () -> Void
+    var availableCompareTargets: [ResolvedModelTarget] = []
+    var onOpenCitation: (@MainActor (ReadingCitation) -> Void)? = nil
+    var onToggleSpeak: (@MainActor (ChatMessage) -> Void)? = nil
+    var onRegenerateWithOverride: (@MainActor (ChatMessage, ResolvedModelTarget) -> Void)? = nil
+    var onDeleteMessage: (@MainActor (ChatMessage) -> Void)? = nil
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.usesPhoneWorkspace) private var usesPhoneWorkspace
@@ -127,11 +132,12 @@ struct ArenaComparisonGroupView: View {
                         }
                     }
                 } else {
+                    let cardWidth = max(240, min((availableWidth > 0 ? availableWidth : 360) - 28, 360))
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(alignment: .top, spacing: DS.Spacing.md) {
                             ForEach(pool) { msg in
                                 singleModelCard(msg)
-                                    .frame(width: 308)
+                                    .frame(width: cardWidth)
                             }
                         }
                         .scrollTargetLayout()
@@ -249,11 +255,20 @@ struct ArenaComparisonGroupView: View {
 
     private func cardActions(for msg: ChatMessage) -> MessageRowActions {
         var actions = MessageRowActions()
+        if let onOpenCitation {
+            actions.onOpenCitation = onOpenCitation
+        }
+        if let onToggleSpeak {
+            actions.onToggleSpeak = { onToggleSpeak(msg) }
+        }
         if let onSelectRevision {
             actions.onSelectRevision = { idx in onSelectRevision(msg, idx) }
         }
         actions.onRegenerate = {
             if msg.isSynthesis { onSynthesize() } else { onRegenerateSingle(msg) }
+        }
+        if let onRegenerateWithOverride, !msg.isSynthesis {
+            actions.onRegenerateWithOverride = { target in onRegenerateWithOverride(msg, target) }
         }
         if let onContinueSingle {
             actions.onContinueGeneration = { onContinueSingle(msg) }
@@ -264,6 +279,9 @@ struct ArenaComparisonGroupView: View {
         }
         if let onForkConversation {
             actions.onForkConversation = { onForkConversation(msg) }
+        }
+        if let onDeleteMessage {
+            actions.onDeleteMessage = { onDeleteMessage(msg) }
         }
         return actions
     }
@@ -306,6 +324,7 @@ struct ArenaComparisonGroupView: View {
             MessageRowView(
                 message: msg,
                 isCompactCard: true,
+                availableCompareTargets: availableCompareTargets,
                 actions: cardActions(for: msg)
             )
             .environment(\.arenaReasoningExpanded, sideBySideLayout ? syncedReasoningExpanded : nil)

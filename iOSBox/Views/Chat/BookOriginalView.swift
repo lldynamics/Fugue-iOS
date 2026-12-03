@@ -14,9 +14,13 @@ struct BookOriginalView: View {
     let showsInlineFollowUp: Bool
     let onPopOutToWindow: (() -> Void)?
     let onOpenCompanion: (() -> Void)?
+    let onCaptureImage: ((MessageAttachment) -> Void)?
     let quote: (ReadingCitation) -> Void
 
     @Query private var books: [BookVolume]
+    @Query private var annotations: [ReadingAnnotation]
+    @State private var ocrQueue = BackgroundPDFOCRQueue.shared
+    @State private var showOriginalPDFMode = false
     @ScaledMetric(relativeTo: .body) private var readingSize: CGFloat = 25
     @AppStorage("iosbox.reader.fontDelta") private var readerFontDelta: Double = 0
     @AppStorage("iosbox.reader.lineSpacing") private var readerLineSpacing: Double = 8
@@ -43,6 +47,7 @@ struct BookOriginalView: View {
          openShelf: (() -> Void)?,
          onPopOutToWindow: (() -> Void)? = nil,
          onOpenCompanion: (() -> Void)? = nil,
+         onCaptureImage: ((MessageAttachment) -> Void)? = nil,
          quote: @escaping (ReadingCitation) -> Void) {
         self.volumeID = volumeID
         self.throughChapter = throughChapter
@@ -53,8 +58,10 @@ struct BookOriginalView: View {
         self.showsInlineFollowUp = showsInlineFollowUp
         self.onPopOutToWindow = onPopOutToWindow
         self.onOpenCompanion = onOpenCompanion
+        self.onCaptureImage = onCaptureImage
         self.quote = quote
         _books = Query(filter: #Predicate<BookVolume> { $0.id == volumeID })
+        _annotations = Query(filter: #Predicate<ReadingAnnotation> { $0.volumeID == volumeID })
     }
 
     private struct LoadKey: Equatable {
@@ -98,6 +105,23 @@ struct BookOriginalView: View {
                         }
                     }
                     Spacer()
+                    if BookPDFSourceStore.shared.hasOriginalPDF(for: volumeID) {
+                        Button {
+                            showOriginalPDFMode.toggle()
+                        } label: {
+                            Label(
+                                showOriginalPDFMode ? String(localized: "文本") : String(localized: "原版 PDF"),
+                                systemImage: showOriginalPDFMode ? "doc.plaintext" : "doc.richtext"
+                            )
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(DS.Surface.neutralChipFill, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("reading.togglePDFMode")
+                    }
                     if let onPopOutToWindow, widthClass == .regular, UIApplication.shared.supportsMultipleScenes {
                         Button(action: onPopOutToWindow) {
                             Image(systemName: "uiwindow.split.2x1")
@@ -109,21 +133,19 @@ struct BookOriginalView: View {
                         .accessibilityLabel("弹出到独立窗口")
                         .accessibilityIdentifier("reading.popOutWindow")
                     }
-                    if widthClass == .regular {
-                        Button {
-                            showTypographyPopover = true
-                        } label: {
-                            Image(systemName: "textformat.size")
-                                .frame(minWidth: 44, minHeight: 48)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .hoverEffect(.highlight)
-                        .accessibilityLabel("排版设置")
-                        .accessibilityIdentifier("reading.typography")
-                        .popover(isPresented: $showTypographyPopover, arrowEdge: .top) {
-                            readerTypographyPopover
-                        }
+                    Button {
+                        showTypographyPopover = true
+                    } label: {
+                        Image(systemName: "textformat.size")
+                            .frame(minWidth: 44, minHeight: 48)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .accessibilityLabel("排版设置")
+                    .accessibilityIdentifier("reading.typography")
+                    .popover(isPresented: $showTypographyPopover, arrowEdge: .top) {
+                        readerTypographyPopover
                     }
                     Button { showNotes = true } label: {
                         Label("阅读笔记", systemImage: "note.text")
@@ -134,7 +156,7 @@ struct BookOriginalView: View {
                     .hoverEffect(.highlight)
                     .accessibilityIdentifier("reading.notes")
                     if !chapters.isEmpty {
-                        if widthClass == .regular && chapters.count > 8 {
+                        if chapters.count > 8 {
                             Button {
                                 chapterSearchQuery = ""
                                 showChaptersPopover = true
@@ -172,7 +194,22 @@ struct BookOriginalView: View {
                 }
                 Divider()
             }
-            if let error {
+            if showOriginalPDFMode, BookPDFSourceStore.shared.hasOriginalPDF(for: volumeID), let book = books.first {
+                NativePDFReaderView(
+                    pdfURL: BookPDFSourceStore.shared.fileURL(for: volumeID),
+                    bookTitle: book.title,
+                    throughChapter: throughChapter,
+                    currentPageIndex: Binding(
+                        get: { page?.chapterIndex ?? place.chapter },
+                        set: { newPage in
+                            if page?.chapterIndex != newPage {
+                                request = ReadingRequest(chapter: newPage)
+                            }
+                        }
+                    ),
+                    onCaptureImage: onCaptureImage
+                )
+            } else if let error {
                 ContentUnavailableView { Label("无法打开原文", systemImage: "book.closed") }
                     description: {
                         VStack(spacing: 12) {
@@ -195,6 +232,28 @@ struct BookOriginalView: View {
                             }
                             if let first = page.paragraphs.first, first.id > 0 {
                                 Button("上一页") { request = ReadingRequest(chapter: page.chapterIndex, paragraph: first.id - BookReadingPage.pageSize) }
+                            }
+                            if page.paragraphs.isEmpty, let job = ocrQueue.activeJobs[volumeID], case .running = job.status {
+                                VStack(alignment: .leading, spacing: DS.Spacing.sm) {
+                                    HStack(spacing: DS.Spacing.sm) {
+                                        ProgressView()
+                                            .controlSize(.small)
+                                        Text("本页正在后台识别文字中…")
+                                            .font(.subheadline.weight(.semibold))
+                                    }
+                                    ProgressView(value: job.fractionCompleted)
+                                        .tint(AppPreferences.shared.accentTheme.tintColor)
+                                    Text("后台渐进 OCR：\(job.completedPages)/\(job.totalPages) 页，识别完成后本页正文会自动出现。")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(DS.Spacing.md)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                                        .strokeBorder(DS.Surface.hairline, lineWidth: 1)
+                                )
                             }
                             ForEach(page.paragraphs) { paragraph in
                                 VStack(alignment: .leading, spacing: 4) {
@@ -284,7 +343,12 @@ struct BookOriginalView: View {
             }
         }
         .sheet(item: $noteDraft) { ReadingNoteEditor(draft: $0) }
-        .sheet(item: $selectionDraft) { ReadingPassageSelection(source: $0.citation) }
+        .sheet(item: $selectionDraft) { draft in
+            ReadingPassageSelection(source: draft.citation, onQuote: { selectedCitation in
+                selectionDraft = nil
+                quote(selectedCitation)
+            })
+        }
         .sheet(isPresented: $showNotes) {
             NavigationStack {
                 ReadingNotesView(volumeID: volumeID, throughChapter: throughChapter) { citation in
@@ -492,10 +556,11 @@ struct BookOriginalView: View {
     private func paragraphText(_ paragraph: BookReadingPage.Paragraph, chapter: Int) -> some View {
         let clampedDelta = min(max(readerFontDelta, -4), 8)
         let clampedSpacing = min(max(readerLineSpacing, 4), 16)
-        let effectiveSize = max(16, readingSize + CGFloat(clampedDelta))
-        return Text(formatted(paragraph))
-            .font(widthClass == .regular ? .system(size: effectiveSize, design: .serif) : .system(.title3, design: .serif))
-            .lineSpacing(widthClass == .regular ? CGFloat(clampedSpacing) : 8)
+        let baseReadingSize: CGFloat = widthClass == .regular ? readingSize : max(17, readingSize - 4)
+        let effectiveSize = max(15, baseReadingSize + CGFloat(clampedDelta))
+        return Text(formatted(paragraph, chapter: chapter))
+            .font(.system(size: effectiveSize, design: .serif))
+            .lineSpacing(CGFloat(clampedSpacing))
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
             .contextMenu {
@@ -527,7 +592,24 @@ struct BookOriginalView: View {
             Text("第 \(index + 1) / \(chapters.count) 章")
                 .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
                 .accessibilityIdentifier("reading.progress")
+            let prev = index - 1
             let next = index + 1
+            if chapters.indices.contains(prev) {
+                Button {
+                    request = ReadingRequest(chapter: prev)
+                } label: {
+                    HStack {
+                        Image(systemName: "chevron.backward").accessibilityHidden(true)
+                        Text("上一章 · \(chapters[prev].title)").multilineTextAlignment(.leading)
+                        Spacer()
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .frame(minHeight: DS.TouchTarget.minimum)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("reading.previousChapter")
+            }
             if chapters.indices.contains(next) {
                 Button {
                     request = ReadingRequest(chapter: next)
@@ -556,8 +638,9 @@ struct BookOriginalView: View {
     }
 
     private func recordPosition() {
-        guard let savedState, let companionID, savedState.conversationID == companionID,
+        guard let savedState, throughChapter == nil,
               place.volumeID == volumeID, let paragraph = place.paragraph else { return }
+        if let companionID, savedState.conversationID != companionID { return }
         savedState.setPosition(chapter: place.chapter, paragraph: paragraph)
     }
 
@@ -583,7 +666,7 @@ struct BookOriginalView: View {
                 chapters = manifest
             }
             loadedManifest = source
-            if let companionID, savedState == nil {
+            if throughChapter == nil, savedState == nil {
                 savedState = try BookLibrary.readingState(for: book, companionID: companionID, in: context)
                 if place.volumeID != volumeID, request == nil, let state = savedState {
                     place = BookReadingPlace(volumeID: volumeID, chapter: state.chapter, paragraph: state.paragraph)
@@ -620,8 +703,17 @@ struct BookOriginalView: View {
         }
     }
 
-    private func formatted(_ paragraph: BookReadingPage.Paragraph) -> AttributedString {
+    private func formatted(_ paragraph: BookReadingPage.Paragraph, chapter: Int) -> AttributedString {
         var text = AttributedString(paragraph.text)
+        let chapterNotes = annotations.filter { $0.chapterIndex == chapter }
+        for note in chapterNotes {
+            guard !note.excerpt.isEmpty,
+                  let range = paragraph.text.range(of: note.excerpt),
+                  let start = AttributedString.Index(range.lowerBound, within: text),
+                  let end = AttributedString.Index(range.upperBound, within: text) else { continue }
+            text[start..<end].backgroundColor = DS.AccentTheme.teal.tintColor.opacity(scheme == .dark ? 0.28 : 0.16)
+            text[start..<end].underlineStyle = .single
+        }
         if let highlight = paragraph.highlight, let range = Range(highlight, in: paragraph.text),
            let start = AttributedString.Index(range.lowerBound, within: text), let end = AttributedString.Index(range.upperBound, within: text) {
             text[start..<end].backgroundColor = .orange.opacity(scheme == .dark ? 0.46 : 0.24)

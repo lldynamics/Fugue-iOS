@@ -141,6 +141,8 @@ final class BookVolume {
         var importedAt: Date
         /// The stable ID is retained by citations when background OCR enriches the manuscript.
         var manuscriptID: UUID? = nil
+        var originalPDFDigest: String? = nil
+        var originalPDFData: Data? = nil
 
         func resolvedChapters(from store: CASBlobStore = .shared) -> [BookChapter] {
             if !chapters.isEmpty {
@@ -194,6 +196,14 @@ final class BookVolume {
     func snapshot(includeChapters: Bool = true, casStore: CASBlobStore = .shared) throws -> Snapshot {
         let metas = chapterManifest
         guard !metas.isEmpty, metas.map(\.title) == chapterTitles else { throw BookImportError.invalidBook }
+        let pdfURL = BookPDFSourceStore.shared.fileURL(for: id)
+        var originalPDF: Data?
+        if BookPDFSourceStore.shared.hasOriginalPDF(for: id) {
+            guard let size = try pdfURL.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                  size <= BookImporter.maximumFileBytes else { throw BackupError.fileTooLarge }
+            originalPDF = try Data(contentsOf: pdfURL, options: .mappedIfSafe)
+            guard let originalPDF, UUID(contentOf: originalPDF) == id else { throw BackupError.conflictingIDs }
+        }
         if !includeChapters {
             let fingerprint: UUID
             let key = casStore === CASBlobStore.shared ? chapterManifestData as NSData? : nil
@@ -203,7 +213,8 @@ final class BookVolume {
                 fingerprint = try BookChapterCASHelper.manuscriptIdentifier(manifest: metas, from: casStore)
                 if let key { Self.backupFingerprints.setObject(fingerprint as NSUUID, forKey: key, cost: key.length) }
             }
-            return Snapshot(id: id, title: title, chapterManifest: metas, importedAt: importedAt, manuscriptID: fingerprint)
+            return Snapshot(id: id, title: title, chapterManifest: metas, importedAt: importedAt, manuscriptID: fingerprint,
+                            originalPDFDigest: try originalPDF.map(casStore.storeData))
         }
         let chapters = BookChapterCASHelper.loadChapters(manifest: metas, from: casStore)
         guard chapters.count == metas.count else { throw BookImportError.invalidBook }
@@ -214,7 +225,8 @@ final class BookVolume {
             chapters: chapters,
             chapterManifest: metas,
             importedAt: importedAt,
-            manuscriptID: BookManuscript.identifier(for: canonical)
+            manuscriptID: BookManuscript.identifier(for: canonical),
+            originalPDFData: originalPDF
         )
     }
 }
@@ -433,6 +445,7 @@ enum BookLibrary {
             }
         }
         BackgroundPDFOCRQueue.shared.cancel(bookID: removedID, in: context.container)
+        BookPDFSourceStore.shared.remove(volumeID: removedID)
         if isPersistent {
             try? PendingSyncDeletions.flush(in: context.container, to: .shared)
             FriendMemoryStore.shared.removeMemoriesForBook(bookID: removedID)

@@ -16,6 +16,7 @@ struct ReadingNoteDraft: Identifiable {
 
 struct ReadingPassageSelection: View {
     let source: ReadingCitation
+    var onQuote: ((ReadingCitation) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var offlineText: String?
     @State private var selectedRange: NSRange?
@@ -34,6 +35,18 @@ struct ReadingPassageSelection: View {
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+                        if let onQuote {
+                            ToolbarItem(placement: .bottomBar) {
+                                Button("引用并提问") {
+                                    if let citation = source.selecting(selectedRange) {
+                                        onQuote(citation)
+                                        dismiss()
+                                    }
+                                }
+                                .disabled(source.selecting(selectedRange) == nil)
+                                .accessibilityIdentifier("reading.quoteSelection")
+                            }
+                        }
                         ToolbarItem(placement: .bottomBar) {
                             Button("本机处理") { offlineText = source.selecting(selectedRange)?.excerpt }.disabled(source.selecting(selectedRange) == nil)
                         }
@@ -122,11 +135,24 @@ struct ReadingNotesView: View {
     @State private var removal: ReadingAnnotation.Snapshot?
     @State private var error: String?
     @State private var exportDocument: ReadingNotesDocument?
+    @State private var searchQuery = ""
+    @State private var onlyWithNotes = false
 
     private var visible: [ReadingAnnotation] {
         let volumes = Dictionary(books.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         return notes.filter { item in
             guard volumeID == nil || item.volumeID == volumeID else { return false }
+            if onlyWithNotes && item.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return false
+            }
+            if !q.isEmpty {
+                let matches = item.excerpt.localizedStandardContains(q)
+                    || item.note.localizedStandardContains(q)
+                    || item.bookTitle.localizedStandardContains(q)
+                    || item.chapterTitle.localizedStandardContains(q)
+                guard matches else { return false }
+            }
             guard let throughChapter else { return true }
             guard let titles = volumes[item.volumeID]?.chapterTitles,
                   titles.indices.contains(item.chapterIndex), item.chapterIndex <= throughChapter else { return false }
@@ -141,8 +167,19 @@ struct ReadingNotesView: View {
             ($0[0].bookTitle, $0[0].volumeID.uuidString) < ($1[0].bookTitle, $1[0].volumeID.uuidString)
         }
         List {
+            if !notes.isEmpty {
+                Section {
+                    Toggle("仅显示含批注的摘录", isOn: $onlyWithNotes)
+                }
+            }
             if entries.isEmpty {
-                ContentUnavailableView("暂无摘录", systemImage: "book.pages", description: Text("在书中长按段落，选择「摘录与批注」。"))
+                ContentUnavailableView(
+                    searchQuery.isEmpty && !onlyWithNotes ? String(localized: "暂无摘录") : String(localized: "没有匹配的摘录"),
+                    systemImage: "book.pages",
+                    description: Text(searchQuery.isEmpty && !onlyWithNotes
+                                      ? String(localized: "在书中长按段落，选择「摘录与批注」。")
+                                      : String(localized: "尝试更换搜索词或关闭仅看批注筛选。"))
+                )
             }
             ForEach(sections, id: \.first?.volumeID) { group in
                 Section {
@@ -168,6 +205,7 @@ struct ReadingNotesView: View {
                 } header: { Text(verbatim: group[0].bookTitle) }
             }
         }
+        .searchable(text: $searchQuery, prompt: "搜索摘录、批注或书名")
         .navigationTitle("阅读笔记")
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }

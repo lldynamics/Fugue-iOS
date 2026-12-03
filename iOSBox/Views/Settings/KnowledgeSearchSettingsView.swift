@@ -3,11 +3,17 @@ import SwiftUI
 
 struct KnowledgeSearchSettingsView: View {
     @Environment(\.modelContext) private var modelContext
+    @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
 
+    @State private var embeddingConfig = KnowledgeEmbeddingConfig.shared
     @State private var stats = FullTextIndexStats()
     @State private var isRebuildingFTS = false
     @State private var statusMessage: String?
     @State private var statusIsError = false
+
+    private var embeddingProviders: [ProviderConfig] {
+        providers.filter { $0.isEnabled && $0.protocolType != .anthropic }
+    }
 
     var body: some View {
         Form {
@@ -48,6 +54,40 @@ struct KnowledgeSearchSettingsView: View {
                 Text("SQLite FTS5 全文与知识库索引")
             } footer: {
                 Text("纯本机运行，支持中英多词分词与 BM25 相关性排序，可一次搜索全部对话正文、思考过程、附件名与书架文档，无需配置外部向量 API。")
+            }
+
+            Section {
+                Toggle("启用自定义 Embedding 向量混合检索", isOn: $embeddingConfig.isEnabled)
+                    .accessibilityIdentifier("knowledge.byokEmbeddingToggle")
+
+                if embeddingConfig.isEnabled {
+                    Picker("向量服务商", selection: $embeddingConfig.providerID) {
+                        Text("选择服务商").tag(UUID?.none)
+                        ForEach(embeddingProviders) { provider in
+                            Text(verbatim: "\(provider.name) (\(provider.protocolType.shortBadge))").tag(Optional(provider.id))
+                        }
+                    }
+
+                    TextField("Embedding 模型 ID", text: $embeddingConfig.modelID)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(KnowledgeEmbeddingConfig.suggestedModels, id: \.self) { model in
+                                Button(model) {
+                                    embeddingConfig.modelID = model
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
+                        }
+                    }
+                }
+            } header: {
+                Text("可选 BYOK 语义向量模型（混合检索）")
+            } footer: {
+                Text("支持 OpenAI 兼容 / Ollama（如 bge-m3、nomic-embed-text）与 Gemini 批量向量接口，计算结果自动缓存在本地 SQLite 中复用；离线或未配置时自动回退系统内置语义向量。")
             }
 
             if let statusMessage {

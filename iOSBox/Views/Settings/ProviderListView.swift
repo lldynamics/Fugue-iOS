@@ -40,6 +40,49 @@ struct ProviderListView: View {
     @State private var probeStates: [UUID: ProbeState] = [:]
     @State private var isBatchProbing = false
     @State private var balanceStore = ProviderBalanceStore.shared
+    @State private var webDAVCoordinator = WebDAVAutoSyncCoordinator.shared
+    @State private var s3Coordinator = S3FugueSyncCoordinator.shared
+    @State private var mcpStore = MCPServerStore.shared
+
+    private var webDAVStatusBadge: (text: String, color: Color) {
+        if webDAVCoordinator.isSyncing {
+            return (String(localized: "同步中…"), .secondary)
+        }
+        if webDAVCoordinator.lastSyncError != nil {
+            return (String(localized: "同步异常"), DS.StatusText.error)
+        }
+        if preferences.webDAVServerURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return (String(localized: "未配置"), .secondary)
+        }
+        if let lastSync = preferences.webDAVLastSyncAt {
+            return (lastSync.formatted(.relative(presentation: .named)), DS.StatusText.success)
+        }
+        return (preferences.webDAVAutoSyncEnabled ? String(localized: "已开启") : String(localized: "已配置"), .secondary)
+    }
+
+    private var s3StatusBadge: (text: String, color: Color) {
+        if s3Coordinator.isSyncing {
+            return (String(localized: "同步中…"), .secondary)
+        }
+        if s3Coordinator.lastError != nil {
+            return (String(localized: "同步异常"), DS.StatusText.error)
+        }
+        if !s3Coordinator.isConfigured {
+            return (String(localized: "未配置"), .secondary)
+        }
+        if let lastSync = s3Coordinator.lastSyncAt {
+            return (lastSync.formatted(.relative(presentation: .named)), DS.StatusText.success)
+        }
+        return (s3Coordinator.autoSyncEnabled ? String(localized: "已开启") : String(localized: "已配置"), .secondary)
+    }
+
+    private var mcpStatusBadge: String {
+        let enabledCount = mcpStore.servers.filter(\.isEnabled).count
+        if mcpStore.servers.isEmpty {
+            return String(localized: "未配置")
+        }
+        return String(localized: "已启用 \(enabledCount)/\(mcpStore.servers.count)")
+    }
 
     var body: some View {
         NavigationStack(path: $navigationPath) {
@@ -122,8 +165,20 @@ struct ProviderListView: View {
                 }
 
                 Section("高级功能") {
+                    NavigationLink { MCPServersSettingsView() } label: {
+                        HStack {
+                            Label("MCP 外部工具服务", systemImage: "puzzlepiece.extension")
+                            Spacer()
+                            Text(mcpStatusBadge)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .accessibilityIdentifier("settings.mcpServers")
                     NavigationLink { PersonalMemoryView() } label: { Label("个人长期记忆", systemImage: "brain.head.profile") }
                     NavigationLink { KnowledgeSearchSettingsView() } label: { Label("全文检索与知识库索引", systemImage: "magnifyingglass.circle") }
+                        .accessibilityIdentifier("settings.knowledgeSearch")
                     NavigationLink { SystemQuickEntryGuideView(onDismissSettings: onClose) } label: { Label("小组件、控制中心与操作按钮", systemImage: "square.grid.2x2") }
                     DisclosureGroup("查看支持的 API 协议说明") {
                         ForEach(APIProtocolType.allCases) { proto in
@@ -210,10 +265,32 @@ struct ProviderListView: View {
                     NavigationLink {
                         WebDAVSyncView()
                     } label: {
-                        Label("WebDAV 加密云同步", systemImage: "icloud.and.arrow.up")
-                            .font(.subheadline)
+                        HStack {
+                            Label("WebDAV 加密云同步", systemImage: "icloud.and.arrow.up")
+                                .font(.subheadline)
+                            Spacer()
+                            Text(webDAVStatusBadge.text)
+                                .font(.caption)
+                                .foregroundStyle(webDAVStatusBadge.color)
+                                .lineLimit(1)
+                        }
                     }
                     .accessibilityIdentifier("settings.webDAV")
+
+                    NavigationLink {
+                        S3SyncSettingsView()
+                    } label: {
+                        HStack {
+                            Label("S3 / R2 加密对象存储同步", systemImage: "externaldrive.badge.icloud")
+                                .font(.subheadline)
+                            Spacer()
+                            Text(s3StatusBadge.text)
+                                .font(.caption)
+                                .foregroundStyle(s3StatusBadge.color)
+                                .lineLimit(1)
+                        }
+                    }
+                    .accessibilityIdentifier("settings.s3Sync")
 
                     NavigationLink {
                         PrivacyLockSettingsView()
@@ -521,17 +598,23 @@ struct ProviderListView: View {
 
     private func applyEncryptedBackup(from url: URL, password: String) async {
         isImporting = true
-        defer {
-            isImporting = false
-            try? FileManager.default.removeItem(at: url)
-        }
+        defer { isImporting = false }
         do {
             let staging = ZIPFoundationContainerReader.isZipFile(at: url) ? BackupBlobStaging() : nil
             let payload = try await Task.detached(priority: .userInitiated) {
                 try EncryptedBackupService.decryptFile(at: url, password: password, staging: staging)
             }.value
+            try? FileManager.default.removeItem(at: url)
+            pendingEncryptedImportURL = nil
             recoveryPlan = try BackupRecoveryPlan(.encrypted(payload), in: modelContext, staging: staging)
         } catch {
+            // Keep staged encrypted file alive on wrong password so the user can retry without re-picking from Files.
+            if case .wrongPasswordOrCorrupted = error as? EncryptedBackupError {
+                pendingEncryptedImportURL = url
+            } else {
+                try? FileManager.default.removeItem(at: url)
+                pendingEncryptedImportURL = nil
+            }
             actionAlert = ActionAlert(title: String(localized: "导入失败"), message: error.localizedDescription)
         }
     }

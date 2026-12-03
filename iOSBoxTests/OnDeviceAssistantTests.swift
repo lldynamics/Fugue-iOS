@@ -1,0 +1,234 @@
+import Foundation
+import SwiftData
+import Testing
+@testable import iOSBox
+
+@Suite("On-Device FoundationModels Utility Tasks", .serialized)
+@MainActor
+struct OnDeviceAssistantTests {
+    private func makeContainer() throws -> ModelContainer {
+        let schema = Schema(versionedSchema: CurrentSchema.self)
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        return try ModelContainer(for: schema, configurations: [config])
+    }
+
+    private func makeProvider(name: String = "LocalMock", modelID: String = "mock-1") -> ProviderConfig {
+        ProviderConfig(
+            name: name,
+            protocolType: .openAICompatible,
+            baseURL: "http://127.0.0.1:11434/v1",
+            isEnabled: true,
+            models: [ModelSpec(id: modelID, displayName: modelID)]
+        )
+    }
+
+    @Test("On-device summary batches advance only past text inside the character budget")
+    func boundedSummaryCoverage() {
+        let messages = (0..<20).map { index in
+            ChatMessage(role: .user, content: "Marker-\(index) " + String(repeating: "hello ", count: 147))
+        }
+        var pending = messages[...]
+        while !pending.isEmpty {
+            let batch = RollingContextSummaryStore.nextBatch(previousSummary: "Prior facts", messages: pending,
+                                                            maximumCharacters: OnDeviceAssistantService.maxOnDeviceInputCharacters)
+            #expect(batch.prompt.count <= OnDeviceAssistantService.maxOnDeviceInputCharacters)
+            guard batch.count > 0 else { Issue.record("Summary made no progress"); return }
+            for message in pending.prefix(batch.count) { #expect(batch.prompt.contains(message.content)) }
+            pending = pending.dropFirst(batch.count)
+        }
+    }
+
+    @Test("Auto-title uses on-device model without invoking cloud stream")
+    func autoTitleUsesOnDeviceFirst() async throws {
+        let previousPref = AppPreferences.shared.preferOnDeviceUtilityTasks
+        defer {
+            AppPreferences.shared.preferOnDeviceUtilityTasks = previousPref
+            OnDeviceAssistantService.resetTestHooks()
+        }
+
+        AppPreferences.shared.preferOnDeviceUtilityTasks = true
+        OnDeviceAssistantService.setTestHooks(availability: .available) { _, prompt in
+            #expect(prompt.contains("Swift 6"))
+            return "「Swift 6 并发实战」"
+        }
+
+        let container = try makeContainer()
+        let context = container.mainContext
+        let provider = makeProvider()
+        context.insert(provider)
+        let chat = Conversation(title: Conversation.defaultTitle, primaryTarget: provider.makeTarget(for: provider.models[0]))
+        chat.assistanceSettings.autoGenerateTitle = true
+        context.insert(chat)
+        let u = ChatMessage(role: .user, content: "帮我总结 Swift 6 严格并发的迁移要点", sortIndex: 1)
+        let a = ChatMessage(role: .assistant, content: "主要包括 Sendable 隔离与 actor 边界。", sortIndex: 2)
+        a.parentMessageID = u.id
+        u.conversation = chat
+        a.conversation = chat
+        context.insert(u)
+        context.insert(a)
+        chat.messages.append(contentsOf: [u, a])
+        chat.activeLeafMessageID = a.id
+        try context.save()
+
+        var cloudCalls = 0
+        let engine = ChatEngine(stream: { _ in
+            cloudCalls += 1
+            return AsyncThrowingStream { $0.finish() }
+        })
+
+        let title = await engine.generateSmartTitle(for: chat, providers: [provider], context: context)
+        #expect(title == "Swift 6 并发实战")
+        #expect(chat.title == "Swift 6 并发实战")
+        #expect(cloudCalls == 0)
+    }
+
+    @Test("Rolling summary uses on-device model with zero cloud requests and omits third-party consent")
+    func rollingSummaryUsesOnDevice() async throws {
+        let previousPref = AppPreferences.shared.preferOnDeviceUtilityTasks
+        let previousAutoSummary = AppPreferences.shared.autoRollingSummaryEnabled
+        let previousBatch = AppPreferences.shared.batchRollingSummaries
+        let chatID = UUID()
+        defer {
+            AppPreferences.shared.preferOnDeviceUtilityTasks = previousPref
+            AppPreferences.shared.autoRollingSummaryEnabled = previousAutoSummary
+            AppPreferences.shared.batchRollingSummaries = previousBatch
+            RollingContextSummaryStore.shared.remove(for: chatID)
+            OnDeviceAssistantService.resetTestHooks()
+        }
+
+        AppPreferences.shared.preferOnDeviceUtilityTasks = true
+        AppPreferences.shared.autoRollingSummaryEnabled = true
+        AppPreferences.shared.batchRollingSummaries = false
+        OnDeviceAssistantService.setTestHooks(availability: .available) { _, prompt in
+            #expect(prompt.contains("Older messages"))
+            return "- 用户计划把同步层扩展到 S3/R2\n- 要求保留客户端加密"
+        }
+
+        let container = try makeContainer()
+        let context = container.mainContext
+        let provider = makeProvider()
+        context.insert(provider)
+        let chat = Conversation(id: chatID, title: "Sync", contextMessageLimit: 2, primaryTarget: provider.makeTarget(for: provider.models[0]))
+        context.insert(chat)
+        var parent: UUID? = nil
+        for i in 1...4 {
+            let msg = ChatMessage(
+                role: i % 2 == 1 ? .user : .assistant,
+                content: "第 \(i) 条关于 S3/R2 加密同步的讨论内容",
+                sortIndex: i
+            )
+            msg.parentMessageID = parent
+            msg.conversation = chat
+            chat.messages.append(msg)
+            parent = msg.id
+        }
+        chat.activeLeafMessageID = parent
+        try context.save()
+
+        var cloudCalls = 0
+        let engine = ChatEngine(stream: { _ in
+            cloudCalls += 1
+            return AsyncThrowingStream { $0.finish() }
+        })
+
+        // Plan should not require external consent when on-device handles auxiliary tasks.
+        let plan = engine.automaticAIRecipientPlan(
+            in: chat,
+            providers: [provider],
+            answerTargets: [provider.makeTarget(for: provider.models[0])],
+            includeAutoTitle: true
+        )
+        #expect(plan.entries.isEmpty)
+
+        engine.scheduleRollingSummaryIfNeeded(for: chat, providers: [provider], context: context, automaticAIPlan: plan)
+        if let task = engine.activeSummaryTasks[chat.id] {
+            await task.value
+        }
+
+        let saved = RollingContextSummaryStore.shared.summary(for: chat.id)
+        #expect(saved?.summaryText.contains("S3/R2") == true)
+        #expect(saved?.coveredMessageCount == 2)
+        #expect(cloudCalls == 0)
+    }
+
+    @Test("Friend memory extraction runs locally and applies JSON payload without cloud fallback")
+    func friendMemoryUsesOnDevice() async throws {
+        let previousPref = AppPreferences.shared.preferOnDeviceUtilityTasks
+        defer {
+            AppPreferences.shared.preferOnDeviceUtilityTasks = previousPref
+            OnDeviceAssistantService.resetTestHooks()
+        }
+
+        AppPreferences.shared.preferOnDeviceUtilityTasks = true
+        OnDeviceAssistantService.setTestHooks(availability: .available) { _, _ in
+            """
+            {"relationship_summary":"常一起讨论架构重构。","upsert_memories":["用户偏好纯 Swift 零依赖方案"],"obsolete_memories":[]}
+            """
+        }
+
+        let container = try makeContainer()
+        let context = container.mainContext
+        let provider = makeProvider()
+        context.insert(provider)
+        let target = provider.makeTarget(for: provider.models[0])
+        var persona = GroupMember(name: "鲁迅", avatarEmoji: "🖋️", rolePrompt: "", target: target)
+        persona.profileID = UUID()
+        let chat = Conversation(title: "鲁迅", primaryTarget: target)
+        chat.assistanceSettings.privatePersona = persona
+        context.insert(chat)
+
+        let u = ChatMessage(role: .user, content: "我更喜欢纯 Swift 原生方案，不想引入太多第三方依赖。", sortIndex: 1)
+        let a = ChatMessage(role: .assistant, content: "甚好，稳扎稳打方能行远。", sortIndex: 2)
+        a.parentMessageID = u.id
+        a.assistanceMetadata.isPersonaSimulation = true
+        u.conversation = chat
+        a.conversation = chat
+        context.insert(u)
+        context.insert(a)
+        chat.messages.append(contentsOf: [u, a])
+        chat.activeLeafMessageID = a.id
+        try context.save()
+
+        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("friend-mem-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+        let memoryStore = FriendMemoryStore(fileURL: tempURL)
+
+        var cloudCalls = 0
+        let engine = ChatEngine(stream: { _ in
+            cloudCalls += 1
+            return AsyncThrowingStream { $0.finish() }
+        })
+
+        let subject = try #require(FriendMemorySubject.subjects(in: chat).first)
+        let changed = try await engine.extractFriendMemoryNow(
+            for: subject,
+            in: chat,
+            providers: [provider],
+            context: context,
+            store: memoryStore
+        )
+
+        #expect(changed == true)
+        #expect(cloudCalls == 0)
+        #expect(memoryStore.visibleSummary(for: subject)?.contains("架构重构") == true)
+        #expect(memoryStore.visibleEntries(for: subject).map(\.content).contains("用户偏好纯 Swift 零依赖方案"))
+    }
+
+    @Test("Personal memory candidate extraction parses JSON array and deduplicates existing memories")
+    func personalMemoryCandidateDeduplication() async throws {
+        defer { OnDeviceAssistantService.resetTestHooks() }
+        OnDeviceAssistantService.setTestHooks(availability: .available) { _, _ in
+            """
+            ```json
+            ["偏好深色主题", "使用 iPad Pro 深度阅读", "偏好深色主题", "关注 Swift 6 并发安全", "第四条应被截断"]
+            ```
+            """
+        }
+
+        let results = try await OnDeviceAssistantService.extractPersonalMemoryCandidates(
+            from: "我用 iPad Pro 看书，喜欢深色主题，也关注 Swift 6 并发安全。",
+            existingMemories: ["偏好深色主题"]
+        )
+        #expect(results == ["使用 iPad Pro 深度阅读", "关注 Swift 6 并发安全", "第四条应被截断"])
+    }
+}

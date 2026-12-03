@@ -41,6 +41,31 @@ struct ConversationExportSheet: View {
                         Text("勾选消息").tag(true)
                     }
                     if selectsMessages {
+                        HStack(spacing: DS.Spacing.sm) {
+                            Button("全选") {
+                                selected = Set(messages.map(\.id))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            Button("仅 AI") {
+                                selected = Set(messages.filter { $0.role == .assistant }.map(\.id))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            Button("清空") {
+                                selected.removeAll()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            Spacer()
+                            Text("已选 \(selectedIDs?.count ?? 0)/\(messages.count)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+
                         ForEach(messages) { message in
                             Button {
                                 if !selected.insert(message.id).inserted { selected.remove(message.id) }
@@ -75,15 +100,37 @@ struct ConversationExportSheet: View {
                     Toggle("表态者姓名", isOn: $options.includesReactionNames)
                     }
                 }
-                Section {
+                if let error {
+                    Section {
+                        Text(error).foregroundStyle(DS.StatusText.error)
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(DS.Surface.grouped)
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: 0) {
+                    Divider()
                     Button {
                         Task { await preparePreview() }
                     } label: {
-                        if preparing { ProgressView() } else { Label("预览导出文件", systemImage: "doc.text.magnifyingglass") }
+                        HStack(spacing: 8) {
+                            if preparing {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "doc.text.magnifyingglass")
+                            }
+                            Text(preparing ? String(localized: "正在准备预览…") : String(localized: "预览导出文件"))
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
                     }
-                    .disabled(messages.isEmpty || selectedIDs?.isEmpty == true)
-                    if let error { Text(error).foregroundStyle(DS.StatusText.error) }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(preparing || messages.isEmpty || selectedIDs?.isEmpty == true)
+                    .padding(.horizontal, DS.Spacing.lg)
+                    .padding(.vertical, DS.Spacing.sm)
                 }
+                .background(DS.Surface.drawer)
             }
             .disabled(preparing)
             .navigationTitle("分享与导出")
@@ -91,6 +138,11 @@ struct ConversationExportSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
             }
             .navigationDestination(item: $previewURL) { url in ConversationExportPreview(url: url) }
+            .onAppear {
+                Task.detached(priority: .utility) {
+                    iOSBoxApp.cleanupExpiredTemporaryExports()
+                }
+            }
         }
     }
 
@@ -183,6 +235,7 @@ struct BatchExportPreviewSheet: View {
 private struct ConversationExportPreview: View {
     let url: URL
     @State private var contents: Contents?
+    @State private var copiedMarkdown = false
 
     private enum Contents {
         case markdown(String), image(UIImage), pdf(PDFDocument), failed
@@ -202,9 +255,24 @@ private struct ConversationExportPreview: View {
             case nil: ProgressView()
             }
         }
+        .background(DS.Surface.canvas)
         .navigationTitle("导出预览")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            if case .markdown(let text) = contents {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        UIPasteboard.general.string = text
+                        copiedMarkdown = true
+                        AppPreferences.shared.triggerLightHaptic()
+                    } label: {
+                        Label(
+                            copiedMarkdown ? String(localized: "已复制") : String(localized: "复制"),
+                            systemImage: copiedMarkdown ? "checkmark" : "doc.on.doc"
+                        )
+                    }
+                }
+            }
             ToolbarItem(placement: .confirmationAction) {
                 switch contents {
                 case .markdown, .image, .pdf:

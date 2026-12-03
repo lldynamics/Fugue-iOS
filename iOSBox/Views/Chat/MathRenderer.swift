@@ -71,19 +71,88 @@ enum MathRenderer {
 
     /// Prewarms any `$...$` / `$$...$$` / `\(...\)` formulas inside newly closed markdown blocks on
     /// a background utility task without touching the main actor.
-    static func prewarmAsync(in markdownSegment: String, fontSize: CGFloat = 17, colorScheme: ColorScheme = .light) {
+    static func prewarmAsync(
+        in markdownSegment: String,
+        fontSize: CGFloat = 17,
+        displayFontSize: CGFloat? = nil,
+        colorScheme: ColorScheme = .light
+    ) {
         let segments = InlineMathParser.split(markdownSegment)
         let mathParts: [(String, Bool)] = segments.compactMap { segment in
             guard case .math(let tex, let display) = segment else { return nil }
             return (tex, display)
         }
         guard !mathParts.isEmpty else { return }
+        let blockSize = displayFontSize ?? max(15, fontSize * 1.12)
         Task.detached(priority: .utility) {
             for (tex, display) in mathParts {
                 if Task.isCancelled { return }
-                _ = render(latex: tex, fontSize: fontSize, colorScheme: colorScheme, displayStyle: display)
+                let size = display ? blockSize : fontSize
+                _ = render(latex: tex, fontSize: size, colorScheme: colorScheme, displayStyle: display)
             }
         }
+    }
+
+    private static func cacheKey(
+        trimmed: String,
+        fontSize: CGFloat,
+        colorScheme: ColorScheme,
+        displayStyle: Bool,
+        displayScale: CGFloat
+    ) -> String {
+        let safeScale = max(1.0, min(displayScale, 3.0))
+        let roundedSize = (fontSize * 2).rounded() / 2
+        let isDark = colorScheme == .dark
+        return "\(displayStyle ? "D" : "T")|\(roundedSize)|\(safeScale)|\(isDark ? "dark" : "light")|\(trimmed)"
+    }
+
+    /// Synchronous lock-protected cache lookup that never rasterizes on the calling thread.
+    /// Returns `nil` on cache miss, `.some(nil)` when previously cached as invalid, or `.some(rendered)` on hit.
+    static func cached(
+        latex: String,
+        fontSize: CGFloat,
+        colorScheme: ColorScheme,
+        displayStyle: Bool,
+        displayScale: CGFloat = 3.0
+    ) -> Rendered?? {
+        let trimmed = latex.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= maximumInputCharacters else { return .some(nil) }
+        let key = cacheKey(
+            trimmed: trimmed,
+            fontSize: fontSize,
+            colorScheme: colorScheme,
+            displayStyle: displayStyle,
+            displayScale: displayScale
+        )
+        return cache.value(forKey: key)
+    }
+
+    /// Renders a formula off the main actor, returning immediately on cache hit.
+    static func renderAsync(
+        latex: String,
+        fontSize: CGFloat,
+        colorScheme: ColorScheme,
+        displayStyle: Bool,
+        displayScale: CGFloat = 3.0
+    ) async -> Rendered? {
+        if let hit = cached(
+            latex: latex,
+            fontSize: fontSize,
+            colorScheme: colorScheme,
+            displayStyle: displayStyle,
+            displayScale: displayScale
+        ) {
+            return hit
+        }
+        return await Task.detached(priority: .userInitiated) {
+            render(
+                latex: latex,
+                fontSize: fontSize,
+                colorScheme: colorScheme,
+                displayStyle: displayStyle,
+                displayScale: displayScale
+            )
+        }.value
     }
 
     /// Thread-safe, pure CoreGraphics math rendering. Returns nil if parsing fails or dimensions exceed limits.
@@ -98,14 +167,21 @@ enum MathRenderer {
         guard !trimmed.isEmpty, trimmed.count <= maximumInputCharacters else { return nil }
 
         let safeScale = max(1.0, min(displayScale, 3.0))
+        let roundedSize = (fontSize * 2).rounded() / 2
         let isDark = colorScheme == .dark
-        let key = "\(displayStyle ? "D" : "T")|\(fontSize)|\(safeScale)|\(isDark ? "dark" : "light")|\(trimmed)"
+        let key = cacheKey(
+            trimmed: trimmed,
+            fontSize: roundedSize,
+            colorScheme: colorScheme,
+            displayStyle: displayStyle,
+            displayScale: safeScale
+        )
         if let hit = cache.value(forKey: key) {
             return hit
         }
 
         let font = fontManagerMutex.withLock { manager -> MTFont? in
-            manager.latinModernFont(withSize: fontSize)
+            manager.latinModernFont(withSize: roundedSize)
         }
         guard let font else {
             cache.insert(nil, costBytes: 64, forKey: key)

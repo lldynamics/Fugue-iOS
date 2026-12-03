@@ -251,7 +251,7 @@ struct EnglishTodayLessonView: View {
 
             if !lesson.scenarioBrief.isEmpty {
                 Text(lesson.scenarioBrief)
-                    .font(DS.Typography.prose(size: 14.5, serif: preferences.literarySerifBody))
+                    .font(DS.Typography.prose(.subheadline, serif: preferences.literarySerifBody))
                     .foregroundStyle(DS.Surface.inkSecondary)
                     .lineSpacing(4)
             }
@@ -361,8 +361,13 @@ struct EnglishTodayLessonView: View {
 
                     Button {
                         preferences.triggerSelectionHaptic()
-                        store.promoteChunkToReviewCard(chunk)
-                        onToast(String(localized: "已加入间隔复习池"))
+                        if let existing = store.reviewCards.first(where: { $0.expression.caseInsensitiveCompare(chunk.phrase) == .orderedSame }) {
+                            store.removeReviewCard(id: existing.id)
+                            onToast(String(localized: "已从间隔复习池移除"))
+                        } else {
+                            store.promoteChunkToReviewCard(chunk)
+                            onToast(String(localized: "已加入间隔复习池"))
+                        }
                     } label: {
                         Image(systemName: inSRS ? "bookmark.fill" : "bookmark")
                             .font(.caption.weight(.semibold))
@@ -373,7 +378,7 @@ struct EnglishTodayLessonView: View {
                     }
                     .buttonStyle(.plain)
                     .hoverEffect(.highlight)
-                    .accessibilityLabel("加入间隔复习 \(chunk.phrase)")
+                    .accessibilityLabel(inSRS ? String(localized: "移出间隔复习 \(chunk.phrase)") : String(localized: "加入间隔复习 \(chunk.phrase)"))
                 }
             }
 

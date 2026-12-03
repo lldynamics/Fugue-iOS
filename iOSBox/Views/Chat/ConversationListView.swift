@@ -65,6 +65,7 @@ struct ConversationListView: View {
     @State var deletionError: String?
     @State var deletionUndo: ConversationDeletionUndo?
     @State var showGroupSetup = false
+    @State var studySetupChat: Conversation?
     @State var showBookmarksHub = false
     @State var showQuickKeySetup = false
     @State var readyModelCount = 0
@@ -417,6 +418,12 @@ struct ConversationListView: View {
 
     var body: some View {
         baseWorkspaceView
+        .sheet(item: $studySetupChat) { draft in
+            StudyCheckpointEditor(chat: draft, original: nil) { entry in
+                let chat = try entry.start(in: modelContext) { draft }
+                openConversation(chat)
+            }
+        }
         .sheet(isPresented: $showGroupSetup) {
             GroupCreationFlow(providers: providers, presets: presets) { created in
                 openConversation(created)
@@ -832,6 +839,16 @@ struct ConversationListView: View {
         preferences.newChat(providers: providers, presets: presets, arena: arenaMode)
     }
 
+    var studyEntry: StudyHomeButton {
+        let chat = conversations.first { $0.modeRaw == "study" && !$0.isDeleted }
+        return StudyHomeButton(conversation: chat) {
+            do {
+                if let saved = try StudyCheckpoint.active(in: modelContext) { openConversation(saved) }
+                else { studySetupChat = newDraft(arenaMode: false) }
+            } catch { deletionError = error.localizedDescription }
+        }
+    }
+
     func createNewConversation(arenaMode: Bool) {
         let conv = newDraft(arenaMode: arenaMode)
         modelContext.insert(conv)
@@ -842,10 +859,11 @@ struct ConversationListView: View {
     }
 
     private var hasActiveLocalSheet: Bool {
-        showGroupSetup || showQuickKeySetup || showBookmarksHub || batchExportItem != nil || selectedBookSearchHit != nil
+        studySetupChat != nil || showGroupSetup || showQuickKeySetup || showBookmarksHub || batchExportItem != nil || selectedBookSearchHit != nil
     }
 
     private func dismissLocalSheets(keepingBookmarks: Bool = false) {
+        studySetupChat = nil
         showGroupSetup = false
         showQuickKeySetup = false
         batchExportItem = nil

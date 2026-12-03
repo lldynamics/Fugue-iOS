@@ -69,6 +69,7 @@ final class AppPreferences {
         static let defaultTarget = "iosbox.pref.defaultTarget"
         static let defaultFallbackTarget = "iosbox.pref.defaultFallbackTarget"
         static let defaultUtilityTarget = "iosbox.pref.defaultUtilityTarget"
+        static let preferOnDeviceUtilityTasks = "iosbox.pref.preferOnDeviceUtilityTasks"
         static let defaultAssistant = "iosbox.pref.defaultAssistant"
         static let recentModelIDs = "iosbox.pref.recentModelIDs"
         static let customGroupTemplates = "iosbox.pref.customGroupTemplates"
@@ -109,6 +110,8 @@ final class AppPreferences {
         static let compactKnowledgeReferences = "iosbox.pref.compactKnowledgeReferences"
         static let mediaMessageLimit = "iosbox.pref.mediaMessageLimit"
         static let imageUploadQuality = ImageUploadQuality.defaultsKey
+        static let activeWebSearchEngine = WebSearchClient.activeEngineDefaultsKey
+        static let searxngBaseURL = WebSearchClient.searxngBaseURLDefaultsKey
     }
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -370,6 +373,18 @@ final class AppPreferences {
         didSet { defaults.set(defaultUtilityTargetID, forKey: Keys.defaultUtilityTarget) }
     }
 
+    var preferOnDeviceUtilityTasks: Bool {
+        didSet { defaults.set(preferOnDeviceUtilityTasks, forKey: Keys.preferOnDeviceUtilityTasks) }
+    }
+
+    var activeWebSearchEngine: WebSearchEngine {
+        didSet { defaults.set(activeWebSearchEngine.rawValue, forKey: Keys.activeWebSearchEngine) }
+    }
+
+    var searxngBaseURL: String {
+        didSet { defaults.set(searxngBaseURL.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Keys.searxngBaseURL) }
+    }
+
     var defaultAssistantID: UUID? {
         didSet { defaults.set(defaultAssistantID?.uuidString, forKey: Keys.defaultAssistant) }
     }
@@ -454,6 +469,9 @@ final class AppPreferences {
         self.defaultTargetID = defaults.string(forKey: Keys.defaultTarget)
         self.defaultFallbackTargetID = defaults.string(forKey: Keys.defaultFallbackTarget)
         self.defaultUtilityTargetID = defaults.string(forKey: Keys.defaultUtilityTarget)
+        self.preferOnDeviceUtilityTasks = defaults.bool(forKey: Keys.preferOnDeviceUtilityTasks)
+        self.activeWebSearchEngine = WebSearchClient.activeEngine(defaults: defaults)
+        self.searxngBaseURL = WebSearchClient.searxngBaseURL(defaults: defaults)
         self.defaultAssistantID = defaults.string(forKey: Keys.defaultAssistant).flatMap(UUID.init(uuidString:))
         self.audioTranscriptionProviderID = defaults.string(forKey: Keys.audioTranscriptionProviderID).flatMap(UUID.init(uuidString:))
         let storedASRModel = defaults.string(forKey: Keys.audioTranscriptionModel)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

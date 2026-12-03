@@ -279,6 +279,136 @@ enum ModelPricingCatalog {
             outputPerMillion: 0.0,
             cacheReadPerMillion: nil,
             cacheWritePerMillion: nil
+        ),
+        Preset(
+            id: "gpt-6.2-sol",
+            label: "OpenAI GPT-6.2 Sol ($2.5 / $15)",
+            matchPrefixes: ["gpt-6.2-sol", "gpt-5.4", "gpt-5.2", "gpt-5"],
+            currency: "USD",
+            inputPerMillion: 2.5,
+            outputPerMillion: 15.0,
+            cacheReadPerMillion: 0.25,
+            cacheWritePerMillion: nil
+        ),
+        Preset(
+            id: "gpt-6.2-astra",
+            label: "OpenAI GPT-6.2 Astra ($1.25 / $10)",
+            matchPrefixes: ["gpt-6.2-astra", "gpt-5-mini", "gpt-5.1"],
+            currency: "USD",
+            inputPerMillion: 1.25,
+            outputPerMillion: 10.0,
+            cacheReadPerMillion: 0.125,
+            cacheWritePerMillion: nil
+        ),
+        Preset(
+            id: "gpt-6-luna",
+            label: "OpenAI GPT-6 Luna ($0.25 / $2)",
+            matchPrefixes: ["gpt-6-luna", "gpt-5-nano"],
+            currency: "USD",
+            inputPerMillion: 0.25,
+            outputPerMillion: 2.0,
+            cacheReadPerMillion: 0.025,
+            cacheWritePerMillion: nil
+        ),
+        Preset(
+            id: "claude-opus-5-5",
+            label: "Claude Opus 5.5 ($5 / $25)",
+            matchPrefixes: ["claude-opus-5-5", "claude-opus-5"],
+            currency: "USD",
+            inputPerMillion: 5.0,
+            outputPerMillion: 25.0,
+            cacheReadPerMillion: 0.50,
+            cacheWritePerMillion: 6.25
+        ),
+        Preset(
+            id: "claude-sonnet-5-5",
+            label: "Claude Sonnet 5.5 ($3 / $15)",
+            matchPrefixes: ["claude-sonnet-5-5", "claude-sonnet-5", "claude-fable-5-2"],
+            currency: "USD",
+            inputPerMillion: 3.0,
+            outputPerMillion: 15.0,
+            cacheReadPerMillion: 0.30,
+            cacheWritePerMillion: 3.75
+        ),
+        Preset(
+            id: "gemini-4-pro",
+            label: "Gemini 4 Pro ($1.25 / $10)",
+            matchPrefixes: ["gemini-4-pro", "gemini-4.0-pro", "gemini-3-pro", "gemini-3.5-pro"],
+            currency: "USD",
+            inputPerMillion: 1.25,
+            outputPerMillion: 10.0,
+            cacheReadPerMillion: 0.31,
+            cacheWritePerMillion: nil
+        ),
+        Preset(
+            id: "gemini-4-flash",
+            label: "Gemini 4 Flash / 3.8 Flash ($0.3 / $2.5)",
+            matchPrefixes: ["gemini-4-flash", "gemini-4.0-flash", "gemini-3.8-flash", "gemini-3-flash"],
+            currency: "USD",
+            inputPerMillion: 0.30,
+            outputPerMillion: 2.50,
+            cacheReadPerMillion: 0.075,
+            cacheWritePerMillion: nil
+        ),
+        Preset(
+            id: "deepseek-v4-pro",
+            label: "DeepSeek V4 Pro (¥4 / ¥16)",
+            matchPrefixes: ["deepseek-v4-pro", "deepseek-v4"],
+            currency: "CNY",
+            inputPerMillion: 4.0,
+            outputPerMillion: 16.0,
+            cacheReadPerMillion: 1.0,
+            cacheWritePerMillion: nil
+        ),
+        Preset(
+            id: "deepseek-flash",
+            label: "DeepSeek Flash (¥1 / ¥4)",
+            matchPrefixes: ["deepseek-flash"],
+            currency: "CNY",
+            inputPerMillion: 1.0,
+            outputPerMillion: 4.0,
+            cacheReadPerMillion: 0.25,
+            cacheWritePerMillion: nil
+        ),
+        Preset(
+            id: "grok-4",
+            label: "xAI Grok 4 / 3 ($3 / $15)",
+            matchPrefixes: ["grok-4", "grok-3"],
+            currency: "USD",
+            inputPerMillion: 3.0,
+            outputPerMillion: 15.0,
+            cacheReadPerMillion: 0.75,
+            cacheWritePerMillion: nil
+        ),
+        Preset(
+            id: "qwen-max",
+            label: "Qwen Max / Qwen3 (¥2.4 / ¥9.6)",
+            matchPrefixes: ["qwen-max", "qwen3-max", "qwen3"],
+            currency: "CNY",
+            inputPerMillion: 2.4,
+            outputPerMillion: 9.6,
+            cacheReadPerMillion: 0.6,
+            cacheWritePerMillion: nil
+        ),
+        Preset(
+            id: "kimi-k2",
+            label: "Kimi K2 (¥4 / ¥16)",
+            matchPrefixes: ["kimi-k2", "moonshot-v1"],
+            currency: "CNY",
+            inputPerMillion: 4.0,
+            outputPerMillion: 16.0,
+            cacheReadPerMillion: 1.0,
+            cacheWritePerMillion: nil
+        ),
+        Preset(
+            id: "glm-4.5",
+            label: "Zhipu GLM-4.5 / GLM-4 (¥2 / ¥8)",
+            matchPrefixes: ["glm-4.5", "glm-4"],
+            currency: "CNY",
+            inputPerMillion: 2.0,
+            outputPerMillion: 8.0,
+            cacheReadPerMillion: 0.5,
+            cacheWritePerMillion: nil
         )
         ]
     }

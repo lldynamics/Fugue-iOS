@@ -23,7 +23,41 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
     @ObservationIgnored private var audioPlayer: AVAudioPlayer?
     @ObservationIgnored private var activePlayerID: ObjectIdentifier?
     @ObservationIgnored private var cloudSpeechTask: Task<Void, Never>?
+    @ObservationIgnored private var cloudChunkState: CloudChunkPlaybackState?
     @ObservationIgnored private var dictationToken: UUID?
+
+    private final class CloudChunkPlaybackState {
+        let messageID: UUID
+        let personaID: UUID?
+        let chunks: [String]
+        let synthesizer: @Sendable (String) async throws -> Data
+        var nextIndex: Int = 1
+        var prefetchTask: Task<Data, Error>?
+
+        init(
+            messageID: UUID,
+            personaID: UUID?,
+            chunks: [String],
+            synthesizer: @escaping @Sendable (String) async throws -> Data
+        ) {
+            self.messageID = messageID
+            self.personaID = personaID
+            self.chunks = chunks
+            self.synthesizer = synthesizer
+        }
+
+        func cancel() {
+            prefetchTask?.cancel()
+            prefetchTask = nil
+        }
+
+        func startPrefetchIfNeeded() {
+            guard prefetchTask == nil, nextIndex < chunks.count else { return }
+            let text = chunks[nextIndex]
+            let fn = synthesizer
+            prefetchTask = Task { try await fn(text) }
+        }
+    }
     @ObservationIgnored private var audioEngine: AVAudioEngine?
     @ObservationIgnored private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     @ObservationIgnored private var recognitionTask: SFSpeechRecognitionTask?
@@ -134,38 +168,29 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
             return
         }
 
+        let chunks = CloudSpeechSynthesizer.splitForStreaming(cleaned)
+        guard let firstChunk = chunks.first else { return }
         speakingMessageID = messageID
         isSynthesizingCloudSpeech = true
+        let state = CloudChunkPlaybackState(
+            messageID: messageID,
+            personaID: personaID,
+            chunks: chunks,
+            synthesizer: cloudSynthesizer
+        )
+        cloudChunkState = state
         cloudSpeechTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let mp3Data = try await cloudSynthesizer(cleaned)
-                guard !Task.isCancelled, self.speakingMessageID == messageID else {
+                let mp3Data = try await cloudSynthesizer(firstChunk)
+                guard !Task.isCancelled, self.speakingMessageID == messageID, self.cloudChunkState === state else {
                     self.cloudSpeechTask = nil
                     self.isSynthesizingCloudSpeech = false
                     self.deactivateAudioSessionIfIdle()
                     return
                 }
-                let player = try AVAudioPlayer(data: mp3Data)
-                player.delegate = self
-                let playerID = ObjectIdentifier(player)
-                self.audioPlayer = player
-                self.activePlayerID = playerID
-                self.cloudSpeechTask = nil
-                self.isSynthesizingCloudSpeech = false
-                self.activateAudioSession(forRecording: false) { [weak self] err in
-                    guard let self,
-                          self.activePlayerID == playerID,
-                          self.speakingMessageID == messageID else { return }
-                    if err is CancellationError {
-                        self.stopSpeaking()
-                    } else if err != nil || !player.play() {
-                        self.audioPlayer?.stop()
-                        self.audioPlayer = nil
-                        self.activePlayerID = nil
-                        self.speakLocally(messageID: messageID, text: cleaned, personaID: personaID)
-                    }
-                }
+                state.startPrefetchIfNeeded()
+                try self.playCloudChunkAudio(mp3Data, messageID: messageID, fallbackText: cleaned, personaID: personaID)
             } catch is CancellationError {
                 self.cloudSpeechTask = nil
                 self.isSynthesizingCloudSpeech = false
@@ -177,11 +202,91 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
                     self.deactivateAudioSessionIfIdle()
                     return
                 }
+                self.cloudChunkState?.cancel()
+                self.cloudChunkState = nil
                 self.audioPlayer = nil
                 self.activePlayerID = nil
                 self.speakLocally(messageID: messageID, text: cleaned, personaID: personaID)
             }
         }
+    }
+
+    private func playCloudChunkAudio(
+        _ mp3Data: Data,
+        messageID: UUID,
+        fallbackText: String,
+        personaID: UUID?
+    ) throws {
+        let player = try AVAudioPlayer(data: mp3Data)
+        player.delegate = self
+        let playerID = ObjectIdentifier(player)
+        audioPlayer = player
+        activePlayerID = playerID
+        cloudSpeechTask = nil
+        isSynthesizingCloudSpeech = false
+        activateAudioSession(forRecording: false) { [weak self] err in
+            guard let self,
+                  self.activePlayerID == playerID,
+                  self.speakingMessageID == messageID else { return }
+            if err is CancellationError {
+                self.stopSpeaking()
+            } else if err != nil || !player.play() {
+                self.audioPlayer?.stop()
+                self.audioPlayer = nil
+                self.activePlayerID = nil
+                self.cloudChunkState?.cancel()
+                self.cloudChunkState = nil
+                self.speakLocally(messageID: messageID, text: fallbackText, personaID: personaID)
+            }
+        }
+    }
+
+    private func advanceCloudChunkIfNeeded() -> Bool {
+        guard let state = cloudChunkState,
+              state.messageID == speakingMessageID,
+              state.nextIndex < state.chunks.count else {
+            return false
+        }
+        let currentIndex = state.nextIndex
+        let pendingTask = state.prefetchTask ?? Task { try await state.synthesizer(state.chunks[currentIndex]) }
+        state.prefetchTask = nil
+        state.nextIndex += 1
+        isSynthesizingCloudSpeech = true
+        let remainingFallback = state.chunks[currentIndex...].joined(separator: "\n")
+        cloudSpeechTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let mp3Data = try await pendingTask.value
+                guard !Task.isCancelled, self.speakingMessageID == state.messageID, self.cloudChunkState === state else {
+                    self.cloudSpeechTask = nil
+                    self.isSynthesizingCloudSpeech = false
+                    self.deactivateAudioSessionIfIdle()
+                    return
+                }
+                state.startPrefetchIfNeeded()
+                try self.playCloudChunkAudio(
+                    mp3Data,
+                    messageID: state.messageID,
+                    fallbackText: remainingFallback,
+                    personaID: state.personaID
+                )
+            } catch is CancellationError {
+                self.cloudSpeechTask = nil
+                self.isSynthesizingCloudSpeech = false
+                self.deactivateAudioSessionIfIdle()
+            } catch {
+                self.cloudSpeechTask = nil
+                self.isSynthesizingCloudSpeech = false
+                guard !Task.isCancelled, self.speakingMessageID == state.messageID else {
+                    self.deactivateAudioSessionIfIdle()
+                    return
+                }
+                self.cloudChunkState?.cancel()
+                self.cloudChunkState = nil
+                self.speakLocally(messageID: state.messageID, text: remainingFallback, personaID: state.personaID)
+            }
+        }
+        return true
     }
 
     private func speakLocally(messageID: UUID, text: String, personaID: UUID?) {
@@ -223,6 +328,8 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
         onSpeechFinished = nil
         cloudSpeechTask?.cancel()
         cloudSpeechTask = nil
+        cloudChunkState?.cancel()
+        cloudChunkState = nil
         isSynthesizingCloudSpeech = false
         activePlayerID = nil
         if let player = audioPlayer {
@@ -254,6 +361,11 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
             guard let self, self.activePlayerID == finishedID else { return }
             self.activePlayerID = nil
             self.audioPlayer = nil
+            if flag && self.advanceCloudChunkIfNeeded() {
+                return
+            }
+            self.cloudChunkState?.cancel()
+            self.cloudChunkState = nil
             self.speakingMessageID = nil
             let callback = flag ? self.onSpeechFinished : nil
             self.onSpeechFinished = nil
@@ -313,16 +425,28 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
             langCode = Locale.current.identifier
         }
 
-        if let personaID {
-            let prefix = String(langCode.prefix(2)).lowercased()
-            let matching = AVSpeechSynthesisVoice.speechVoices().filter {
-                $0.language.lowercased().hasPrefix(prefix)
+        let prefix = String(langCode.prefix(2)).lowercased()
+        let matching = AVSpeechSynthesisVoice.speechVoices().filter {
+            $0.language.lowercased().hasPrefix(prefix)
+        }
+        if let personaID, matching.count > 1 {
+            let sorted = matching.sorted {
+                if $0.quality != $1.quality { return $0.quality.rawValue > $1.quality.rawValue }
+                return $0.identifier < $1.identifier
             }
-            if matching.count > 1 {
-                let sorted = matching.sorted { $0.identifier < $1.identifier }
-                let idx = Self.personaVoiceBucket(for: personaID) % sorted.count
-                return sorted[idx]
-            }
+            let idx = Self.personaVoiceBucket(for: personaID) % sorted.count
+            return sorted[idx]
+        }
+
+        if let best = matching
+            .filter({ $0.language.lowercased() == langCode.lowercased() || $0.language.lowercased().hasPrefix(prefix) })
+            .max(by: { lhs, rhs in
+                let lhsExact = lhs.language.lowercased() == langCode.lowercased()
+                let rhsExact = rhs.language.lowercased() == langCode.lowercased()
+                if lhsExact != rhsExact { return !lhsExact && rhsExact }
+                return lhs.quality.rawValue < rhs.quality.rawValue
+            }) {
+            return best
         }
 
         return AVSpeechSynthesisVoice(language: langCode) ?? AVSpeechSynthesisVoice(language: Locale.current.identifier)

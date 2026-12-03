@@ -17,6 +17,9 @@ extension ConversationListView {
 
         let list = List {
             if !compact && searchQuery.text.isEmpty {
+                if !isBatchSelecting {
+                    Section { studyEntry }
+                }
                 Section(isExpanded: $padWorkspaceExpanded) {
                     padSpaceSectionRows
                 } header: {
@@ -58,7 +61,8 @@ extension ConversationListView {
                                     showOnlyBookmarked = false
                                 }
                             }
-                            if showOnlyBookmarked || !bookmarkedConversationIDs.isEmpty {
+                            let showingBooksOnlySearch = !searchQuery.text.isEmpty && searchScope == .books
+                            if !showingBooksOnlySearch && (showOnlyBookmarked || !bookmarkedConversationIDs.isEmpty) {
                                 filterChip(title: String(localized: "含收藏"), selected: showOnlyBookmarked) {
                                     showOnlyBookmarked.toggle()
                                 }
@@ -68,9 +72,11 @@ extension ConversationListView {
                                     showBookmarksHub = true
                                 }
                             }
-                            ForEach(tags, id: \.self) { tag in
-                                filterChip(title: tag, selected: selectedFilterTag == tag) {
-                                    selectedFilterTag = (selectedFilterTag == tag) ? nil : tag
+                            if !showingBooksOnlySearch {
+                                ForEach(tags, id: \.self) { tag in
+                                    filterChip(title: tag, selected: selectedFilterTag == tag) {
+                                        selectedFilterTag = (selectedFilterTag == tag) ? nil : tag
+                                    }
                                 }
                             }
                             if !conversations.isEmpty && searchQuery.text.isEmpty {

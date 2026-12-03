@@ -206,15 +206,27 @@ extension MessageRowView {
         .sheet(item: $previewImage) { wrapper in
             ImageFullScreenSheet(image: wrapper.image)
         }
+        .sheet(item: $previewDocument) { doc in
+            SentDocumentPreviewSheet(attachment: doc)
+        }
         .sheet(item: $workshop) { item in NavigationStack { ModelWorkshop(mode: item.mode, initialAttachments: message.attachments, input: item.text) } }
         .sheet(isPresented: $showEditSheet) {
             NavigationStack {
                 VStack(spacing: DS.Spacing.md) {
                     TextEditor(text: $editDraftText)
                         .font(.body)
+                        .scrollContentBackground(.hidden)
+                        .focused($editFieldFocused)
                         .padding(DS.Spacing.sm)
                         .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                                .strokeBorder(DS.Surface.hairline, lineWidth: 1)
+                        )
                         .padding()
+                        .onAppear {
+                            editFieldFocused = true
+                        }
 
                     Text("保存后将生成新的对话分支并保留原有历史记录。")
                         .font(.caption)
@@ -270,21 +282,23 @@ extension MessageRowView {
 
     @ViewBuilder
     func groupReactionsStrip(_ reactions: [GroupReaction]) -> some View {
-        HStack(spacing: DS.Spacing.xs) {
-            ForEach(reactions) { item in
-                HStack(spacing: 3) {
-                    Text(item.emoji)
-                        .font(.caption)
-                    Text(item.memberName)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: DS.Spacing.xs) {
+                ForEach(reactions) { item in
+                    HStack(spacing: 3) {
+                        Text(item.emoji)
+                            .font(.caption)
+                        Text(item.memberName)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, DS.Spacing.sm)
+                    .padding(.vertical, 3)
+                    .background(DS.Surface.subtle, in: Capsule())
+                    .overlay(Capsule().strokeBorder(DS.Surface.hairline, lineWidth: 1))
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(String(localized: "\(item.memberName) 回应了 \(item.emoji)"))
                 }
-                .padding(.horizontal, DS.Spacing.sm)
-                .padding(.vertical, 3)
-                .background(DS.Surface.subtle, in: Capsule())
-                .overlay(Capsule().strokeBorder(DS.Surface.hairline, lineWidth: 1))
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel(String(localized: "\(item.memberName) 回应了 \(item.emoji)"))
             }
         }
     }
@@ -294,7 +308,7 @@ extension MessageRowView {
         VStack(alignment: alignment, spacing: DS.Spacing.xs) {
             let images = items.filter { $0.kind == .image }
             if !images.isEmpty {
-                HStack(spacing: DS.Spacing.xs) {
+                let imageStrip = HStack(spacing: DS.Spacing.xs) {
                     ForEach(images) { att in
                         if let uiImg = att.cachedImage {
                             VStack(alignment: .leading, spacing: 0) {
@@ -328,28 +342,48 @@ extension MessageRowView {
                         }
                     }
                 }
+                if images.count > 1 {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        imageStrip
+                            .padding(.vertical, 1)
+                    }
+                } else {
+                    imageStrip
+                }
             }
 
             ForEach(items.filter { $0.kind == .document }) { doc in
-                HStack(spacing: DS.Spacing.sm) {
-                    Image(systemName: doc.mimeType == "application/pdf" ? "doc.richtext.fill" : "doc.text.fill")
-                        .foregroundStyle(preferences.accentTheme.readableText)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(doc.fileName)
-                            .font(.caption.weight(.medium))
-                            .lineLimit(1)
-                        Text(doc.formattedSize)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                Button {
+                    previewDocument = doc
+                } label: {
+                    HStack(spacing: DS.Spacing.sm) {
+                        Image(systemName: doc.mimeType == "application/pdf" ? "doc.richtext.fill" : "doc.text.fill")
+                            .foregroundStyle(preferences.accentTheme.readableText)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(doc.fileName)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text(doc.formattedSize)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.tertiary)
                     }
+                    .padding(.horizontal, DS.Spacing.md)
+                    .padding(.vertical, DS.Spacing.xs)
+                    .frame(minHeight: DS.TouchTarget.minimum)
+                    .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                            .strokeBorder(DS.Surface.hairline, lineWidth: 1)
+                    )
                 }
-                .padding(.horizontal, DS.Spacing.md)
-                .padding(.vertical, DS.Spacing.xs)
-                .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
-                        .strokeBorder(DS.Surface.hairline, lineWidth: 1)
-                )
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .accessibilityLabel(String(localized: "预览文档 \(doc.fileName)"))
             }
         }
     }

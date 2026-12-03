@@ -7,13 +7,19 @@ import UIKit
 final class ArtifactWebViewExportHandle {
     @ObservationIgnored weak var webView: WKWebView?
     private(set) var isReady = false
+    private(set) var loadFailed = false
 
     func attach(_ webView: WKWebView) {
         self.webView = webView
     }
 
     func markReady() {
+        loadFailed = false
         isReady = true
+    }
+
+    func markFailed() {
+        loadFailed = true
     }
 
     func captureSnapshotPNG() async -> URL? {
@@ -67,16 +73,20 @@ final class ArtifactWebViewExportHandle {
 extension ArtifactPreviewSheet {
     func exportOnDemandPNG() {
         isExporting = true
+        exportError = nil
         Task {
             defer { isExporting = false }
             if let url = await webViewHandle.captureSnapshotPNG() {
                 snapshotFileURL = url
                 sharePayload = ArtifactSharePayload(url: url)
+            } else {
+                exportError = String(localized: "导出 PNG 失败，请确认画布已加载完成后重试。")
             }
         }
     }
 
     func exportOnDemandSVG(normalizedLang: String) {
+        exportError = nil
         if let existing = svgExportURL, FileManager.default.fileExists(atPath: existing.path) {
             sharePayload = ArtifactSharePayload(url: existing)
             return
@@ -88,6 +98,8 @@ extension ArtifactPreviewSheet {
             if let url = await webViewHandle.exportMermaidSVG() {
                 svgExportURL = url
                 sharePayload = ArtifactSharePayload(url: url)
+            } else {
+                exportError = String(localized: "导出 SVG 失败，请确认图表已渲染完成后重试。")
             }
         }
     }

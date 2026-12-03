@@ -92,8 +92,8 @@ struct BookmarksHubSheet: View {
             }
             let speaker: String = {
                 if msg.role == .user { return String(localized: "我") }
-                let display = msg.modelDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !display.isEmpty { return display }
+                let resolved = ArenaSynthesis.visibleSpeakerName(for: msg).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !resolved.isEmpty { return resolved }
                 let provider = msg.providerName.trimmingCharacters(in: .whitespacesAndNewlines)
                 return provider.isEmpty ? String(localized: "助手") : provider
             }()
@@ -264,6 +264,7 @@ struct BookmarksHubSheet: View {
                         onJumpToRoute(ConversationMessageRoute(conversation: conv, messageID: msg.id))
                     } label: {
                         Label("打开对话", systemImage: "arrow.up.right.square")
+                            .frame(minHeight: DS.TouchTarget.minimum)
                     }
                 }
 
@@ -277,6 +278,7 @@ struct BookmarksHubSheet: View {
                         copiedMessageID == entry.id ? String(localized: "已复制") : String(localized: "复制纯文本"),
                         systemImage: copiedMessageID == entry.id ? "checkmark" : "doc.on.doc"
                     )
+                    .frame(minHeight: DS.TouchTarget.minimum)
                 }
 
                 Button {
@@ -293,6 +295,7 @@ struct BookmarksHubSheet: View {
                     }
                 } label: {
                     Label("导出 PDF", systemImage: "doc.richtext")
+                        .frame(minHeight: DS.TouchTarget.minimum)
                 }
 
                 Spacer(minLength: 0)
@@ -305,6 +308,7 @@ struct BookmarksHubSheet: View {
                         onBookmarksChanged()
                     } label: {
                         Image(systemName: "bookmark.slash")
+                            .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
                     }
                     .accessibilityLabel("取消收藏")
                 }
@@ -344,10 +348,10 @@ struct BookmarksHubSheet: View {
         Button(action: action) {
             Text(title)
                 .font(.caption.weight(.medium))
-                .foregroundStyle(selected ? .white : .primary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(selected ? theme.tintColor : DS.Surface.subtle, in: Capsule())
+                .foregroundStyle(selected ? theme.solidForeground : .primary)
+                .padding(.horizontal, 12)
+                .frame(minHeight: DS.TouchTarget.minimum)
+                .background(selected ? theme.solidFill : DS.Surface.subtle, in: Capsule())
         }
         .buttonStyle(.plain)
     }

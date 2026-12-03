@@ -84,7 +84,7 @@ struct ReasoningCardView: View {
                         ScrollViewReader { proxy in
                             ScrollView {
                                 Text(reasoning)
-                                    .font(DS.Typography.prose(size: 14, serif: preferences.literarySerifBody))
+                                    .font(DS.Typography.prose(.subheadline, serif: preferences.literarySerifBody))
                                     .foregroundStyle(.secondary)
                                     .lineSpacing(4.5)
                                     .textSelection(.enabled)
@@ -101,7 +101,7 @@ struct ReasoningCardView: View {
                         }
                     } else {
                         Text(reasoning)
-                            .font(DS.Typography.prose(size: 14, serif: preferences.literarySerifBody))
+                            .font(DS.Typography.prose(.subheadline, serif: preferences.literarySerifBody))
                             .foregroundStyle(.secondary)
                             .lineSpacing(4.5)
                             .textSelection(.enabled)

@@ -89,8 +89,23 @@ enum BookImporter {
     struct ProgressiveImportResult: Sendable {
         let prepared: PreparedBook
         let pdfDataForContinuation: Data?
+        let originalPDFData: Data?
         let remainingPDFPageIndices: [Int]
         let totalPDFPages: Int
+
+        init(
+            prepared: PreparedBook,
+            pdfDataForContinuation: Data?,
+            originalPDFData: Data? = nil,
+            remainingPDFPageIndices: [Int],
+            totalPDFPages: Int
+        ) {
+            self.prepared = prepared
+            self.pdfDataForContinuation = pdfDataForContinuation
+            self.originalPDFData = originalPDFData
+            self.remainingPDFPageIndices = remainingPDFPageIndices
+            self.totalPDFPages = totalPDFPages
+        }
     }
 
     static func read(_ url: URL) throws -> PreparedBook {
@@ -120,6 +135,7 @@ enum BookImporter {
         let id = result.prepared.id
         let existing = try BookLibrary.find(id, in: context)
         let stored: BookVolume
+        let hadOriginal = BookPDFSourceStore.shared.hasOriginalPDF(for: id)
         do {
             if let stagedPDF, let store {
                 // Also cover a kill between publishing the book and starting its worker.
@@ -131,8 +147,12 @@ enum BookImporter {
                 }
                 try store.install(stagedPDF, for: id, initial: .init(remaining: pending.sorted(), total: result.totalPDFPages))
             }
+            if let originalPDF = result.originalPDFData {
+                try BookPDFSourceStore.shared.save(pdfData: originalPDF, for: id)
+            }
             stored = try BookLibrary.store(result.prepared, in: context)
         } catch {
+            if !hadOriginal, result.originalPDFData != nil { BookPDFSourceStore.shared.remove(volumeID: id) }
             if existing == nil, stagedPDF != nil { try? store?.remove(id) }
             throw error
         }
@@ -160,6 +180,7 @@ enum BookImporter {
             return ProgressiveImportResult(
                 prepared: prepared,
                 pdfDataForContinuation: nil,
+                originalPDFData: nil,
                 remainingPDFPageIndices: [],
                 totalPDFPages: 0
             )
@@ -207,6 +228,7 @@ enum BookImporter {
         return ProgressiveImportResult(
             prepared: prepared,
             pdfDataForContinuation: remainingOCR.isEmpty ? nil : data,
+            originalPDFData: data,
             remainingPDFPageIndices: remainingOCR,
             totalPDFPages: pdf.pageCount
         )

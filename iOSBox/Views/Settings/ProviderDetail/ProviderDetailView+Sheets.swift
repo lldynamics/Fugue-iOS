@@ -252,9 +252,14 @@ extension ProviderDetailView {
             Form {
                 if let saveError { Text(saveError).foregroundStyle(DS.StatusText.error) }
                 Section {
+                    let parsedCount = newExtraKeyInput
+                        .components(separatedBy: CharacterSet.newlines.union(CharacterSet(charactersIn: ",;，；")))
+                        .map { LLMClient.sanitizedAPIKey($0) }
+                        .filter { !$0.isEmpty }
+                        .count
                     HStack(alignment: .top, spacing: 8) {
-                        SecureField("输入或粘贴备用 API Key（支持换行或逗号批量粘贴多个）", text: $newExtraKeyInput)
-                            .lineLimit(1...5)
+                        TextField("输入或粘贴备用 API Key（支持换行或逗号批量粘贴多个）", text: $newExtraKeyInput, axis: .vertical)
+                            .lineLimit(2...6)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .font(.subheadline.monospaced())
@@ -272,6 +277,11 @@ extension ProviderDetailView {
                                 .background(Color.secondary.opacity(0.14), in: Capsule())
                         }
                         .buttonStyle(.plain)
+                    }
+                    if parsedCount > 0 {
+                        Label("已识别 \(parsedCount) 把有效 Key", systemImage: "key.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 } footer: {
                     Text("支持一次粘贴多把 Key（按换行或逗号自动拆分去重）。多个 API Key 会按轮询分摊请求；遇 429 限流或 401/402/403 异常时自动冷却并秒切下一个 Key。")

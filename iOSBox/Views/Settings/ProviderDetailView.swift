@@ -44,6 +44,7 @@ struct ProviderDetailView: View {
     @State var editingCredentialID: UUID?
     var editsCurrentAccount: Bool { editingCredentialID == provider.credentialID }
     @State var editedAddress: String?
+    @State var pendingOriginChange: (address: String, newProtocol: APIProtocolType?)?
     @State var apiKeyInput: String = ""
     @State var revealAPIKey: Bool = false
     @State var keyCoordinator: APIKeySaveCoordinator?

@@ -72,7 +72,9 @@ struct ComposerBarView: View {
                     },
                     onSelectPreset: { preset in
                         conversation.applyPreset(preset)
+                        try? modelContext.save()
                         draft.text = ""
+                        preferences.triggerLightHaptic()
                     }
                 )
             } else if showMentionPopover {

@@ -152,7 +152,7 @@ struct CoachStudyJournalView: View {
                 FugueSealMark(character: "評", size: 18, theme: theme)
                     .padding(.top, 2)
                 Text(entry.tutorSummary)
-                    .font(DS.Typography.prose(size: 14, serif: preferences.literarySerifBody))
+                    .font(DS.Typography.prose(.subheadline, serif: preferences.literarySerifBody))
                     .foregroundStyle(.primary)
                     .lineSpacing(4)
             }
@@ -208,6 +208,11 @@ struct CoachStudyJournalView: View {
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("朗读地道表达")
+                            }
+                            if !pair.note.isEmpty {
+                                Text(pair.note)
+                                    .font(.caption2)
+                                    .foregroundStyle(DS.Surface.inkSecondary)
                             }
                         }
                         .padding(8)
@@ -265,6 +270,11 @@ struct CoachStudyJournalView: View {
                             Text("地道：\(recast)")
                                 .font(.system(size: 13.5, weight: .semibold, design: .serif))
                                 .foregroundStyle(DS.AccentTheme.teal.readableText)
+                        }
+                        if let correction = turn.grammarCorrection, !correction.isEmpty {
+                            Text(correction)
+                                .font(.caption2)
+                                .foregroundStyle(DS.Surface.inkSecondary)
                         }
                     }
                     Spacer()
@@ -368,7 +378,7 @@ private struct CoachSessionUsageRow: View {
     }
 
     var body: some View {
-        let stages: [RequestKind] = [.practiceVoice, .practiceTranscription, .practiceReview]
+        let stages: [RequestKind] = [.practiceVoice, .practiceTranscription, .practiceReview, .studyGeneration]
         let billed = records.filter { stages.contains($0.kind) }
         if !billed.isEmpty {
             let costs = RequestLedger.costs(billed)
@@ -382,7 +392,7 @@ private struct CoachSessionUsageRow: View {
                 Image(systemName: "chart.bar.xaxis")
                     .font(.caption2)
                     .foregroundStyle(DS.Surface.inkSecondary)
-                Text("语音请求 \(billed.count) 次 · 输入 \(inTokens) / 输出 \(outTokens) tok")
+                Text("陪练与复盘 \(billed.count) 次 · 输入 \(inTokens) / 输出 \(outTokens) tok")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(DS.Surface.inkSecondary)
                 if !costSummary.isEmpty {

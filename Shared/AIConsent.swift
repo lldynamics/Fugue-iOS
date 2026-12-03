@@ -36,7 +36,11 @@ final class AIConsentGate {
 
     func approve(_ id: UUID) {
         guard let request = pending, request.id == id else { return }
-        guard request.isCurrent() else { requestChanged = true; return }
+        guard request.isCurrent() else {
+            pending = nil
+            requestChanged = true
+            return
+        }
         pending = nil
         AppCompliance.setAcceptedAIDisclosure(true, defaults: defaults)
         AppCompliance.acceptAutomaticRecipients(request.automaticScopes, defaults: defaults)

@@ -55,17 +55,35 @@ struct NewChatDefaultsView: View {
                 .accessibilityIdentifier("newChat.defaultAssistant")
             } footer: { Text("只应用于新对话。助手绑定的知识库可在每次发送前关闭。") }
 
-            if !targets.isEmpty || preferences.defaultUtilityTargetID != nil {
-                Section {
+            Section {
+                OnDeviceUtilityToggle()
+                if !targets.isEmpty || preferences.defaultUtilityTargetID != nil {
                     UtilityModelPicker(targets: targets)
-                } footer: {
-                    Text("用于自动生成标题、长对话滚动摘要与好友记忆提取。建议选择轻量低价模型，可在高价旗舰模型聊天时大幅降低后台消耗。")
                 }
+            } footer: {
+                Text("用于自动生成标题、长对话滚动摘要与好友记忆提取。开启本机 Apple 智能后优先零费用离线处理，不可用时自动回退所选轻量辅助模型。")
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(DS.Surface.grouped)
         .navigationTitle("新对话默认设置")
         .sheet(isPresented: $connecting) {
             FirstModelSetupSheet { preferences.defaultTargetID = $0.id }
+        }
+    }
+}
+
+struct OnDeviceUtilityToggle: View {
+    @State private var preferences = AppPreferences.shared
+
+    var body: some View {
+        let availability = OnDeviceAssistantService.availability()
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle("优先使用本机 Apple 智能处理辅助任务", isOn: $preferences.preferOnDeviceUtilityTasks)
+                .accessibilityIdentifier("newChat.preferOnDeviceUtility")
+            Text(availability.statusLabel)
+                .font(.caption)
+                .foregroundStyle(availability.isAvailable ? Color.secondary : Color.orange)
         }
     }
 }

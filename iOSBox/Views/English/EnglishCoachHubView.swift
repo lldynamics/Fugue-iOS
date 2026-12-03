@@ -32,6 +32,7 @@ struct EnglishCoachHubView: View {
 
     @Environment(\.modelContext) private var modelContext
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
 
     @State private var store = EnglishCoachStore.shared
@@ -134,10 +135,8 @@ struct EnglishCoachHubView: View {
                             }
                         }
 
-                        if store.hasCompletedOnboarding {
-                            ToolbarItem(placement: .topBarTrailing) {
-                                toolbarModelMenu
-                            }
+                        ToolbarItem(placement: .topBarTrailing) {
+                            toolbarModelMenu
                         }
                     }
             }
@@ -149,200 +148,241 @@ struct EnglishCoachHubView: View {
     }
 
     private var coachBodyContent: some View {
-        Group {
-            if let failure = store.loadFailure {
-                recoveryView(failure)
-            } else if !store.hasCompletedOnboarding && selectedTab == .today && initialFreeSessionID == nil {
-                onboardingScrollContent
-            } else {
-                VStack(spacing: 0) {
-                    HStack(spacing: DS.Spacing.sm) {
-                        Picker("语习栏目", selection: $selectedTab) {
-                            ForEach(CoachTab.allCases) { tab in
-                                Text(tab.title).tag(tab)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .frame(maxWidth: horizontalSizeClass == .regular ? 520 : nil)
-
-                        if horizontalSizeClass == .regular {
-                            Spacer(minLength: DS.Spacing.sm)
-                        }
-
-                        if embeddedInSplitWorkspace {
-                            toolbarModelMenu
-                        }
+        coachMainLayout
+            .background(DS.Surface.grouped.ignoresSafeArea())
+            .overlay(alignment: .bottom) {
+                if let toastMessage {
+                    Text(toastMessage)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(theme.solidForeground)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(theme.solidFill, in: Capsule())
+                        .shadow(color: Color.black.opacity(0.18), radius: 10, x: 0, y: 4)
+                        .padding(.bottom, 16)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .aiConsentSheet(consent)
+            .confirmationDialog("归档本课", isPresented: Binding(
+                get: { archiveOptionsLesson != nil }, set: { if !$0 { archiveOptionsLesson = nil } }
+            ), presenting: archiveOptionsLesson) { lesson in
+                Button("生成 AI 总结并归档") { requestJournalSummary(for: lesson) }
+                Button("仅保存到学习日志") {
+                    guard store.activeLesson?.id == lesson.id else { return }
+                    archiveLesson(summary: lesson.journalSummary, updatedNotes: nil)
+                }
+                Button("取消", role: .cancel) {}
+            }
+            .sheet(isPresented: $showQuickKeySetup) {
+                QuickKeySetupSheet()
+            }
+            .sheet(item: $activeStudioTarget) { target in
+                CoachRoleplayStudioView(target: target, providers: providers) {
+                    withAnimation(.snappy) {
+                        selectedTab = .journal
                     }
-                    .frame(maxWidth: 1120)
-                    .padding(.horizontal, DS.Spacing.lg)
-                    .padding(.vertical, DS.Spacing.sm)
-                    .frame(maxWidth: .infinity)
-                    .background(DS.Surface.drawer)
+                    showToast(String(localized: "本次实战已归档至学习日志"))
+                }
+            }
+            .sheet(isPresented: $showProfileEditor) {
+                learnerProfileEditorSheet
+            }
+            .sheet(isPresented: $showTutorNotesEditor) {
+                tutorNotesEditorSheet
+            }
+            .alert("指定今日想练的场景", isPresented: $showCustomTopicAlert) {
+                TextField("例如：向外国同事解释线上 Bug 原因、机场改签航班…", text: $customTopicDraft)
+                Button("取消", role: .cancel) { customTopicDraft = "" }
+                Button("立即备课") {
+                    let directive = customTopicDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    customTopicDraft = ""
+                    generateTodayLesson(customDirective: directive.isEmpty ? nil : directive)
+                }
+            } message: {
+                Text("AI 外教会结合你的学情记忆，围绕该主题定制表达与跟读句。")
+            }
+            .alert("手动添加跟读练习词", isPresented: $showAddWeakWordAlert) {
+                TextField("输入英文单词，如 schedule / rural", text: $newWeakWordDraft)
+                    .textInputAutocapitalization(.never)
+                Button("取消", role: .cancel) { newWeakWordDraft = "" }
+                Button("添加") {
+                    let word = newWeakWordDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    newWeakWordDraft = ""
+                    if !word.isEmpty {
+                        store.recordWeakWord(word)
+                        store.save()
+                    }
+                }
+            }
+            .alert(
+                "私教提示",
+                isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })
+            ) {
+                if resolvedModelTuple == nil {
+                    Button("秒配模型 Key") {
+                        errorMessage = nil
+                        showQuickKeySetup = true
+                    }
+                }
+                Button("好", role: .cancel) { errorMessage = nil }
+            } message: {
+                Text(errorMessage ?? "")
+            }
+            .onAppear {
+                onboardingDraft = store.profile
+                store.absorbLegacyVoicePracticeIfNeeded(in: modelContext)
+                if let resumeID = initialFreeSessionID, let existing = store.freeSession(id: resumeID) {
+                    selectedTab = .freePractice
+                    activeStudioTarget = .freePractice(sessionID: existing.id, initialMode: existing.lastMode)
+                }
+            }
+            .onDisappear {
+                speechCoach.stopSpeaking()
+                speechCoach.stopRecording()
+            }
+    }
 
-                    Divider().overlay(DS.Surface.hairline)
-
-                    ScrollView {
-                        Group {
-                            switch selectedTab {
-                            case .today:
-                                EnglishTodayLessonView(
-                                    providers: providers,
-                                    consent: consent,
-                                    isGeneratingLesson: isGeneratingLesson,
-                                    coachingDrillID: coachingDrillID,
-                                    isArchivingLesson: isArchivingLesson,
-                                    hasReadyModel: resolvedModelTuple != nil,
-                                    onGenerateLesson: { generateTodayLesson(customDirective: $0) },
-                                    onLoadSample: { loadSampleLesson() },
-                                    onResumeLesson: { lesson in
-                                        do { try store.setActiveLesson(lesson) }
-                                        catch { errorMessage = error.localizedDescription }
-                                    },
-                                    onShowCustomTopic: { showCustomTopicAlert = true },
-                                    onShowQuickKeySetup: { showQuickKeySetup = true },
-                                    onEvaluateDrill: { id, summary in
-                                        store.recordShadowingEvaluation(drillID: id, evaluation: summary)
-                                    },
-                                    onRequestDrillCoach: { requestShadowingCoach(for: $0) },
-                                    onOpenStudio: { mode in
-                                        activeStudioTarget = .dailyEnglishLesson(initialMode: mode)
-                                    },
-                                    onArchiveLesson: { archiveCurrentLessonDirectly($0) },
-                                    onToast: showToast
-                                )
-
-                            case .freePractice:
-                                FreeLanguagePracticeView(providers: providers) { sessionID, mode in
-                                    activeStudioTarget = .freePractice(sessionID: sessionID, initialMode: mode)
-                                }
-
-                            case .memory:
-                                CoachReviewAndMemoryView(
-                                    providers: providers,
-                                    consent: consent,
-                                    onEditProfile: {
-                                        onboardingDraft = store.profile
-                                        showProfileEditor = true
-                                    },
-                                    onEditTutorNotes: {
-                                        tutorNotesDraft = store.memory.tutorNotes
-                                        showTutorNotesEditor = true
-                                    },
-                                    onAddWeakWord: { showAddWeakWordAlert = true }
-                                )
-
-                            case .journal:
-                                CoachStudyJournalView(
-                                    providers: providers,
-                                    consent: consent,
-                                    showKPIHeader: true,
-                                    onStartTodayLesson: { selectedTab = .today },
-                                    onExportedConversation: { chat in
-                                        onOpenConversation?(chat)
-                                        onClose?()
-                                    },
-                                    onToast: showToast
-                                )
-                            }
-                        }
+    @ViewBuilder
+    private var coachMainLayout: some View {
+        if let failure = store.loadFailure {
+            recoveryView(failure)
+        } else if !store.hasCompletedOnboarding && selectedTab == .today && initialFreeSessionID == nil {
+            onboardingScrollContent
+        } else {
+            VStack(spacing: 0) {
+                coachStorageWarningBanner
+                coachTabHeaderBar
+                Divider().overlay(DS.Surface.hairline)
+                ScrollView {
+                    coachTabContent
                         .frame(maxWidth: 1120)
                         .padding(DS.Spacing.lg)
                         .frame(maxWidth: .infinity)
-                    }
                 }
             }
         }
-        .background(DS.Surface.grouped.ignoresSafeArea())
-        .overlay(alignment: .bottom) {
-            if let toastMessage {
-                Text(toastMessage)
+    }
+
+    @ViewBuilder
+    private var coachStorageWarningBanner: some View {
+        if let storageErr = store.storageError, !storageErr.isEmpty {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(DS.StatusText.warning)
+                Text("进度保存失败：\(storageErr)")
+                    .font(.caption)
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 0)
+                Button("重试保存") { store.save() }
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(theme.solidForeground)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(theme.solidFill, in: Capsule())
-                    .shadow(color: Color.black.opacity(0.18), radius: 10, x: 0, y: 4)
-                    .padding(.bottom, 16)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
             }
+            .padding(.horizontal, DS.Spacing.md)
+            .padding(.vertical, DS.Spacing.xs)
+            .background(Color.orange.opacity(0.14))
         }
-        .aiConsentSheet(consent)
-        .confirmationDialog("归档本课", isPresented: Binding(
-            get: { archiveOptionsLesson != nil }, set: { if !$0 { archiveOptionsLesson = nil } }
-        ), presenting: archiveOptionsLesson) { lesson in
-            Button("生成 AI 总结并归档") { requestJournalSummary(for: lesson) }
-            Button("仅保存到学习日志") {
-                guard store.activeLesson?.id == lesson.id else { return }
-                archiveLesson(summary: lesson.journalSummary, updatedNotes: nil)
-            }
-            Button("取消", role: .cancel) {}
-        }
-        .sheet(isPresented: $showQuickKeySetup) {
-            QuickKeySetupSheet()
-        }
-        .sheet(item: $activeStudioTarget) { target in
-            CoachRoleplayStudioView(target: target, providers: providers) {
-                withAnimation(.snappy) {
-                    selectedTab = .journal
-                }
-                showToast(String(localized: "本次实战已归档至学习日志"))
-            }
-        }
-        .sheet(isPresented: $showProfileEditor) {
-            learnerProfileEditorSheet
-        }
-        .sheet(isPresented: $showTutorNotesEditor) {
-            tutorNotesEditorSheet
-        }
-        .alert("指定今日想练的场景", isPresented: $showCustomTopicAlert) {
-            TextField("例如：向外国同事解释线上 Bug 原因、机场改签航班…", text: $customTopicDraft)
-            Button("取消", role: .cancel) { customTopicDraft = "" }
-            Button("立即备课") {
-                let directive = customTopicDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                customTopicDraft = ""
-                generateTodayLesson(customDirective: directive.isEmpty ? nil : directive)
-            }
-        } message: {
-            Text("AI 外教会结合你的学情记忆，围绕该主题定制表达与跟读句。")
-        }
-        .alert("手动添加跟读练习词", isPresented: $showAddWeakWordAlert) {
-            TextField("输入英文单词，如 schedule / rural", text: $newWeakWordDraft)
-                .textInputAutocapitalization(.never)
-            Button("取消", role: .cancel) { newWeakWordDraft = "" }
-            Button("添加") {
-                let word = newWeakWordDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                newWeakWordDraft = ""
-                if !word.isEmpty {
-                    store.recordWeakWord(word)
-                    store.save()
+    }
+
+    private var coachTabHeaderBar: some View {
+        HStack(spacing: DS.Spacing.sm) {
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    Picker("语习栏目", selection: $selectedTab) {
+                        ForEach(CoachTab.allCases) { tab in
+                            Text(tab.title).tag(tab)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                } else {
+                    Picker("语习栏目", selection: $selectedTab) {
+                        ForEach(CoachTab.allCases) { tab in
+                            Text(tab.title).tag(tab)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: horizontalSizeClass == .regular ? 520 : nil)
                 }
             }
-        }
-        .alert(
-            "私教提示",
-            isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })
-        ) {
-            if resolvedModelTuple == nil {
-                Button("秒配模型 Key") {
-                    errorMessage = nil
-                    showQuickKeySetup = true
-                }
+
+            if horizontalSizeClass == .regular {
+                Spacer(minLength: DS.Spacing.sm)
             }
-            Button("好", role: .cancel) { errorMessage = nil }
-        } message: {
-            Text(errorMessage ?? "")
-        }
-        .onAppear {
-            onboardingDraft = store.profile
-            store.absorbLegacyVoicePracticeIfNeeded(in: modelContext)
-            if let resumeID = initialFreeSessionID, let existing = store.freeSession(id: resumeID) {
-                selectedTab = .freePractice
-                activeStudioTarget = .freePractice(sessionID: existing.id, initialMode: existing.lastMode)
+
+            if embeddedInSplitWorkspace {
+                toolbarModelMenu
             }
         }
-        .onDisappear {
-            speechCoach.stopSpeaking()
-            speechCoach.stopRecording()
+        .frame(maxWidth: 1120)
+        .padding(.horizontal, DS.Spacing.lg)
+        .padding(.vertical, DS.Spacing.sm)
+        .frame(maxWidth: .infinity)
+        .background(DS.Surface.drawer)
+    }
+
+    @ViewBuilder
+    private var coachTabContent: some View {
+        switch selectedTab {
+        case .today:
+            EnglishTodayLessonView(
+                providers: providers,
+                consent: consent,
+                isGeneratingLesson: isGeneratingLesson,
+                coachingDrillID: coachingDrillID,
+                isArchivingLesson: isArchivingLesson,
+                hasReadyModel: resolvedModelTuple != nil,
+                onGenerateLesson: { generateTodayLesson(customDirective: $0) },
+                onLoadSample: { loadSampleLesson() },
+                onResumeLesson: { lesson in
+                    do { try store.setActiveLesson(lesson) }
+                    catch { errorMessage = error.localizedDescription }
+                },
+                onShowCustomTopic: { showCustomTopicAlert = true },
+                onShowQuickKeySetup: { showQuickKeySetup = true },
+                onEvaluateDrill: { id, summary in
+                    store.recordShadowingEvaluation(drillID: id, evaluation: summary)
+                },
+                onRequestDrillCoach: { requestShadowingCoach(for: $0) },
+                onOpenStudio: { mode in
+                    activeStudioTarget = .dailyEnglishLesson(initialMode: mode)
+                },
+                onArchiveLesson: { archiveCurrentLessonDirectly($0) },
+                onToast: showToast
+            )
+
+        case .freePractice:
+            FreeLanguagePracticeView(providers: providers) { sessionID, mode in
+                activeStudioTarget = .freePractice(sessionID: sessionID, initialMode: mode)
+            }
+
+        case .memory:
+            CoachReviewAndMemoryView(
+                providers: providers,
+                consent: consent,
+                onEditProfile: {
+                    onboardingDraft = store.profile
+                    showProfileEditor = true
+                },
+                onEditTutorNotes: {
+                    tutorNotesDraft = store.memory.tutorNotes
+                    showTutorNotesEditor = true
+                },
+                onAddWeakWord: { showAddWeakWordAlert = true }
+            )
+
+        case .journal:
+            CoachStudyJournalView(
+                providers: providers,
+                consent: consent,
+                showKPIHeader: true,
+                onStartTodayLesson: { selectedTab = .today },
+                onExportedConversation: { chat in
+                    onOpenConversation?(chat)
+                    onClose?()
+                },
+                onToast: showToast
+            )
         }
     }
 
@@ -428,7 +468,7 @@ struct EnglishCoachHubView: View {
                     }
 
                     Text("告别死背固定教材。模型外教会根据你的水平、职业兴趣与每次开口暴露的薄弱点，动态生成专属微课、双模语音实战与科学间隔复习。")
-                        .font(DS.Typography.prose(size: 14.5, serif: preferences.literarySerifBody))
+                        .font(DS.Typography.prose(.subheadline, serif: preferences.literarySerifBody))
                         .foregroundStyle(DS.Surface.inkSecondary)
                         .lineSpacing(4)
                 }
@@ -796,13 +836,18 @@ struct EnglishCoachHubView: View {
                 defer { isArchivingLesson = false }
                 guard let currentLesson = store.activeLesson, currentLesson.id == lesson.id else { return }
                 let noteVersion = store.memory.tutorNotesUpdatedAt
-                let result = try? await EnglishTutorLLMService.summarizeLessonForJournal(
-                    lesson: currentLesson, profile: store.profile, memory: store.memory,
-                    destination: destination, context: modelContext
-                )
-                guard !Task.isCancelled, store.activeLesson?.id == lesson.id else { return }
-                let updatedNotes = noteVersion == store.memory.tutorNotesUpdatedAt ? result?.updatedTutorNotes : nil
-                archiveLesson(summary: result?.tutorSummary ?? currentLesson.journalSummary, updatedNotes: updatedNotes)
+                do {
+                    let result = try await EnglishTutorLLMService.summarizeLessonForJournal(
+                        lesson: currentLesson, profile: store.profile, memory: store.memory,
+                        destination: destination, context: modelContext
+                    )
+                    guard !Task.isCancelled, store.activeLesson?.id == lesson.id else { return }
+                    let updatedNotes = noteVersion == store.memory.tutorNotesUpdatedAt ? result.updatedTutorNotes : nil
+                    archiveLesson(summary: result.tutorSummary, updatedNotes: updatedNotes)
+                } catch is CancellationError {
+                } catch {
+                    errorMessage = String(localized: "生成 AI 日志总结失败：\(error.localizedDescription)")
+                }
             }
         }
     }

@@ -114,6 +114,11 @@ enum ShortcutService {
             }
             return matched.id
         }
+        if let defaultID = AppPreferences.shared.defaultTargetID,
+           let defaultTarget = ready.first(where: { $0.id == defaultID }),
+           (!requiresVision || defaultTarget.supportsVision) {
+            return defaultTarget.id
+        }
         if requiresVision, let visionTarget = ready.first(where: \.supportsVision) {
             return visionTarget.id
         }

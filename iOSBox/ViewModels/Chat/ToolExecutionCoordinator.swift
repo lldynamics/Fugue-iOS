@@ -32,14 +32,24 @@ final class ToolExecutionCoordinator {
         searchHandler: @escaping @Sendable (String) async throws -> SearchEvidence,
         webpageReader: (@Sendable (URL) async throws -> ReadablePage)?,
         reloadSnapshots: @escaping @MainActor ([UUID], UUID) -> [KnowledgeDocumentSnapshot],
-        approvalGate: (@Sendable (URL) async -> WebpageApprovalDecision)?
+        approvalGate: (@Sendable (URL) async -> WebpageApprovalDecision)?,
+        mcpApprovalGate: (@Sendable (MCPToolApprovalRequest) async -> WebpageApprovalDecision)? = nil
     ) async -> AgentToolRunner.ExecutionOutput {
         let conversationID = conversation.id
         let start = ContinuousClock.now
+        if MCPServerStore.isMCPToolName(call.name) {
+            let output = await MCPServerStore.shared.executeToolCall(call, approval: mcpApprovalGate)
+            if ChatEngine.isAlive(message) {
+                var meta = message.assistanceMetadata
+                meta.toolCalls.append(output.record)
+                message.assistanceMetadata = meta
+            }
+            return output
+        }
         var searchRecord: RequestRecord?
         if call.name == "web_search" {
             let r = RequestRecord(
-                target: TavilySearchClient.ledgerTarget,
+                target: WebSearchClient.ledgerTarget,
                 spec: nil,
                 conversationID: conversationID,
                 messageID: message.id,
@@ -121,7 +131,7 @@ final class ToolExecutionCoordinator {
             if let err = output.error, ChatEngine.isCancellation(err) {
                 searchRecord.finish(.cancelled, elapsedMs: elapsed)
             } else {
-                if case SearchError.http(let code)? = output.error {
+                if let code = (output.error as? SearchError)?.httpStatusCode {
                     searchRecord.httpStatus = code
                 }
                 searchRecord.finish(output.record.succeeded ? .succeeded : .failed, elapsedMs: elapsed)

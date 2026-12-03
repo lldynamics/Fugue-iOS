@@ -217,7 +217,7 @@ final class RollingContextSummaryStore {
     static let batchInputTokenBudget = 8192
     static let systemInstruction = "Summarize the earlier conversation turns into concise bullet points preserving key facts, decisions, user preferences, names, and open tasks. Output only the summary in the same language as the conversation, under 350 words."
 
-    static func nextBatch(previousSummary: String?, messages: ArraySlice<ChatMessage>) -> (prompt: String, count: Int) {
+    static func nextBatch(previousSummary: String?, messages: ArraySlice<ChatMessage>, maximumCharacters: Int? = nil) -> (prompt: String, count: Int) {
         var prompt = ""
         if let previousSummary, !previousSummary.isEmpty {
             prompt += "Previous summary:\n" + String(previousSummary.unicodeScalars.prefix(2400)) + "\n\n"
@@ -232,6 +232,7 @@ final class RollingContextSummaryStore {
             let line = "\n\(speaker): \(excerpt)"
             let cost = TokenEstimator.estimateTokens(for: line)
             guard cost <= remaining else { break }
+            if let maximumCharacters, prompt.count + line.count > maximumCharacters { break }
             prompt += line
             count += 1
             remaining -= cost

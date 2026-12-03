@@ -200,6 +200,7 @@ struct EnglishShadowingDrill: Codable, Identifiable, Equatable, Sendable {
     var translationZh: String
     var focusTip: String
     var bestScore: Int? = nil
+    var lastScore: Int? = nil
     var lastSpokenTranscript: String? = nil
     var lastEvaluationTokens: [ShadowingWordResult]? = nil
     var aiCoachFeedback: String? = nil

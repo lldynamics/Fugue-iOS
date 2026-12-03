@@ -92,7 +92,7 @@ extension ConversationListView {
     private var phoneInboxStack: some View {
         NavigationStack(path: $phonePath) {
             PhoneInboxView(
-                conversations: conversations, theme: theme,
+                conversations: conversations, theme: theme, studyEntry: studyEntry,
                 preview: { conversationPreview($0, font: .subheadline) },
                 openConversation: openConversation,
                 resumeDraft: { openPhoneChat($0, entry: .writing) },

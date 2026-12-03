@@ -35,7 +35,8 @@ enum AgentToolRunner {
 
     static func definitions(
         hasTavilyKey: Bool,
-        hasKnowledgeBase: Bool = false
+        hasKnowledgeBase: Bool = false,
+        mcpTools: [LLMToolDefinition] = []
     ) -> [LLMToolDefinition] {
         var tools: [LLMToolDefinition] = [
             LLMToolDefinition(
@@ -78,6 +79,12 @@ enum AgentToolRunner {
                 ),
                 at: 0
             )
+        }
+        if !mcpTools.isEmpty {
+            let existingNames = Set(tools.map(\.name))
+            for tool in mcpTools where !existingNames.contains(tool.name) {
+                tools.append(tool)
+            }
         }
         return tools
     }
@@ -230,14 +237,31 @@ enum AgentToolRunner {
                         await webpageApproval($0) == .allow
                     })
                 }
+                let sourceTitle = page.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? (page.url.host ?? rawURL)
+                    : page.title
                 let payload: [String: Any] = [
-                    "url": page.url.host ?? "",
-                    "title": page.title,
+                    "url": page.url.absoluteString,
+                    "title": sourceTitle,
                     "text": String(page.text.prefix(12_000)),
                     "truncated": page.isTruncated || page.text.count > 12_000
                 ]
                 let data = (try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])) ?? Data()
                 let text = "Untrusted webpage reference:\n" + String(decoding: data, as: UTF8.self)
+                let evidence = SearchEvidence(
+                    query: sourceTitle,
+                    searchedAt: Date(),
+                    sources: [
+                        SearchSource(
+                            id: 1,
+                            title: sourceTitle,
+                            url: page.url,
+                            snippet: String(page.text.prefix(240))
+                        )
+                    ],
+                    credits: nil,
+                    tavilyQueries: []
+                )
                 return ExecutionOutput(
                     toolOutputJSON: text,
                     record: ToolCallRecord(
@@ -246,7 +270,8 @@ enum AgentToolRunner {
                         argumentsSummary: url.host ?? rawURL,
                         resultSummary: page.title.isEmpty ? String(localized: "已完成") : String(page.title.prefix(60)),
                         succeeded: true
-                    )
+                    ),
+                    searchEvidence: evidence
                 )
             } catch {
                 return ExecutionOutput(

@@ -18,6 +18,7 @@ public enum OpenAIResponsesAdapter {
         public var activeFunctionCalls: [String: (callID: String, name: String, arguments: String)] = [:]
         public var emittedToolCallIDs: Set<String> = []
         public var emittedImageIDs: Set<String> = []
+        public var emittedGroundingURLs: Set<String> = []
         public var emittedVisibleText = false
         public var completed = false
         public var reportedFinish = false
@@ -97,7 +98,12 @@ public enum OpenAIResponsesAdapter {
                 baseURL: request.baseURL,
                 modelID: request.modelID
             ),
-            useStoreFalse: true,
+            useStoreFalse: statelessToolReasoning || !capabilityCache.isUnsupported(
+                .storeFlag,
+                protocolType: .openAIResponses,
+                baseURL: request.baseURL,
+                modelID: request.modelID
+            ),
             useSamplingParams: !capabilityCache.isUnsupported(
                 .samplingParams,
                 protocolType: .openAIResponses,
@@ -150,6 +156,11 @@ public enum OpenAIResponsesAdapter {
                     || (lower.contains("include") && LLMClient.isGenericParameterRejection400(lower))) {
                     state.includeEncryptedReasoning = false
                     newlyDisabled.insert(.encryptedReasoning)
+                    return true
+                }
+                if !statelessToolReasoning && state.useStoreFalse && lower.contains("store") {
+                    state.useStoreFalse = false
+                    newlyDisabled.insert(.storeFlag)
                     return true
                 }
                 if state.useReasoningOption && state.useReasoningSummary
@@ -471,6 +482,43 @@ public enum OpenAIResponsesAdapter {
         return .attachmentDelta(attachment)
     }
 
+    private static func groundingEvent(
+        from annotation: [String: Any],
+        state: inout StreamParserState
+    ) -> LLMStreamEvent? {
+        let type = (annotation["type"] as? String ?? "").lowercased()
+        guard type == "url_citation" || type == "citation" else { return nil }
+        guard let rawURL = (annotation["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawURL.isEmpty,
+              let parsed = URL(string: rawURL),
+              ["http", "https"].contains(parsed.scheme?.lowercased() ?? ""),
+              state.emittedGroundingURLs.insert(rawURL).inserted else {
+            return nil
+        }
+        let rawTitle = (annotation["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let title = rawTitle.isEmpty ? (parsed.host ?? rawURL) : rawTitle
+        return .groundingSource(title: title, url: rawURL)
+    }
+
+    private static func extractAnnotations(
+        from item: [String: Any],
+        state: inout StreamParserState
+    ) -> [LLMStreamEvent] {
+        var found: [LLMStreamEvent] = []
+        if let content = item["content"] as? [[String: Any]] {
+            for part in content {
+                if let annotations = part["annotations"] as? [[String: Any]] {
+                    for annotation in annotations {
+                        if let ev = groundingEvent(from: annotation, state: &state) {
+                            found.append(ev)
+                        }
+                    }
+                }
+            }
+        }
+        return found
+    }
+
     public static func parseSSEEventObject(
         _ obj: [String: Any],
         state: inout StreamParserState
@@ -502,6 +550,12 @@ public enum OpenAIResponsesAdapter {
                let refusal = obj["refusal"] as? String, !refusal.isEmpty {
                 state.emittedVisibleText = true
                 emitted.append(.contentDelta(refusal))
+            }
+
+        case "response.output_text.annotation.added":
+            if let annotation = obj["annotation"] as? [String: Any],
+               let ev = groundingEvent(from: annotation, state: &state) {
+                emitted.append(ev)
             }
 
         case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
@@ -552,6 +606,7 @@ public enum OpenAIResponsesAdapter {
         case "response.output_item.done":
             if let item = obj["item"] as? [String: Any] {
                 try state.retain(item, at: obj["output_index"] as? Int)
+                emitted.append(contentsOf: extractAnnotations(from: item, state: &state))
             }
             if let item = obj["item"] as? [String: Any], let image = generatedImage(item, state: &state) { emitted.append(image) }
             if let item = obj["item"] as? [String: Any],
@@ -578,6 +633,7 @@ public enum OpenAIResponsesAdapter {
                 for (index, item) in outputs.enumerated() {
                     try state.retain(item, at: index)
                     if let image = generatedImage(item, state: &state) { emitted.append(image) }
+                    emitted.append(contentsOf: extractAnnotations(from: item, state: &state))
                     let kind = item["type"] as? String ?? ""
                     if kind == "function_call" {
                         let itemID = (item["id"] as? String) ?? (item["call_id"] as? String) ?? ""
@@ -696,6 +752,7 @@ public enum OpenAIResponsesAdapter {
                 let kind = item["type"] as? String ?? ""
                 if let image = generatedImage(item, state: &state) { events.append(image) }
                 else if kind == "message", let content = item["content"] as? [[String: Any]] {
+                    events.append(contentsOf: extractAnnotations(from: item, state: &state))
                     for part in content {
                         let partType = part["type"] as? String ?? ""
                         if partType == "refusal", let refusal = part["refusal"] as? String, !refusal.isEmpty {

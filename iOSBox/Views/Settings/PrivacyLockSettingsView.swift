@@ -73,6 +73,8 @@ struct PrivacyLockSettingsView: View {
                     .foregroundStyle(.secondary)
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(DS.Surface.grouped)
         .navigationTitle("隐私锁与防窥遮罩")
         .navigationBarTitleDisplayMode(.inline)
     }

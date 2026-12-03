@@ -1,4 +1,5 @@
 import Foundation
+import FugueLLM
 import SwiftData
 
 
@@ -25,6 +26,9 @@ struct BackupArchive: Codable {
     var annotations: [ReadingAnnotation.Snapshot]? = nil
     var memoryCollections: [NamedMemoryCollection]? = nil
     var friendMemories: FriendMemoryStore.PersistedState? = nil
+    var blindCases: [BlindCase]? = nil
+    var capabilityProbes: [CapabilityProbe.Snapshot]? = nil
+    var mcpServers: [MCPServerConfig]? = nil
 }
 
 extension BackupArchive {
@@ -205,6 +209,7 @@ struct ConversationBackup: Codable {
         config.createdAt = .distantPast
         config.updatedAt = .distantPast
         config.assistanceSettings = (assistanceSettings ?? AssistanceSettings()).forPersonaBackup
+        config.assistanceSettings?.studyCheckpoint = nil
         config.legacyImportID = nil
         config.organizationEdits = nil
         config.messageChanges = nil

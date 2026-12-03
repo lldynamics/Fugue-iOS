@@ -5,6 +5,7 @@ import FugueLLM
 import Observation
 import os
 import SwiftData
+import UIKit
 
 protocol LiveVoiceSocket: AnyObject, Sendable {
     func resume()
@@ -58,6 +59,11 @@ final class LiveVoiceSession {
     private(set) var lastFailure: String?
     var running = false
     private(set) var connectedAt: Date?
+    private(set) var endedAt: Date?
+    var elapsedCallSeconds: TimeInterval {
+        guard let connectedAt else { return 0 }
+        return max(0, (endedAt ?? Date()).timeIntervalSince(connectedAt))
+    }
     private(set) var inputAudioLevel: Double = 0
     private(set) var outputAudioLevel: Double = 0
 
@@ -72,6 +78,16 @@ final class LiveVoiceSession {
     private(set) var lastBargeInLocalStopMs: Double?
     private(set) var interruptedPlaybackCount = 0
     private(set) var outputAudioFrames = 0
+    private(set) var sentImageFrameCount = 0
+    private(set) var lastSharedImageThumbnail: Data?
+    private(set) var activeToolCallLabel: String?
+    private(set) var executedToolCallCount = 0
+
+    @ObservationIgnored var toolHandler: (@MainActor (_ callID: String, _ name: String, _ argumentsJSON: String) async -> (label: String, outputJSON: String))?
+    @ObservationIgnored private var activeToolTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var activeToolLabels: [String: String] = [:]
+    private static let maximumToolCallsPerSession = 24
+    private static let maximumImageFrameBytes = 2 * 1024 * 1024
 
     @ObservationIgnored private let pcmInput: AsyncStream<Data>?
     @ObservationIgnored var observeMicrophone: ((Data) -> Void)?
@@ -83,6 +99,7 @@ final class LiveVoiceSession {
     @ObservationIgnored private var directGeminiAdapter = GeminiLiveVoiceAdapter()
     @ObservationIgnored private var activeAdapter: (any RealtimeVoiceProtocolAdapter)?
     @ObservationIgnored private var activeBackend: RealtimeVoiceBackend = .openAI
+    @ObservationIgnored private var initialHistory: [RealtimeHistoryTurn] = []
     @ObservationIgnored private var activeConfig = RealtimeSessionConfiguration(model: "")
 
     private var generation = UUID()
@@ -197,6 +214,7 @@ final class LiveVoiceSession {
         practiceHistory: [RealtimeHistoryTurn] = [],
         tapToTalk: Bool = false,
         chatContext: ConversationVoiceContext? = nil,
+        tools: [LLMToolDefinition] = [],
         practiceCall: PracticeCall? = nil,
         ledgerConversationID: UUID? = nil,
         isCurrent: () -> Bool = { true }
@@ -214,6 +232,7 @@ final class LiveVoiceSession {
         )
         directGeminiAdapter = GeminiLiveVoiceAdapter()
         connectedAt = nil
+        endedAt = nil
         inputAudioLevel = 0
         outputAudioLevel = 0
         finishedPracticeNormally = false
@@ -242,6 +261,13 @@ final class LiveVoiceSession {
         transcriptBytes = 0
         interruptedPlaybackCount = 0
         outputAudioFrames = 0
+        sentImageFrameCount = 0
+        lastSharedImageThumbnail = nil
+        activeToolCallLabel = nil
+        executedToolCallCount = 0
+        activeToolTasks.values.forEach { $0.cancel() }
+        activeToolTasks.removeAll()
+        activeToolLabels.removeAll()
         receivedPlaybackEnd = false
         playbackItem = nil
         discardedItem = nil
@@ -307,9 +333,11 @@ final class LiveVoiceSession {
                 isInChat: inChat,
                 practiceLanguage: practiceLanguage,
                 builtInSpeakerActive: builtInSpeaker,
-                needsInitialGreeting: needsGreeting
+                needsInitialGreeting: needsGreeting,
+                tools: tools
             )
             activeBackend = backend
+            initialHistory = config.history
             activeConfig = config
 
             let adapter = RealtimeVoiceAdapterFactory.makeAdapter(for: backend)
@@ -583,6 +611,23 @@ final class LiveVoiceSession {
             try savePracticeCheckpoint()
             try checkpoint?(lines)
 
+        case .toolCall(let callID, let name, let argumentsJSON):
+            guard !isFinishing else { return }
+            scheduleInCallToolExecution(
+                callID: callID,
+                name: name,
+                argumentsJSON: argumentsJSON,
+                socket: socket,
+                generationID: id
+            )
+
+        case .toolCallCancelled(let callIDs):
+            for callID in callIDs {
+                activeToolTasks.removeValue(forKey: callID)?.cancel()
+                activeToolLabels.removeValue(forKey: callID)
+            }
+            activeToolCallLabel = activeToolLabels.values.first
+
         case .responseFinished(let responseID, let status, let rawUsageJSON, let meter, let errorMessage):
             if activeBackend == .openAI, let responseID {
                 let usageDict = rawUsageJSON.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
@@ -767,7 +812,8 @@ final class LiveVoiceSession {
                 isInChat: inChat,
                 practiceLanguage: activeConfig.practiceLanguage,
                 builtInSpeakerActive: activeConfig.builtInSpeakerActive,
-                needsInitialGreeting: true
+                needsInitialGreeting: true,
+                tools: activeConfig.tools
             )) {
                 try validateProvider?()
                 try AppCompliance.requireConsent()
@@ -836,9 +882,13 @@ final class LiveVoiceSession {
             if activeBackend == .openAI {
                 var vad: [String: Any] = ["type": "server_vad", "create_response": true, "interrupt_response": true]
                 if coaching { vad["silence_duration_ms"] = 800 }
+                let onSpeaker = audioPipeline?.builtInSpeakerActive ?? false
+                if onSpeaker { vad["threshold"] = 0.625 }
+                var audioInput: [String: Any] = ["turn_detection": vad]
+                if onSpeaker { audioInput["noise_reduction"] = ["type": "far_field"] }
                 try await Self.send([
                     "type": "session.update",
-                    "session": ["type": "realtime", "audio": ["input": ["turn_detection": vad]]]
+                    "session": ["type": "realtime", "audio": ["input": audioInput]]
                 ], to: socket)
                 changingTurnMode = false
                 usesTapTurns = false
@@ -864,10 +914,10 @@ final class LiveVoiceSession {
         session = nil
 
         let currentTurns = lines
-            .filter { !$0.text.isEmpty && !$0.interrupted }
+            .filter { $0.isFinal && !$0.text.isEmpty && !$0.interrupted }
             .map { RealtimeHistoryTurn(role: $0.role, text: $0.text) }
         var updatedConfig = activeConfig
-        updatedConfig.history = activeConfig.history + currentTurns
+        updatedConfig.history = initialHistory + currentTurns
         updatedConfig.usesTapTurns = tapToTalk
         updatedConfig.needsInitialGreeting = false
         activeConfig = updatedConfig
@@ -940,7 +990,7 @@ final class LiveVoiceSession {
         let id = generation
         manualTurn = .waiting
         learnerTurnEndedAt = DispatchTime.now().uptimeNanoseconds
-        status = String(localized: "正在等待陪练回应…")
+        status = inChat ? String(localized: "正在等待回应…") : String(localized: "正在等待陪练回应…")
         do {
             waitingForCommit = true
             let frames = adapter.manualTurnSubmitFrames(pcmBytes: audio, triggerResponse: !isFinishing)
@@ -1069,12 +1119,145 @@ final class LiveVoiceSession {
         status = message
     }
 
+    /// Encodes a captured camera photo or book page into a compact metadata-stripped JPEG and streams it into the live call.
+    func sendImage(_ image: UIImage, caption: String? = nil, triggerResponse: Bool = true) async {
+        guard running, !isFinishing else { return }
+        guard let jpegData = Self.encodeLiveJPEG(image) else {
+            status = String(localized: "画面编码失败，请重试。")
+            return
+        }
+        do {
+            try await sendImageFrame(jpegData: jpegData, caption: caption, triggerResponse: triggerResponse)
+        } catch {
+            status = error.localizedDescription
+        }
+    }
+
+    /// Sends a pre-encoded JPEG frame into the active realtime voice session (OpenAI `input_image` or Gemini `realtimeInput.video`).
+    func sendImageFrame(jpegData: Data, caption: String? = nil, triggerResponse: Bool = true) async throws {
+        guard running, !isFinishing, let socket, let adapter = activeAdapter else { return }
+        guard !jpegData.isEmpty, jpegData.count <= Self.maximumImageFrameBytes else {
+            throw ModelTaskError.invalid(String(localized: "画面体积过大，请缩小后重试。"))
+        }
+        let id = generation
+        try AppCompliance.requireConsent()
+        try validateProvider?()
+        let frames = adapter.imageInputFrames(jpegData: jpegData, caption: caption, triggerResponse: triggerResponse)
+        guard !frames.isEmpty else { return }
+        for frame in frames {
+            guard generation == id, running, !isFinishing else { return }
+            try AppCompliance.requireConsent()
+            try validateProvider?()
+            try await Self.send(frame, to: socket)
+        }
+        guard generation == id else { return }
+        sentImageFrameCount += 1
+        lastSharedImageThumbnail = jpegData
+        status = String(localized: "已发送画面（第 \(sentImageFrameCount) 张）")
+    }
+
+    private func scheduleInCallToolExecution(
+        callID: String,
+        name: String,
+        argumentsJSON: String,
+        socket: any LiveVoiceSocket,
+        generationID id: UUID
+    ) {
+        activeToolTasks.removeValue(forKey: callID)?.cancel()
+        let fallbackLabel = Self.defaultToolDisplayLabel(for: name)
+        activeToolLabels[callID] = fallbackLabel
+        activeToolCallLabel = fallbackLabel
+
+        activeToolTasks[callID] = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                self.activeToolTasks.removeValue(forKey: callID)
+                self.activeToolLabels.removeValue(forKey: callID)
+                self.activeToolCallLabel = self.activeToolLabels.values.first
+            }
+
+            let outputJSON: String
+            if self.executedToolCallCount >= Self.maximumToolCallsPerSession {
+                outputJSON = #"{"error":"Tool call limit reached for this voice session."}"#
+            } else if let handler = self.toolHandler {
+                let result = await handler(callID, name, argumentsJSON)
+                if !result.label.isEmpty {
+                    self.activeToolLabels[callID] = result.label
+                    self.activeToolCallLabel = result.label
+                }
+                outputJSON = result.outputJSON
+            } else {
+                outputJSON = #"{"error":"Tool execution is not enabled for this voice session."}"#
+            }
+
+            guard !Task.isCancelled,
+                  self.generation == id,
+                  self.running,
+                  !self.isFinishing,
+                  self.socket === socket,
+                  let adapter = self.activeAdapter else {
+                return
+            }
+
+            do {
+                try AppCompliance.requireConsent()
+                try self.validateProvider?()
+                let replyFrames = adapter.toolResultFrames(callID: callID, name: name, outputJSON: outputJSON)
+                for frame in replyFrames {
+                    guard !Task.isCancelled, self.generation == id, self.running, !self.isFinishing else { return }
+                    try await Self.send(frame, to: socket)
+                }
+                self.executedToolCallCount += 1
+            } catch {
+                if self.generation == id && !Task.isCancelled {
+                    self.fail(error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    private static func defaultToolDisplayLabel(for toolName: String) -> String {
+        switch toolName {
+        case "search_documents":
+            return String(localized: "检索绑定书籍")
+        case "propose_memory":
+            return String(localized: "记录个人备忘")
+        default:
+            return toolName
+        }
+    }
+
+    static func encodeLiveJPEG(_ image: UIImage, maxDimension: CGFloat = 1024, quality: CGFloat = 0.74) -> Data? {
+        let size = image.size
+        guard size.width > 0, size.height > 0 else { return nil }
+        let longest = max(size.width, size.height)
+        let scale = longest > maxDimension ? (maxDimension / longest) : 1.0
+        let targetSize = CGSize(
+            width: max(16, (size.width * scale).rounded()),
+            height: max(16, (size.height * scale).rounded())
+        )
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+        let rendered = renderer.image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(origin: .zero, size: targetSize))
+            image.draw(in: CGRect(origin: .zero, size: targetSize))
+        }
+        return rendered.jpegData(compressionQuality: quality)
+    }
+
     func stop() {
         if inChat || coaching || practiceCall != nil {
             _ = interruptPlayback(resumePlayer: false)
         }
         checkpointTimer?.cancel()
         checkpointTimer = nil
+        activeToolTasks.values.forEach { $0.cancel() }
+        activeToolTasks.removeAll()
+        activeToolLabels.removeAll()
+        activeToolCallLabel = nil
         if (coaching || inChat) && (waitingForCommit || !pendingTranscripts.isEmpty || !turnAudio.isEmpty) {
             incompleteTranscript = true
         }
@@ -1098,6 +1281,9 @@ final class LiveVoiceSession {
         isFinishing = false
         changingTurnMode = false
         manualTurn = .idle
+        if connectedAt != nil && endedAt == nil {
+            endedAt = Date()
+        }
         running = false
         status = String(localized: "通话已结束")
         if practiceCall == nil {

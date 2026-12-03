@@ -115,7 +115,14 @@ struct AssistantListView: View {
                         .padding(.vertical, DS.Spacing.xs)
                         .background(DS.Surface.grouped)
 
-                        EnglishCoachHubView(embeddedInSplitWorkspace: true)
+                        EnglishCoachHubView(
+                            embeddedInSplitWorkspace: true,
+                            onOpenConversation: { exported in
+                                openConversationInCurrentWindow(exported.id)
+                                onOpenSpace?(.chat)
+                                onClose?()
+                            }
+                        )
                     }
                 } else if usesPadCardStage {
                     padWorkshopStage
@@ -321,7 +328,11 @@ struct AssistantListView: View {
         case .books:
             Button { pickingBookFile = true } label: { Label("从文件导入书籍", systemImage: "plus") }
                 .disabled(importingBook)
-        case .roundtables, .study:
+        case .roundtables:
+            if preferences.showsGroupChat {
+                Button { showGroupSetup = true } label: { Label("发起自定义圆桌", systemImage: "plus") }
+            }
+        case .study:
             EmptyView()
         }
     }
@@ -719,7 +730,11 @@ struct AssistantListView: View {
                 }
                 .padding(.vertical, 3)
                 .contextMenu {
-                    Button("设为默认助手") { preferences.defaultAssistantID = preset.id }
+                    if preferences.defaultAssistantID == preset.id {
+                        Button("取消默认助手") { preferences.defaultAssistantID = nil }
+                    } else {
+                        Button("设为默认助手") { preferences.defaultAssistantID = preset.id }
+                    }
                 }
                 .swipeActions(edge: .trailing) {
                     Button(role: .destructive) {

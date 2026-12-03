@@ -63,7 +63,7 @@ enum TokenEstimator {
         if let cached = cachedTavilyPresence.withLock({ $0 }) {
             return cached
         }
-        let present = !KeychainService.shared.loadSecret(account: TavilySearchClient.keychainAccount).isEmpty
+        let present = WebSearchClient.isConfigured
         cachedTavilyPresence.withLock { $0 = present }
         return present
     }

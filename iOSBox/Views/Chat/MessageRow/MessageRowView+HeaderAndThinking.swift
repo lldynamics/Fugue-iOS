@@ -294,6 +294,9 @@ extension MessageRowView {
         .sheet(item: $previewImage) { wrapper in
             ImageFullScreenSheet(image: wrapper.image)
         }
+        .sheet(item: $previewDocument) { doc in
+            SentDocumentPreviewSheet(attachment: doc)
+        }
         .sheet(isPresented: $showTextSelectionSheet, onDismiss: {
             if let quote = pendingSelectedQuote {
                 pendingSelectedQuote = nil
@@ -439,7 +442,7 @@ extension MessageRowView {
 
             if isExpanded {
                 Text(reasoning)
-                    .font(DS.Typography.prose(size: 14, serif: preferences.literarySerifBody))
+                    .font(DS.Typography.prose(.subheadline, serif: preferences.literarySerifBody))
                     .foregroundStyle(.secondary)
                     .lineSpacing(4.5)
                     .textSelection(.enabled)

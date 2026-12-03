@@ -103,8 +103,24 @@ extension ComposerBarView {
         return t.hasPrefix("/") && !t.contains("\n") && t.count <= 24
     }
 
+    var activeMentionQuery: String? {
+        guard let atIndex = draft.text.lastIndex(of: "@") else { return nil }
+        let tail = draft.text[draft.text.index(after: atIndex)...]
+        guard tail.count <= 24,
+              !tail.contains(where: \.isWhitespace),
+              !tail.contains("@") else {
+            return nil
+        }
+        if atIndex > draft.text.startIndex {
+            let prev = draft.text[draft.text.index(before: atIndex)]
+            // Avoid triggering inside email addresses like name@example.com
+            if prev.isLetter || prev.isNumber { return nil }
+        }
+        return String(tail)
+    }
+
     var showMentionPopover: Bool {
-        guard draft.text.hasSuffix("@") else { return false }
+        guard activeMentionQuery != nil else { return false }
         if conversation.isGroupMode {
             return !conversation.activeGroupMembers.isEmpty
         }
@@ -424,7 +440,7 @@ extension ComposerBarView {
             requestOptions.setSearch(false, draft: "")
             if !conversation.isGroupMode { conversation.assistanceSettings.enableNativeGrounding = false }
         case .search:
-            if TavilySearchClient.isConfigured || conversation.isGroupMode || requestOptions.useSearch {
+            if WebSearchClient.isConfigured || conversation.isGroupMode || requestOptions.useSearch {
                 let trimmed = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !requestOptions.useSearch { searchQueryAutoSync = requestOptions.searchQuery.isEmpty }
                 requestOptions.setSearch(true, draft: trimmed)

@@ -15,11 +15,13 @@ struct PadSettingsSplitView: View {
         case usageLedger
         case tokenSavings
         case webSearch
+        case mcpServers
         case personalMemory
         case knowledgeSearch
         case quickEntryGuide
         case backupAndPrivacy
         case webDAV
+        case s3Sync
         case privacyLock
         case about
 
@@ -34,11 +36,13 @@ struct PadSettingsSplitView: View {
             case .usageLedger: return "usageLedger"
             case .tokenSavings: return "tokenSavings"
             case .webSearch: return "webSearch"
+            case .mcpServers: return "mcpServers"
             case .personalMemory: return "personalMemory"
             case .knowledgeSearch: return "knowledgeSearch"
             case .quickEntryGuide: return "quickEntryGuide"
             case .backupAndPrivacy: return "backupAndPrivacy"
             case .webDAV: return "webDAV"
+            case .s3Sync: return "s3Sync"
             case .privacyLock: return "privacyLock"
             case .about: return "about"
             }
@@ -63,11 +67,13 @@ struct PadSettingsSplitView: View {
             case "usageLedger": self = .usageLedger
             case "tokenSavings": self = .tokenSavings
             case "webSearch": self = .webSearch
+            case "mcpServers": self = .mcpServers
             case "personalMemory": self = .personalMemory
             case "knowledgeSearch": self = .knowledgeSearch
             case "quickEntryGuide": self = .quickEntryGuide
             case "backupAndPrivacy": self = .backupAndPrivacy
             case "webDAV": self = .webDAV
+            case "s3Sync": self = .s3Sync
             case "privacyLock": self = .privacyLock
             case "about": self = .about
             default: return nil
@@ -104,6 +110,49 @@ struct PadSettingsSplitView: View {
     @State private var providerPendingDeletion: ProviderConfig?
     @State private var preferences = AppPreferences.shared
     @State private var balanceStore = ProviderBalanceStore.shared
+    @State private var webDAVCoordinator = WebDAVAutoSyncCoordinator.shared
+    @State private var s3Coordinator = S3FugueSyncCoordinator.shared
+    @State private var mcpStore = MCPServerStore.shared
+
+    private var webDAVStatusBadge: (text: String, color: Color) {
+        if webDAVCoordinator.isSyncing {
+            return (String(localized: "同步中…"), .secondary)
+        }
+        if webDAVCoordinator.lastSyncError != nil {
+            return (String(localized: "同步异常"), DS.StatusText.error)
+        }
+        if preferences.webDAVServerURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return (String(localized: "未配置"), .secondary)
+        }
+        if let lastSync = preferences.webDAVLastSyncAt {
+            return (lastSync.formatted(.relative(presentation: .named)), DS.StatusText.success)
+        }
+        return (preferences.webDAVAutoSyncEnabled ? String(localized: "已开启") : String(localized: "已配置"), .secondary)
+    }
+
+    private var s3StatusBadge: (text: String, color: Color) {
+        if s3Coordinator.isSyncing {
+            return (String(localized: "同步中…"), .secondary)
+        }
+        if s3Coordinator.lastError != nil {
+            return (String(localized: "同步异常"), DS.StatusText.error)
+        }
+        if !s3Coordinator.isConfigured {
+            return (String(localized: "未配置"), .secondary)
+        }
+        if let lastSync = s3Coordinator.lastSyncAt {
+            return (lastSync.formatted(.relative(presentation: .named)), DS.StatusText.success)
+        }
+        return (s3Coordinator.autoSyncEnabled ? String(localized: "已开启") : String(localized: "已配置"), .secondary)
+    }
+
+    private var mcpStatusBadge: String {
+        let enabledCount = mcpStore.servers.filter(\.isEnabled).count
+        if mcpStore.servers.isEmpty {
+            return String(localized: "未配置")
+        }
+        return String(localized: "已启用 \(enabledCount)/\(mcpStore.servers.count)")
+    }
 
     private var theme: DS.AccentTheme { preferences.accentTheme }
 
@@ -342,7 +391,8 @@ struct PadSettingsSplitView: View {
         [
             SettingNavItem(destination: .tokenSavings, title: String(localized: "Token 用量与节省"), keywords: "token 节省 缓存 摘要 cache budget", symbol: "slider.horizontal.3"),
             SettingNavItem(destination: .usageLedger, title: String(localized: "用量与费用账本"), keywords: "用量 费用 测速 账本 usage ledger cost", symbol: "chart.bar.xaxis"),
-            SettingNavItem(destination: .webSearch, title: String(localized: "联网搜索"), keywords: "联网 搜索 tavily web search grounding", symbol: "globe")
+            SettingNavItem(destination: .webSearch, title: String(localized: "联网搜索"), keywords: "联网 搜索 tavily exa brave searxng web search grounding", symbol: "globe"),
+            SettingNavItem(destination: .mcpServers, title: String(localized: "MCP 外部工具服务"), keywords: "mcp tool remote plugin server 工具 插件", symbol: "puzzlepiece.extension")
         ].filter { matchesSearch($0.title, $0.keywords) }
     }
 
@@ -362,6 +412,7 @@ struct PadSettingsSplitView: View {
         [
             SettingNavItem(destination: .backupAndPrivacy, title: String(localized: "导出与恢复备份"), keywords: "备份 导出 恢复 backup export import", symbol: "externaldrive.badge.timemachine"),
             SettingNavItem(destination: .webDAV, title: String(localized: "WebDAV 加密云同步"), keywords: "webdav 云同步 sync", symbol: "icloud.and.arrow.up"),
+            SettingNavItem(destination: .s3Sync, title: String(localized: "S3 / R2 加密对象存储同步"), keywords: "s3 r2 b2 minio cloudflare 对象存储 云同步 sync", symbol: "externaldrive.badge.icloud"),
             SettingNavItem(destination: .privacyLock, title: String(localized: "隐私锁与防窥遮罩"), keywords: "隐私 锁 面容 faceid privacy lock", symbol: "faceid"),
             SettingNavItem(destination: .about, title: String(localized: "关于与隐私声明"), keywords: "关于 隐私 协议 版本 about privacy", symbol: "info.circle")
         ].filter { matchesSearch($0.title, $0.keywords) }
@@ -550,11 +601,31 @@ struct PadSettingsSplitView: View {
         return Button {
             selection = dest
         } label: {
-            Label { Text(verbatim: title) } icon: { Image(systemName: symbol) }
-                .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                .foregroundStyle(isSelected ? theme.readableText : .primary)
-                .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
-                .contentShape(Rectangle())
+            HStack(spacing: DS.Spacing.xs) {
+                Label { Text(verbatim: title) } icon: { Image(systemName: symbol) }
+                    .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? theme.readableText : .primary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if dest == .webDAV {
+                    Text(webDAVStatusBadge.text)
+                        .font(.caption2)
+                        .foregroundStyle(webDAVStatusBadge.color)
+                        .lineLimit(1)
+                } else if dest == .s3Sync {
+                    Text(s3StatusBadge.text)
+                        .font(.caption2)
+                        .foregroundStyle(s3StatusBadge.color)
+                        .lineLimit(1)
+                } else if dest == .mcpServers {
+                    Text(mcpStatusBadge)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
+            .contentShape(Rectangle())
         }
         .accessibilityIdentifier("settings.\(dest.storageKey)")
         .buttonStyle(.plain)
@@ -587,6 +658,8 @@ struct PadSettingsSplitView: View {
             return String(localized: "用量与测速")
         case .webSearch:
             return String(localized: "联网搜索")
+        case .mcpServers:
+            return String(localized: "MCP 外部工具服务")
         case .personalMemory:
             return String(localized: "个人长期记忆")
         case .knowledgeSearch:
@@ -597,6 +670,8 @@ struct PadSettingsSplitView: View {
             return String(localized: "导出与恢复备份")
         case .webDAV:
             return String(localized: "WebDAV 加密云同步")
+        case .s3Sync:
+            return String(localized: "S3 / R2 加密对象存储同步")
         case .privacyLock:
             return String(localized: "隐私锁与防窥遮罩")
         case .about:
@@ -643,6 +718,8 @@ struct PadSettingsSplitView: View {
             RequestLedgerView(onClose: nil)
         case .webSearch:
             SearchSettingsView()
+        case .mcpServers:
+            MCPServersSettingsView()
         case .personalMemory:
             PersonalMemoryView()
         case .knowledgeSearch:
@@ -653,6 +730,8 @@ struct PadSettingsSplitView: View {
             backupPanel
         case .webDAV:
             WebDAVSyncView()
+        case .s3Sync:
+            S3SyncSettingsView()
         case .privacyLock:
             PrivacyLockSettingsView()
         case .about:
@@ -979,17 +1058,22 @@ struct PadSettingsSplitView: View {
 
     private func applyEncryptedBackup(from url: URL, password: String) async {
         isImporting = true
-        defer {
-            isImporting = false
-            try? FileManager.default.removeItem(at: url)
-        }
+        defer { isImporting = false }
         do {
             let staging = ZIPFoundationContainerReader.isZipFile(at: url) ? BackupBlobStaging() : nil
             let payload = try await Task.detached(priority: .userInitiated) {
                 try EncryptedBackupService.decryptFile(at: url, password: password, staging: staging)
             }.value
+            try? FileManager.default.removeItem(at: url)
+            pendingEncryptedImportURL = nil
             recoveryPlan = try BackupRecoveryPlan(.encrypted(payload), in: modelContext, staging: staging)
         } catch {
+            if case .wrongPasswordOrCorrupted = error as? EncryptedBackupError {
+                pendingEncryptedImportURL = url
+            } else {
+                try? FileManager.default.removeItem(at: url)
+                pendingEncryptedImportURL = nil
+            }
             actionAlert = ActionAlert(title: String(localized: "导入失败"), message: error.localizedDescription)
         }
     }

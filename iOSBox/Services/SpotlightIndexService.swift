@@ -240,7 +240,23 @@ final class SpotlightIndexService {
         guard isEnabled else { return }
         var descriptor = FetchDescriptor<Conversation>(sortBy: [SortDescriptor(\.updatedAt, order: .reverse)])
         descriptor.fetchLimit = limit
-        guard let list = try? context.fetch(descriptor), !list.isEmpty else { return }
+        let recentList = (try? context.fetch(descriptor)) ?? []
+        var seenConversationIDs = Set(recentList.map(\.id))
+        var list = recentList
+
+        // Also include older conversations (#81+) that contain bookmarked messages so bookmarks never disappear from Spotlight.
+        let metadataMessages = (try? context.fetch(
+            FetchDescriptor<ChatMessage>(predicate: #Predicate { $0.assistanceMetadataData != nil })
+        )) ?? []
+        for msg in metadataMessages {
+            guard msg.assistanceMetadata.isBookmarked,
+                  let conv = msg.conversation,
+                  !conv.isDeleted,
+                  seenConversationIDs.insert(conv.id).inserted else { continue }
+            list.append(conv)
+        }
+
+        guard !list.isEmpty else { return }
         var batchItems: [CSSearchableItem] = []
         var staleKeys: [String] = []
         for conv in list {
@@ -281,6 +297,9 @@ final class SpotlightIndexService {
         var keywords: [String] = ["AI", "夜奔", "Fugue"]
         if let model = conversation.primaryTarget?.modelDisplayName, !model.isEmpty {
             keywords.append(model)
+        }
+        if let tag = conversation.folderTag?.trimmingCharacters(in: .whitespacesAndNewlines), !tag.isEmpty {
+            keywords.append(tag)
         }
 
         var searchableItems: [CSSearchableItem] = []

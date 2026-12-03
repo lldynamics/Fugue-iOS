@@ -106,6 +106,7 @@ struct TokenSavingsSettingsView: View {
             }
 
             Section("快捷设置") {
+                OnDeviceUtilityToggle()
                 UtilityModelPicker(targets: ProviderConfig.readyTargets(in: providers))
                 ImageUploadQualityPicker()
             }

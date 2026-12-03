@@ -38,6 +38,7 @@ struct ArtifactDockedCanvasView: View {
     @State private var exportTask: Task<Void, Never>?
     @State private var sharePayload: DockedArtifactSharePayload?
     @State private var isExporting = false
+    @State private var exportError: String?
     @State private var showExpandedSheet = false
     @State private var copiedSource = false
     @State private var preferences = AppPreferences.shared
@@ -77,6 +78,17 @@ struct ArtifactDockedCanvasView: View {
         }
         .sheet(isPresented: $showExpandedSheet) {
             ArtifactPreviewSheet(language: artifact.language, code: artifact.code)
+        }
+        .alert(
+            "导出失败",
+            isPresented: Binding(
+                get: { exportError != nil },
+                set: { if !$0 { exportError = nil } }
+            )
+        ) {
+            Button("好", role: .cancel) { exportError = nil }
+        } message: {
+            Text(exportError ?? "")
         }
     }
 
@@ -225,50 +237,7 @@ struct ArtifactDockedCanvasView: View {
 
     @ViewBuilder
     private var contentStage: some View {
-        if showSource {
-            ZStack(alignment: .topTrailing) {
-                ScrollView([.horizontal, .vertical]) {
-                    Text(SyntaxHighlighter.highlight(code: artifact.code, cacheable: true))
-                        .font(.footnote.monospaced())
-                        .lineSpacing(3)
-                        .padding(14)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
-                }
-
-                Button {
-                    UIPasteboard.general.string = artifact.code
-                    preferences.triggerLightHaptic()
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        copiedSource = true
-                    }
-                    Task {
-                        try? await Task.sleep(for: .seconds(1.6))
-                        await MainActor.run {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                copiedSource = false
-                            }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: copiedSource ? "checkmark" : "doc.on.doc")
-                        Text(copiedSource ? String(localized: "已复制") : String(localized: "复制代码"))
-                    }
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(copiedSource ? .green : .secondary)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(.regularMaterial, in: Capsule())
-                    .overlay(Capsule().strokeBorder(DS.Surface.hairline, lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-                .hoverEffect(.highlight)
-                .padding(DS.Spacing.sm)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(DS.Surface.card)
-        } else {
+        ZStack {
             ZStack {
                 SandboxedArtifactWebView(
                     html: ArtifactDocumentBuilder.htmlDocument(language: artifact.language, code: artifact.code),
@@ -278,7 +247,14 @@ struct ArtifactDockedCanvasView: View {
                 .id(artifact.id)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                if !webViewHandle.isReady {
+                if webViewHandle.loadFailed {
+                    ContentUnavailableView {
+                        Label("安全沙箱加载失败", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text("无法初始化离线拦截规则，已切换保护模式。你可以查看或复制源码。")
+                    }
+                    .background(DS.Surface.canvas)
+                } else if !webViewHandle.isReady {
                     ProgressView()
                         .controlSize(.regular)
                         .allowsHitTesting(false)
@@ -286,6 +262,54 @@ struct ArtifactDockedCanvasView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(DS.Surface.canvas)
+            .opacity(showSource ? 0 : 1)
+            .allowsHitTesting(!showSource)
+            .accessibilityHidden(showSource)
+
+            if showSource {
+                ZStack(alignment: .topTrailing) {
+                    ScrollView([.horizontal, .vertical]) {
+                        Text(SyntaxHighlighter.highlight(code: artifact.code, cacheable: true))
+                            .font(.footnote.monospaced())
+                            .lineSpacing(3)
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                    }
+
+                    Button {
+                        UIPasteboard.general.string = artifact.code
+                        preferences.triggerLightHaptic()
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            copiedSource = true
+                        }
+                        Task {
+                            try? await Task.sleep(for: .seconds(1.6))
+                            await MainActor.run {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    copiedSource = false
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: copiedSource ? "checkmark" : "doc.on.doc")
+                            Text(copiedSource ? String(localized: "已复制") : String(localized: "复制代码"))
+                        }
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(copiedSource ? .green : .secondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(.regularMaterial, in: Capsule())
+                        .overlay(Capsule().strokeBorder(DS.Surface.hairline, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .padding(DS.Spacing.sm)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(DS.Surface.card)
+            }
         }
     }
 
@@ -321,6 +345,7 @@ struct ArtifactDockedCanvasView: View {
 
     private func exportOnDemandPNG() {
         isExporting = true
+        exportError = nil
         let handle = webViewHandle
         exportTask = Task {
             defer { if !Task.isCancelled { isExporting = false } }
@@ -334,11 +359,14 @@ struct ArtifactDockedCanvasView: View {
                 }
                 snapshotFileURL = url
                 sharePayload = DockedArtifactSharePayload(url: url)
+            } else if !Task.isCancelled {
+                exportError = String(localized: "导出 PNG 失败，请确认画布已加载完成后重试。")
             }
         }
     }
 
     private func exportOnDemandSVG() {
+        exportError = nil
         if let existing = currentSVG, FileManager.default.fileExists(atPath: existing.path) {
             sharePayload = DockedArtifactSharePayload(url: existing)
             return
@@ -357,6 +385,8 @@ struct ArtifactDockedCanvasView: View {
                 svgExportURL = url
                 svgExportArtifactID = artifactID
                 sharePayload = DockedArtifactSharePayload(url: url)
+            } else if !Task.isCancelled {
+                exportError = String(localized: "导出 SVG 失败，请确认图表已渲染完成后重试。")
             }
         }
     }

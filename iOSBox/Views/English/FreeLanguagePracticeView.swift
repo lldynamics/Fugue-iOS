@@ -218,6 +218,15 @@ struct FreeLanguagePracticeView: View {
                 .frame(maxWidth: 200)
             }
 
+            if !hasRealtimeProvider {
+                Label(
+                    "实时语音需要 OpenAI 或 Google Gemini 官方账号；未配置时可使用任意模型进行「回合精练」。",
+                    systemImage: "info.circle"
+                )
+                .font(.caption2)
+                .foregroundStyle(DS.Surface.inkSecondary)
+            }
+
             if preferredMode == .realtime {
                 HStack {
                     Text("通话纠错")

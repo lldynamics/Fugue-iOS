@@ -178,11 +178,14 @@ final class LiveActivityCoordinator {
     private func endActivity(_ activity: Activity<IOSBoxGenerationAttributes>, state: IOSBoxGenerationAttributes.ContentState,
                              policy: ActivityUIDismissalPolicy) {
         let previous = pendingUpdates.removeValue(forKey: activity.id)
+        let shouldHide = !showsPreviews || (preferences?.appLockEnabled ?? AppPreferences.shared.appLockEnabled) || AppLockController.shared.effectiveIsLocked()
         nonisolated(unsafe) let targetActivity = activity
         Task {
             await previous?.value
             var summary = state
-            summary.hideDetails()
+            if shouldHide {
+                summary.hideDetails()
+            }
             await targetActivity.end(ActivityContent(state: summary, staleDate: nil), dismissalPolicy: policy)
         }
     }

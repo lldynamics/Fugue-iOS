@@ -72,6 +72,17 @@ public struct OpenAIRealtimeVoiceAdapter: RealtimeVoiceProtocolAdapter {
         if let instructions = config.instructions {
             setup["instructions"] = instructions
         }
+        if !config.tools.isEmpty {
+            setup["tools"] = config.tools.map { tool in
+                [
+                    "type": "function",
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": tool.parametersObject
+                ] as [String: Any]
+            }
+            setup["tool_choice"] = "auto"
+        }
 
         var frames: [[String: Any]] = [
             ["type": "session.update", "session": setup]
@@ -161,6 +172,46 @@ public struct OpenAIRealtimeVoiceAdapter: RealtimeVoiceProtocolAdapter {
         ]
     }
 
+    public func imageInputFrames(jpegData: Data, caption: String?, triggerResponse: Bool) -> [[String: Any]] {
+        guard !jpegData.isEmpty else { return [] }
+        var content: [[String: Any]] = [[
+            "type": "input_image",
+            "image_url": "data:image/jpeg;base64,\(jpegData.base64EncodedString())"
+        ]]
+        if let trimmed = caption?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+            content.append([
+                "type": "input_text",
+                "text": trimmed
+            ])
+        }
+        var frames: [[String: Any]] = [[
+            "type": "conversation.item.create",
+            "item": [
+                "type": "message",
+                "role": "user",
+                "content": content
+            ]
+        ]]
+        if triggerResponse {
+            frames.append(["type": "response.create"])
+        }
+        return frames
+    }
+
+    public func toolResultFrames(callID: String, name: String, outputJSON: String) -> [[String: Any]] {
+        [
+            [
+                "type": "conversation.item.create",
+                "item": [
+                    "type": "function_call_output",
+                    "call_id": callID,
+                    "output": outputJSON
+                ]
+            ],
+            ["type": "response.create"]
+        ]
+    }
+
     public mutating func decodeServerFrame(_ event: [String: Any], rates: PracticeAudioRates?) -> [RealtimeServerEvent] {
         if let error = event["error"] as? [String: Any] {
             let code = error["code"] as? String
@@ -245,6 +296,13 @@ public struct OpenAIRealtimeVoiceAdapter: RealtimeVoiceProtocolAdapter {
             }
             if let itemID, let text = event["transcript"] as? String, !text.isEmpty {
                 out.append(.transcriptDelta(itemID: itemID, role: .user, text: text, isFinal: true))
+            }
+
+        case "response.function_call_arguments.done":
+            if let name = event["name"] as? String, !name.isEmpty {
+                let callID = (event["call_id"] as? String) ?? itemID ?? UUID().uuidString
+                let arguments = (event["arguments"] as? String) ?? "{}"
+                out.append(.toolCall(callID: callID, name: name, argumentsJSON: arguments))
             }
 
         case "response.done":

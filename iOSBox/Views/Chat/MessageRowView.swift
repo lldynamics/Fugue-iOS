@@ -31,7 +31,9 @@ struct MessageRowView: View {
     @State var exportShareItem: ExportSharePayload?
     @State var exportErrorMessage: String?
     @State var previewImage: IdentifiableImage?
+    @State var previewDocument: MessageAttachment?
     @State var showEditSheet = false
+    @FocusState var editFieldFocused: Bool
     @State var showTextSelectionSheet = false
     @State var pendingSelectedQuote: String?
     @State var inlineSelection = ReplyTextSelection()
