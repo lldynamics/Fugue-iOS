@@ -637,11 +637,7 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "开始阅读《")).firstMatch.waitForExistence(timeout: 6))
         XCTAssertFalse(app.buttons["林舟"].exists)
         app.selectWorkshopSection("学习")
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            XCTAssertTrue(app.staticTexts["定制你的无课本 AI 语习私教"].waitForExistence(timeout: 5))
-        } else {
-            XCTAssertTrue(app.buttons["AI 英语私教"].waitForExistence(timeout: 5))
-        }
+        XCTAssertTrue(app.staticTexts["定制你的无课本 AI 语习私教"].waitForExistence(timeout: 5), app.debugDescription)
     }
 
     private func openUsage(in app: XCUIApplication) {
