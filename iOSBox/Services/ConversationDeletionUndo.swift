@@ -39,6 +39,6 @@ struct ConversationDeletionUndo: Identifiable {
         }
         for summary in summaries where summaryStore.summary(for: summary.conversationID) == nil { summaryStore.save(summary) }
         for (id, draft) in drafts { _ = try store.restoreIfEmpty(draft, for: id) }
-        WebDAVAutoSyncCoordinator.shared.markWorkspaceChanged(in: context)
+        CloudSyncRuntime.shared.markWorkspaceChanged(in: context)
     }
 }

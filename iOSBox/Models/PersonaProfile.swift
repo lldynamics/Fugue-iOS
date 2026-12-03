@@ -95,7 +95,7 @@ enum PersonaLibrary {
             }
             try context.save()
         } catch { context.rollback(); throw error }
-        WebDAVAutoSyncCoordinator.shared.markWorkspaceChanged(in: context)
+        CloudSyncRuntime.shared.markWorkspaceChanged(in: context)
         return profile
     }
 

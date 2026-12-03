@@ -182,7 +182,7 @@ struct S3EncryptedSyncTests {
         )
 
         // First push uploads blob + hot state + manifest.
-        let first = try await S3FugueSyncCoordinator.pushPayload(payload, password: "correct-horse-battery", transport: transport, casStore: cas1)
+        let first = try await FugueV2S3SyncEngine.pushPayload(payload, password: "correct-horse-battery", transport: transport, casStore: cas1)
         #expect(first.uploadedBlobs == 1)
         #expect(first.uploadedHot == true)
         #expect(first.manifestETag != nil)
@@ -195,7 +195,7 @@ struct S3EncryptedSyncTests {
         }
 
         // Second push reuses remote CAS blobs without re-uploading.
-        let second = try await S3FugueSyncCoordinator.pushPayload(
+        let second = try await FugueV2S3SyncEngine.pushPayload(
             payload,
             password: "correct-horse-battery",
             transport: transport,
@@ -207,7 +207,7 @@ struct S3EncryptedSyncTests {
 
         // Stale ETag must fail with preconditionFailed (preventing silent overwrite).
         await #expect(throws: S3SyncError.preconditionFailed) {
-            _ = try await S3FugueSyncCoordinator.pushPayload(
+            _ = try await FugueV2S3SyncEngine.pushPayload(
                 payload,
                 password: "correct-horse-battery",
                 transport: transport,
@@ -217,10 +217,10 @@ struct S3EncryptedSyncTests {
         }
 
         // Pull into a clean CAS store decrypts and restores full payload + blob.
-        let pulled = try await S3FugueSyncCoordinator.pullPayload(password: "correct-horse-battery", transport: transport, casStore: cas2)
+        let pulled = try await FugueV2S3SyncEngine.pullPayload(password: "correct-horse-battery", transport: transport, casStore: cas2)
         #expect(pulled.downloadedBlobs == 1)
         let staging = BackupBlobStaging()
-        let repeated = try await S3FugueSyncCoordinator.pullPayload(password: "correct-horse-battery", transport: transport,
+        let repeated = try await FugueV2S3SyncEngine.pullPayload(password: "correct-horse-battery", transport: transport,
                                                                      casStore: staging.store, reusableStore: cas2)
         #expect(repeated.downloadedBlobs == 0)
         #expect(repeated.payload.archive.conversations.first?.id == conv.id)
@@ -228,7 +228,7 @@ struct S3EncryptedSyncTests {
         #expect(pulled.payload.archive.conversations.first?.messages.first?.content == secretMarker)
     }
 
-    @Test("S3FugueSyncCoordinator auto-sync respects cooldown, skips unchanged ETag, and auto-recovers from 412 conflict")
+    @Test("S3SyncChannel auto-sync respects cooldown, skips unchanged ETag, and auto-recovers from 412 conflict")
     func autoSyncPolicyAndConflictRetry() async throws {
         let suiteName = "s3-autosync-test-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
@@ -247,7 +247,7 @@ struct S3EncryptedSyncTests {
         try dbA.mainContext.save()
 
         let transport = InMemoryObjectTransport()
-        let coordinatorA = S3FugueSyncCoordinator(defaults: defaults)
+        let coordinatorA = S3SyncChannel(defaults: defaults)
         let t0 = Date(timeIntervalSince1970: 1_800_000_000)
 
         // Disabled auto-sync skips foreground triggers.
@@ -305,7 +305,7 @@ struct S3EncryptedSyncTests {
         let suiteB = "s3-autosync-b-\(UUID().uuidString)"
         let defaultsB = try #require(UserDefaults(suiteName: suiteB))
         defer { defaultsB.removePersistentDomain(forName: suiteB) }
-        let coordinatorB = S3FugueSyncCoordinator(defaults: defaultsB)
+        let coordinatorB = S3SyncChannel(defaults: defaultsB)
         coordinatorB.autoSyncEnabled = true
         let pulledB = await coordinatorB.syncIfNeeded(
             trigger: .foreground,
@@ -347,8 +347,8 @@ struct S3EncryptedSyncTests {
             prefix: "Fugue/v2",
             usePathStyle: true
         )
-        S3FugueSyncCoordinator.restoreFromEncryptedBackup(config: incoming, secrets: nil, defaults: defaults)
-        #expect(S3FugueSyncCoordinator.loadConfig(defaults: defaults).bucket == "fugue-sync")
+        S3SyncCredentialsStore.restoreFromEncryptedBackup(config: incoming, secrets: nil, defaults: defaults)
+        #expect(S3SyncCredentialsStore.loadConfig(defaults: defaults).bucket == "fugue-sync")
 
         // Second restore with different bucket must NOT clobber existing local config.
         let other = S3SyncConfig(
@@ -358,8 +358,8 @@ struct S3EncryptedSyncTests {
             prefix: "Fugue/v2",
             usePathStyle: true
         )
-        S3FugueSyncCoordinator.restoreFromEncryptedBackup(config: other, secrets: nil, defaults: defaults)
-        #expect(S3FugueSyncCoordinator.loadConfig(defaults: defaults).bucket == "fugue-sync")
+        S3SyncCredentialsStore.restoreFromEncryptedBackup(config: other, secrets: nil, defaults: defaults)
+        #expect(S3SyncCredentialsStore.loadConfig(defaults: defaults).bucket == "fugue-sync")
     }
 }
 
@@ -414,7 +414,7 @@ extension S3EncryptedSyncTests {
         let defaults: UserDefaults
         let cas: CASBlobStore
         let cloud: InMemoryObjectTransport
-        var coordinator: S3FugueSyncCoordinator
+        var coordinator: S3SyncChannel
         var database: ModelContainer
         let passphrase = "synthetic-diagnostic-2026"
 
@@ -425,7 +425,7 @@ extension S3EncryptedSyncTests {
             self.defaults = defaults
             self.cloud = cloud
             self.cas = CASBlobStore(rootDirectory: FileManager.default.temporaryDirectory.appendingPathComponent(suite))
-            self.coordinator = S3FugueSyncCoordinator(defaults: defaults)
+            self.coordinator = S3SyncChannel(defaults: defaults)
             self.database = try Self.emptyDatabase()
             coordinator.autoSyncEnabled = true
             coordinator.autoSyncIntervalMinutes = 5
@@ -449,14 +449,14 @@ extension S3EncryptedSyncTests {
             return chat.id
         }
 
-        func sync(minute: Int, via transport: (any SyncObjectTransport)? = nil) async -> WebDAVSyncDecision {
+        func sync(minute: Int, via transport: (any SyncObjectTransport)? = nil) async -> CloudSyncDecision {
             await coordinator.syncIfNeeded(trigger: .foreground, context: database.mainContext,
                                            transportOverride: transport ?? cloud, passphraseOverride: passphrase,
                                            casStore: cas, now: Date(timeIntervalSince1970: 1_800_000_000 + Double(minute * 60)))
         }
 
         func cloudIDs() async throws -> [UUID] {
-            let snapshot = try await S3FugueSyncCoordinator.pullPayload(password: passphrase, transport: cloud, casStore: cas)
+            let snapshot = try await FugueV2S3SyncEngine.pullPayload(password: passphrase, transport: cloud, casStore: cas)
             return snapshot.payload.archive.conversations.map(\.id)
         }
     }
@@ -502,7 +502,7 @@ extension S3EncryptedSyncTests {
         DataSeeder.resetSeedFlagsForRebuiltStore(in: device.defaults)
         PersistenceController.resetSyncAfterStoreRebuild(in: device.defaults)
         device.database = try DiagnosticDevice.emptyDatabase()
-        device.coordinator = S3FugueSyncCoordinator(defaults: device.defaults)
+        device.coordinator = S3SyncChannel(defaults: device.defaults)
         #expect(device.coordinator.lastRemoteETag.isEmpty)
         let checked = await device.sync(minute: 10)
         try #require(checked == .pullThenMerge)

@@ -138,7 +138,7 @@ enum PendingSyncDeletions {
         try knowledgeStore.removeFromMemoryCollections(Set(memories.map(\.memoryID)))
         // A restart may have happened immediately after the original transaction.
         if store === SyncTombstoneStore.shared {
-            WebDAVAutoSyncCoordinator.shared.markWorkspaceChanged(in: context)
+            CloudSyncRuntime.shared.markWorkspaceChanged(in: context)
         }
         for entry in conversations { context.delete(entry) }
         for entry in memories { context.delete(entry) }

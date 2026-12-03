@@ -321,7 +321,7 @@ struct AuditP0StorageSyncPerfTests {
 
     // MARK: - 2. WebDAV Dirty Flag Persistence, PUT Validators, & File-Backed Streaming Upload
 
-    @Test("WebDAVAutoSyncCoordinator persists dirty state, verifies the published manifest, and orders lastSyncAt")
+    @Test("WebDAVSyncChannel persists dirty state, verifies the published manifest, and orders lastSyncAt")
     func webDAVDirtyFlagPersistenceMissingETagAndSyncTimestampOrdering() async throws {
         let suiteName = "audit.webdav.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
@@ -345,13 +345,13 @@ struct AuditP0StorageSyncPerfTests {
 
         // Mark dirty on first coordinator instance, then simulate app termination & relaunch.
         do {
-            let firstCoordinator = WebDAVAutoSyncCoordinator(defaults: defaults)
+            let firstCoordinator = WebDAVSyncChannel(defaults: defaults)
             #expect(firstCoordinator.hasLocalChangesPending == false)
             firstCoordinator.markLocalDataChanged()
             #expect(firstCoordinator.hasLocalChangesPending == true)
         }
 
-        let relaunchedCoordinator = WebDAVAutoSyncCoordinator(defaults: defaults)
+        let relaunchedCoordinator = WebDAVSyncChannel(defaults: defaults)
         #expect(relaunchedCoordinator.hasLocalChangesPending == true)
 
         let config = URLSessionConfiguration.ephemeral

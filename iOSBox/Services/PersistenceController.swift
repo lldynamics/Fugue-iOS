@@ -373,8 +373,7 @@ enum PersistenceController {
 
     @MainActor
     static func resetSyncAfterStoreRebuild(in defaults: UserDefaults) {
-        WebDAVAutoSyncCoordinator.resetSyncMetadataForRebuiltStore(in: defaults)
-        S3FugueSyncCoordinator.resetAfterStoreRebuild(in: defaults)
+        CloudSyncRuntime.resetAllAfterStoreRebuild(in: defaults)
     }
 
     private static func fallbackRecoveryResult(schema: Schema, notice: String) -> Result {

@@ -296,7 +296,7 @@ final class EnglishCoachStore {
             try state.writeHistory(to: fileURL)
             storageError = nil
             if fileURL == Self.defaultFileURL() {
-                WebDAVAutoSyncCoordinator.shared.markLocalDataChanged()
+                CloudSyncRuntime.shared.markLocalDataChanged()
             }
         } catch {
             storageError = error.localizedDescription

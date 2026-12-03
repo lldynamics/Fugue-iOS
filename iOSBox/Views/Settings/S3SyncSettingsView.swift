@@ -4,9 +4,9 @@ import SwiftUI
 
 struct S3SyncSettingsView: View {
     @Environment(\.modelContext) private var modelContext
-    @State private var coordinator = S3FugueSyncCoordinator.shared
+    @State private var coordinator = CloudSyncRuntime.shared.s3
 
-    @State private var config = S3FugueSyncCoordinator.loadConfig()
+    @State private var config = S3SyncCredentialsStore.loadConfig()
     @State private var accessKey = ""
     @State private var secretKey = ""
     @State private var passphrase = ""
@@ -157,8 +157,8 @@ struct S3SyncSettingsView: View {
         .background(DS.Surface.grouped)
         .navigationTitle("S3 / R2 加密对象存储同步")
         .onAppear {
-            config = S3FugueSyncCoordinator.loadConfig()
-            let creds = S3FugueSyncCoordinator.loadCredentials()
+            config = S3SyncCredentialsStore.loadConfig()
+            let creds = S3SyncCredentialsStore.loadCredentials()
             accessKey = creds.accessKey
             secretKey = creds.secretKey
             passphrase = creds.passphrase
@@ -189,8 +189,8 @@ struct S3SyncSettingsView: View {
     private func saveAll() {
         do {
             _ = try config.validatedEndpointURL()
-            S3FugueSyncCoordinator.saveConfig(config)
-            let ok = S3FugueSyncCoordinator.saveCredentials(accessKey: accessKey, secretKey: secretKey, passphrase: passphrase)
+            S3SyncCredentialsStore.saveConfig(config)
+            let ok = S3SyncCredentialsStore.saveCredentials(accessKey: accessKey, secretKey: secretKey, passphrase: passphrase)
             statusIsError = !ok
             statusText = ok ? String(localized: "已保存 S3 / R2 同步配置到钥匙串。") : String(localized: "无法写入系统钥匙串，请重试。")
         } catch {

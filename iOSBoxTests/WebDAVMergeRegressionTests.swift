@@ -22,7 +22,7 @@ final class WebDAVMergeRegressionTests: XCTestCase {
         let published = try await push(.init(archive: archive, providerSecrets: [], tavilyAPIKey: ""), to: fixture)
         let digest = try XCTUnwrap(published.manifest.coldRevisionDigest)
         let get = "GET " + WebDAVRevisionKind.cold.fileName(digest: digest)
-        let coordinator = WebDAVAutoSyncCoordinator(defaults: fixture.defaults, coldCache: cache)
+        let coordinator = WebDAVSyncChannel(defaults: fixture.defaults, coldCache: cache)
         let prefs = fixture.preferences
         func download() async throws {
             _ = try await coordinator.forceDownloadAndMerge(serverURL: prefs.webDAVServerURL, remotePath: prefs.webDAVRemotePath,
@@ -94,7 +94,7 @@ final class WebDAVMergeRegressionTests: XCTestCase {
                                                                password: fixture.passphrase)
         let legacyName = "fugue-sync.enc.json"
         fixture.server.setFiles([legacyName: original])
-        let coordinator = WebDAVAutoSyncCoordinator(defaults: fixture.defaults)
+        let coordinator = WebDAVSyncChannel(defaults: fixture.defaults)
 
         let summary = try await coordinator.forceDownloadAndMerge(
             serverURL: fixture.preferences.webDAVServerURL, remotePath: fixture.preferences.webDAVRemotePath,
@@ -144,7 +144,7 @@ final class WebDAVMergeRegressionTests: XCTestCase {
         let previousDate = Date(timeIntervalSince1970: 1_000)
         fixture.preferences.webDAVLastSyncAt = previousDate
         var attempts = 0
-        let coordinator = WebDAVAutoSyncCoordinator(defaults: fixture.defaults, restoreSecret: { _, _ in
+        let coordinator = WebDAVSyncChannel(defaults: fixture.defaults, restoreSecret: { _, _ in
             attempts += 1
             return false
         })
@@ -217,7 +217,7 @@ final class WebDAVMergeRegressionTests: XCTestCase {
         let older = fixture.server.snapshot()
         payload.archive.appVersion = "trusted successor"
         let latest = try await push(payload, to: fixture)
-        let coordinator = WebDAVAutoSyncCoordinator(defaults: fixture.defaults)
+        let coordinator = WebDAVSyncChannel(defaults: fixture.defaults)
         let prefs = fixture.preferences
 
         func pull(trust: UUID? = nil) async throws {

@@ -84,7 +84,7 @@ struct StudyCheckpoint: Codable, Equatable, Identifiable {
             (chat.assistanceSettingsData, chat.modeRaw, chat.updatedAt) = previous
             throw error
         }
-        WebDAVAutoSyncCoordinator.shared.markWorkspaceChanged(in: context)
+        CloudSyncRuntime.shared.markWorkspaceChanged(in: context)
     }
 
     private struct Changed: LocalizedError {

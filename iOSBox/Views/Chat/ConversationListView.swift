@@ -402,7 +402,7 @@ struct ConversationListView: View {
         .onChange(of: preferences.defaultTargetID) { refreshUntouchedLanding() }
         .onReceive(NotificationCenter.default.publisher(for: ModelContext.didSave, object: modelContext)) { _ in
             if usesPhoneWorkspace && landingDraft?.modelContext != nil { landingDraft = nil }
-            WebDAVAutoSyncCoordinator.shared.markLocalDataChanged()
+            CloudSyncRuntime.shared.markLocalDataChanged()
             if chatRuntime.sessions.activeConversationIDs.isEmpty {
                 schedulePostSaveRefresh()
             }
@@ -812,7 +812,7 @@ struct ConversationListView: View {
                 if removesSearch { splitSearchRoute = nil }
                 if removesDraft { landingDraft = newDraft(arenaMode: false) }
                 deletionUndo = undo
-                WebDAVAutoSyncCoordinator.shared.markWorkspaceChanged(in: modelContext)
+                CloudSyncRuntime.shared.markWorkspaceChanged(in: modelContext)
                 WidgetSnapshotService.shared.sync(context: modelContext, forceReload: true)
                 for id in removed {
                     SearchIndexer.shared.markConversationRemoved(id)

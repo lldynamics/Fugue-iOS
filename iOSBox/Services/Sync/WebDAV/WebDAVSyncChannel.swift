@@ -1,149 +1,21 @@
 import Foundation
 import FugueCore
 import FuguePersistence
+import Observation
 import SwiftData
-import UIKit
 
-enum WebDAVSyncTrigger: Equatable, Sendable {
-    case foreground
-    case background
-    case manualSmart
-}
-
-enum WebDAVSyncDecision: Equatable, Sendable {
-    case skipCooldown
-    case pullThenMerge
-    case pushOnly
-    case pullMergeThenPush
-    case upToDate
-}
-
-enum WebDAVAutoSyncPolicy {
-    static func isRemoteNewer(
-        remote: WebDAVRemoteMetadata,
-        knownETag: String,
-        knownModifiedAt: Date?
-    ) -> Bool {
-        guard remote.exists else { return false }
-        let cleanKnownETag = knownETag.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanRemoteETag = remote.etag?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !cleanRemoteETag.isEmpty && !cleanKnownETag.isEmpty {
-            return cleanRemoteETag != cleanKnownETag
-        }
-        if let remoteMod = remote.lastModified, let knownMod = knownModifiedAt {
-            return floor(remoteMod.timeIntervalSince1970) != floor(knownMod.timeIntervalSince1970)
-        }
-        // A missing shared validator cannot establish that the remote representation is unchanged.
-        return true
-    }
-
-    static func decide(
-        trigger: WebDAVSyncTrigger,
-        remote: WebDAVRemoteMetadata,
-        knownETag: String,
-        knownModifiedAt: Date?,
-        localDirty: Bool,
-        lastSyncAt: Date?,
-        cooldownSeconds: TimeInterval,
-        now: Date
-    ) -> WebDAVSyncDecision {
-        if trigger != .manualSmart,
-           let lastSyncAt,
-           now.timeIntervalSince(lastSyncAt) < max(0, cooldownSeconds) {
-            return .skipCooldown
-        }
-
-        let remoteChanged = isRemoteNewer(
-            remote: remote,
-            knownETag: knownETag,
-            knownModifiedAt: knownModifiedAt
-        )
-
-        if !remote.exists {
-            return (localDirty || trigger == .manualSmart || lastSyncAt == nil) ? .pushOnly : .upToDate
-        }
-        if !WebDAVSyncService.isStrongETag(remote.etag) || !WebDAVSyncService.isStrongETag(knownETag) {
-            // A weak tag or matching second cannot establish byte-for-byte equality.
-            return localDirty || trigger == .manualSmart ? .pullMergeThenPush : .pullThenMerge
-        }
-        if remoteChanged && localDirty { return .pullMergeThenPush }
-        if remoteChanged { return .pullThenMerge }
-        if localDirty || trigger == .manualSmart { return .pushOnly }
-        return .upToDate
-    }
-}
-
-private final class WebDAVBackgroundSyncGuard: @unchecked Sendable {
-    private let lock = NSLock()
-    private var task: Task<Void, Never>?
-    private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
-    private var expired = false
-
-    func attachTask(_ task: Task<Void, Never>) {
-        let shouldCancel = lock.withLock { () -> Bool in
-            self.task = task
-            return expired
-        }
-        if shouldCancel {
-            task.cancel()
-        }
-    }
-
-    func setBackgroundTaskID(_ id: UIBackgroundTaskIdentifier) {
-        lock.withLock {
-            backgroundTaskID = id
-        }
-    }
-
-    func expire() {
-        let (taskToCancel, idToEnd) = lock.withLock { () -> (Task<Void, Never>?, UIBackgroundTaskIdentifier) in
-            expired = true
-            let currentID = backgroundTaskID
-            backgroundTaskID = .invalid
-            return (task, currentID)
-        }
-        taskToCancel?.cancel()
-        Self.endBackgroundTaskOnMain(idToEnd)
-    }
-
-    func finish() {
-        let idToEnd = lock.withLock { () -> UIBackgroundTaskIdentifier in
-            task = nil
-            let currentID = backgroundTaskID
-            backgroundTaskID = .invalid
-            return currentID
-        }
-        Self.endBackgroundTaskOnMain(idToEnd)
-    }
-
-    private static func endBackgroundTaskOnMain(_ id: UIBackgroundTaskIdentifier) {
-        guard id != .invalid else { return }
-        if Thread.isMainThread {
-            MainActor.assumeIsolated {
-                UIApplication.shared.endBackgroundTask(id)
-            }
-        } else {
-            Task { @MainActor in
-                UIApplication.shared.endBackgroundTask(id)
-            }
-        }
-    }
-}
-
+/// Independent `@Observable` WebDAV encrypted sync channel (`Fugue/v2` hot/cold + CAS blobs + write locks).
+/// Never reaches into S3 state directly; cross-channel coordination lives solely in `CloudSyncRuntime`.
 @MainActor
 @Observable
-final class WebDAVAutoSyncCoordinator {
-    static let shared = WebDAVAutoSyncCoordinator()
-
+final class WebDAVSyncChannel {
     private enum StorageKeys {
         static let localChangeGeneration = "iosbox.webdav.localChangeGeneration"
         static let syncedChangeGeneration = "iosbox.webdav.syncedChangeGeneration"
         static let requiresInitialPullAfterRebuild = "iosbox.webdav.requiresInitialPullAfterRebuild"
     }
 
-    /// Resets remote ETag/Last-Modified baselines after a corrupted local store is rebuilt so the
-    /// next WebDAV sync pulls & merges the intact cloud backup instead of overwriting it with an empty store.
-    static func resetSyncMetadataForRebuiltStore(
+    static func resetStoredMetadataForRebuiltStore(
         in defaults: UserDefaults = .standard,
         preferences suppliedPreferences: AppPreferences? = nil
     ) {
@@ -155,17 +27,51 @@ final class WebDAVAutoSyncCoordinator {
         defaults.set(true, forKey: StorageKeys.requiresInitialPullAfterRebuild)
         defaults.set(NSNumber(value: 0), forKey: StorageKeys.localChangeGeneration)
         defaults.set(NSNumber(value: 0), forKey: StorageKeys.syncedChangeGeneration)
-        if defaults === UserDefaults.standard {
-            shared.remoteMetadata = nil
-            shared.localChangeGeneration = 0
-            shared.syncedChangeGeneration = 0
-        }
     }
 
     @ObservationIgnored private let coldCache: WebDAVColdArchiveCache
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let restoreSecret: (String, String) -> Bool
     @ObservationIgnored private var activeConfigurationGeneration: UInt64?
+    private let changeTracker: CloudSyncChangeTracker
+
+    private(set) var isSyncing = false
+    private(set) var lastStatusMessage: String?
+    private(set) var lastSyncError: String?
+    private(set) var remoteMetadata: WebDAVRemoteMetadata?
+
+    var localChangeGeneration: UInt64 { changeTracker.localGeneration }
+    var syncedChangeGeneration: UInt64 { changeTracker.syncedGeneration }
+    var hasLocalChangesPending: Bool { changeTracker.hasPendingChanges }
+
+    init(
+        defaults: UserDefaults = .standard,
+        coldCache: WebDAVColdArchiveCache = .init(directory: URL.cachesDirectory.appendingPathComponent("WebDAVColdArchives")),
+        restoreSecret: @escaping (String, String) -> Bool = KeychainService.shared.restoreSecretIfMissing
+    ) {
+        self.defaults = defaults
+        self.coldCache = coldCache
+        self.restoreSecret = restoreSecret
+        self.changeTracker = CloudSyncChangeTracker(
+            defaults: defaults,
+            localGenerationKey: StorageKeys.localChangeGeneration,
+            syncedGenerationKey: StorageKeys.syncedChangeGeneration
+        )
+    }
+
+    func resetInMemoryMetadata() {
+        remoteMetadata = nil
+        changeTracker.reset()
+    }
+
+    func markLocalDataChanged() {
+        changeTracker.markLocalChanged()
+    }
+
+    func markWorkspaceChanged(in context: ModelContext, preferences: AppPreferences = .shared) {
+        guard !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) else { return }
+        preferences.webDAVWorkspaceChangeID = UUID().uuidString
+    }
 
     private func checkpointURL(_ scope: String) throws -> URL? {
         guard defaults === UserDefaults.standard else { return nil }
@@ -204,46 +110,6 @@ final class WebDAVAutoSyncCoordinator {
     private func requireCurrentConfiguration(_ preferences: AppPreferences) throws {
         try Task.checkCancellation()
         guard activeConfigurationGeneration == preferences.webDAVConfigurationGeneration else { throw CancellationError() }
-    }
-
-    private(set) var isSyncing = false
-    private(set) var localChangeGeneration: UInt64 {
-        didSet { defaults.set(NSNumber(value: localChangeGeneration), forKey: StorageKeys.localChangeGeneration) }
-    }
-    private(set) var syncedChangeGeneration: UInt64 {
-        didSet { defaults.set(NSNumber(value: syncedChangeGeneration), forKey: StorageKeys.syncedChangeGeneration) }
-    }
-    @ObservationIgnored private var isApplyingRemoteMerge = false
-    private(set) var lastStatusMessage: String?
-    private(set) var lastSyncError: String?
-    private(set) var remoteMetadata: WebDAVRemoteMetadata?
-
-    init(defaults: UserDefaults = .standard,
-         coldCache: WebDAVColdArchiveCache = .init(directory: URL.cachesDirectory.appendingPathComponent("WebDAVColdArchives")),
-         restoreSecret: @escaping (String, String) -> Bool = KeychainService.shared.restoreSecretIfMissing) {
-        self.defaults = defaults
-        self.coldCache = coldCache
-        self.restoreSecret = restoreSecret
-        let savedLocal = (defaults.object(forKey: StorageKeys.localChangeGeneration) as? NSNumber)?.uint64Value ?? 0
-        let savedSynced = (defaults.object(forKey: StorageKeys.syncedChangeGeneration) as? NSNumber)?.uint64Value ?? 0
-        self.localChangeGeneration = savedLocal
-        self.syncedChangeGeneration = savedSynced
-    }
-
-    var hasLocalChangesPending: Bool {
-        localChangeGeneration != syncedChangeGeneration
-    }
-
-    func markLocalDataChanged() {
-        guard !isApplyingRemoteMerge else { return }
-        localChangeGeneration &+= 1
-        S3FugueSyncCoordinator.shared.markLocalDataChanged()
-    }
-
-    func markWorkspaceChanged(in context: ModelContext) {
-        guard !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) else { return }
-        AppPreferences.shared.webDAVWorkspaceChangeID = UUID().uuidString
-        S3FugueSyncCoordinator.shared.markLocalDataChanged()
     }
 
     func checkRemoteStatus(
@@ -288,7 +154,7 @@ final class WebDAVAutoSyncCoordinator {
     }
 
     func syncIfNeeded(
-        trigger: WebDAVSyncTrigger,
+        trigger: CloudSyncTrigger,
         context: ModelContext,
         preferences suppliedPreferences: AppPreferences? = nil,
         credentials suppliedCredentials: (password: String, passphrase: String)? = nil,
@@ -314,12 +180,9 @@ final class WebDAVAutoSyncCoordinator {
             return
         }
 
-        let backgroundGuard = WebDAVBackgroundSyncGuard()
+        let backgroundGuard = CloudSyncBackgroundGuard()
         if trigger == .background {
-            let taskID = UIApplication.shared.beginBackgroundTask(withName: "WebDAVAutoSync") {
-                backgroundGuard.expire()
-            }
-            backgroundGuard.setBackgroundTaskID(taskID)
+            backgroundGuard.beginSystemTask(named: "WebDAVAutoSync")
         }
         defer { backgroundGuard.finish() }
 
@@ -352,7 +215,7 @@ final class WebDAVAutoSyncCoordinator {
     }
 
     private func performSync(
-        trigger: WebDAVSyncTrigger,
+        trigger: CloudSyncTrigger,
         serverURL: String,
         remotePath: String,
         username: String,
@@ -382,7 +245,7 @@ final class WebDAVAutoSyncCoordinator {
 
             let cooldown = TimeInterval(preferences.webDAVAutoSyncIntervalMinutes * 60)
             let requiresRebuildPull = defaults.bool(forKey: StorageKeys.requiresInitialPullAfterRebuild)
-            let decision = WebDAVAutoSyncPolicy.decide(
+            let decision = WebDAVSyncPolicy.decide(
                 trigger: trigger,
                 remote: remoteMeta,
                 knownETag: requiresRebuildPull ? "" : preferences.webDAVLastRemoteETag,
@@ -437,7 +300,7 @@ final class WebDAVAutoSyncCoordinator {
                                                              preferences: preferences, session: session)
                 } else {
                     try requireCurrentConfiguration(preferences)
-                    syncedChangeGeneration = generationAtStart
+                    changeTracker.markSynced(upTo: generationAtStart)
                 }
                 let message = String(localized: "已从云端合并：\(summary.title)")
                 try requireCurrentConfiguration(preferences)
@@ -526,7 +389,7 @@ final class WebDAVAutoSyncCoordinator {
         remoteMetadata = nil
         lastStatusMessage = nil
         lastSyncError = nil
-        syncedChangeGeneration = localChangeGeneration
+        changeTracker.markAllSynced()
         preferences.webDAVAutoSyncEnabled = false
         preferences.webDAVLastRemoteETag = ""
         preferences.webDAVLastRemoteModifiedAt = nil
@@ -559,7 +422,7 @@ final class WebDAVAutoSyncCoordinator {
                                     passphrase: passphrase, expectedRemoteMeta: version, writeLock: lock,
                                     context: context, preferences: preferences, session: session)
             try requireCurrentConfiguration(preferences)
-            syncedChangeGeneration = generation
+            changeTracker.markSynced(upTo: generation)
         }
 
         func push(_ version: WebDAVRemoteMetadata, alreadyRead: Bool = false) async throws -> ImportSummary? {
@@ -660,7 +523,7 @@ final class WebDAVAutoSyncCoordinator {
             try SyncTombstoneStore.shared.profileBaselines.record(SyncProfileBaseline(archive: payload.archive),
                                                                   scope: Self.profileScope(serverURL, remotePath, username))
             recordSyncedRemoteMetadata(pushed.metadata, uploadedWorkspaceChangeID: workspaceChangeID, preferences: preferences)
-            syncedChangeGeneration = pushGen
+            changeTracker.markSynced(upTo: pushGen)
             defaults.removeObject(forKey: StorageKeys.requiresInitialPullAfterRebuild)
         }
     }
@@ -791,13 +654,16 @@ final class WebDAVAutoSyncCoordinator {
         return (summary, pulled.manifestMetadata)
     }
 
-    private func applyRemotePayload(_ payload: EncryptedBackupService.FullPayload, to context: ModelContext,
-                                    scope: String) throws -> ImportSummary {
-        isApplyingRemoteMerge = true
-        defer { isApplyingRemoteMerge = false }
-        let summary = try EncryptedBackupService.applyDecryptedPayload(
-            payload, to: context, tombstonePolicy: .enforce(.shared), profileScope: scope, restoreSecret: restoreSecret
-        )
+    private func applyRemotePayload(
+        _ payload: EncryptedBackupService.FullPayload,
+        to context: ModelContext,
+        scope: String
+    ) throws -> ImportSummary {
+        let summary = try changeTracker.withRemoteMergeSuppressed {
+            try EncryptedBackupService.applyDecryptedPayload(
+                payload, to: context, tombstonePolicy: .enforce(.shared), profileScope: scope, restoreSecret: restoreSecret
+            )
+        }
         SearchIndexer.shared.scheduleRebuild(in: context.container)
         WidgetSnapshotService.shared.sync(context: context, forceReload: true)
         guard summary.failedCredentialWrites == 0 else { throw WebDAVSyncError.credentialRestorePending }

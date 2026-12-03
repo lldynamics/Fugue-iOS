@@ -170,7 +170,7 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
         XCTAssertEqual(reloaded.webDAVLastRemoteETag, "\"abc-123\"")
         XCTAssertEqual(try XCTUnwrap(reloaded.webDAVLastRemoteModifiedAt).timeIntervalSince1970, modified.timeIntervalSince1970, accuracy: 0.1)
         XCTAssertEqual(reloaded.webDAVLastAutoSyncSummary, "同步成功")
-        let coordinator = WebDAVAutoSyncCoordinator()
+        let coordinator = WebDAVSyncChannel()
         coordinator.recordSyncedRemoteMetadata(.missing, uploadedWorkspaceChangeID: "first-edit", preferences: reloaded)
         XCTAssertEqual(reloaded.webDAVWorkspaceChangeID, "second-edit")
         coordinator.recordSyncedRemoteMetadata(.missing, uploadedWorkspaceChangeID: "second-edit", preferences: reloaded)
@@ -190,7 +190,7 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
 
         // Cooldown skips foreground/background unless manualSmart.
         XCTAssertEqual(
-            WebDAVAutoSyncPolicy.decide(
+            WebDAVSyncPolicy.decide(
                 trigger: .foreground,
                 remote: remoteV2,
                 knownETag: "\"v1\"",
@@ -203,7 +203,7 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
             .skipCooldown
         )
         XCTAssertEqual(
-            WebDAVAutoSyncPolicy.decide(
+            WebDAVSyncPolicy.decide(
                 trigger: .manualSmart,
                 remote: remoteV2,
                 knownETag: "\"v1\"",
@@ -218,7 +218,7 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
 
         // Remote + local dirty triggers merge before push so neither device overwrites data.
         XCTAssertEqual(
-            WebDAVAutoSyncPolicy.decide(
+            WebDAVSyncPolicy.decide(
                 trigger: .foreground,
                 remote: remoteV2,
                 knownETag: "\"v1\"",
@@ -233,7 +233,7 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
 
         // Remote unchanged + local dirty -> pushOnly; clean -> upToDate.
         XCTAssertEqual(
-            WebDAVAutoSyncPolicy.decide(
+            WebDAVSyncPolicy.decide(
                 trigger: .background,
                 remote: remoteV2,
                 knownETag: "\"v2\"",
@@ -246,7 +246,7 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
             .pushOnly
         )
         XCTAssertEqual(
-            WebDAVAutoSyncPolicy.decide(
+            WebDAVSyncPolicy.decide(
                 trigger: .foreground,
                 remote: remoteV2,
                 knownETag: "\"v2\"",
@@ -261,7 +261,7 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
 
         // Remote missing + local dirty -> pushOnly.
         XCTAssertEqual(
-            WebDAVAutoSyncPolicy.decide(
+            WebDAVSyncPolicy.decide(
                 trigger: .foreground,
                 remote: .missing,
                 knownETag: "",
@@ -280,7 +280,7 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
         for weak in [nil, "W/\"v1\"", "*"] as [String?] {
             let remote = WebDAVRemoteMetadata(exists: true, etag: weak, lastModified: stamp, contentLength: 512)
             XCTAssertFalse(WebDAVSyncService.isStrongETag(weak))
-            XCTAssertEqual(WebDAVAutoSyncPolicy.decide(trigger: .foreground, remote: remote, knownETag: weak ?? "",
+            XCTAssertEqual(WebDAVSyncPolicy.decide(trigger: .foreground, remote: remote, knownETag: weak ?? "",
                                                        knownModifiedAt: stamp, localDirty: false, lastSyncAt: stamp,
                                                        cooldownSeconds: 60, now: stamp.addingTimeInterval(61)), .pullThenMerge)
         }
@@ -495,7 +495,7 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
             passphrase: passphrase, lineage: secondSnapshot
         )
 
-        let coordinator = WebDAVAutoSyncCoordinator(defaults: isolatedDefaults)
+        let coordinator = WebDAVSyncChannel(defaults: isolatedDefaults)
         isolatedPreferences.webDAVServerURL = "https://dav.example.com/dav/"
         isolatedPreferences.webDAVUsername = "alice"
         isolatedPreferences.webDAVRemotePath = "Fugue/fugue-sync.enc.json"
@@ -610,14 +610,14 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
         let token = "<urn:uuid:00000000-0000-0000-0000-000000000001>"
         let oldDate = try XCTUnwrap(WebDAVSyncService.parseHTTPDate(previous))
         let headDate = try XCTUnwrap(WebDAVSyncService.parseHTTPDate(head))
-        XCTAssertTrue(WebDAVAutoSyncPolicy.isRemoteNewer(remote: .init(exists: true, etag: nil, lastModified: headDate, contentLength: nil),
+        XCTAssertTrue(WebDAVSyncPolicy.isRemoteNewer(remote: .init(exists: true, etag: nil, lastModified: headDate, contentLength: nil),
                                                          knownETag: "", knownModifiedAt: oldDate))
         isolatedPreferences.webDAVServerURL = "https://dav.example.com/"
         isolatedPreferences.webDAVRemotePath = "data.enc"
         isolatedPreferences.webDAVUsername = UUID().uuidString
         isolatedPreferences.webDAVLastRemoteModifiedAt = oldDate
         try setCheckpoint(firstSnapshot)
-        let coordinator = WebDAVAutoSyncCoordinator(defaults: isolatedDefaults)
+        let coordinator = WebDAVSyncChannel(defaults: isolatedDefaults)
         coordinator.markLocalDataChanged()
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [MockWebDAVURLProtocol.self]

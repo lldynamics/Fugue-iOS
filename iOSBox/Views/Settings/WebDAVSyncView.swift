@@ -170,7 +170,7 @@ struct WebDAVSyncView: View {
     @State private var copiedSnapshotCode = false
     @Environment(\.modelContext) private var modelContext
     @State private var preferences = AppPreferences.shared
-    @State private var coordinator = WebDAVAutoSyncCoordinator.shared
+    @State private var coordinator = CloudSyncRuntime.shared.webDAV
 
     @State private var draft = WebDAVDraftConfig()
     @State private var savedDraft = WebDAVDraftConfig()
@@ -500,7 +500,7 @@ struct WebDAVSyncView: View {
                     .foregroundStyle(.secondary)
             }
         } else {
-            let remoteNewer = WebDAVAutoSyncPolicy.isRemoteNewer(
+            let remoteNewer = WebDAVSyncPolicy.isRemoteNewer(
                 remote: meta,
                 knownETag: preferences.webDAVLastRemoteETag,
                 knownModifiedAt: preferences.webDAVLastRemoteModifiedAt

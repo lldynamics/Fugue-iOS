@@ -443,8 +443,7 @@ struct iOSBoxApp: App {
                     let container = runtime.store.container
                     try? LedgerPriceRecovery.prepareForRead(in: container)
                     Task {
-                        await WebDAVAutoSyncCoordinator.shared.syncIfNeeded(trigger: .foreground, context: context)
-                        await S3FugueSyncCoordinator.shared.syncIfNeeded(trigger: .foreground, context: context)
+                        await CloudSyncRuntime.shared.syncAllIfNeeded(trigger: .foreground, context: context)
                     }
                     Task.detached(priority: .background) {
                         await ForegroundCASMaintenance.shared.runIfNeeded(in: container)
@@ -457,8 +456,7 @@ struct iOSBoxApp: App {
                 try? context.save()
                 WidgetSnapshotService.shared.sync(context: context)
                 Task {
-                    await WebDAVAutoSyncCoordinator.shared.syncIfNeeded(trigger: .background, context: context)
-                    await S3FugueSyncCoordinator.shared.syncIfNeeded(trigger: .background, context: context)
+                    await CloudSyncRuntime.shared.syncAllIfNeeded(trigger: .background, context: context)
                 }
             }
         }
@@ -472,8 +470,7 @@ struct iOSBoxApp: App {
                 let context = runtime.store.container.mainContext
                 try? LedgerPriceRecovery.prepareForRead(in: context.container)
                 Task {
-                    await WebDAVAutoSyncCoordinator.shared.syncIfNeeded(trigger: .foreground, context: context)
-                    await S3FugueSyncCoordinator.shared.syncIfNeeded(trigger: .foreground, context: context)
+                    await CloudSyncRuntime.shared.syncAllIfNeeded(trigger: .foreground, context: context)
                 }
             }
         }

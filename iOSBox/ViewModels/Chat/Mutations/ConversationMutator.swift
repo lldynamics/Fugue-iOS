@@ -24,7 +24,7 @@ final class ConversationMutator {
     let searchIndexer: SearchIndexer
     let spotlightIndexer: SpotlightIndexService
     let rollingSummaryStore: RollingContextSummaryStore
-    let webDAVSync: WebDAVAutoSyncCoordinator
+    let cloudSync: CloudSyncRuntime
 
     /// Optional hooks wired by `ChatRuntime` to avoid cyclic dependencies with `PostTurnJobCoordinator`.
     var onCancelRollingSummary: (@MainActor (UUID) -> Void)?
@@ -36,14 +36,14 @@ final class ConversationMutator {
         searchIndexer: SearchIndexer = .shared,
         spotlightIndexer: SpotlightIndexService = .shared,
         rollingSummaryStore: RollingContextSummaryStore = .shared,
-        webDAVSync: WebDAVAutoSyncCoordinator = .shared
+        cloudSync: CloudSyncRuntime = .shared
     ) {
         self.sessionStore = sessionStore
         self.persistNewTurn = persistNewTurn
         self.searchIndexer = searchIndexer
         self.spotlightIndexer = spotlightIndexer
         self.rollingSummaryStore = rollingSummaryStore
-        self.webDAVSync = webDAVSync
+        self.cloudSync = cloudSync
     }
 
     static func snapshotRevision(of message: ChatMessage) -> MessageRevision {
@@ -392,7 +392,7 @@ final class ConversationMutator {
         sessionStore.existingSession(for: convID)?.invalidateTimelineSnapshot()
         searchIndexer.markConversationDirty(convID, in: context.container)
         invalidateStaleRollingSummaryIfNeeded(in: conversation)
-        webDAVSync.markWorkspaceChanged(in: context)
+        cloudSync.markWorkspaceChanged(in: context)
         spotlightIndexer.removeMessage(conversationID: convID, messageID: deletedID)
         spotlightIndexer.indexConversation(conversation)
     }

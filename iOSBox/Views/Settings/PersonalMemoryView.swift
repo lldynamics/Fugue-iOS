@@ -25,7 +25,7 @@ struct PersonalMemoryView: View {
                             memory.updatedTimestamp = Date().timeIntervalSince1970
                             do {
                                 try context.save()
-                                WebDAVAutoSyncCoordinator.shared.markWorkspaceChanged(in: context)
+                                CloudSyncRuntime.shared.markWorkspaceChanged(in: context)
                             } catch {
                                 memory.isEnabled = old
                                 memory.updatedTimestamp = previousEdit
@@ -64,7 +64,7 @@ struct PersonalMemoryView: View {
             let id = memory.id
             if let item = try transaction.fetch(FetchDescriptor<PersonalMemory>(predicate: #Predicate { $0.id == id })).first {
                 try PendingMemoryDeletion.delete(item, in: transaction)
-                WebDAVAutoSyncCoordinator.shared.markWorkspaceChanged(in: context)
+                CloudSyncRuntime.shared.markWorkspaceChanged(in: context)
                 context.processPendingChanges()
                 if context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
                     try PresetKnowledgeStore.shared.removeFromMemoryCollections([id])
@@ -130,7 +130,7 @@ private struct MemoryEditorSheet: View {
             }
             try transaction.save()
             context.processPendingChanges()
-            WebDAVAutoSyncCoordinator.shared.markWorkspaceChanged(in: context)
+            CloudSyncRuntime.shared.markWorkspaceChanged(in: context)
             dismiss()
         } catch { self.error = error.localizedDescription }
     }

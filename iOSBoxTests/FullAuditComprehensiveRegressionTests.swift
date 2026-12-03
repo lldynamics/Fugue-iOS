@@ -48,7 +48,7 @@ struct FullAuditComprehensiveRegressionTests {
 
     // MARK: - C-02: Rebuilt SQLite Store Forces WebDAV Pull-Before-Push
 
-    @Test("WebDAVAutoSyncCoordinator.resetSyncMetadataForRebuiltStore forces pullMergeThenPush instead of overwriting remote")
+    @Test("WebDAVSyncChannel.resetStoredMetadataForRebuiltStore forces pullMergeThenPush instead of overwriting remote")
     func rebuiltStoreForcesPullBeforePushOnWebDAV() throws {
         let suiteName = "AuditWebDAVRebuild-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
@@ -60,7 +60,7 @@ struct FullAuditComprehensiveRegressionTests {
         prefs.webDAVLastRemoteModifiedAt = remoteDate
         prefs.webDAVLastSyncAt = Date()
 
-        WebDAVAutoSyncCoordinator.resetSyncMetadataForRebuiltStore(in: defaults, preferences: prefs)
+        WebDAVSyncChannel.resetStoredMetadataForRebuiltStore(in: defaults, preferences: prefs)
 
         #expect(prefs.webDAVLastRemoteETag.isEmpty)
         #expect(prefs.webDAVLastRemoteModifiedAt == nil)
@@ -77,7 +77,7 @@ struct FullAuditComprehensiveRegressionTests {
             lastModified: remoteDate,
             contentLength: 8_192
         )
-        let decision = WebDAVAutoSyncPolicy.decide(
+        let decision = WebDAVSyncPolicy.decide(
             trigger: .foreground,
             remote: remoteMeta,
             knownETag: prefs.webDAVLastRemoteETag,

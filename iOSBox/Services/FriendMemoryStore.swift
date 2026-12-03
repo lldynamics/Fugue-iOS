@@ -223,7 +223,7 @@ final class FriendMemoryStore {
         do {
             if fileURL != nil { try persist(Self.encode(PersistedState(records: records))) }
             if markSyncDirty && notifySyncChanges {
-                WebDAVAutoSyncCoordinator.shared.markLocalDataChanged()
+                CloudSyncRuntime.shared.markLocalDataChanged()
             }
         } catch {
             self.storageError = error.localizedDescription

@@ -39,7 +39,7 @@ final class ChatRuntime {
         rollingSummaryStore: RollingContextSummaryStore = .shared,
         searchIndexer: SearchIndexer = .shared,
         spotlightIndexer: SpotlightIndexService = .shared,
-        webDAVSync: WebDAVAutoSyncCoordinator = .shared,
+        cloudSync: CloudSyncRuntime = .shared,
         liveActivity: LiveActivityCoordinator = .shared
     ) {
         let resolvedSessions: ConversationSessionStore
@@ -59,7 +59,7 @@ final class ChatRuntime {
             searchIndexer: searchIndexer,
             spotlightIndexer: spotlightIndexer,
             rollingSummaryStore: rollingSummaryStore,
-            webDAVSync: webDAVSync
+            cloudSync: cloudSync
         )
         let tools = ToolExecutionCoordinator(
             sessionStore: resolvedSessions,

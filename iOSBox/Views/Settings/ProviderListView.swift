@@ -40,8 +40,8 @@ struct ProviderListView: View {
     @State private var probeStates: [UUID: ProbeState] = [:]
     @State private var isBatchProbing = false
     @State private var balanceStore = ProviderBalanceStore.shared
-    @State private var webDAVCoordinator = WebDAVAutoSyncCoordinator.shared
-    @State private var s3Coordinator = S3FugueSyncCoordinator.shared
+    @State private var webDAVCoordinator = CloudSyncRuntime.shared.webDAV
+    @State private var s3Coordinator = CloudSyncRuntime.shared.s3
     @State private var mcpStore = MCPServerStore.shared
 
     private var webDAVStatusBadge: (text: String, color: Color) {

@@ -425,7 +425,7 @@ enum BackupService {
             conversation.recomputeSummary()
             try context.save()
             SearchIndexer.shared.markConversationDirty(conversation.id, in: context.container)
-            WebDAVAutoSyncCoordinator.shared.markWorkspaceChanged(in: context)
+            CloudSyncRuntime.shared.markWorkspaceChanged(in: context)
             if !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
                 RollingContextSummaryStore.shared.remove(for: conversation.id)
             }
@@ -441,7 +441,7 @@ enum BackupService {
         let archive = BackupArchive(formatVersion: BackupArchive.currentFormatVersion, exportedAt: Date(),
                                     appVersion: "", providers: [], presets: [], conversations: [saved])
         try apply(.full(archive), to: context)
-        WebDAVAutoSyncCoordinator.shared.markWorkspaceChanged(in: context)
+        CloudSyncRuntime.shared.markWorkspaceChanged(in: context)
     }
 
     static func encode(_ archive: BackupArchive) throws -> Data {

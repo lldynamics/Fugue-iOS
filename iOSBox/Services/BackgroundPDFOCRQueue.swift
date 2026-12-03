@@ -212,7 +212,7 @@ final class BackgroundPDFOCRQueue {
 
     private func didUpdateBook(_ id: UUID, in container: ModelContainer) async {
         if !container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
-            WebDAVAutoSyncCoordinator.shared.markLocalDataChanged()
+            CloudSyncRuntime.shared.markLocalDataChanged()
             SearchIndexer.shared.markBookDirty(id, in: container)
         }
         await BookReferenceSearch.shared.invalidate(bookID: id)

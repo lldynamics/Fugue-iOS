@@ -387,7 +387,7 @@ final class MCPServerStore {
             let data = try JSONEncoder().encode(servers)
             try data.write(to: fileURL, options: [.atomic, .completeFileProtection])
             if !isApplyingImport && fileURL == Self.defaultFileURL() {
-                WebDAVAutoSyncCoordinator.shared.markLocalDataChanged()
+                CloudSyncRuntime.shared.markLocalDataChanged()
             }
         } catch {
             // Non-fatal persistence error; keep in-memory state consistent.

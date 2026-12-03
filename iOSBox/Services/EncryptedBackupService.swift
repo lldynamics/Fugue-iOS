@@ -264,10 +264,10 @@ enum EncryptedBackupService {
         let searxngURL = WebSearchClient.searxngBaseURL()
         let isPersistent = !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly)
         let mcpTokens = isPersistent ? MCPServerStore.exportBearerTokens(for: archive.mcpServers ?? []) : [:]
-        let s3Config: S3SyncConfig? = isPersistent && S3FugueSyncCoordinator.isConfigured()
-            ? S3FugueSyncCoordinator.loadConfig()
+        let s3Config: S3SyncConfig? = isPersistent && S3SyncCredentialsStore.isConfigured()
+            ? S3SyncCredentialsStore.loadConfig()
             : nil
-        let s3Secrets: [String: String]? = isPersistent ? S3FugueSyncCoordinator.exportCredentialsForBackup() : nil
+        let s3Secrets: [String: String]? = isPersistent ? S3SyncCredentialsStore.exportCredentialsForBackup() : nil
         return FullPayload(
             archive: archive,
             providerSecrets: bundles,
@@ -612,7 +612,7 @@ enum EncryptedBackupService {
         }
         if !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
             MCPServerStore.shared.restoreBearerTokens(payload.mcpBearerTokens, from: payload.archive.mcpServers ?? [])
-            S3FugueSyncCoordinator.restoreFromEncryptedBackup(
+            S3SyncCredentialsStore.restoreFromEncryptedBackup(
                 config: payload.s3SyncConfig,
                 secrets: payload.s3SyncSecrets
             )

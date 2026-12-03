@@ -12,7 +12,7 @@ final class AppEnvironment {
     let preferences: AppPreferences
     let casStore: CASBlobStore
     let searchIndexer: SearchIndexer
-    let webDAVSync: WebDAVAutoSyncCoordinator
+    let sync: CloudSyncRuntime
     let draftStore: ChatDraftStore
     let sessionStore: ConversationSessionStore
     let chat: ChatRuntime
@@ -22,7 +22,7 @@ final class AppEnvironment {
         preferences: AppPreferences = .shared,
         casStore: CASBlobStore = .shared,
         searchIndexer: SearchIndexer = .shared,
-        webDAVSync: WebDAVAutoSyncCoordinator = .shared,
+        sync: CloudSyncRuntime = .shared,
         draftStore: ChatDraftStore = .shared,
         sessionStore: ConversationSessionStore = .shared,
         chat: ChatRuntime? = nil,
@@ -31,7 +31,7 @@ final class AppEnvironment {
         self.preferences = preferences
         self.casStore = casStore
         self.searchIndexer = searchIndexer
-        self.webDAVSync = webDAVSync
+        self.sync = sync
         self.draftStore = draftStore
         let resolvedSessions = chat?.sessions ?? sessionStore
         self.sessionStore = resolvedSessions
