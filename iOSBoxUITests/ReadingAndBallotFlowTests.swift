@@ -691,9 +691,12 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         XCTAssertEqual(empty.label, "本月还没有请求")
         let filters = app.buttons["usage.filters"]
         XCTAssertLessThan(app.staticTexts["请求次数"].firstMatch.frame.midY, filters.frame.midY)
-        XCTAssertFalse(app.buttons["上个月"].exists)
+        let ledger = app.collectionViews.containing(.staticText, identifier: "usage.empty")
+        let providerFilter = ledger.staticTexts["服务商"]
+        XCTAssertFalse(providerFilter.exists)
         capture("Usage summary before filters")
         filters.tap()
+        XCTAssertTrue(providerFilter.waitForExistence(timeout: 5), app.debugDescription)
         app.buttons["上个月"].tap()
         XCTAssertEqual(empty.label, "该月没有请求")
         app.buttons["下个月"].tap()
