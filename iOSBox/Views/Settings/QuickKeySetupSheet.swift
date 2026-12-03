@@ -71,7 +71,7 @@ struct QuickKeySetupSheet: View {
                             SecureField("或粘贴含 URL / Key 的整段文本…", text: $pasteInput)
                                 .focused($pasteInputFocused)
                                 .accessibilityIdentifier("quickSetup.configInput")
-                                .lineLimit(1...3)
+                                .privacySensitive()
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                             if !showsImportInToolbar {
