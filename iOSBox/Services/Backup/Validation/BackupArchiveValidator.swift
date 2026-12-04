@@ -1,0 +1,250 @@
+import Foundation
+import FugueCore
+
+struct BackupFormatProbe: Decodable {
+    let formatVersion: Int
+}
+
+/// Pre-materialization record & revision budget verifier run before constructing the full object graph.
+struct BackupJSONImportShape: Decodable {
+    enum Key: String, CodingKey {
+        case archive, versionedArchive, formatVersion, conversations, hotConversations, messages, assistanceMetadata, revisions, attachments
+        case providers, presets, requests, memories, books, annotations, tombstones
+        case personaProfiles, shelfPositions, memoryCollections, blindCases, capabilityProbes, mcpServers
+    }
+
+    let recordsUsed: Int
+    let revisionsUsed: Int
+
+    init(from decoder: Decoder) throws {
+        var records = BackupArchiveValidator.maximumJSONImportRecords
+        var revisionsLeft = BackupArchiveValidator.maximumArchiveRevisions
+        if let root = try? decoder.container(keyedBy: Key.self) {
+            let archive: KeyedDecodingContainer<Key>
+            if root.contains(.versionedArchive) {
+                archive = try root.nestedContainer(keyedBy: Key.self, forKey: .versionedArchive)
+            } else if root.contains(.archive) {
+                archive = try root.nestedContainer(keyedBy: Key.self, forKey: .archive)
+            } else {
+                archive = root
+            }
+            let version = try archive.decode(Int.self, forKey: .formatVersion)
+            guard version <= BackupArchive.currentFormatVersion else { throw BackupError.newerFormat(version) }
+            for key in [Key.providers, .presets, .requests, .memories, .books, .annotations, .tombstones,
+                        .personaProfiles, .shelfPositions, .memoryCollections, .blindCases, .capabilityProbes, .mcpServers] {
+                if archive.contains(key), try !archive.decodeNil(forKey: key) {
+                    let items = try archive.nestedUnkeyedContainer(forKey: key)
+                    try Self.count(items, limit: records, budget: &records)
+                }
+            }
+            let key: Key = archive.contains(.hotConversations) ? .hotConversations : .conversations
+            var conversations = try archive.nestedUnkeyedContainer(forKey: key)
+            try Self.checkConversations(&conversations, records: &records, revisionsLeft: &revisionsLeft, legacy: false)
+        } else {
+            var conversations = try decoder.unkeyedContainer()
+            try Self.checkConversations(&conversations, records: &records, revisionsLeft: &revisionsLeft, legacy: true)
+        }
+        recordsUsed = BackupArchiveValidator.maximumJSONImportRecords - records
+        revisionsUsed = BackupArchiveValidator.maximumArchiveRevisions - revisionsLeft
+    }
+
+    private static func count(_ items: any UnkeyedDecodingContainer, limit: Int, budget: inout Int) throws {
+        guard let count = items.count, count <= limit, count <= budget else { throw BackupError.fileTooLarge }
+        budget -= count
+    }
+
+    private static func checkConversations(
+        _ conversations: inout any UnkeyedDecodingContainer,
+        records: inout Int,
+        revisionsLeft: inout Int,
+        legacy: Bool
+    ) throws {
+        try count(conversations, limit: records, budget: &records)
+        while !conversations.isAtEnd {
+            let conversation = try conversations.nestedContainer(keyedBy: Key.self)
+            var messages = try conversation.nestedUnkeyedContainer(forKey: .messages)
+            guard (messages.count ?? Int.max) <= BackupArchiveValidator.maximumImportedMessagesPerConversation else {
+                throw BackupError.conversationMessageLimit
+            }
+            try count(messages, limit: records, budget: &records)
+            guard !legacy else { continue }
+            while !messages.isAtEnd {
+                let message = try messages.nestedContainer(keyedBy: Key.self)
+                let attachments = try message.nestedUnkeyedContainer(forKey: .attachments)
+                try count(attachments, limit: AttachmentProcessor.maximumAttachmentCount, budget: &records)
+                if message.contains(.assistanceMetadata), try !message.decodeNil(forKey: .assistanceMetadata) {
+                    let meta = try message.nestedContainer(keyedBy: Key.self, forKey: .assistanceMetadata)
+                    if meta.contains(.revisions), try !meta.decodeNil(forKey: .revisions) {
+                        var revisions = try meta.nestedUnkeyedContainer(forKey: .revisions)
+                        try count(revisions, limit: BackupArchiveValidator.maximumRevisionsPerMessage, budget: &revisionsLeft)
+                        while !revisions.isAtEnd {
+                            let revision = try revisions.nestedContainer(keyedBy: Key.self)
+                            if revision.contains(.attachments), try !revision.decodeNil(forKey: .attachments) {
+                                let items = try revision.nestedUnkeyedContainer(forKey: .attachments)
+                                try count(items, limit: AttachmentProcessor.maximumAttachmentCount, budget: &records)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Lower-bound byte & revision counter enforced before serializing or accepting a backup archive.
+struct BackupContentBudget {
+    var remaining: Int
+    var remainingRevisions = BackupArchiveValidator.maximumArchiveRevisions
+
+    mutating func count(_ value: String?) throws {
+        let size = value?.utf8.count ?? 0
+        guard size <= remaining else { throw BackupError.fileTooLarge }
+        remaining -= size
+    }
+
+    mutating func countBytes(_ byteCount: Int) throws {
+        guard byteCount <= remaining else { throw BackupError.fileTooLarge }
+        remaining -= byteCount
+    }
+
+    mutating func countAttachment(_ attachment: MessageAttachment) throws {
+        try count(attachment.dataBase64)
+        try count(attachment.extractedText)
+        for version in attachment.editedVersions ?? [] {
+            try count(version.instruction)
+            let base64Estimate = (version.png.count / 3 + 1) * 4
+            try countBytes(base64Estimate)
+        }
+    }
+
+    mutating func count(_ chat: ConversationBackup) throws {
+        for message in chat.messages {
+            try BackupArchiveValidator.countRevisions(in: message, remaining: &remainingRevisions)
+            try count(message.content)
+            try count(message.reasoningContent)
+            for decision in message.assistanceMetadata?.arenaDecisions ?? [] {
+                try count(decision.question)
+                try count(decision.reason)
+                for tag in decision.tags { try count(tag) }
+                for answer in decision.answers {
+                    try count(answer.content)
+                    for attachment in answer.attachments {
+                        try countAttachment(attachment)
+                    }
+                }
+            }
+            for revision in message.assistanceMetadata?.revisions ?? [] {
+                try count(revision.content)
+                try count(revision.reasoningContent)
+                for attachment in revision.attachments {
+                    try countAttachment(attachment)
+                }
+            }
+            for attachment in message.attachments {
+                try countAttachment(attachment)
+            }
+        }
+    }
+
+    mutating func count(_ book: BookVolume.Snapshot) throws {
+        for chapter in book.resolvedChapters() { try count(chapter.text) }
+    }
+}
+
+/// Pure backup size, schema, attachment, and URL portability validation policies.
+enum BackupArchiveValidator {
+    static let maximumFileBytes = 256 * 1024 * 1024
+    static let maximumImportedMessagesPerConversation = 50_000
+    static let maximumRevisionsPerMessage = 256
+    static let maximumArchiveRevisions = 50_000
+    static let maximumJSONImportRecords = 300_000
+
+    static func makeEncoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }
+
+    static func makeDecoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }
+
+    static func validateFileSize(_ bytes: Int) throws {
+        guard bytes <= maximumFileBytes else { throw BackupError.fileTooLarge }
+    }
+
+    static func countRevisions(in message: MessageBackup, remaining: inout Int) throws {
+        let count = message.assistanceMetadata?.revisions.count ?? 0
+        guard count <= maximumRevisionsPerMessage, count <= remaining else { throw BackupError.fileTooLarge }
+        remaining -= count
+    }
+
+    static func portableHeader(_ header: CustomHeader) -> CustomHeader {
+        var copy = header
+        if copy.isSecret || CustomHeader.looksSensitive(copy.key) {
+            copy.isSecret = true
+            copy.value = ""
+        }
+        return copy
+    }
+
+    /// Only conventional API paths can be carried verbatim. A custom relay can put a
+    /// credential anywhere in its path, even without a recognizable key prefix.
+    static func portableBaseURL(_ raw: String) -> String {
+        let address = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URLComponents(string: address),
+              let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              let host = url.host, !host.isEmpty,
+              url.user == nil, url.password == nil, url.query == nil,
+              url.fragment == nil || url.fragment == "" else { return "" }
+        let paths: Set<String> = [
+            "", "v1", "v2", "v3", "v4", "v1beta", "api/v1",
+            "openai/v1", "anthropic/v1", "chat/completions", "v1/chat/completions",
+            "messages", "v1/messages"
+        ]
+        let path = url.percentEncodedPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return paths.contains(path) ? address : ""
+    }
+
+    static func validateRestoredAttachments(
+        archive: BackupArchive,
+        drafts: [UUID: ChatDraft]?,
+        store: CASBlobStore
+    ) throws {
+        func validate(_ items: [MessageAttachment]) throws {
+            guard MessageAttachment.encodedPayloadSize(items, in: store) != nil else { throw AttachmentError.limit }
+        }
+        for conversation in archive.conversations {
+            for message in conversation.messages {
+                try validate(message.attachments)
+                for revision in message.assistanceMetadata?.revisions ?? [] { try validate(revision.attachments) }
+                for decision in message.assistanceMetadata?.arenaDecisions ?? [] {
+                    for answer in decision.answers { try validate(answer.attachments) }
+                }
+            }
+        }
+        for draft in drafts?.values ?? [:].values { try validate(draft.attachments) }
+        for item in archive.blindCases ?? [] { try validate(item.attachments) }
+    }
+
+    static func checkContentSize(_ archive: BackupArchive, limit: Int) throws {
+        var budget = BackupContentBudget(remaining: limit)
+        for chat in archive.conversations { try budget.count(chat) }
+        for book in archive.books ?? [] { try budget.count(book) }
+        for item in archive.blindCases ?? [] {
+            try budget.count(item.prompt)
+            try budget.count(item.rubric)
+            for attachment in item.attachments { try budget.countAttachment(attachment) }
+            for round in item.rounds {
+                try budget.count(round.vote)
+                for answer in round.answers {
+                    try budget.count(answer.model)
+                    try budget.count(answer.text)
+                }
+            }
+        }
+    }
+}
