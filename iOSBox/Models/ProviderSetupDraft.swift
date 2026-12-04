@@ -122,7 +122,7 @@ extension ProviderTemplate {
     /// Identify distinct issuer prefixes when pasted against a mismatched official destination.
     /// Custom relay hosts return nil so proxy gateways that pass upstream keys keep working.
     static func mismatchedIssuer(apiKey: String, baseURL: String) -> ProviderTemplate? {
-        let key = LLMClient.sanitizedAPIKey(apiKey)
+        let key = LLMHTTPPolicy.sanitizedAPIKey(apiKey)
         let cleanedURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty,
               let rawHost = ProviderSetupDraft.cleanedComponents(for: cleanedURL)?.host?.lowercased() else { return nil }

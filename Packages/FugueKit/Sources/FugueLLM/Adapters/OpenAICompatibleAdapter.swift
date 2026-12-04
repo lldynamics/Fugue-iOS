@@ -87,7 +87,7 @@ public enum OpenAICompatibleAdapter {
                 modelID: request.modelID
             )
         )
-        return LLMClient.streamWithResilience(
+        return LLMResilienceExecutor.streamWithResilience(
             request: request,
             initialState: initial,
             capabilityCache: capabilityCache,
@@ -106,7 +106,7 @@ public enum OpenAICompatibleAdapter {
                 if !activeKey.isEmpty {
                     urlRequest.setValue("Bearer \(activeKey)", forHTTPHeaderField: "Authorization")
                 }
-                LLMClient.applyCustomHeaders(request.customHeaders, to: &urlRequest)
+                LLMHTTPPolicy.applyCustomHeaders(request.customHeaders, to: &urlRequest)
                 let payload = buildRequestBody(
                     request,
                     includeUsageOption: state.useUsageOption,
@@ -122,7 +122,7 @@ public enum OpenAICompatibleAdapter {
             },
             degradeOn400: { _, detail, state, newlyDisabled in
                 let lower = detail.lowercased()
-                if LLMClient.isUnrecoverable400(lower) {
+                if LLMHTTPPolicy.isUnrecoverable400(lower) {
                     return false
                 }
                 if state.usePromptCaching && lower.contains("cache_control") {
@@ -171,7 +171,7 @@ public enum OpenAICompatibleAdapter {
                     newlyDisabled.insert(.nativeSearch)
                     return true
                 }
-                if LLMClient.isGenericParameterRejection400(lower) {
+                if LLMHTTPPolicy.isGenericParameterRejection400(lower) {
                     if state.usePromptCaching {
                         state.usePromptCaching = false
                         newlyDisabled.insert(.promptCaching)
@@ -387,7 +387,7 @@ public enum OpenAICompatibleAdapter {
         includeSamplingParams: Bool = true
     ) -> [String: Any] {
         let useNativeSearch = includeNativeSearch ?? request.enableNativeSearch
-        let sanitizedMessages = LLMClient.sanitizeToolHistory(request.messages)
+        let sanitizedMessages = LLMMessagePreprocessor.sanitizeToolHistory(request.messages)
         var wireMessages: [[String: Any]] = []
         let baseModel = baseModelName(request.modelID)
         let viaOpenRouter = isOpenRouter(request.baseURL)
@@ -449,7 +449,7 @@ public enum OpenAICompatibleAdapter {
             }
 
             let roleStr = msg.role == .assistant ? "assistant" : "user"
-            let combinedText = LLMClient.composeTextWithDocuments(
+            let combinedText = LLMMessagePreprocessor.composeTextWithDocuments(
                 text: msg.content,
                 attachments: msg.attachments.filter { !$0.hasRequestedPDFFile || msg.role != .user },
                 includePDFText: true
@@ -704,7 +704,7 @@ public enum OpenAICompatibleAdapter {
               let choices = obj["choices"] as? [[String: Any]],
               let first = choices.first,
               let message = first["message"] as? [String: Any] else {
-            let errMsg = LLMClient.extractReadableErrorMessage(from: data)
+            let errMsg = LLMHTTPPolicy.extractReadableErrorMessage(from: data)
             throw LLMError.apiError(errMsg)
         }
         let hasNativeReasoning: Bool
@@ -775,7 +775,7 @@ public enum OpenAICompatibleAdapter {
         if !apiKey.isEmpty {
             req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         }
-        LLMClient.applyCustomHeaders(customHeaders, to: &req)
+        LLMHTTPPolicy.applyCustomHeaders(customHeaders, to: &req)
 
         let json = try await ModelListTransport.json(for: req, session: session)
         let items: [[String: Any]]
@@ -828,4 +828,14 @@ public enum OpenAICompatibleAdapter {
             return $0.position < $1.position
         }.map(\.model)
     }
+
+    public static let protocolAdapter: any LLMProtocolAdapter = ClosureLLMProtocolAdapter(
+        protocolType: .openAICompatible,
+        streamChat: { request, capabilityCache, keyRouter, session in
+            streamChat(request, capabilityCache: capabilityCache, keyRouter: keyRouter, session: session)
+        },
+        fetchModels: { baseURL, apiKey, customHeaders, session in
+            try await fetchModels(baseURL: baseURL, apiKey: apiKey, customHeaders: customHeaders, session: session)
+        }
+    )
 }

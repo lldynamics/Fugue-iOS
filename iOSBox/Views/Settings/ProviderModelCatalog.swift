@@ -28,7 +28,7 @@ struct ModelCatalogRequest: Equatable {
     }
 
     func fetch() async throws -> [ModelSpec] {
-        try await LLMClient.fetchModels(providerName: "", protocolType: protocolType, baseURL: baseURL, apiKey: apiKey,
+        try await LLMTransportRuntime.shared.fetchModels(providerName: "", protocolType: protocolType, baseURL: baseURL, apiKey: apiKey,
                                         apiKeys: extraKeys, customHeaders: headers)
     }
 }

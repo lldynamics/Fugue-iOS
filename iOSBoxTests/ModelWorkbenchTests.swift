@@ -115,7 +115,7 @@ final class ModelWorkbenchTests: XCTestCase {
     }
 
     func testSchemaNegotiatedOnAllProtocolsAndDisabledForEverydayChats() throws {
-        var req = LLMClient.buildPingRequest(providerName: "Sandbox", protocolType: .gemini, baseURL: "https://example.test", apiKey: "", customHeaders: [], modelID: "test")
+        var req = LLMTransportRuntime.buildPingRequest(providerName: "Sandbox", protocolType: .gemini, baseURL: "https://example.test", apiKey: "", customHeaders: [], modelID: "test")
         XCTAssertNil(OpenAICompatibleAdapter.buildRequestBody(req)["response_format"])
         req.outputSchema = #"{"type":"object","properties":{"code":{"type":"string"}},"required":["code"],"additionalProperties":false}"#
         let chat = OpenAICompatibleAdapter.buildRequestBody(req)["response_format"] as? [String: Any]

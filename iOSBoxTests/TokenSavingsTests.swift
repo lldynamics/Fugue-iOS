@@ -214,7 +214,7 @@ final class TokenSavingsTests: XCTestCase {
         func estimate(_ api: APIProtocolType) -> Int {
             TokenEstimator.estimateTokens(for: "", attachments: [pdf], api: api)
         }
-        let placeholder = LLMClient.composeTextWithDocuments(text: "", attachments: [pdf], includePDFText: true)
+        let placeholder = LLMMessagePreprocessor.composeTextWithDocuments(text: "", attachments: [pdf], includePDFText: true)
         XCTAssertEqual(estimate(.openAICompatible), TokenEstimator.estimateTokens(for: placeholder))
         pdf.sendOriginalPDF = true
         for api in APIProtocolType.allCases { XCTAssertEqual(estimate(api), 30_000) }

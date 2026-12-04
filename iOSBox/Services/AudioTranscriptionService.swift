@@ -194,7 +194,7 @@ private enum AudioHTTPExecutor {
             do {
                 let (bytes, response) = try await activeSession.bytes(for: req, delegate: SameOriginRedirectDelegate.shared)
                 defer { bytes.task.cancel() }
-                try await LLMClient.validateHTTPResponse(response, bytes: bytes)
+                try await LLMHTTPPolicy.validateHTTPResponse(response, bytes: bytes)
                 if response.expectedContentLength > Int64(maxResponseBytes) {
                     throw LLMError.apiError(String(localized: "音频响应数据超出大小上限。"))
                 }
@@ -713,7 +713,7 @@ enum AudioTranscriptionService {
                 if !activeKey.isEmpty {
                     req.setValue("Bearer \(activeKey)", forHTTPHeaderField: "Authorization")
                 }
-                LLMClient.applyCustomHeaders(request.customHeaders, to: &req)
+                LLMHTTPPolicy.applyCustomHeaders(request.customHeaders, to: &req)
                 req.httpBody = body
                 return req
             }
@@ -872,7 +872,7 @@ enum CloudSpeechSynthesizer {
                 if !activeKey.isEmpty {
                     req.setValue("Bearer \(activeKey)", forHTTPHeaderField: "Authorization")
                 }
-                LLMClient.applyCustomHeaders(request.customHeaders, to: &req)
+                LLMHTTPPolicy.applyCustomHeaders(request.customHeaders, to: &req)
                 req.httpBody = body
                 return req
             }

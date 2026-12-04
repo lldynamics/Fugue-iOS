@@ -18,7 +18,7 @@ final class ChatRuntime {
     let turns: TurnExecutionCoordinator
 
     convenience init(
-        stream: @escaping @Sendable (LLMChatRequest) -> AsyncThrowingStream<LLMStreamEvent, Error> = { LLMClient.streamChat($0) }
+        stream: @escaping @Sendable (LLMChatRequest) -> AsyncThrowingStream<LLMStreamEvent, Error> = { LLMTransportRuntime.shared.streamChat($0) }
     ) {
         self.init(
             search: { try await ChatRuntime.defaultSearch($0) },
@@ -30,7 +30,7 @@ final class ChatRuntime {
     init(
         search: @escaping @Sendable (String) async throws -> SearchEvidence = { try await ChatRuntime.defaultSearch($0) },
         persistNewTurn: @escaping (ModelContext) throws -> Void = { try $0.save() },
-        stream: @escaping @Sendable (LLMChatRequest) -> AsyncThrowingStream<LLMStreamEvent, Error> = { LLMClient.streamChat($0) },
+        stream: @escaping @Sendable (LLMChatRequest) -> AsyncThrowingStream<LLMStreamEvent, Error> = { LLMTransportRuntime.shared.streamChat($0) },
         webpageReader: (@Sendable (URL) async throws -> ReadablePage)? = nil,
         webpageApprovalHandler: (@MainActor (URL, UUID) async -> WebpageApprovalDecision)? = nil,
         sessionStore: ConversationSessionStore? = nil,

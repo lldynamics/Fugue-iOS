@@ -115,7 +115,7 @@ public enum OpenAIResponsesAdapter {
         let omitSamplingByModel = isReasoningFamilyModel(request.modelID) || wantsReasoning
         let hasSamplingParams = !omitSamplingByModel && (request.temperature != nil || request.topP < 0.999)
 
-        return LLMClient.streamWithResilience(
+        return LLMResilienceExecutor.streamWithResilience(
             request: request,
             initialState: initial,
             capabilityCache: capabilityCache,
@@ -134,7 +134,7 @@ public enum OpenAIResponsesAdapter {
                 if !activeKey.isEmpty {
                     urlRequest.setValue("Bearer \(activeKey)", forHTTPHeaderField: "Authorization")
                 }
-                LLMClient.applyCustomHeaders(request.customHeaders, to: &urlRequest)
+                LLMHTTPPolicy.applyCustomHeaders(request.customHeaders, to: &urlRequest)
                 let body = buildRequestBody(
                     request,
                     includeReasoning: state.useReasoningOption,
@@ -149,11 +149,11 @@ public enum OpenAIResponsesAdapter {
             },
             degradeOn400: { _, detail, state, newlyDisabled in
                 let lower = detail.lowercased()
-                if LLMClient.isUnrecoverable400(lower) {
+                if LLMHTTPPolicy.isUnrecoverable400(lower) {
                     return false
                 }
                 if state.includeEncryptedReasoning && (lower.contains("encrypted_content")
-                    || (lower.contains("include") && LLMClient.isGenericParameterRejection400(lower))) {
+                    || (lower.contains("include") && LLMHTTPPolicy.isGenericParameterRejection400(lower))) {
                     state.includeEncryptedReasoning = false
                     newlyDisabled.insert(.encryptedReasoning)
                     return true
@@ -179,7 +179,7 @@ public enum OpenAIResponsesAdapter {
                     newlyDisabled.insert(.samplingParams)
                     return true
                 }
-                let mentionsNativeSearch = LLMClient.mentionsNativeSearchIdentifier(lower)
+                let mentionsNativeSearch = LLMHTTPPolicy.mentionsNativeSearchIdentifier(lower)
                 if state.useNativeSearch && (mentionsNativeSearch || (request.tools.isEmpty && (lower.contains("tools") || lower.contains("tool")))) {
                     state.useNativeSearch = false
                     newlyDisabled.insert(.nativeSearch)
@@ -188,7 +188,7 @@ public enum OpenAIResponsesAdapter {
                 let mentionsCustomToolsOnly = !request.tools.isEmpty
                     && !mentionsNativeSearch
                     && (lower.contains("tools") || lower.contains("tool"))
-                if !mentionsCustomToolsOnly && LLMClient.isGenericParameterRejection400(lower) {
+                if !mentionsCustomToolsOnly && LLMHTTPPolicy.isGenericParameterRejection400(lower) {
                     if state.useNativeSearch && request.tools.isEmpty {
                         state.useNativeSearch = false
                         newlyDisabled.insert(.nativeSearch)
@@ -246,7 +246,7 @@ public enum OpenAIResponsesAdapter {
         includeStoreFalse: Bool = true,
         includeSamplingParams: Bool = true
     ) -> [String: Any] {
-        let sanitizedMessages = LLMClient.sanitizeToolHistory(request.messages)
+        let sanitizedMessages = LLMMessagePreprocessor.sanitizeToolHistory(request.messages)
         var inputItems: [[String: Any]] = []
 
         for msg in sanitizedMessages {
@@ -792,4 +792,14 @@ public enum OpenAIResponsesAdapter {
         if let replay = state.replayEvent() { events.append(replay) }
         return events
     }
+
+    public static let protocolAdapter: any LLMProtocolAdapter = ClosureLLMProtocolAdapter(
+        protocolType: .openAIResponses,
+        streamChat: { request, capabilityCache, keyRouter, session in
+            streamChat(request, capabilityCache: capabilityCache, keyRouter: keyRouter, session: session)
+        },
+        fetchModels: { baseURL, apiKey, customHeaders, session in
+            try await OpenAICompatibleAdapter.fetchModels(baseURL: baseURL, apiKey: apiKey, customHeaders: customHeaders, session: session)
+        }
+    )
 }

@@ -1,5 +1,6 @@
 import Foundation
 import FugueCore
+import FugueLLM
 import FuguePersistence
 import Observation
 
@@ -12,6 +13,7 @@ final class AppEnvironment {
     let preferences: AppPreferences
     let casStore: CASBlobStore
     let searchIndexer: SearchIndexer
+    let llm: LLMTransportRuntime
     let sync: CloudSyncRuntime
     let coach: CoachRuntime
     let coachSpeech: CoachSpeechRuntime
@@ -24,6 +26,7 @@ final class AppEnvironment {
         preferences: AppPreferences = .shared,
         casStore: CASBlobStore = .shared,
         searchIndexer: SearchIndexer = .shared,
+        llm: LLMTransportRuntime = .shared,
         sync: CloudSyncRuntime = .shared,
         coach: CoachRuntime = .shared,
         coachSpeech: CoachSpeechRuntime = .shared,
@@ -35,6 +38,7 @@ final class AppEnvironment {
         self.preferences = preferences
         self.casStore = casStore
         self.searchIndexer = searchIndexer
+        self.llm = llm
         self.sync = sync
         self.coach = coach
         self.coachSpeech = coachSpeech

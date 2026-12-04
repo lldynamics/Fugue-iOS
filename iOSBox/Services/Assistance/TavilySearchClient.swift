@@ -109,7 +109,7 @@ enum TavilySearchClient {
     static func search(query: String, apiKey: String, session: URLSession? = nil) async throws -> SearchEvidence {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty, query.count <= maximumQueryCharacters else { throw SearchError.invalidQuery }
-        let cleanKey = LLMClient.sanitizedAPIKey(apiKey)
+        let cleanKey = LLMHTTPPolicy.sanitizedAPIKey(apiKey)
         guard !cleanKey.isEmpty else { throw SearchError.missingKey }
         try Task.checkCancellation()
         var request = URLRequest(url: URL(string: "https://api.tavily.com/search")!)

@@ -29,7 +29,7 @@ public struct GeminiLiveVoiceAdapter: RealtimeVoiceProtocolAdapter {
         let cleanKey = EndpointRedactor.sanitizedAPIKey(apiKey)
         guard !cleanKey.isEmpty else { throw LLMError.unavailableModel }
         request.setValue(cleanKey, forHTTPHeaderField: "x-goog-api-key")
-        LLMClient.applyCustomHeaders(customHeaders, to: &request)
+        LLMHTTPPolicy.applyCustomHeaders(customHeaders, to: &request)
         return request
     }
 

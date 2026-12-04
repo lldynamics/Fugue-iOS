@@ -444,9 +444,9 @@ public enum RemoteMCPClient {
             request.setValue(sessionID, forHTTPHeaderField: "Mcp-Session-Id")
         }
         if let token = bearerToken?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
-            request.setValue("Bearer \(LLMClient.sanitizedAPIKey(token))", forHTTPHeaderField: "Authorization")
+            request.setValue("Bearer \(LLMHTTPPolicy.sanitizedAPIKey(token))", forHTTPHeaderField: "Authorization")
         }
-        LLMClient.applyCustomHeaders(customHeaders, to: &request)
+        LLMHTTPPolicy.applyCustomHeaders(customHeaders, to: &request)
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         return request
     }

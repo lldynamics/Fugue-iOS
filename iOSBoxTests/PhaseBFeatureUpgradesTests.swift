@@ -256,15 +256,15 @@ final class PhaseBFeatureUpgradesTests: XCTestCase {
         }
 
         // 1. Bearer prefix sanitization
-        XCTAssertEqual(LLMClient.sanitizedAPIKey("  Bearer sk-test-123  "), "sk-test-123")
-        XCTAssertEqual(LLMClient.sanitizedAPIKey("bearer sk-test-456"), "sk-test-456")
-        XCTAssertEqual(LLMClient.sanitizedAPIKey("sk-plain"), "sk-plain")
+        XCTAssertEqual(LLMHTTPPolicy.sanitizedAPIKey("  Bearer sk-test-123  "), "sk-test-123")
+        XCTAssertEqual(LLMHTTPPolicy.sanitizedAPIKey("bearer sk-test-456"), "sk-test-456")
+        XCTAssertEqual(LLMHTTPPolicy.sanitizedAPIKey("sk-plain"), "sk-plain")
 
         // 2. Gemini array error + FastAPI Pydantic detail array extraction
         let geminiArrErr = #"[{"error":{"code":400,"message":"Thinking is not supported by this model","status":"INVALID_ARGUMENT"}}]"#
-        XCTAssertEqual(LLMClient.extractReadableErrorMessage(from: Data(geminiArrErr.utf8)), "Thinking is not supported by this model")
+        XCTAssertEqual(LLMHTTPPolicy.extractReadableErrorMessage(from: Data(geminiArrErr.utf8)), "Thinking is not supported by this model")
         let pydanticErr = #"{"detail":[{"loc":["body","enable_thinking"],"msg":"Extra inputs are not permitted"}]}"#
-        let parsedPydantic = LLMClient.extractReadableErrorMessage(from: Data(pydanticErr.utf8))
+        let parsedPydantic = LLMHTTPPolicy.extractReadableErrorMessage(from: Data(pydanticErr.utf8))
         XCTAssertTrue(parsedPydantic.contains("enable_thinking"))
         XCTAssertTrue(parsedPydantic.contains("Extra inputs are not permitted"))
 
@@ -306,7 +306,7 @@ final class PhaseBFeatureUpgradesTests: XCTestCase {
             let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
             return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!, Data(sse.utf8))
         }
-        let qwenPing = LLMClient.buildPingRequest(
+        let qwenPing = LLMTransportRuntime.buildPingRequest(
             providerName: "Groq",
             protocolType: .openAICompatible,
             baseURL: "https://qwen-test.invalid/v1",
@@ -338,7 +338,7 @@ final class PhaseBFeatureUpgradesTests: XCTestCase {
             let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
             return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!, Data(sse.utf8))
         }
-        let o3Ping = LLMClient.buildPingRequest(
+        let o3Ping = LLMTransportRuntime.buildPingRequest(
             providerName: "Relay",
             protocolType: .openAICompatible,
             baseURL: "https://relay-o3.invalid/v1",
@@ -365,7 +365,7 @@ final class PhaseBFeatureUpgradesTests: XCTestCase {
             let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
             return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!, Data(sse.utf8))
         }
-        let stdPing = LLMClient.buildPingRequest(
+        let stdPing = LLMTransportRuntime.buildPingRequest(
             providerName: "Gateway",
             protocolType: .openAICompatible,
             baseURL: "https://strict-gw.invalid/v1",
@@ -387,7 +387,7 @@ final class PhaseBFeatureUpgradesTests: XCTestCase {
             _ = badCounter.bump()
             return (HTTPURLResponse(url: req.url!, statusCode: 400, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, Data(#"{"error":{"message":"Model Not Exist"}}"#.utf8))
         }
-        let badPing = LLMClient.buildPingRequest(
+        let badPing = LLMTransportRuntime.buildPingRequest(
             providerName: "DeepSeek",
             protocolType: .openAICompatible,
             baseURL: "https://badmodel.invalid/v1",
@@ -417,7 +417,7 @@ final class PhaseBFeatureUpgradesTests: XCTestCase {
             let sse = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"OK\"}]},\"finishReason\":\"STOP\"}]}\n\n"
             return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!, Data(sse.utf8))
         }
-        let gemPing = LLMClient.buildPingRequest(
+        let gemPing = LLMTransportRuntime.buildPingRequest(
             providerName: "Gemini",
             protocolType: .gemini,
             baseURL: "https://gem-400.invalid/v1beta",

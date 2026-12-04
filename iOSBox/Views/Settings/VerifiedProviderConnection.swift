@@ -36,7 +36,7 @@ struct VerifiedProviderConnection {
         }
         let cleanName = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanURL = draft.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanKey = LLMClient.sanitizedAPIKey(draft.apiKey)
+        let cleanKey = LLMHTTPPolicy.sanitizedAPIKey(draft.apiKey)
         let name = cleanName.isEmpty ? "Provider" : cleanName
         var models = ProviderModelCatalog.merging(fetched.isEmpty ? draft.suggestedModels : fetched,
                                                   with: current?.models ?? [], choosing: chosenModel.id,

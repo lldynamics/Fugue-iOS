@@ -175,7 +175,7 @@ public enum EmbeddingClient {
             throw EmbeddingError.unsupportedProtocol
         }
 
-        LLMClient.applyCustomHeaders(request.customHeaders, to: &urlRequest)
+        LLMHTTPPolicy.applyCustomHeaders(request.customHeaders, to: &urlRequest)
         let (bytes, response) = try await (session ?? Self.session).bytes(for: urlRequest, delegate: EmbeddingNoRedirectDelegate())
         defer { bytes.task.cancel() }
         guard let http = response as? HTTPURLResponse else { throw EmbeddingError.invalidResponse }

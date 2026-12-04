@@ -138,9 +138,9 @@ final class ConnectionResilienceTests: XCTestCase {
             thinkingBudgetTokens: 1024,
             idleTimeoutSeconds: 30
         )
-        XCTAssertEqual(LLMClient.resolvedIdleTimeout(for: stdReq), 45)
-        XCTAssertEqual(LLMClient.resolvedIdleTimeout(for: reasoningReq), 120)
-        XCTAssertEqual(LLMClient.resolvedIdleTimeout(for: customReq), 30)
+        XCTAssertEqual(LLMResilienceExecutor.resolvedIdleTimeout(for: stdReq), 45)
+        XCTAssertEqual(LLMResilienceExecutor.resolvedIdleTimeout(for: reasoningReq), 120)
+        XCTAssertEqual(LLMResilienceExecutor.resolvedIdleTimeout(for: customReq), 30)
 
         let session = makeSession()
         defer { session.invalidateAndCancel() }
@@ -262,14 +262,14 @@ final class ConnectionResilienceTests: XCTestCase {
     func testTransientBackoffRetryRetryAfterParsingAndRequestIDEnrichment() async throws {
         let url = URL(string: "https://api.example.com/v1/chat/completions")!
         let secsResp = HTTPURLResponse(url: url, statusCode: 429, httpVersion: "HTTP/1.1", headerFields: ["Retry-After": "1.25"])!
-        XCTAssertEqual(try XCTUnwrap(LLMClient.parseRetryAfter(from: secsResp)), 1.25, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(LLMHTTPPolicy.parseRetryAfter(from: secsResp)), 1.25, accuracy: 0.001)
 
         let msResp = HTTPURLResponse(url: url, statusCode: 429, httpVersion: "HTTP/1.1", headerFields: ["retry-after-ms": "250"])!
-        XCTAssertEqual(try XCTUnwrap(LLMClient.parseRetryAfter(from: msResp)), 0.25, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(LLMHTTPPolicy.parseRetryAfter(from: msResp)), 0.25, accuracy: 0.001)
 
         let refDate = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-11-19T02:00:00Z"))
         let dateResp = HTTPURLResponse(url: url, statusCode: 429, httpVersion: "HTTP/1.1", headerFields: ["Retry-After": "Thu, 19 Nov 2026 02:00:03 GMT"])!
-        XCTAssertEqual(try XCTUnwrap(LLMClient.parseRetryAfter(from: dateResp, now: refDate)), 3.0, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(LLMHTTPPolicy.parseRetryAfter(from: dateResp, now: refDate)), 3.0, accuracy: 0.001)
 
         let session = makeSession()
         defer { session.invalidateAndCancel() }
@@ -376,7 +376,7 @@ final class ConnectionResilienceTests: XCTestCase {
         }
 
         do {
-            _ = try await LLMClient.pingModel(providerName: "Custom", protocolType: .openAICompatible,
+            _ = try await LLMTransportRuntime.shared.pingModel(providerName: "Custom", protocolType: .openAICompatible,
                                               baseURL: url, apiKey: valid, apiKeys: [valid, invalid],
                                               customHeaders: [], modelID: "openrouter/auto", session: session)
             XCTFail("Expected the second backup to be rejected")
@@ -388,7 +388,7 @@ final class ConnectionResilienceTests: XCTestCase {
         }
 
         do {
-            _ = try await LLMClient.fetchModels(providerName: "Custom", protocolType: .openAICompatible,
+            _ = try await LLMTransportRuntime.shared.fetchModels(providerName: "Custom", protocolType: .openAICompatible,
                                                 baseURL: url, apiKey: invalid, apiKeys: [valid, valid, valid, invalid],
                                                 customHeaders: [], session: session)
             XCTFail("Expected both invalid slots, including the one beyond the retry limit")
@@ -408,7 +408,7 @@ final class ConnectionResilienceTests: XCTestCase {
             client.urlProtocol(proto, didLoad: Data(body.utf8))
             client.urlProtocolDidFinishLoading(proto)
         }
-        _ = try await LLMClient.pingModel(providerName: "Custom", protocolType: .openAICompatible,
+        _ = try await LLMTransportRuntime.shared.pingModel(providerName: "Custom", protocolType: .openAICompatible,
                                           baseURL: url, apiKey: "", apiKeys: [valid],
                                           customHeaders: [], modelID: "openrouter/auto", session: session)
         XCTAssertEqual(ResilienceMockURLProtocol.recordedAuthHeaders(for: host), ["Bearer " + valid])
@@ -552,7 +552,7 @@ extension ConnectionResilienceTests {
             client.urlProtocol(proto, didLoad: data)
             client.urlProtocolDidFinishLoading(proto)
         }
-        return try await LLMClient.fetchModels(providerName: "fixture", protocolType: kind, baseURL: "https://\(host)/v1?channel=a%2Fb",
+        return try await LLMTransportRuntime.shared.fetchModels(providerName: "fixture", protocolType: kind, baseURL: "https://\(host)/v1?channel=a%2Fb",
                                                apiKey: "fixture", customHeaders: [CustomHeader(key: "X-Channel", value: "test")], session: makeSession())
     }
 
@@ -719,7 +719,7 @@ extension ConnectionResilienceTests {
         | fixture-pro | $1.00 | $3.50 |
         """)
         func fetch() async throws -> [ModelSpec] {
-            try await LLMClient.fetchModels(providerName: "OpenAI", protocolType: .openAIResponses,
+            try await LLMTransportRuntime.shared.fetchModels(providerName: "OpenAI", protocolType: .openAIResponses,
                                             baseURL: "https://api.openai.com/v1", apiKey: "fixture",
                                             customHeaders: [CustomHeader(key: "X-Pricing-Test", value: "private")], session: session)
         }

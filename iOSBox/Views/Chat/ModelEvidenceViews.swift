@@ -88,7 +88,7 @@ private struct RealtimeConnectivityProbeRow: View {
                             throw ModelTaskError.invalid(err)
                         }
                         if events.contains(.setupCompleted) {
-                            let ms = max(1, LLMClient.elapsedMs(since: start))
+                            let ms = max(1, LLMResilienceExecutor.elapsedMs(since: start))
                             probeSummary = String(localized: "握手成功 · \(ms) ms")
                             return
                         }

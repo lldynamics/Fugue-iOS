@@ -230,7 +230,7 @@ final class RecoveryAndConsentTests: XCTestCase {
                 if previouslyGranted { AppCompliance.setAcceptedAIDisclosure(true, defaults: defaults) }
                 AppCompliance.setAcceptedAIDisclosure(false, defaults: defaults)
                 do {
-                    for try await _ in LLMClient.streamChat(request, consentDefaults: defaults) {}
+                    for try await _ in LLMTransportRuntime.shared.streamChat(request, consentDefaults: defaults) {}
                     XCTFail("Chat transport must require consent")
                 } catch { XCTAssertTrue(error is AppCompliance.ConsentRequired) }
             }

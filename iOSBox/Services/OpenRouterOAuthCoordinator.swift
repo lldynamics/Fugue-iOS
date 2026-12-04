@@ -118,7 +118,7 @@ final class OpenRouterOAuthCoordinator: NSObject, ASWebAuthenticationPresentatio
         }
         let keyCandidate = (obj["key"] as? String)
             ?? ((obj["data"] as? [String: Any])?["key"] as? String)
-        let cleaned = LLMClient.sanitizedAPIKey(keyCandidate ?? "")
+        let cleaned = LLMHTTPPolicy.sanitizedAPIKey(keyCandidate ?? "")
         guard !cleaned.isEmpty else {
             throw OpenRouterOAuthError.invalidKeyResponse
         }

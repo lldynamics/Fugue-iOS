@@ -254,7 +254,7 @@ extension ProviderDetailView {
                 Section {
                     let parsedCount = newExtraKeyInput
                         .components(separatedBy: CharacterSet.newlines.union(CharacterSet(charactersIn: ",;，；")))
-                        .map { LLMClient.sanitizedAPIKey($0) }
+                        .map { LLMHTTPPolicy.sanitizedAPIKey($0) }
                         .filter { !$0.isEmpty }
                         .count
                     HStack(alignment: .top, spacing: 8) {
@@ -301,7 +301,7 @@ extension ProviderDetailView {
                         guard editsCurrentAccount else { return }
                         let candidates = newExtraKeyInput
                             .components(separatedBy: CharacterSet.newlines.union(CharacterSet(charactersIn: ",;，；")))
-                            .map { LLMClient.sanitizedAPIKey($0) }
+                            .map { LLMHTTPPolicy.sanitizedAPIKey($0) }
                             .filter { !$0.isEmpty }
                         guard !candidates.isEmpty else { return }
                         if let mismatch = candidates.compactMap({ ProviderTemplate.mismatchedIssuer(apiKey: $0, baseURL: provider.baseURL) }).first {

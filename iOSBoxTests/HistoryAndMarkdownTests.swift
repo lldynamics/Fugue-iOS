@@ -46,7 +46,7 @@ final class PromptHistoryTests: XCTestCase {
         // Oldest turn: image becomes a text placeholder, PDF falls back to its extracted text.
         XCTAssertTrue(oldest.allSatisfy { $0.dataBase64 == nil })
         XCTAssertEqual(oldest.first?.kind, .document)
-        let text = LLMClient.composeTextWithDocuments(text: "旧图", attachments: oldest, includePDFText: false)
+        let text = LLMMessagePreprocessor.composeTextWithDocuments(text: "旧图", attachments: oldest, includePDFText: false)
         XCTAssertTrue(text.contains("old.jpg"), "image placeholder keeps the file name")
         XCTAssertFalse(text.contains("QUJD"), "no base64 in the placeholder")
         XCTAssertTrue(text.contains("PDF 正文"))
@@ -103,8 +103,8 @@ final class PromptHistoryTests: XCTestCase {
                     XCTAssertTrue(excerpt.hasPrefix(String(original.prefix(3_000))))
                     XCTAssertTrue(excerpt.hasSuffix(String(original.suffix(1_000))))
                     XCTAssertFalse(excerpt.contains("中"))
-                    let sent = LLMClient.composeTextWithDocuments(text: "阅读", attachments: [old], includePDFText: true)
-                    let full = LLMClient.composeTextWithDocuments(text: "阅读", attachments: [file], includePDFText: true)
+                    let sent = LLMMessagePreprocessor.composeTextWithDocuments(text: "阅读", attachments: [old], includePDFText: true)
+                    let full = LLMMessagePreprocessor.composeTextWithDocuments(text: "阅读", attachments: [file], includePDFText: true)
                     XCTAssertLessThan(TokenEstimator.estimateTokens(for: sent), TokenEstimator.estimateTokens(for: full) / 4)
                 }
             }

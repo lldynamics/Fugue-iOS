@@ -39,7 +39,7 @@ struct TaskModel: Identifiable {
     let recipientCheck: @MainActor @Sendable () throws -> Void
     typealias Stream = (LLMChatRequest) -> AsyncThrowingStream<LLMStreamEvent, Error>
     private let stream: Stream
-    init(provider: ProviderConfig, spec: ModelSpec, stream: @escaping Stream = { LLMClient.streamChat($0) }) {
+    init(provider: ProviderConfig, spec: ModelSpec, stream: @escaping Stream = { LLMTransportRuntime.shared.streamChat($0) }) {
         self.stream = stream
         self.provider = provider
         self.spec = spec
@@ -72,7 +72,7 @@ struct TaskModel: Identifiable {
         context.insert(record)
         try context.save()
         var start = ContinuousClock.now
-        func elapsed() -> Int { LLMClient.elapsedMs(since: start) }
+        func elapsed() -> Int { LLMResilienceExecutor.elapsedMs(since: start) }
         var abnormalFinish = false
         do {
             var output = ModelTaskOutput()

@@ -17,7 +17,7 @@ struct AddProviderSheet: View {
     @State private var showingQRScanner = false
 
     private var request: ModelCatalogRequest {
-        ModelCatalogRequest(protocolType: draft.protocolType, baseURL: draft.baseURL, apiKey: LLMClient.sanitizedAPIKey(draft.apiKey))
+        ModelCatalogRequest(protocolType: draft.protocolType, baseURL: draft.baseURL, apiKey: LLMHTTPPolicy.sanitizedAPIKey(draft.apiKey))
     }
 
     private var selectedID: String {

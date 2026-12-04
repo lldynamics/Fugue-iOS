@@ -213,11 +213,11 @@ struct ModelInspectorSheet: View {
         pingBanner = nil
         defer { isPinging = false }
         do {
-            let result = try await LLMClient.pingModel(
+            let result = try await LLMTransportRuntime.shared.pingModel(
                 providerName: provider.name,
                 protocolType: provider.protocolType,
                 baseURL: provider.baseURL,
-                apiKey: LLMClient.sanitizedAPIKey(provider.apiKey),
+                apiKey: LLMHTTPPolicy.sanitizedAPIKey(provider.apiKey),
                 apiKeys: provider.extraAPIKeys,
                 customHeaders: provider.resolvedCustomHeaders,
                 modelID: modelID,

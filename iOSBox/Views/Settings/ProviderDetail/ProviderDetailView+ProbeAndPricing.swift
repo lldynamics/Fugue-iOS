@@ -50,7 +50,7 @@ extension ProviderDetailView {
         let isLoading = balanceStore.loadingIDs.contains(provider.id)
         let snapshot = balanceStore.snapshot(for: provider, overrideKey: apiKeyInput)
         let errText = balanceStore.errors[provider.id]
-        let hasKey = !LLMClient.sanitizedAPIKey(apiKeyInput).isEmpty
+        let hasKey = !LLMHTTPPolicy.sanitizedAPIKey(apiKeyInput).isEmpty
 
         VStack(alignment: .leading, spacing: 4) {
             HStack {
@@ -95,14 +95,14 @@ extension ProviderDetailView {
     @MainActor
     func pingSpecificKey(_ rawKey: String) async {
         guard editsCurrentAccount, let spec = activeProbeSpec else { return }
-        let clean = LLMClient.sanitizedAPIKey(rawKey)
+        let clean = LLMHTTPPolicy.sanitizedAPIKey(rawKey)
         guard ProviderTemplate.mismatchedIssuer(apiKey: clean, baseURL: provider.baseURL) == nil else { return }
         let digest = ProviderConnectionSettingsStore.keyDigest(for: clean)
         guard !clean.isEmpty, !digest.isEmpty else { return }
         probingKeyDigest = digest
         defer { probingKeyDigest = nil }
         do {
-            let result = try await LLMClient.pingModel(
+            let result = try await LLMTransportRuntime.shared.pingModel(
                 providerName: provider.name,
                 protocolType: provider.protocolType,
                 baseURL: provider.baseURL,
@@ -128,11 +128,11 @@ extension ProviderDetailView {
         defer { isPinging = false }
 
         do {
-            let ping = try await LLMClient.pingModel(
+            let ping = try await LLMTransportRuntime.shared.pingModel(
                 providerName: provider.name,
                 protocolType: provider.protocolType,
                 baseURL: provider.baseURL,
-                apiKey: LLMClient.sanitizedAPIKey(apiKeyInput),
+                apiKey: LLMHTTPPolicy.sanitizedAPIKey(apiKeyInput),
                 apiKeys: extraAPIKeys,
                 customHeaders: provider.resolvedCustomHeaders,
                 modelID: spec.id,

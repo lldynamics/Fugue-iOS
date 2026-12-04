@@ -269,7 +269,7 @@ enum ClipboardProviderParser {
         modelID: String?,
         protocolHint: String?
     ) -> ClipboardProviderCandidate? {
-        let cleanKey = LLMClient.sanitizedAPIKey(apiKey)
+        let cleanKey = LLMHTTPPolicy.sanitizedAPIKey(apiKey)
         let cleanURL = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let cleanURL, !cleanURL.isEmpty {
             let checkURL = cleanURL.hasSuffix("#") ? String(cleanURL.dropLast()) : cleanURL

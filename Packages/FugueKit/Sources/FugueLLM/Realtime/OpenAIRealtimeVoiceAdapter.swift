@@ -27,7 +27,7 @@ public struct OpenAIRealtimeVoiceAdapter: RealtimeVoiceProtocolAdapter {
         let cleanKey = EndpointRedactor.sanitizedAPIKey(apiKey)
         guard !cleanKey.isEmpty else { throw LLMError.unavailableModel }
         request.setValue("Bearer " + cleanKey, forHTTPHeaderField: "Authorization")
-        LLMClient.applyCustomHeaders(customHeaders, to: &request)
+        LLMHTTPPolicy.applyCustomHeaders(customHeaders, to: &request)
         return request
     }
 

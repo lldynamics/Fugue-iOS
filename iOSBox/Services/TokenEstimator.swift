@@ -138,7 +138,7 @@ enum TokenEstimator {
                         hasPart = true
                     }
                 } else {
-                    let sentText = LLMClient.composeTextWithDocuments(text: "", attachments: [att], includePDFText: api == .openAICompatible)
+                    let sentText = LLMMessagePreprocessor.composeTextWithDocuments(text: "", attachments: [att], includePDFText: api == .openAICompatible)
                     total += Double(estimateTokens(for: sentText))
                     hasPart = hasPart || !sentText.isEmpty
                 }

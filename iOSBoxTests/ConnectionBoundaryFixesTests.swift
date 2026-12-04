@@ -118,7 +118,7 @@ final class ConnectionBoundaryFixesTests: XCTestCase {
 
     func testPingRequestAllocatesHeadroomForMandatoryReasoningModelsAndCapsRunawayStreams() async throws {
         // Even if supportsReasoning was left false, inferReasoningSupport detects o3 / gemini-2.5-pro / deepseek-reasoner.
-        let o3Ping = LLMClient.buildPingRequest(
+        let o3Ping = LLMTransportRuntime.buildPingRequest(
             providerName: "OpenAI",
             protocolType: .openAICompatible,
             baseURL: "https://api.openai.com/v1",
@@ -134,7 +134,7 @@ final class ConnectionBoundaryFixesTests: XCTestCase {
         XCTAssertEqual(o3Wire["max_completion_tokens"] as? Int, 1024)
         XCTAssertEqual(o3Wire["reasoning_effort"] as? String, "low")
 
-        let standardPing = LLMClient.buildPingRequest(
+        let standardPing = LLMTransportRuntime.buildPingRequest(
             providerName: "OpenAI",
             protocolType: .openAICompatible,
             baseURL: "https://api.openai.com/v1",
@@ -167,7 +167,7 @@ final class ConnectionBoundaryFixesTests: XCTestCase {
             """
             return .init(statusCode: 200, contentType: "text/event-stream", body: sse, keepOpen: false)
         }
-        let claudePing = try await LLMClient.pingModel(
+        let claudePing = try await LLMTransportRuntime.shared.pingModel(
             providerName: "Claude",
             protocolType: .anthropic,
             baseURL: "https://\(anthropicHost)/v1",
@@ -188,7 +188,7 @@ final class ConnectionBoundaryFixesTests: XCTestCase {
             let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"\(longChunk)\"}}]}\n\n"
             return .init(statusCode: 200, contentType: "text/event-stream", body: sse, keepOpen: true)
         }
-        let runawayResult = try await LLMClient.pingModel(
+        let runawayResult = try await LLMTransportRuntime.shared.pingModel(
             providerName: "Runaway",
             protocolType: .openAICompatible,
             baseURL: "https://\(runawayHost)/v1",

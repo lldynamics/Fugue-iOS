@@ -14,7 +14,7 @@ public final class ReadingSession {
     @ObservationIgnored private let stream: @Sendable (LLMChatRequest) -> AsyncThrowingStream<LLMStreamEvent, Error>
     @ObservationIgnored private var persist: ((ExternalRunReceipt) throws -> Void)?
 
-    public init(stream: @escaping @Sendable (LLMChatRequest) -> AsyncThrowingStream<LLMStreamEvent, Error> = { LLMClient.streamChat($0) }) {
+    public init(stream: @escaping @Sendable (LLMChatRequest) -> AsyncThrowingStream<LLMStreamEvent, Error> = { LLMTransportRuntime.shared.streamChat($0) }) {
         self.stream = stream
     }
 

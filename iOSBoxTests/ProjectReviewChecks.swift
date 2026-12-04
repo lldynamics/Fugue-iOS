@@ -206,7 +206,7 @@ final class ProjectReviewChecks: XCTestCase {
             XCTAssertFalse(restored.isEnabled)
             var request = URLRequest(url: URL(string: "https://example.com/v1")!)
             request.setValue("Bearer new-key", forHTTPHeaderField: "Authorization")
-            LLMClient.applyCustomHeaders(restored.resolvedCustomHeaders, to: &request)
+            LLMHTTPPolicy.applyCustomHeaders(restored.resolvedCustomHeaders, to: &request)
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer new-key")
             XCTAssertEqual(request.value(forHTTPHeaderField: "X-Trace"), "keep-this")
             _ = try BackupService.apply(.full(archive), to: ctx)

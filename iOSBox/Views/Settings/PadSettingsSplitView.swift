@@ -973,11 +973,11 @@ struct PadSettingsSplitView: View {
         for item in targets {
             tasks.append(Task { @MainActor in
                 guard let spec = item.enabledModels.first, item.hasConfiguredChatAPI else { return }
-                if let result = try? await LLMClient.pingModel(
+                if let result = try? await LLMTransportRuntime.shared.pingModel(
                     providerName: item.name,
                     protocolType: item.protocolType,
                     baseURL: item.baseURL,
-                    apiKey: LLMClient.sanitizedAPIKey(item.apiKey),
+                    apiKey: LLMHTTPPolicy.sanitizedAPIKey(item.apiKey),
                     apiKeys: item.extraAPIKeys,
                     customHeaders: item.resolvedCustomHeaders,
                     modelID: spec.id,

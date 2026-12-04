@@ -328,7 +328,7 @@ struct QuickKeySetupSheet: View {
     private func saveWithoutVerification() {
         let cleanName = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanURL = draft.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanKey = LLMClient.sanitizedAPIKey(draft.apiKey)
+        let cleanKey = LLMHTTPPolicy.sanitizedAPIKey(draft.apiKey)
         let manual = draft.manualModelID.trimmingCharacters(in: .whitespacesAndNewlines)
 
         var models = draft.suggestedModels
@@ -436,7 +436,7 @@ struct QuickKeySetupSheet: View {
         let account = matchingAccounts.first { $0.id == updateAccountID }
         guard account?.id == updateAccountID else { return }
         let previous = account.map(SystemIntegration.connection)
-        let cleanKey = LLMClient.sanitizedAPIKey(draft.apiKey)
+        let cleanKey = LLMHTTPPolicy.sanitizedAPIKey(draft.apiKey)
         let cleanManual = draft.manualModelID.trimmingCharacters(in: .whitespacesAndNewlines)
 
         guard !cleanURL.isEmpty,
@@ -464,7 +464,7 @@ struct QuickKeySetupSheet: View {
             var fetched: [ModelSpec] = []
             var fetchError: Error?
             do {
-                fetched = try await LLMClient.fetchModels(
+                fetched = try await LLMTransportRuntime.shared.fetchModels(
                     providerName: cleanName.isEmpty ? "Provider" : cleanName,
                     protocolType: draft.protocolType,
                     baseURL: cleanURL,
@@ -507,7 +507,7 @@ struct QuickKeySetupSheet: View {
             let providerTitle = cleanName.isEmpty ? "Provider" : cleanName
             let ping: LLMPingResult
             do {
-                ping = try await LLMClient.pingModel(
+                ping = try await LLMTransportRuntime.shared.pingModel(
                     providerName: providerTitle,
                     protocolType: draft.protocolType,
                     baseURL: cleanURL,

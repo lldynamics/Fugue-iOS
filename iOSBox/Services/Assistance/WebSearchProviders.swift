@@ -191,7 +191,7 @@ enum WebSearchClient {
             throw SearchError.invalidQuery
         }
         let selected = engine ?? activeEngine(defaults: defaults)
-        let key = LLMClient.sanitizedAPIKey(apiKeyOverride ?? keychain.loadSecret(account: selected.keychainAccount))
+        let key = LLMHTTPPolicy.sanitizedAPIKey(apiKeyOverride ?? keychain.loadSecret(account: selected.keychainAccount))
 
         switch selected {
         case .tavily:

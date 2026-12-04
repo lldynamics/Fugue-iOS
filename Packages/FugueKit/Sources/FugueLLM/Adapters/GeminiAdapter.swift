@@ -35,7 +35,7 @@ public enum GeminiAdapter {
                 modelID: request.modelID
             )
         )
-        return LLMClient.streamWithResilience(
+        return LLMResilienceExecutor.streamWithResilience(
             request: request,
             initialState: initial,
             capabilityCache: capabilityCache,
@@ -54,7 +54,7 @@ public enum GeminiAdapter {
                 if !activeKey.isEmpty {
                     urlRequest.setValue(activeKey, forHTTPHeaderField: "x-goog-api-key")
                 }
-                LLMClient.applyCustomHeaders(request.customHeaders, to: &urlRequest)
+                LLMHTTPPolicy.applyCustomHeaders(request.customHeaders, to: &urlRequest)
                 let payload = buildRequestBody(
                     request,
                     includeNativeSearch: state.includeNativeSearch,
@@ -66,7 +66,7 @@ public enum GeminiAdapter {
             },
             degradeOn400: { _, detail, state, newlyDisabled in
                 let lower = detail.lowercased()
-                if LLMClient.isUnrecoverable400(lower) {
+                if LLMHTTPPolicy.isUnrecoverable400(lower) {
                     return false
                 }
                 if hasThinkingConfig && state.includeThinkingConfig
@@ -75,7 +75,7 @@ public enum GeminiAdapter {
                     newlyDisabled.insert(.thinkingConfig)
                     return true
                 }
-                let mentionsNativeSearch = LLMClient.mentionsNativeSearchIdentifier(lower)
+                let mentionsNativeSearch = LLMHTTPPolicy.mentionsNativeSearchIdentifier(lower)
                 if state.includeNativeSearch && (mentionsNativeSearch || (request.tools.isEmpty && (lower.contains("tools") || lower.contains("tool")))) {
                     state.includeNativeSearch = false
                     newlyDisabled.insert(.nativeSearch)
@@ -90,7 +90,7 @@ public enum GeminiAdapter {
                     && !mentionsNativeSearch
                     && (lower.contains("tools") || lower.contains("tool"))
                 if !mentionsCustomToolsOnly
-                    && LLMClient.isGenericParameterRejection400(lower)
+                    && LLMHTTPPolicy.isGenericParameterRejection400(lower)
                     && hasThinkingConfig
                     && state.includeThinkingConfig {
                     state.includeThinkingConfig = false
@@ -386,7 +386,7 @@ public enum GeminiAdapter {
         includeSamplingParams: Bool = true
     ) -> [String: Any] {
         let useNativeSearch = includeNativeSearch ?? request.enableNativeSearch
-        let sanitizedMessages = LLMClient.sanitizeToolHistory(request.messages)
+        let sanitizedMessages = LLMMessagePreprocessor.sanitizeToolHistory(request.messages)
         var contents: [[String: Any]] = []
 
         for msg in sanitizedMessages {
@@ -445,7 +445,7 @@ public enum GeminiAdapter {
                     }
                 }
 
-                let textPart = LLMClient.composeTextWithDocuments(
+                let textPart = LLMMessagePreprocessor.composeTextWithDocuments(
                     text: msg.content,
                     attachments: msg.attachments,
                     includePDFText: false
@@ -561,7 +561,7 @@ public enum GeminiAdapter {
         if !apiKey.isEmpty {
             req.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
         }
-        LLMClient.applyCustomHeaders(customHeaders, to: &req)
+        LLMHTTPPolicy.applyCustomHeaders(customHeaders, to: &req)
 
         return try await ModelListTransport.pages(request: req, session: session, itemsKey: "models", cursorName: "pageToken") { page, items in
             let models = try items.compactMap { item -> ModelSpec? in
@@ -579,4 +579,14 @@ public enum GeminiAdapter {
             return (models, page["nextPageToken"] as? String)
         }
     }
+
+    public static let protocolAdapter: any LLMProtocolAdapter = ClosureLLMProtocolAdapter(
+        protocolType: .gemini,
+        streamChat: { request, capabilityCache, keyRouter, session in
+            streamChat(request, capabilityCache: capabilityCache, keyRouter: keyRouter, session: session)
+        },
+        fetchModels: { baseURL, apiKey, customHeaders, session in
+            try await fetchModels(baseURL: baseURL, apiKey: apiKey, customHeaders: customHeaders, session: session)
+        }
+    )
 }

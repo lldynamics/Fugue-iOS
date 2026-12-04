@@ -105,7 +105,7 @@ enum ModelSetup {
     }
 
     private static func ping(_ connection: SharedConnection, _ target: ResolvedModelTarget) async throws {
-        _ = try await LLMClient.pingModel(providerName: target.providerName, protocolType: target.protocolType,
+        _ = try await LLMTransportRuntime.shared.pingModel(providerName: target.providerName, protocolType: target.protocolType,
                                           baseURL: connection.baseURL, apiKey: connection.apiKey,
                                           apiKeys: connection.extraAPIKeys ?? [],
                                           customHeaders: connection.headers, modelID: target.modelID,

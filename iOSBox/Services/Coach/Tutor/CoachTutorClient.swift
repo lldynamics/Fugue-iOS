@@ -282,9 +282,9 @@ enum CoachTutorClient {
         var collected = ""
         var abnormalFinish = false
         do {
-            for try await event in LLMClient.streamChat(request) {
+            for try await event in LLMTransportRuntime.shared.streamChat(request) {
                 try Task.checkCancellation()
-                let elapsed = LLMClient.elapsedMs(since: start)
+                let elapsed = LLMResilienceExecutor.elapsedMs(since: start)
                 if case .retrying(let status) = event {
                     record = record.startRetry(
                         after: status,
@@ -311,7 +311,7 @@ enum CoachTutorClient {
                     break
                 }
             }
-            let totalMs = max(1, LLMClient.elapsedMs(since: start))
+            let totalMs = max(1, LLMResilienceExecutor.elapsedMs(since: start))
             guard !collected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 record.finish(abnormalFinish ? .incomplete : .failed, elapsedMs: totalMs)
                 try? context.save()
@@ -321,7 +321,7 @@ enum CoachTutorClient {
             try? context.save()
             return collected
         } catch {
-            let totalMs = max(1, LLMClient.elapsedMs(since: start))
+            let totalMs = max(1, LLMResilienceExecutor.elapsedMs(since: start))
             if Task.isCancelled || error is CancellationError || (error as NSError).code == NSURLErrorCancelled {
                 record.finish(.cancelled, elapsedMs: totalMs)
             } else {

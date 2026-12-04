@@ -788,7 +788,7 @@ struct AuditP0ProtocolAndStreamingTests {
 
     // MARK: - 5. Multi-Key Rotation Pool Marks Final Key Unhealthy
 
-    @Test("LLMClient marks the final key unhealthy when all keys in a multi-key pool fail with 401/429")
+    @Test("LLMTransportRuntime marks the final key unhealthy when all keys in a multi-key pool fail with 401/429")
     func multiKeyPoolMarksFinalKeyUnhealthyOnStreamingAndFetchModels() async throws {
         let session = makeSession()
         defer { session.invalidateAndCancel() }
@@ -868,7 +868,7 @@ struct AuditP0ProtocolAndStreamingTests {
         let catalogBaseURL = "https://\(catalogHost)/v1"
         var catalogFailed429 = false
         do {
-            _ = try await LLMClient.fetchModels(
+            _ = try await LLMTransportRuntime.shared.fetchModels(
                 providerName: "AnthropicPool",
                 protocolType: .anthropic,
                 baseURL: catalogBaseURL,

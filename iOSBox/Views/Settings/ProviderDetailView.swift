@@ -105,7 +105,7 @@ struct ProviderDetailView: View {
     var catalogRequest: ModelCatalogRequest {
         guard editsCurrentAccount else { return ModelCatalogRequest(protocolType: provider.protocolType, baseURL: "", apiKey: "") }
         return ModelCatalogRequest(protocolType: provider.protocolType, baseURL: provider.baseURL,
-                            apiKey: LLMClient.sanitizedAPIKey(apiKeyInput),
+                            apiKey: LLMHTTPPolicy.sanitizedAPIKey(apiKeyInput),
                             extraKeys: extraAPIKeys, headers: provider.resolvedCustomHeaders)
     }
 

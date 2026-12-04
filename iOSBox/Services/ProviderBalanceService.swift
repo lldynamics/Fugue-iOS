@@ -134,7 +134,7 @@ enum ProviderBalanceService {
         session: URLSession = ephemeralSession,
         now: Date = Date()
     ) async throws -> ProviderBalanceSnapshot {
-        let cleanKey = LLMClient.sanitizedAPIKey(apiKey)
+        let cleanKey = LLMHTTPPolicy.sanitizedAPIKey(apiKey)
         guard !cleanKey.isEmpty else { throw ProviderBalanceError.missingAPIKey }
         guard supportsBalanceQuery(protocolType: protocolType, baseURL: baseURL) else {
             throw ProviderBalanceError.unsupportedEndpoint
@@ -448,7 +448,7 @@ enum ProviderBalanceService {
         req.cachePolicy = .reloadIgnoringLocalCacheData
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        LLMClient.applyCustomHeaders(headers, to: &req)
+        LLMHTTPPolicy.applyCustomHeaders(headers, to: &req)
 
         let (bytes, response) = try await session.bytes(for: req, delegate: SameOriginRedirectDelegate.shared)
         defer { bytes.task.cancel() }
@@ -512,7 +512,7 @@ final class ProviderBalanceStore {
     private init() {}
 
     private static func credentialDigest(provider: ProviderConfig, overrideKey: String? = nil) -> String {
-        let key = LLMClient.sanitizedAPIKey(overrideKey ?? provider.apiKey)
+        let key = LLMHTTPPolicy.sanitizedAPIKey(overrideKey ?? provider.apiKey)
         let headers = provider.resolvedCustomHeaders.filter(\.isEnabled)
         let headerDigest = (try? JSONEncoder().encode(headers))?.base64EncodedString() ?? ""
         let raw = "\(provider.protocolRaw)|\(provider.baseURL)|\(key)|\(headerDigest)"
@@ -531,7 +531,7 @@ final class ProviderBalanceStore {
         let id = provider.id
         let token = UUID()
         requestTokens[id] = token
-        let key = LLMClient.sanitizedAPIKey(overrideKey ?? provider.apiKey)
+        let key = LLMHTTPPolicy.sanitizedAPIKey(overrideKey ?? provider.apiKey)
         let digest = Self.credentialDigest(provider: provider, overrideKey: key)
         loadingIDs.insert(id)
         errors[id] = nil
