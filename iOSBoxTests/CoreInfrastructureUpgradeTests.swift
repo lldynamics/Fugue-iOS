@@ -293,7 +293,7 @@ final class CoreInfrastructureUpgradeTests: XCTestCase {
         ctx.insert(BookVolume(id: book.id, title: book.title, chapterTitles: book.chapterTitles, manuscript: book.data))
         try ctx.save()
 
-        let search = ConversationHistorySearch(index: FullTextSearchIndex(databaseURL: nil))
+        let search = ConversationHistorySearch(index: SearchIndexRuntime(databaseURL: nil))
 
         // 1. Multi-term out-of-order Chinese + English match across message body.
         let multiTerm = try await search.searchAll(
@@ -349,8 +349,8 @@ final class CoreInfrastructureUpgradeTests: XCTestCase {
     // MARK: - Pillar 3: Persistent SQLite FTS5 RAG
 
     func testPersistentFTS5RAGPersistsChunksAndMatchesLexicalQueries() async throws {
-        let storage = FullTextSearchIndex(databaseURL: nil)
-        let rag = ProjectKnowledgeSearch(storage: storage)
+        let storage = SearchIndexRuntime(databaseURL: nil)
+        let rag = KnowledgeRuntime(storage: storage)
 
         let prepared = try PreparedBook(BookManuscript(
             title: "企业财务与研发规范",

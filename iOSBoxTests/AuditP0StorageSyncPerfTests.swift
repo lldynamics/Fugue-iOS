@@ -666,9 +666,9 @@ struct AuditP0StorageSyncPerfTests {
         }
     }
 
-    // MARK: - 5. FullTextSearchIndex Backup Exclusion & Cross-Locale PDF OCR Search/Merge
+    // MARK: - 5. SearchIndexRuntime Backup Exclusion & Cross-Locale PDF OCR Search/Merge
 
-    @Test("FullTextSearchIndex excludes SQLite cache from backup and indexes progressive/cross-locale PDF OCR")
+    @Test("SearchIndexRuntime excludes SQLite cache from backup and indexes progressive/cross-locale PDF OCR")
     func ftsDatabaseExcludedFromBackupAndCrossLocalePDFOCRMergesCleanly() async throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("audit-fts5-\(UUID().uuidString)", isDirectory: true)
@@ -676,7 +676,7 @@ struct AuditP0StorageSyncPerfTests {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let dbURL = tempDir.appendingPathComponent("fugue-search-fts5.sqlite")
-        let index = FullTextSearchIndex(databaseURL: dbURL)
+        let index = SearchIndexRuntime(databaseURL: dbURL)
 
         try await index.syncDocuments(
             entityType: .conversation,

@@ -12,7 +12,10 @@ final class AppEnvironment {
 
     let preferences: AppPreferences
     let casStore: CASBlobStore
-    let searchIndexer: SearchIndexer
+    let search: SearchRuntime
+    let knowledge: KnowledgeRuntime
+    let presetKnowledge: PresetKnowledgeStore
+    let embeddingConfig: KnowledgeEmbeddingConfig
     let llm: LLMTransportRuntime
     let sync: CloudSyncRuntime
     let coach: CoachRuntime
@@ -22,10 +25,15 @@ final class AppEnvironment {
     let chat: ChatRuntime
     let lockController: AppLockController
 
+    var searchIndexer: SearchIndexer { search.indexer }
+
     init(
         preferences: AppPreferences = .shared,
         casStore: CASBlobStore = .shared,
-        searchIndexer: SearchIndexer = .shared,
+        search: SearchRuntime = .shared,
+        knowledge: KnowledgeRuntime = .shared,
+        presetKnowledge: PresetKnowledgeStore = .shared,
+        embeddingConfig: KnowledgeEmbeddingConfig = .shared,
         llm: LLMTransportRuntime = .shared,
         sync: CloudSyncRuntime = .shared,
         coach: CoachRuntime = .shared,
@@ -37,7 +45,10 @@ final class AppEnvironment {
     ) {
         self.preferences = preferences
         self.casStore = casStore
-        self.searchIndexer = searchIndexer
+        self.search = search
+        self.knowledge = knowledge
+        self.presetKnowledge = presetKnowledge
+        self.embeddingConfig = embeddingConfig
         self.llm = llm
         self.sync = sync
         self.coach = coach
@@ -45,7 +56,10 @@ final class AppEnvironment {
         self.draftStore = draftStore
         let resolvedSessions = chat?.sessions ?? sessionStore
         self.sessionStore = resolvedSessions
-        self.chat = chat ?? ChatRuntime(sessionStore: resolvedSessions)
+        self.chat = chat ?? ChatRuntime(
+            sessionStore: resolvedSessions,
+            searchIndexer: search.indexer
+        )
         self.lockController = lockController
     }
 }

@@ -750,9 +750,9 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
 
     }
 
-    func testProjectKnowledgeSearchByteBudgetAndMemoryWarningEviction() async throws {
-        let storage = FullTextSearchIndex(databaseURL: nil)
-        let search = ProjectKnowledgeSearch(storage: storage, maxCachedTextBytes: 1_200)
+    func testKnowledgeRuntimeByteBudgetAndMemoryWarningEviction() async throws {
+        let storage = SearchIndexRuntime(databaseURL: nil)
+        let search = KnowledgeRuntime(storage: storage, maxCachedTextBytes: 1_200)
 
         let bodyA = String(repeating: "Alpha nebula protocol specification. ", count: 24)
         let bodyB = String(repeating: "Beta pulsar telemetry documentation. ", count: 24)
@@ -822,7 +822,7 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
         context.insert(book2)
         try context.save()
 
-        let index = FullTextSearchIndex(databaseURL: nil)
+        let index = SearchIndexRuntime(databaseURL: nil)
         let search = ConversationHistorySearch(index: index)
 
         // First search indexes both books.

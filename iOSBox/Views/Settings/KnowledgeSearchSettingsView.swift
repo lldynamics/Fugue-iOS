@@ -106,7 +106,7 @@ struct KnowledgeSearchSettingsView: View {
     }
 
     private func refreshStats() async {
-        stats = await FullTextSearchIndex.shared.stats()
+        stats = await SearchIndexRuntime.shared.stats()
     }
 
     private func rebuildFullTextIndex() async {
@@ -114,8 +114,7 @@ struct KnowledgeSearchSettingsView: View {
         statusMessage = nil
         defer { isRebuildingFTS = false }
         do {
-            let search = ConversationHistorySearch()
-            stats = try await search.rebuildIndex(in: modelContext.container)
+            stats = try await SearchRuntime.shared.historySearch.rebuildIndex(in: modelContext.container)
             statusIsError = false
             statusMessage = String(localized: "已完成 FTS5 全文索引重建：\(stats.messageCount) 条消息、\(stats.bookChunkCount) 个书架章节。")
         } catch {

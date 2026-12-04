@@ -215,8 +215,7 @@ final class BackgroundPDFOCRQueue {
             CloudSyncRuntime.shared.markLocalDataChanged()
             SearchIndexer.shared.markBookDirty(id, in: container)
         }
-        await BookReferenceSearch.shared.invalidate(bookID: id)
-        await ProjectKnowledgeSearch.shared.invalidate(volumeID: id)
+        await KnowledgeRuntime.shared.invalidateBook(id, removeFromPersistentIndex: false)
     }
 
     func enqueue(

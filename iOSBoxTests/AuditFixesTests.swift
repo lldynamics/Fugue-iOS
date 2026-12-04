@@ -381,27 +381,27 @@ final class AuditFixesTests: XCTestCase {
         XCTAssertEqual(mdURL.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent, ConversationExporter.exportsSubdirectoryName)
         XCTAssertEqual(mdURL.lastPathComponent, "hidden-title.md")
 
-        // 2. ProjectKnowledgeSearch recovers gracefully when a cached volume is invalidated in flight
+        // 2. KnowledgeRuntime recovers gracefully when a cached volume is invalidated in flight
         let db = try makeInMemoryContainer()
         let ctx = db.mainContext
         let book = try BookLibrary.store(
             PreparedBook(BookImporter.parse(Data("# 架构\n一致性协议目标延迟 9ms。".utf8), filename: "spec.md")),
             in: ctx
         )
-        let isolatedSearch = ProjectKnowledgeSearch()
-        let warm = try await ProjectKnowledgeSearch.retrieve(volumeIDs: [book.id], in: ctx, query: "延迟", search: isolatedSearch)
+        let isolatedSearch = KnowledgeRuntime()
+        let warm = try await KnowledgeRuntime.retrieve(volumeIDs: [book.id], in: ctx, query: "延迟", runtime: isolatedSearch)
         XCTAssertFalse(warm.passages.isEmpty)
         XCTAssertTrue(isolatedSearch.isCached(book.id))
 
         // Simulate concurrent eviction right after skipCachedIn snapshot was built
-        let staleSnapshots = ProjectKnowledgeSearch.snapshots(for: [book.id], in: ctx, skipCachedIn: isolatedSearch)
+        let staleSnapshots = KnowledgeRuntime.snapshots(for: [book.id], in: ctx, skipCachedIn: isolatedSearch)
         XCTAssertNil(staleSnapshots.first?.manuscript)
         await isolatedSearch.invalidate(volumeID: book.id)
         let checkResult = try await isolatedSearch.retrieveCheckingCache(from: staleSnapshots, query: "延迟")
         XCTAssertEqual(checkResult.missingVolumeIDs, [book.id])
 
         // Full race-free helper recovers automatically
-        let recovered = try await ProjectKnowledgeSearch.retrieve(volumeIDs: [book.id], in: ctx, query: "延迟", search: isolatedSearch)
+        let recovered = try await KnowledgeRuntime.retrieve(volumeIDs: [book.id], in: ctx, query: "延迟", runtime: isolatedSearch)
         XCTAssertTrue(recovered.passages.first?.excerpt.contains("9ms") == true)
 
         // 4. PDFOCRService handles rotated scanned pages cleanly

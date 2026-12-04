@@ -204,36 +204,24 @@ final class ToolExecutionCoordinator {
             if kbVolumeIDs.isEmpty {
                 knowledgeHandler = nil
             } else {
-                let snapshots = ProjectKnowledgeSearch.snapshots(for: kbVolumeIDs, in: context, skipCachedIn: .shared)
+                let snapshots = KnowledgeRuntime.snapshots(for: kbVolumeIDs, in: context, skipCachedIn: .shared)
                 if snapshots.isEmpty {
                     knowledgeHandler = { query in
                         KnowledgeEvidence(query: query, passages: [])
                     }
                 } else {
                     knowledgeHandler = { [weak self] query in
-                        let result = try await ProjectKnowledgeSearch.shared.retrieveCheckingCache(
-                            from: snapshots,
+                        try await KnowledgeRuntime.shared.retrieveWithCacheRetry(
+                            initialSnapshots: snapshots,
                             query: query,
                             maxPassages: passageLimit,
                             chapterLimits: limits
-                        )
-                        guard !result.missingVolumeIDs.isEmpty else { return result.evidence }
-                        let reloaded = await MainActor.run { [weak self] () -> [KnowledgeDocumentSnapshot] in
-                            guard let ctx = self?.sessionStore.activeContext(for: conversationID) else { return [] }
-                            return ProjectKnowledgeSearch.snapshots(for: result.missingVolumeIDs, in: ctx, skipCachedIn: nil)
+                        ) { [weak self] missingIDs in
+                            await MainActor.run { () -> [KnowledgeDocumentSnapshot] in
+                                guard let ctx = self?.sessionStore.activeContext(for: conversationID) else { return [] }
+                                return KnowledgeRuntime.snapshots(for: missingIDs, in: ctx, skipCachedIn: nil)
+                            }
                         }
-                        guard !reloaded.isEmpty else { return result.evidence }
-                        let missedSet = Set(result.missingVolumeIDs)
-                        let byID = Dictionary(uniqueKeysWithValues: reloaded.map { ($0.id, $0) })
-                        let mergedSnapshots = snapshots.map { doc in
-                            missedSet.contains(doc.id) ? (byID[doc.id] ?? doc) : doc
-                        }
-                        return try await ProjectKnowledgeSearch.shared.retrieve(
-                            from: mergedSnapshots,
-                            query: query,
-                            maxPassages: passageLimit,
-                            chapterLimits: limits
-                        )
                     }
                 }
             }

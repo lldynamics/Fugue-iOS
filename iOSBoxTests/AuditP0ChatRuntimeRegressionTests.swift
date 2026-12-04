@@ -447,7 +447,7 @@ struct AuditP0ChatRuntimeRegressionTests {
         )
         let bookID = book.id
         defer {
-            Task { await ProjectKnowledgeSearch.shared.invalidate(volumeID: bookID) }
+            Task { await KnowledgeRuntime.shared.invalidate(volumeID: bookID) }
         }
 
         let conv = Conversation(title: "RAG Continuation", primaryTarget: target)
@@ -490,15 +490,15 @@ struct AuditP0ChatRuntimeRegressionTests {
         #expect(!originalEvidence.passages.contains { $0.excerpt.contains("distractor") })
 
         // Evict in-memory cache so we can verify continueGeneration does not re-query RAG when evidence exists
-        await ProjectKnowledgeSearch.shared.evictAllCachedChunks()
-        #expect(!ProjectKnowledgeSearch.shared.isCached(book.id))
+        await KnowledgeRuntime.shared.evictAllCachedChunks()
+        #expect(!KnowledgeRuntime.shared.isCached(book.id))
 
         engine.turns.continueGeneration(assistantMessage: reply, in: conv, providers: [provider], context: context)
         await waitUntilIdle(engine, conversationID: conv.id)
 
         #expect(reply.content == "一致性写入目标延迟为 9ms。")
         #expect(reply.assistanceMetadata.knowledgeEvidence == originalEvidence)
-        #expect(!ProjectKnowledgeSearch.shared.isCached(book.id))
+        #expect(!KnowledgeRuntime.shared.isCached(book.id))
 
         // Also verify that if a truncated message had nil knowledgeEvidence, continuation uses the original user question, not the synthetic cue
         let manualUser = ChatMessage(role: .user, content: "一致性写入目标延迟是多少？", sortIndex: 10)

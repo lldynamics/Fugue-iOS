@@ -10,10 +10,8 @@ import UIKit
 @Suite("BYOK Embedding Hybrid Retrieval & Native PDF Box-Select", .serialized)
 @MainActor
 struct EmbeddingAndPDFReaderTests {
-    @Test("ProjectKnowledgeSearch uses BYOK embeddings, caches vectors in SQLite, and reuses cache on second query")
+    @Test("KnowledgeRuntime uses BYOK embeddings, caches vectors in SQLite, and reuses cache on second query")
     func byokEmbeddingHybridRetrievalAndCaching() async throws {
-        defer { KnowledgeEmbeddingConfig.resetTestBridge() }
-
         let target = ResolvedEmbeddingTarget(
             providerID: UUID(),
             providerName: "LocalOllama",
@@ -25,18 +23,21 @@ struct EmbeddingAndPDFReaderTests {
         )
 
         let callCounter = CounterBox()
-        KnowledgeEmbeddingConfig.setTestBridge(target: target) { request in
-            callCounter.increment(request.inputs.count)
-            return request.inputs.map { text -> [Float] in
-                if text.contains("量子纠缠") || text.contains("贝尔不等式") {
-                    return [1.0, 0.0, 0.0]
+        let executor = KnowledgeEmbeddingConfig.liveEmbeddingExecutor(
+            targetValidator: { $0 == target },
+            embedder: { request in
+                callCounter.increment(request.inputs.count)
+                return request.inputs.map { text -> [Float] in
+                    if text.contains("量子纠缠") || text.contains("贝尔不等式") {
+                        return [1.0, 0.0, 0.0]
+                    }
+                    if text.contains("烘焙") || text.contains("面粉") {
+                        return [0.0, 1.0, 0.0]
+                    }
+                    return [0.0, 0.0, 1.0]
                 }
-                if text.contains("烘焙") || text.contains("面粉") {
-                    return [0.0, 1.0, 0.0]
-                }
-                return [0.0, 0.0, 1.0]
             }
-        }
+        )
 
         let bookID = UUID()
         let book = BookManuscript(title: "科普文集", chapters: [
@@ -46,7 +47,10 @@ struct EmbeddingAndPDFReaderTests {
         let docs = [KnowledgeDocumentSnapshot(id: bookID, title: book.title, manuscript: try book.encoded())]
         let dbURL = FileManager.default.temporaryDirectory.appendingPathComponent("rag-embed-\(UUID().uuidString).sqlite")
         defer { try? FileManager.default.removeItem(at: dbURL) }
-        let search = ProjectKnowledgeSearch(storage: FullTextSearchIndex(databaseURL: dbURL))
+        let search = KnowledgeRuntime(
+            storage: SearchIndexRuntime(databaseURL: dbURL),
+            embeddingExecutor: executor
+        )
 
         _ = try await search.retrieve(from: docs, query: "量子纠缠", semantic: true)
         #expect(callCounter.value == 0)

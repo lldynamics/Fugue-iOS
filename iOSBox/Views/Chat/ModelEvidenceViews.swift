@@ -214,12 +214,12 @@ struct SemanticShelfView: View {
     }
 
     private func search(using target: ResolvedEmbeddingTarget?) {
-        let snapshots = ProjectKnowledgeSearch.snapshots(for: Array(selection), in: context)
+        let snapshots = KnowledgeRuntime.snapshots(for: Array(selection), in: context)
         hits = []; notice = ""
         task = Task {
             defer { task = nil }
             do {
-                hits = try await ProjectKnowledgeSearch.shared.retrieve(from: snapshots, query: query, maxPassages: 12, semantic: true, embeddingTarget: target).passages
+                hits = try await KnowledgeRuntime.shared.retrieve(from: snapshots, query: query, maxPassages: 12, semantic: true, embeddingTarget: target).passages
                 if hits.isEmpty { notice = String(localized: "未找到相关原文") }
             } catch { if !Task.isCancelled { notice = error.localizedDescription } }
         }
@@ -351,11 +351,11 @@ struct ClaimCheckSheet: View {
                     }
                     Button("查找相关原文") {
                         let query = claim
-                        let docs = ProjectKnowledgeSearch.snapshots(for: Array(scope), in: context)
+                        let docs = KnowledgeRuntime.snapshots(for: Array(scope), in: context)
                         task = Task {
                             defer { task = nil }
                             do {
-                                let hits = try await ProjectKnowledgeSearch.shared.retrieve(from: docs, query: query, chapterLimits: chapterLimits, semantic: true)
+                                let hits = try await KnowledgeRuntime.shared.retrieve(from: docs, query: query, chapterLimits: chapterLimits, semantic: true)
                                 try Task.checkCancellation()
                                 guard query == claim else { return }
                                 extra = hits.passages.map(ReadingCitation.init)

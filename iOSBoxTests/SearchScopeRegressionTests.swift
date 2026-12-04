@@ -21,7 +21,7 @@ final class SearchScopeRegressionTests: XCTestCase {
         _ = add("orchid", sort: 2, parent: root.id)
         _ = add("violet", sort: 3, parent: root.id)
         try context.save()
-        let index = FullTextSearchIndex(databaseURL: nil)
+        let index = SearchIndexRuntime(databaseURL: nil)
         let driver = SearchModelDriver(modelContainer: container)
         try await driver.extractAndIndexConversation(id: chat.id, into: index)
         let original = try await index.search(query: "violet", entityTypes: [.message])
@@ -48,7 +48,7 @@ final class SearchScopeRegressionTests: XCTestCase {
         let message = ChatMessage(role: .user, content: "A note", attachments: [original])
         message.conversation = chat
         context.insert(message)
-        let index = FullTextSearchIndex(databaseURL: nil)
+        let index = SearchIndexRuntime(databaseURL: nil)
         func refresh() async throws {
             try context.save()
             try await SearchModelDriver(modelContainer: container).fullSync(into: index, includeConversations: true, includeBooks: false)
@@ -90,7 +90,7 @@ final class SearchScopeRegressionTests: XCTestCase {
         context.insert(partialBook)
         try context.save()
         let indexURL = directory.appendingPathComponent("fts.sqlite")
-        let index = FullTextSearchIndex(databaseURL: indexURL)
+        let index = SearchIndexRuntime(databaseURL: indexURL)
         try await index.indexBookVolume(volumeID: partialBook.id, title: partialBook.title, importedAt: partialBook.importedAt,
                                         chapters: [BookChapter(title: "One", text: "healthy meadow"), BookChapter(title: "Two", text: "outdated saffron")])
         let search = ConversationHistorySearch(index: index, bookStore: store)
@@ -109,7 +109,7 @@ final class SearchScopeRegressionTests: XCTestCase {
         let unchanged = try await index.booksWithAvailableMissingChapters(in: store)
         XCTAssertTrue(unchanged.isEmpty)
         try store.restoreData(bytes, digest: unavailable.blobDigest)
-        let restarted = ConversationHistorySearch(index: FullTextSearchIndex(databaseURL: indexURL), bookStore: store)
+        let restarted = ConversationHistorySearch(index: SearchIndexRuntime(databaseURL: indexURL), bookStore: store)
         let recovered = try await restarted.searchAll(for: HistorySearchQuery(text: "sunflower", scope: .books), in: container)
         XCTAssertEqual(recovered.books.map(\.volumeID), [partialBook.id])
         XCTAssertEqual(recovered.books.first?.chapterIndex, 1)
@@ -123,7 +123,7 @@ final class SearchScopeRegressionTests: XCTestCase {
         let book = try BookLibrary.store(PreparedBook(BookManuscript(title: "Guide", chapters: [
             BookChapter(title: "Chapter", text: "Searchable passage")
         ])), in: container.mainContext)
-        let search = ConversationHistorySearch(index: FullTextSearchIndex(databaseURL: nil))
+        let search = ConversationHistorySearch(index: SearchIndexRuntime(databaseURL: nil))
         let found = try await search.searchAll(for: HistorySearchQuery(text: "Searchable", scope: .books), in: container)
         XCTAssertEqual(found.books.map(\.volumeID), [book.id])
         XCTAssertTrue(found.conversations.isEmpty)
@@ -135,7 +135,7 @@ final class SearchScopeRegressionTests: XCTestCase {
         let book = try BookLibrary.store(PreparedBook(BookManuscript(title: "Fruit", chapters: [
             BookChapter(title: "One", text: "apple")
         ])), in: container.mainContext)
-        let index = FullTextSearchIndex(databaseURL: nil)
+        let index = SearchIndexRuntime(databaseURL: nil)
         let driver = SearchModelDriver(modelContainer: container)
         try await driver.fullSync(into: index, includeConversations: false, includeBooks: true)
         let initial = try await index.search(query: "apple", entityTypes: [.bookChunk])
@@ -177,7 +177,7 @@ final class SearchScopeRegressionTests: XCTestCase {
             chat.updatedAt = Date(timeIntervalSince1970: Double(10_000 + index))
         }
         try context.save()
-        let search = ConversationHistorySearch(index: FullTextSearchIndex(databaseURL: nil))
+        let search = ConversationHistorySearch(index: SearchIndexRuntime(databaseURL: nil))
         let query = HistorySearchQuery(text: "Needle", bookmarkedChatsOnly: true)
         let results = try await search.results(for: query, in: container)
         XCTAssertEqual(results.map(\.id), [saved.id])

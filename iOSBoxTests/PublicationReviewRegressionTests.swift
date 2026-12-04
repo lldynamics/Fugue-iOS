@@ -133,7 +133,7 @@ final class PublicationReviewRegressionTests: XCTestCase {
         let bread = try document("面包配方", "称取面粉，加入温水和酵母。")
         let similar = try document("早期型号", "QXJ73490 和 QXJ7349-B 供电规格。")
         let match = try document("说明书", "qxj7349 采用低压供电。")
-        let search = ProjectKnowledgeSearch()
+        let search = KnowledgeRuntime()
         for query in ["QXJ7349", "请查 QXJ7349 的参数", "  ", "！？"] {
             let result = try await search.retrieve(from: [bread, similar], query: query)
             XCTAssertTrue(result.passages.isEmpty, query)

@@ -112,7 +112,7 @@ struct LiveVoiceMultimodalTests {
 
         let tempDBURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("live-voice-rag-\(UUID().uuidString).sqlite")
-        let isolatedSearch = ProjectKnowledgeSearch(storage: FullTextSearchIndex(databaseURL: tempDBURL))
+        let isolatedSearch = KnowledgeRuntime(storage: SearchIndexRuntime(databaseURL: tempDBURL))
         defer { try? FileManager.default.removeItem(at: tempDBURL) }
 
         var proposedFacts: [String] = []

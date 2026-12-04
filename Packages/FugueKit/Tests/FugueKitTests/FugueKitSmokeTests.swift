@@ -128,7 +128,7 @@ struct FugueKitSmokeTests {
 
     @Test("Contentless-delete FTS5 stores zero raw text columns and supports in-place updates/deletes")
     func contentlessDeleteFTS5() async throws {
-        let index = FullTextSearchIndex(databaseURL: nil)
+        let index = SearchIndexRuntime(databaseURL: nil)
         let columns = try await index.columnNames(forTable: "search_meta")
         #expect(!columns.contains("raw_body"))
         #expect(!columns.contains("raw_aux"))

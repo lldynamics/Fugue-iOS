@@ -304,13 +304,13 @@ final class BookFriendTests: XCTestCase {
         member.bookFriend = try character(book, cutoff: 0)
         let chat = Conversation()
         chat.assistanceSettings = AssistanceSettings(isGroupMode: true, groupMembers: [member])
-        let cache = ProjectKnowledgeSearch(), volumes = [book.id, reference.id]
+        let cache = KnowledgeRuntime(), volumes = [book.id, reference.id]
         for _ in 0..<2 {
-            let scoped = try await ProjectKnowledgeSearch.retrieve(volumeIDs: volumes, in: ctx, query: "灯塔", chapterLimits: chat.readingChapterLimits, search: cache)
+            let scoped = try await KnowledgeRuntime.retrieve(volumeIDs: volumes, in: ctx, query: "灯塔", chapterLimits: chat.readingChapterLimits, runtime: cache)
             XCTAssertFalse(scoped.passages.contains { $0.volumeID == book.id && $0.chapterIndex != 0 })
             XCTAssertTrue(scoped.passages.contains { $0.volumeID == reference.id })
         }
-        let full = try await ProjectKnowledgeSearch.retrieve(volumeIDs: volumes, in: ctx, query: "灯塔", search: cache)
+        let full = try await KnowledgeRuntime.retrieve(volumeIDs: volumes, in: ctx, query: "灯塔", runtime: cache)
         let future = try XCTUnwrap(full.passages.first { $0.volumeID == book.id && $0.chapterIndex == 2 })
         let chapters = try BookReadingPage.chapters(from: book.manuscript, through: chat.readingChapterLimits[book.id])
         XCTAssertEqual(chapters.count, 1)
@@ -333,7 +333,7 @@ final class BookFriendTests: XCTestCase {
         try BookLibrary.invite(character(book, cutoff: 0), to: group, providers: [provider], in: ctx)
         // The same full manuscript is also attached as general group knowledge.
         group.assistanceSettings.knowledgeVolumeIDs = [book.id]
-        let warm = try await ProjectKnowledgeSearch.retrieve(volumeIDs: [book.id], in: ctx, query: "灯塔")
+        let warm = try await KnowledgeRuntime.retrieve(volumeIDs: [book.id], in: ctx, query: "灯塔")
         XCTAssertTrue(warm.passages.contains { $0.chapterIndex == 2 })
         let requests = OSAllocatedUnfairLock(initialState: [LLMChatRequest]())
         let engine = ChatRuntime(stream: { request in

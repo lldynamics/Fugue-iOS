@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import FugueCore
 import FuguePersistence
@@ -7,19 +6,25 @@ import SwiftData
 // MARK: - FTS5-Backed Global & Conversation History Search (Read-Only + Top-K Hydration)
 
 actor ConversationHistorySearch {
-    private let suppliedIndex: FullTextSearchIndex?
+    private let suppliedIndex: SearchIndexRuntime?
+    private let indexer: SearchIndexer
     private let bookStore: CASBlobStore
-    private lazy var ephemeralIndex = FullTextSearchIndex(databaseURL: nil)
+    private lazy var ephemeralIndex = SearchIndexRuntime(databaseURL: nil)
 
-    init(index: FullTextSearchIndex? = nil, bookStore: CASBlobStore = .shared) {
+    init(
+        index: SearchIndexRuntime? = nil,
+        indexer: SearchIndexer = .shared,
+        bookStore: CASBlobStore = .shared
+    ) {
         self.suppliedIndex = index
+        self.indexer = indexer
         self.bookStore = bookStore
     }
 
-    func resolveIndex(for container: ModelContainer) -> FullTextSearchIndex {
+    func resolveIndex(for container: ModelContainer) -> SearchIndexRuntime {
         if let suppliedIndex { return suppliedIndex }
         let isInMemory = container.configurations.allSatisfy(\.isStoredInMemoryOnly)
-        return isInMemory ? ephemeralIndex : FullTextSearchIndex.shared
+        return isInMemory ? ephemeralIndex : SearchIndexRuntime.shared
     }
 
     func results(for request: HistorySearchQuery, in container: ModelContainer) async throws -> [ConversationSearchResult] {
@@ -48,7 +53,7 @@ actor ConversationHistorySearch {
 
         let index = resolveIndex(for: container)
         if suppliedIndex == nil && !container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
-            try await SearchIndexer.shared.ensureReadyForSearch(in: container, index: index)
+            try await indexer.ensureReadyForSearch(in: container, index: index)
         } else if container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
             let driver = SearchModelDriver(modelContainer: container)
             try await driver.fullSync(into: index, includeConversations: true, includeBooks: true, bookStore: bookStore)
@@ -183,8 +188,14 @@ actor ConversationHistorySearch {
                 let rRank = bestRankByConv[rhs.id] ?? 0
                 let lDate = hydrated.conversationUpdatedAt[lhs.id] ?? .distantPast
                 let rDate = hydrated.conversationUpdatedAt[rhs.id] ?? .distantPast
-                return Self.precedes(rank: lRank, date: lDate, id: lhs.id,
-                                     otherRank: rRank, otherDate: rDate, otherID: rhs.id)
+                return Self.precedes(
+                    rank: lRank,
+                    date: lDate,
+                    id: lhs.id,
+                    otherRank: rRank,
+                    otherDate: rDate,
+                    otherID: rhs.id
+                )
             }
             output.conversations = convResults
         }
@@ -202,8 +213,13 @@ actor ConversationHistorySearch {
                 let citation = excerpt.sourceRange.flatMap { span -> ReadingCitation? in
                     guard let range = Range(span, in: chapterText) else { return nil }
                     return ReadingCitation(KnowledgePassage(
-                        id: 1, volumeID: vid, documentTitle: hit.title, sectionTitle: hit.subtitle,
-                        excerpt: String(chapterText[range]), chapterIndex: chapIdx, utf16Offset: span.location
+                        id: 1,
+                        volumeID: vid,
+                        documentTitle: hit.title,
+                        sectionTitle: hit.subtitle,
+                        excerpt: String(chapterText[range]),
+                        chapterIndex: chapIdx,
+                        utf16Offset: span.location
                     ))
                 }
                 output.books.append(BookSearchHit(
@@ -256,112 +272,5 @@ actor ConversationHistorySearch {
             return (excerpt, .attachment)
         }
         return (nil, .content)
-    }
-}
-
-// MARK: - Observable Session for UI
-
-@MainActor @Observable
-final class HistorySearchSession {
-    private let search = ConversationHistorySearch()
-    private var generation = 0
-    private(set) var completed: HistorySearchQuery?
-    private(set) var results: [ConversationSearchResult] = []
-    private(set) var bookHits: [BookSearchHit] = []
-    private(set) var error: String?
-
-    var hasAnyResults: Bool {
-        !results.isEmpty || !bookHits.isEmpty
-    }
-
-    func update(
-        _ query: HistorySearchQuery,
-        in container: ModelContainer,
-        delay: Duration = .milliseconds(160)
-    ) async {
-        generation += 1
-        let current = generation
-        guard !query.text.isEmpty else {
-            completed = nil
-            results = []
-            bookHits = []
-            error = nil
-            return
-        }
-        do {
-            try await Task.sleep(for: delay)
-            let matched = try await search.searchAll(for: query, in: container)
-            try Task.checkCancellation()
-            guard generation == current else { return }
-            results = matched.conversations
-            bookHits = matched.books
-            error = nil
-        } catch {
-            guard !Task.isCancelled, generation == current else { return }
-            self.error = error.localizedDescription
-            results = []
-            bookHits = []
-        }
-        completed = query
-    }
-}
-
-// MARK: - In-Conversation Message Search (Multi-Term Enhanced)
-
-struct MessageSearchText: Sendable {
-    struct Match: Identifiable, Sendable {
-        let id: UUID
-        let excerpt: SearchExcerpt?
-    }
-
-    let id: UUID
-    let content: String
-    let reasoning: String
-    let attachmentNames: [String]
-    let metadata: Data?
-    let isContextDividerFlag: Bool
-    let isBookmarkedFlag: Bool
-
-    init(_ message: ChatMessage) {
-        id = message.id
-        content = message.content
-        reasoning = message.reasoningContent
-        attachmentNames = AttachmentSearchMetadataCache.shared.fileNames(
-            for: message.id,
-            data: message.attachmentsData
-        )
-        metadata = message.assistanceMetadataData
-        isContextDividerFlag = message.isContextDivider
-        isBookmarkedFlag = message.isBookmarked
-    }
-
-    nonisolated static func matches(in messages: [Self], query: String, bookmarksOnly: Bool) async throws -> [Match] {
-        let decoder = JSONDecoder()
-        var results: [Match] = []
-        for row in messages {
-            try Task.checkCancellation()
-            let needsDecode = (!row.isContextDividerFlag && !row.isBookmarkedFlag) ? nil : true
-            let meta = needsDecode == nil && row.metadata != nil
-                ? (try? decoder.decode(AssistanceMetadata.self, from: row.metadata!))
-                : nil
-            let isDivider = row.isContextDividerFlag || (meta?.isContextDivider == true)
-            let isBookmarked = row.isBookmarkedFlag || (meta?.isBookmarked == true)
-            guard !isDivider, !bookmarksOnly || isBookmarked else { continue }
-            if query.isEmpty {
-                if bookmarksOnly { results.append(Match(id: row.id, excerpt: nil)) }
-                continue
-            }
-            let attachmentNames = row.attachmentNames
-            let excerpt = SearchExcerpt(in: row.content, query: query)
-                ?? SearchExcerpt(in: row.reasoning, query: query)
-                ?? attachmentNames.lazy.compactMap { SearchExcerpt(in: $0, query: query) }.first
-                ?? {
-                    let combined = ([row.content, row.reasoning] + attachmentNames).joined(separator: "\n")
-                    guard SearchTokenizer.matchesAllTerms(in: combined, query: query) else { return nil }
-                    return SearchExcerpt.fallbackSnippet(in: row.content.isEmpty ? row.reasoning : row.content, query: query)
-                }()
-            if let excerpt { results.append(Match(id: row.id, excerpt: excerpt)) }
-        }
-        return results
     }
 }

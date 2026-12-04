@@ -418,7 +418,7 @@ struct ArchitecturePerformanceAcceptanceTests {
         old.conversation = chat
         context.insert(old)
         try context.save()
-        let index = FullTextSearchIndex(databaseURL: nil)
+        let index = SearchIndexRuntime(databaseURL: nil)
         let driver = SearchModelDriver(modelContainer: container)
         try await driver.extractAndIndexConversation(id: chat.id, into: index)
         // A pending edit outside this batch must be left to the full reconciliation.

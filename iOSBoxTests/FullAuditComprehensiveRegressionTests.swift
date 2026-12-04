@@ -315,7 +315,7 @@ struct FullAuditComprehensiveRegressionTests {
         #expect(abs((record.estimatedCost ?? 0) - 0.00164) < 1e-9)
     }
 
-    @Test("FullTextSearchIndex recovers from corrupted SQLite header without double-free")
+    @Test("SearchIndexRuntime recovers from corrupted SQLite header without double-free")
     func fullTextSearchIndexRecoversFromCorruptedFile() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("audit-fts-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -323,7 +323,7 @@ struct FullAuditComprehensiveRegressionTests {
         let dbURL = dir.appendingPathComponent("search.sqlite")
         try Data("corrupted-not-a-sqlite-database-header-payload".utf8).write(to: dbURL)
 
-        let index = FullTextSearchIndex(databaseURL: dbURL)
+        let index = SearchIndexRuntime(databaseURL: dbURL)
         let prepared = try PreparedBook(BookManuscript(title: "测试卷", chapters: [BookChapter(title: "一", text: "恢复正常检索")]))
         try await index.storeRAGVolume(
             volumeID: prepared.id,

@@ -375,10 +375,10 @@ final class UIAndFeatureUpgradesTests: XCTestCase {
         try isolatedPresetKB.setVolumeIDs([vol1.id, vol2.id], for: presetID)
         XCTAssertEqual(isolatedPresetKB.volumeIDs(for: presetID), [vol1.id, vol2.id])
 
-        let snapshots = ProjectKnowledgeSearch.snapshots(for: [vol1.id, vol2.id], in: ctx)
+        let snapshots = KnowledgeRuntime.snapshots(for: [vol1.id, vol2.id], in: ctx)
         XCTAssertEqual(snapshots.count, 2)
 
-        let searchActor = ProjectKnowledgeSearch()
+        let searchActor = KnowledgeRuntime()
         let rtoEvidence = try await searchActor.retrieve(from: snapshots, query: "跨可用区 RTO 目标是多少秒", maxPassages: 3)
         XCTAssertFalse(rtoEvidence.passages.isEmpty)
         XCTAssertEqual(rtoEvidence.passages.first?.sectionTitle, "容灾演练规范")

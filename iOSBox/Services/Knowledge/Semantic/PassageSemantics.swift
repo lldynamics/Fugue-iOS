@@ -2,7 +2,7 @@ import Foundation
 import NaturalLanguage
 import Accelerate
 
-struct PassageSemantics {
+struct PassageSemantics: Sendable {
 
     private static let equivalents = [
         ["逾期交付", "晚交货", "交货晚", "延期交货", "迟延交付"],

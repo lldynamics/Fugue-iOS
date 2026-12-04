@@ -57,7 +57,7 @@ enum LiveVoiceToolCoordinator {
         boundVolumeIDs: [UUID],
         chapterLimits: [UUID: Int],
         context: ModelContext,
-        knowledgeSearch: ProjectKnowledgeSearch = .shared,
+        knowledgeSearch: KnowledgeRuntime = .shared,
         onProposeMemory: @MainActor (String) -> Void
     ) async -> (label: String, outputJSON: String) {
         let args: [String: Any]
@@ -78,7 +78,7 @@ enum LiveVoiceToolCoordinator {
             guard !boundVolumeIDs.isEmpty else {
                 return (String(localized: "检索绑定书籍"), encodeJSON(["query": query, "passages": [] as [[String: Any]]]))
             }
-            let snapshots = ProjectKnowledgeSearch.snapshots(for: boundVolumeIDs, in: context)
+            let snapshots = KnowledgeRuntime.snapshots(for: boundVolumeIDs, in: context)
             guard !snapshots.isEmpty else {
                 return (String(localized: "检索绑定书籍"), encodeJSON(["query": query, "passages": [] as [[String: Any]]]))
             }

@@ -451,11 +451,7 @@ enum BookLibrary {
             FriendMemoryStore.shared.removeMemoriesForBook(bookID: removedID)
         }
         Task {
-            await ProjectKnowledgeSearch.shared.invalidate(volumeID: removedID)
-            await BookReferenceSearch.shared.invalidate(bookID: removedID)
-            if isPersistent {
-                await FullTextSearchIndex.shared.removeBookVolume(volumeID: removedID)
-            }
+            await KnowledgeRuntime.shared.invalidateBook(removedID, removeFromPersistentIndex: isPersistent)
         }
     }
 }

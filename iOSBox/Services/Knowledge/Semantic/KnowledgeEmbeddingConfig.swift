@@ -2,7 +2,6 @@ import Foundation
 import FugueCore
 import FugueLLM
 import Observation
-import os
 import SwiftData
 
 struct ResolvedEmbeddingTarget: Sendable, Equatable {
@@ -22,6 +21,9 @@ struct ResolvedEmbeddingTarget: Sendable, Equatable {
         NetworkLocation.isLocalOrPrivate(baseURL: baseURL)
     }
 }
+
+/// Injectable embedding execution closure decoupling `BYOKSemanticRetriever` from `AppRuntime` and global state.
+typealias KnowledgeEmbeddingExecutor = @Sendable (_ inputs: [String], _ target: ResolvedEmbeddingTarget) async throws -> [[Float]]
 
 @MainActor
 @Observable
@@ -89,56 +91,44 @@ final class KnowledgeEmbeddingConfig {
         )
     }
 
-    // MARK: - Testable Embedding Runner Bridge
-
-    typealias Embedder = @Sendable (EmbeddingRequest) async throws -> [[Float]]
-
-    private struct BridgeState: Sendable {
-        var customEmbedder: Embedder?
-        var testTarget: ResolvedEmbeddingTarget?
-    }
-
-    private nonisolated static let bridge = OSAllocatedUnfairLock(initialState: BridgeState())
-
-    nonisolated static func setTestBridge(target: ResolvedEmbeddingTarget?, embedder: Embedder?) {
-        bridge.withLock {
-            $0.testTarget = target
-            $0.customEmbedder = embedder
-        }
-    }
-
-    nonisolated static func resetTestBridge() {
-        setTestBridge(target: nil, embedder: nil)
-    }
-
-    nonisolated static func currentTarget() async -> ResolvedEmbeddingTarget? {
-        if let testTarget = bridge.withLock({ $0.testTarget }) {
-            return testTarget
-        }
-        return await MainActor.run {
+    nonisolated static func currentTarget(in container: ModelContainer? = nil) async -> ResolvedEmbeddingTarget? {
+        await MainActor.run {
             guard shared.isEnabled else { return nil }
-            let ctx = AppRuntime.persistence.container.mainContext
+            let ctx = (container ?? AppRuntime.persistence.container).mainContext
             let providers = (try? ctx.fetch(FetchDescriptor<ProviderConfig>())) ?? []
             return shared.resolveTarget(in: providers)
         }
     }
 
-    nonisolated static func embedTexts(_ inputs: [String], target: ResolvedEmbeddingTarget) async throws -> [[Float]] {
-        guard await currentTarget() == target else { throw CancellationError() }
-        if !target.isLocalOrPrivate {
-            try AppCompliance.requireConsent()
+    /// Production embedding executor verifying the target has not changed mid-search and enforcing
+    /// third-party AI consent for non-local endpoints before delegating to `EmbeddingClient`.
+    nonisolated static func liveEmbeddingExecutor(
+        targetValidator: (@Sendable (ResolvedEmbeddingTarget) async -> Bool)? = nil,
+        embedder: (@Sendable (EmbeddingRequest) async throws -> [[Float]])? = nil
+    ) -> KnowledgeEmbeddingExecutor {
+        { inputs, target in
+            let isStillActive: Bool
+            if let targetValidator {
+                isStillActive = await targetValidator(target)
+            } else {
+                isStillActive = await currentTarget() == target
+            }
+            guard isStillActive else { throw CancellationError() }
+            if !target.isLocalOrPrivate {
+                try AppCompliance.requireConsent()
+            }
+            let request = EmbeddingRequest(
+                protocolType: target.protocolType,
+                baseURL: target.baseURL,
+                apiKey: target.apiKey,
+                customHeaders: target.customHeaders,
+                modelID: target.modelID,
+                inputs: inputs
+            )
+            if let embedder {
+                return try await embedder(request)
+            }
+            return try await EmbeddingClient.embed(request)
         }
-        let request = EmbeddingRequest(
-            protocolType: target.protocolType,
-            baseURL: target.baseURL,
-            apiKey: target.apiKey,
-            customHeaders: target.customHeaders,
-            modelID: target.modelID,
-            inputs: inputs
-        )
-        if let custom = bridge.withLock({ $0.customEmbedder }) {
-            return try await custom(request)
-        }
-        return try await EmbeddingClient.embed(request)
     }
 }

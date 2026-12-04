@@ -67,7 +67,7 @@ final class BookReadingPageTests: XCTestCase {
         XCTAssertNotNil(excerpt.utf16Offset)
         let friendPage = try BookReadingPage.make(chapters: chapters, preferred: 0, citation: ReadingCitation(excerpt, in: volume, number: 1))
         XCTAssertTrue(friendPage.located)
-        let knowledge = try await ProjectKnowledgeSearch().retrieve(from: [.init(id: volume, title: "手记", manuscript: data)], query: "FZ-17")
+        let knowledge = try await KnowledgeRuntime().retrieve(from: [.init(id: volume, title: "手记", manuscript: data)], query: "FZ-17")
         let passage = try XCTUnwrap(knowledge.passages.first { $0.excerpt.contains("FZ-17") })
         XCTAssertEqual(passage.chapterIndex, 1)
         XCTAssertNotNil(passage.utf16Offset)

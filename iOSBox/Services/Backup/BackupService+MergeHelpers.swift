@@ -314,10 +314,7 @@ extension BackupService {
             BookPDFSourceStore.shared.remove(volumeID: bookID)
             try? knowledgeStore.removeVolume(bookID)
             Task {
-                await ProjectKnowledgeSearch.shared.invalidate(volumeID: bookID)
-                if isPersistent {
-                    await FullTextSearchIndex.shared.removeBookVolume(volumeID: bookID)
-                }
+                await KnowledgeRuntime.shared.invalidateBook(bookID, removeFromPersistentIndex: isPersistent)
             }
         }
         for id in sidecars.clearedHistoryIDs where isPersistent {
@@ -332,7 +329,7 @@ extension BackupService {
                 LiveActivityCoordinator.shared.dismissForDeletion(convID)
                 RollingContextSummaryStore.shared.remove(for: convID)
                 Task {
-                    await FullTextSearchIndex.shared.removeConversation(convID)
+                    await SearchIndexRuntime.shared.removeConversation(convID)
                 }
             }
         }

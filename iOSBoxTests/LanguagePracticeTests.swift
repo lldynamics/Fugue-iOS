@@ -575,7 +575,7 @@ extension LanguagePracticeTests {
         try context.save()
         let provider = ProviderConfig(name: "Voice fixture", protocolType: .openAIResponses, baseURL: "https://api.openai.com/v1")
         let target = provider.makeTarget(for: ModelSpec(id: "voice-fixture"))
-        let search = FullTextSearchIndex(databaseURL: nil)
+        let search = SearchIndexRuntime(databaseURL: nil)
         let indexer = SearchIndexer(index: search)
         let writer = ConversationVoiceWriter(chat: chat, target: target, context: context, searchIndexer: indexer)
         let line = LiveVoiceLine(role: .user, text: "The orchidturn transcript is searchable.", isFinal: true)

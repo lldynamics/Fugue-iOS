@@ -157,7 +157,7 @@ final class ModelWorkbenchTests: XCTestCase {
             .init(title: "交付", text: "逾期交付应告知买方。")
         ])
         let docs = [KnowledgeDocumentSnapshot(id: id, title: book.title, manuscript: try book.encoded())]
-        let index = ProjectKnowledgeSearch()
+        let index = KnowledgeRuntime()
         let full = try await index.retrieve(from: docs, query: "晚交货怎么办", semantic: true)
         XCTAssertTrue(full.passages.contains { $0.excerpt.contains("逾期交付") && $0.chapterIndex == 1 && $0.utf16Offset != nil })
         let limited = try await index.retrieve(from: docs, query: "晚交货怎么办", chapterLimits: [id:0], semantic: true)

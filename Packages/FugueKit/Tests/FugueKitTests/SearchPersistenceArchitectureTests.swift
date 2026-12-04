@@ -1,0 +1,264 @@
+import Foundation
+import FugueCore
+import Testing
+@testable import FuguePersistence
+
+@Suite("Search & RAG Persistence Layered Architecture")
+struct SearchPersistenceArchitectureTests {
+    @Test("SQLiteSearchDatabase initializes Schema v3, protects disk files, manages index_state, and self-heals corruption")
+    func sqliteDatabaseLifecycleAndRecovery() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fugue-search-db-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let dbURL = dir.appendingPathComponent("fugue-search-fts5.sqlite")
+        try Data("not-a-valid-sqlite-header-bytes".utf8).write(to: dbURL)
+
+        let database = SQLiteSearchDatabase(databaseURL: dbURL)
+        let metaColumns = try database.columnNames(forTable: "search_meta")
+        #expect(metaColumns.contains("doc_key"))
+        #expect(!metaColumns.contains("raw_body"))
+        #expect(!metaColumns.contains("raw_aux"))
+        #expect(try database.columnNames(forTable: "disallowed_table").isEmpty)
+
+        try database.setStateValue("ready", forKey: "bootstrapped_v4")
+        #expect(database.stateValue(forKey: "bootstrapped_v4") == "ready")
+
+        let resourceValues = try dbURL.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        #expect(resourceValues.isExcludedFromBackup == true)
+    }
+
+    @Test("GlobalFTSRepository handles tag/bookmark/aux filters and CAS missing-chapter repair tracking")
+    func globalFTSRepositoryFilteringAndMissingChapters() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fugue-fts-repo-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = CASBlobStore(rootDirectory: dir.appendingPathComponent("cas"))
+        let database = SQLiteSearchDatabase(databaseURL: nil)
+        let repo = GlobalFTSRepository(database: database)
+
+        let convA = UUID()
+        let convB = UUID()
+        let msgA = UUID()
+        let msgB = UUID()
+        let now = Date()
+
+        try repo.syncSingleConversation(conversationID: convA, documents: [
+            FTSIndexedDocument(
+                docKey: "chat:\(convA.uuidString)",
+                entityType: .conversation,
+                parentID: convA.uuidString,
+                itemID: convA.uuidString,
+                title: "分布式共识",
+                subtitle: "工程",
+                rawBody: "分布式共识",
+                rawAux: "工程",
+                folderTag: "工程",
+                isBookmarked: false,
+                isOtherBranch: false,
+                role: nil,
+                speaker: nil,
+                chapterIndex: nil,
+                utf16Offset: nil,
+                createdAt: now,
+                updatedAt: now,
+                fingerprint: "linear:fpA"
+            ),
+            FTSIndexedDocument(
+                docKey: "msg:\(msgA.uuidString)",
+                entityType: .message,
+                parentID: convA.uuidString,
+                itemID: msgA.uuidString,
+                title: "",
+                subtitle: "Assistant",
+                rawBody: "Raft 日志复制保证一致性",
+                rawAux: "秘密推理线索",
+                folderTag: "工程",
+                isBookmarked: true,
+                isOtherBranch: false,
+                role: "assistant",
+                speaker: "Assistant",
+                chapterIndex: nil,
+                utf16Offset: nil,
+                createdAt: now,
+                updatedAt: now,
+                fingerprint: "-:msgA"
+            )
+        ])
+
+        try repo.syncSingleConversation(conversationID: convB, documents: [
+            FTSIndexedDocument(
+                docKey: "msg:\(msgB.uuidString)",
+                entityType: .message,
+                parentID: convB.uuidString,
+                itemID: msgB.uuidString,
+                title: "",
+                subtitle: "Assistant",
+                rawBody: "Raft 选举超时讨论",
+                rawAux: "",
+                folderTag: "随笔",
+                isBookmarked: false,
+                isOtherBranch: false,
+                role: "assistant",
+                speaker: "Assistant",
+                chapterIndex: nil,
+                utf16Offset: nil,
+                createdAt: now,
+                updatedAt: now,
+                fingerprint: "-:msgB"
+            )
+        ])
+
+        #expect(try repo.indexedConversationUsesTree(convA) == false)
+
+        let auxIncluded = try repo.search(query: "秘密推理", entityTypes: [.message], includeAux: true)
+        #expect(auxIncluded.map(\.itemID) == [msgA.uuidString])
+        let auxExcluded = try repo.search(query: "秘密推理", entityTypes: [.message], includeAux: false)
+        #expect(auxExcluded.isEmpty)
+
+        let tagged = try repo.search(query: "Raft", entityTypes: [.message], folderTag: "工程")
+        #expect(tagged.map(\.itemID) == [msgA.uuidString])
+
+        let bookmarkedOnly = try repo.search(query: "Raft", entityTypes: [.message], bookmarkedChatsOnly: true)
+        #expect(bookmarkedOnly.map(\.itemID) == [msgA.uuidString])
+
+        // Missing CAS chapter tracking and repair detection
+        let bookID = UUID()
+        let presentMeta = try BookChapterCASHelper.shardChapters([BookChapter(title: "一", text: "稳定章节内容")], into: store)
+        let missingText = "恢复后的深空信标记录"
+        let missingBytes = Data(missingText.utf8)
+        let missingMeta = BookChapterMeta(
+            index: 1,
+            title: "二",
+            byteSize: missingBytes.count,
+            utf16Length: missingText.utf16.count,
+            blobDigest: CASBlobStore.sha256Hex(of: missingBytes),
+            previewSnippet: ""
+        )
+        try repo.indexBookVolume(volumeID: bookID, title: "航海日志", importedAt: now, manifest: presentMeta + [missingMeta], store: store)
+        #expect(try repo.booksWithAvailableMissingChapters(in: store).isEmpty)
+
+        try store.restoreData(missingBytes, digest: missingMeta.blobDigest)
+        #expect(try repo.booksWithAvailableMissingChapters(in: store) == [bookID])
+
+        try repo.indexBookVolume(volumeID: bookID, title: "航海日志", importedAt: now, manifest: presentMeta + [missingMeta], store: store)
+        #expect(try repo.booksWithAvailableMissingChapters(in: store).isEmpty)
+        let bookHits = try repo.search(query: "深空信标", entityTypes: [.bookChunk])
+        #expect(bookHits.first?.chapterIndex == 1)
+    }
+
+    @Test("RAGIndexRepository persists chunks, enforces spoiler chapter limits, and guards Float32 vectors by textHash")
+    func ragIndexRepositoryLexicalAndVectors() throws {
+        let database = SQLiteSearchDatabase(databaseURL: nil)
+        let repo = RAGIndexRepository(database: database)
+        let volID = UUID()
+
+        let chunks = [
+            RAGStoredChunk(chunkID: "\(volID):0:0", volumeID: volID, documentTitle: "手册", sectionIndex: 0, sectionTitle: "序章", utf16Offset: 0, rawText: "量子航标用于基础定位校准。"),
+            RAGStoredChunk(chunkID: "\(volID):1:0", volumeID: volID, documentTitle: "手册", sectionIndex: 1, sectionTitle: "终章", utf16Offset: 0, rawText: "量子航标的最终隐藏坐标在北极。")
+        ]
+        try repo.storeRAGVolume(volumeID: volID, title: "手册", contentHash: "hash-v1", chunks: chunks)
+        #expect(try repo.hasRAGVolume(volID))
+        #expect(try repo.isRAGVolumeUpToDate(volumeID: volID, contentHash: "hash-v1"))
+        #expect(try !repo.isRAGVolumeUpToDate(volumeID: volID, contentHash: "hash-v2"))
+
+        let spoilerScoped = try repo.searchRAGLexical(volumeIDs: [volID], query: "量子航标", chapterLimits: [volID: 0])
+        #expect(spoilerScoped.map(\.sectionIndex) == [0])
+
+        let validHash = SQLiteSearchDatabase.textHashHex(chunks[0].rawText)
+        let vec: [Float] = [0.25, -0.5, 0.75, 1.0]
+        try repo.storePassageVectors([
+            chunks[0].chunkID: RAGStoredVector(textHash: validHash, values: vec),
+            chunks[1].chunkID: RAGStoredVector(textHash: "mismatched-hash", values: [9.0, 9.0, 9.0, 9.0])
+        ], model: "byok.test")
+
+        let loaded = try repo.passageVectors(ids: [chunks[0].chunkID, chunks[1].chunkID], model: "byok.test")
+        #expect(loaded[chunks[0].chunkID] == RAGStoredVector(textHash: validHash, values: vec))
+        #expect(loaded[chunks[1].chunkID] == nil)
+
+        try repo.removeRAGVolume(volID)
+        #expect(try !repo.hasRAGVolume(volID))
+        #expect(try repo.fetchRAGChunkMetadata(volumeIDs: [volID]).isEmpty)
+    }
+
+    @Test("SearchIndexRuntime isolates global FTS reset from RAG storage while removeIndexedBook clears both")
+    func searchIndexRuntimeCoordinatedResetAndRemoval() async throws {
+        let runtime = SearchIndexRuntime(databaseURL: nil)
+        let volID = UUID()
+        let now = Date()
+
+        try await runtime.indexBookVolume(
+            volumeID: volID,
+            title: "双层索引书",
+            importedAt: now,
+            chapters: [BookChapter(title: "第一章", text: "双层索引一致性测试")]
+        )
+        try await runtime.storeRAGVolume(
+            volumeID: volID,
+            title: "双层索引书",
+            contentHash: "h1",
+            chunks: [RAGStoredChunk(chunkID: "\(volID):0:0", volumeID: volID, documentTitle: "双层索引书", sectionIndex: 0, sectionTitle: "第一章", utf16Offset: 0, rawText: "双层索引一致性测试")]
+        )
+
+        // Global reset clears FTS tables without touching RAG tables.
+        try await runtime.resetGlobalSearchTables()
+        let afterGlobalReset = await runtime.stats()
+        #expect(afterGlobalReset.bookChunkCount == 0)
+        #expect(afterGlobalReset.ragVolumeCount == 1)
+
+        // Re-index global book and verify removeIndexedBook cleans both global FTS and RAG.
+        try await runtime.indexBookVolume(
+            volumeID: volID,
+            title: "双层索引书",
+            importedAt: now,
+            chapters: [BookChapter(title: "第一章", text: "双层索引一致性测试")]
+        )
+        try await runtime.removeIndexedBook(volID)
+        let afterRemoval = await runtime.stats()
+        #expect(afterRemoval.bookChunkCount == 0)
+        #expect(afterRemoval.ragVolumeCount == 0)
+        #expect(afterRemoval.ragChunkCount == 0)
+    }
+
+    @Test("SearchTokenizer, SearchExcerpt, and SearchIndexerCoalescer enforce query and batch invariants")
+    func tokenizerExcerptAndCoalescer() async {
+        let parsed = SearchTokenizer.parseQuery("量子 纠缠 Swift6")
+        #expect(parsed.highlightTerms == ["量子", "纠缠", "Swift6"])
+        #expect(parsed.ftsMatchExpression.contains("\"量子\""))
+        #expect(parsed.ftsMatchExpression.contains("\"swift6\"*"))
+
+        let text = "前置说明文字。在分布式系统里，一致性协议需要处理网络分区与超时恢复。"
+        let excerpt = SearchExcerpt(in: text, query: "一致性 网络分区")
+        #expect(excerpt != nil)
+        #expect(excerpt?.highlightTerms == ["一致性", "网络分区"])
+
+        let actorBox = BatchRecorder()
+        let coalescer = SearchIndexerCoalescer(debounceDuration: .milliseconds(50)) { batch in
+            await actorBox.record(batch)
+        }
+        let convA = UUID()
+        let convB = UUID()
+        await coalescer.markMessagesChanged([UUID()], conversationID: convA)
+        await coalescer.markConversationDirty(convA) // supersedes changedMessages
+        await coalescer.markConversationDirty(convB)
+        await coalescer.markConversationRemoved(convB) // supersedes dirtyConversations
+        await coalescer.flushNow()
+
+        let batches = await actorBox.batches
+        #expect(batches.count == 1)
+        #expect(batches[0].dirtyConversations == [convA])
+        #expect(batches[0].changedMessages.isEmpty)
+        #expect(batches[0].removedConversations == [convB])
+    }
+}
+
+private actor BatchRecorder {
+    private(set) var batches: [SearchIndexerBatch] = []
+
+    func record(_ batch: SearchIndexerBatch) {
+        batches.append(batch)
+    }
+}

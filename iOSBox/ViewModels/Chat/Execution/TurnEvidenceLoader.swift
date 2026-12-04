@@ -51,7 +51,7 @@ enum TurnEvidenceLoader {
                 let cutoff = active.firstIndex(where: { $0.id == contMsg.id }).map { Array(active[..<$0]) } ?? active
                 let originalQuestion = PromptAssembler.bookQuestion(in: cutoff)
                 if !originalQuestion.isEmpty,
-                   let kbEv = try? await ProjectKnowledgeSearch.retrieve(
+                   let kbEv = try? await KnowledgeRuntime.retrieve(
                        volumeIDs: Array(approvedIDs),
                        in: context,
                        query: originalQuestion,
@@ -78,7 +78,7 @@ enum TurnEvidenceLoader {
             }
         } else {
             let question = history.last(where: { $0.role == .user })?.content ?? ""
-            if let kbEv = try? await ProjectKnowledgeSearch.retrieve(
+            if let kbEv = try? await KnowledgeRuntime.retrieve(
                 volumeIDs: Array(approvedIDs),
                 in: context,
                 query: question,
@@ -110,7 +110,7 @@ enum TurnEvidenceLoader {
     ) async -> KnowledgeEvidence? {
         guard !volumeIDs.isEmpty else { return nil }
         let query = PromptAssembler.bookQuestion(in: ConversationTree.activeMessages(in: conversation))
-        return try? await ProjectKnowledgeSearch.retrieve(
+        return try? await KnowledgeRuntime.retrieve(
             volumeIDs: volumeIDs,
             in: context,
             query: query,
