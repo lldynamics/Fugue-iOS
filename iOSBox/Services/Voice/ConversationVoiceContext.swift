@@ -32,7 +32,7 @@ struct ConversationVoiceContext: Equatable {
             latestContextDividerID: active.last(where: { $0.assistanceMetadata.isContextDivider })?.id) {
             blocks.append(RollingContextSummaryStore.promptBlock(for: summary))
         }
-        let english = GroupDiscussionCoordinator.prefersEnglishPrompts(in: active)
+        let english = PromptLanguageDetector.prefersEnglish(in: active)
         let subject: FriendMemorySubject?
         if let friend = chat.activeBookFriend {
             blocks.append(friend.systemInstruction(preferEnglish: english))

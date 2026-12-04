@@ -89,7 +89,7 @@ final class PromptHistoryTests: XCTestCase {
         for limit in [20, 0] {
             let histories = [
                 PromptAssembler.buildPromptHistory(messages: messages, limit: limit),
-                GroupDiscussionCoordinator.buildPromptHistory(messages: messages, for: member, limit: limit)
+                GroupPromptBuilder.buildPromptHistory(messages: messages, for: member, limit: limit)
             ]
             for history in histories {
                 let docs = history.flatMap(\.attachments)

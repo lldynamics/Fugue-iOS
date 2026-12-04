@@ -204,7 +204,7 @@ struct FullAuditComprehensiveRegressionTests {
         )
         let noticeMsg = ChatMessage(role: .system, content: notice.body, sortIndex: 0)
         noticeMsg.assistanceMetadata.sourceNotice = notice
-        let prompt = GroupDiscussionCoordinator.buildPromptHistory(messages: [noticeMsg], for: memberB, limit: 10)
+        let prompt = GroupPromptBuilder.buildPromptHistory(messages: [noticeMsg], for: memberB, limit: 10)
         let combinedPrompt = prompt.map(\.content).joined(separator: "\n")
         #expect(!combinedPrompt.contains("\n[群主]:"))
         #expect(!combinedPrompt.contains("[[GROUP_META:"))

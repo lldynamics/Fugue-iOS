@@ -57,7 +57,7 @@ final class TurnExecutionCoordinator {
         providers: [ProviderConfig],
         context: ModelContext,
         keepBranch: Bool = false,
-        authorizedGroupMentions: GroupDiscussionCoordinator.MentionParseResult? = nil,
+        authorizedGroupMentions: GroupMentionParseResult? = nil,
         automaticAIPlan: AutomaticAIRecipientPlan? = nil,
         authorizationIsCurrent: () -> Bool = { true }
     ) async -> SendOutcome {
@@ -134,13 +134,13 @@ final class TurnExecutionCoordinator {
         let prevMeta = SendTargetPlanner.replyMetadata(for: assistantMessage, prior: cutoffMessages)
         let groupPersona = SendTargetPlanner.replyPersona(for: assistantMessage, in: conversation, target: resolvedTarget)
         let preferEnglishGroup = groupPersona != nil
-            ? GroupDiscussionCoordinator.prefersEnglishPrompts(in: cutoffMessages)
+            ? PromptLanguageDetector.prefersEnglish(in: cutoffMessages)
             : false
         var personaExcerpts: [PersonaExcerpt]?
 
         let historySnapshot: [LLMPromptMessage]
         if let groupPersona {
-            historySnapshot = GroupDiscussionCoordinator.buildPromptHistory(
+            historySnapshot = GroupPromptBuilder.buildPromptHistory(
                 messages: cutoffMessages,
                 for: groupPersona,
                 limit: conversation.contextMessageLimit,
@@ -245,7 +245,7 @@ final class TurnExecutionCoordinator {
         let tempOverride: Double?
         let sanitizer: GroupStreamSanitizer?
         if let groupPersona {
-            effectiveSystemPrompt = GroupDiscussionCoordinator.buildSystemPrompt(
+            effectiveSystemPrompt = GroupPromptBuilder.buildSystemPrompt(
                 for: groupPersona,
                 activeMembers: conversation.activeGroupMembers.isEmpty ? [groupPersona] : conversation.activeGroupMembers,
                 speechStyle: conversation.assistanceSettings.groupSpeechStyle,
@@ -325,7 +325,7 @@ final class TurnExecutionCoordinator {
         let prevMeta = SendTargetPlanner.replyMetadata(for: assistantMessage, prior: upToMessage)
         let groupPersona = isJudge ? nil : SendTargetPlanner.replyPersona(for: assistantMessage, in: conversation, target: resolvedTarget)
         let preferEnglishGroup = groupPersona != nil
-            ? GroupDiscussionCoordinator.prefersEnglishPrompts(in: upToMessage)
+            ? PromptLanguageDetector.prefersEnglish(in: upToMessage)
             : false
         var personaExcerpts: [PersonaExcerpt]?
 
@@ -345,7 +345,7 @@ final class TurnExecutionCoordinator {
             history.append(.init(role: .user, content: continuationCue))
             historySnapshot = history
         } else if let groupPersona {
-            historySnapshot = GroupDiscussionCoordinator.buildPromptHistory(
+            historySnapshot = GroupPromptBuilder.buildPromptHistory(
                 messages: upToMessage,
                 for: groupPersona,
                 limit: conversation.contextMessageLimit,
@@ -396,7 +396,7 @@ final class TurnExecutionCoordinator {
         let tempOverride: Double?
         let sanitizer: GroupStreamSanitizer?
         if let groupPersona {
-            effectiveSystemPrompt = GroupDiscussionCoordinator.buildSystemPrompt(
+            effectiveSystemPrompt = GroupPromptBuilder.buildSystemPrompt(
                 for: groupPersona,
                 activeMembers: conversation.activeGroupMembers.isEmpty ? [groupPersona] : conversation.activeGroupMembers,
                 speechStyle: conversation.assistanceSettings.groupSpeechStyle,

@@ -8,7 +8,7 @@ enum SendTargetPlanner {
     struct SendTargets {
         let candidates: [[ResolvedModelTarget]]
         let routeNotice: String?
-        let groupMentions: GroupDiscussionCoordinator.MentionParseResult?
+        let groupMentions: GroupMentionParseResult?
         let mentionOnly: Bool
     }
 
@@ -51,7 +51,7 @@ enum SendTargetPlanner {
     ) -> SendTargets? {
         let requiresVision = attachments.contains { $0.kind == .image }
         var routeNotice: String?
-        var groupMentions: GroupDiscussionCoordinator.MentionParseResult?
+        var groupMentions: GroupMentionParseResult?
         var mentionOnly = false
         let slotsTargets: [[ResolvedModelTarget]]
 
@@ -59,7 +59,7 @@ enum SendTargetPlanner {
             let activeMembers = conversation.activeGroupMembers
             var members = activeMembers
             if !forGroupAction {
-                let mentions = GroupDiscussionCoordinator.extractMentions(
+                let mentions = GroupMentionParser.extractMentions(
                     in: text,
                     activeMembers: conversation.groupMembers,
                     pickedMentions: pickedMentions

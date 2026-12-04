@@ -97,7 +97,7 @@ struct GenerationOptions: Equatable, Sendable {
     var quotedExcerpt: String?
     var overrideTarget: ResolvedModelTarget?
     var pickedMentions: [PickedGroupMention] = []
-    var authorizedGroupMentions: GroupDiscussionCoordinator.MentionParseResult?
+    var authorizedGroupMentions: GroupMentionParseResult?
     var automaticAIPlan: AutomaticAIRecipientPlan?
     var approvedGroupConnections: [String: String]?
 }

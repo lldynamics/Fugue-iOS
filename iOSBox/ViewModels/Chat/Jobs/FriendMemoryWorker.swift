@@ -100,7 +100,7 @@ enum FriendMemoryWorker {
         }()
         guard !windowMessages.isEmpty else { return false }
 
-        let preferEnglish = GroupDiscussionCoordinator.prefersEnglishPrompts(in: windowMessages)
+        let preferEnglish = PromptLanguageDetector.prefersEnglish(in: windowMessages)
         let currentSummary = store.visibleSummary(for: subject) ?? ""
         let existingItems = store.visibleEntries(for: subject, includeDisabled: false).map(\.content)
 

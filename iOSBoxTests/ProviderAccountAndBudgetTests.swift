@@ -200,7 +200,7 @@ final class ProviderAccountAndBudgetTests: XCTestCase {
 
     func testSendReviewTurnBoundMatchesGroupModesAndMentions() {
         func turns(_ mode: GroupSpeakingMode, planned: Int, explicit: Bool, active: Int, configured: Int) -> Int {
-            GroupDiscussionCoordinator.maximumTurnsForUserMessage(speakingMode: mode, plannedCount: planned,
+            GroupSpeakerScheduler.maximumTurnsForUserMessage(speakingMode: mode, plannedCount: planned,
                 explicitMentions: explicit, activeCount: active, configuredLimit: configured)
         }
         XCTAssertEqual(turns(.roundRobin, planned: 4, explicit: false, active: 4, configured: 2), 4)

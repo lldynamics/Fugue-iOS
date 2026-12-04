@@ -84,7 +84,7 @@ enum TokenEstimator {
             let messages = ConversationTree.activeMessages(in: conversation) + [draft]
             let history: [LLMPromptMessage]
             if conversation.isGroupMode, let member = conversation.activeGroupMembers.first {
-                history = GroupDiscussionCoordinator.buildPromptHistory(messages: messages, for: member,
+                history = GroupPromptBuilder.buildPromptHistory(messages: messages, for: member,
                                                                          limit: conversation.contextMessageLimit,
                                                                          loadBinaryPayloads: false)
             } else {

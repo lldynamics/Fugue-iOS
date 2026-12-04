@@ -8,7 +8,7 @@ enum GroupSessionRunMode {
         omitMemory: Bool,
         memoryInfo: (systemPrompt: String, count: Int),
         expectedTitleForAutoGenerate: AutoTitleApproval?,
-        mentions: GroupDiscussionCoordinator.MentionParseResult?,
+        mentions: GroupMentionParseResult?,
         mentionOnly: Bool
     )
     case followUp(GroupFollowUp)
@@ -30,7 +30,7 @@ enum GroupFollowUp {
 }
 
 enum GroupOpeningAction {
-    case question(String, GroupDiscussionCoordinator.MentionParseResult?)
+    case question(String, GroupMentionParseResult?)
     case followUp(GroupFollowUp)
 }
 

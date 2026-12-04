@@ -265,7 +265,7 @@ final class SlotStreamRunner {
         let operationID = UUID()
         var attemptNumber = 1
 
-        let preferEnglishBookPrompt = slot.bookTurn != nil && GroupDiscussionCoordinator.prefersEnglishPrompts(
+        let preferEnglishBookPrompt = slot.bookTurn != nil && PromptLanguageDetector.prefersEnglish(
             in: ConversationTree.activeMessages(in: conversation)
         )
         var groundedHistory = historySnapshot
@@ -365,7 +365,7 @@ final class SlotStreamRunner {
                     subject = nil
                 }
                 guard let subject else { return nil }
-                let preferEnglish = preferEnglishBookPrompt || GroupDiscussionCoordinator.prefersEnglishPrompts(
+                let preferEnglish = preferEnglishBookPrompt || PromptLanguageDetector.prefersEnglish(
                     in: ConversationTree.activeMessages(in: conversation)
                 )
                 return friendMemoryStore.promptBlock(for: subject, preferEnglish: preferEnglish)?.text

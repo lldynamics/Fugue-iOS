@@ -44,7 +44,7 @@ final class ProjectReviewChecks: XCTestCase {
         let p = provider()
         let member = GroupMember(name: "A", rolePrompt: "", target: p.makeTarget(for: p.models[0]))
         let messages = (1...30).map { ChatMessage(role: .user, content: "entry[\($0)]", sortIndex: $0) }
-        let prompt = GroupDiscussionCoordinator.buildPromptHistory(messages: messages, for: member, limit: 4)
+        let prompt = GroupPromptBuilder.buildPromptHistory(messages: messages, for: member, limit: 4)
         let combined = prompt.map(\.content).joined(separator: "\n")
         let included = (1...30).filter { combined.contains("entry[\($0)]") }
         XCTAssertEqual(included, [27, 28, 29, 30])

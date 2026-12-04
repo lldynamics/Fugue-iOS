@@ -153,7 +153,7 @@ final class GroupChatTests: XCTestCase {
 
         let userFollowUp = ChatMessage(role: .user, content: "如果三个月后日活破十万呢？", sortIndex: 3)
 
-        let historyForWang = GroupDiscussionCoordinator.buildPromptHistory(
+        let historyForWang = GroupPromptBuilder.buildPromptHistory(
             messages: [userMsg, linMsg, wangMsg, userFollowUp],
             for: wang,
             limit: 20
@@ -450,12 +450,12 @@ final class GroupChatTests: XCTestCase {
         let second = GroupMember(name: "Member", title: "", rolePrompt: "", target: target)
         let members = [first, second]
         let picked = PickedGroupMention(offset: 0, token: "@all", memberID: first.id)
-        XCTAssertEqual(GroupDiscussionCoordinator.extractMentions(in: "@all hello", activeMembers: members,
+        XCTAssertEqual(GroupMentionParser.extractMentions(in: "@all hello", activeMembers: members,
                                                                    pickedMentions: [picked]).members.map(\.id), [first.id])
-        XCTAssertTrue(GroupDiscussionCoordinator.extractMentions(in: "@all hello", activeMembers: [second],
+        XCTAssertTrue(GroupMentionParser.extractMentions(in: "@all hello", activeMembers: [second],
                                                                   pickedMentions: [picked]).members.isEmpty)
-        XCTAssertTrue(GroupDiscussionCoordinator.extractMentions(in: "@everyone, hi!", activeMembers: members).mentionsAll)
-        XCTAssertTrue(GroupDiscussionCoordinator.extractMentions(in: "@everyoneElse and editor@example.com",
+        XCTAssertTrue(GroupMentionParser.extractMentions(in: "@everyone, hi!", activeMembers: members).mentionsAll)
+        XCTAssertTrue(GroupMentionParser.extractMentions(in: "@everyoneElse and editor@example.com",
                                                                   activeMembers: members).members.isEmpty)
     }
 
