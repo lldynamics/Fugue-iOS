@@ -9,7 +9,28 @@ struct ModelPricingSheet: View {
 
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
-    @Query private var allRecords: [RequestRecord]
+    @Query private var modelRecords: [RequestRecord]
+
+    init(provider: ProviderConfig, modelID: String, defaultBackfill: Bool = false, showsAudioRates: Bool = false) {
+        self.provider = provider
+        self.modelID = modelID
+        self.defaultBackfill = defaultBackfill
+        self.showsAudioRates = showsAudioRates
+        let targetProviderID = provider.id
+        let targetModelID = modelID
+        let webSearchRaw = RequestKind.webSearch.rawValue
+        let runningRaw = RequestStatus.running.rawValue
+        let blockedRaw = RequestStatus.blocked.rawValue
+        _modelRecords = Query(
+            filter: #Predicate<RequestRecord> {
+                $0.providerID == targetProviderID
+                    && $0.modelID == targetModelID
+                    && $0.kindRaw != webSearchRaw
+                    && $0.statusRaw != runningRaw
+                    && $0.statusRaw != blockedRaw
+            }
+        )
+    }
 
     @State private var input = ""
     @State private var output = ""
@@ -28,10 +49,7 @@ struct ModelPricingSheet: View {
     @State private var fetchingPrice = false
 
     private var unpricedRecordCount: Int {
-        allRecords.filter {
-            $0.providerID == provider.id && $0.modelID == modelID && $0.kind != .webSearch
-                && $0.status != .running && $0.status != .blocked && !$0.hasModelPricing
-        }.count
+        modelRecords.filter { !$0.hasModelPricing }.count
     }
 
     private var isTTSModel: Bool {

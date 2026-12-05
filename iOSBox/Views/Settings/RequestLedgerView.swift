@@ -2,6 +2,47 @@ import SwiftUI
 import SwiftData
 import Charts
 
+/// Scopes `RequestRecord` `@Query` fetches to the active period (using the `startedAt` index)
+/// and current calendar month (for the budget gauge), avoiding unbounded full-table loads by default.
+private struct RequestLedgerRecordsProvider<Content: View>: View {
+    @Query private var periodRecords: [RequestRecord]
+    @Query private var currentMonthRecords: [RequestRecord]
+    let content: ([RequestRecord], [RequestRecord]) -> Content
+
+    init(
+        period: LedgerPeriod,
+        referenceDate: Date,
+        now: Date = Date(),
+        @ViewBuilder content: @escaping ([RequestRecord], [RequestRecord]) -> Content
+    ) {
+        self.content = content
+        if let interval = period.dateInterval(for: referenceDate) {
+            let start = interval.start
+            let end = interval.end
+            _periodRecords = Query(
+                filter: #Predicate<RequestRecord> { $0.startedAt >= start && $0.startedAt < end },
+                sort: \RequestRecord.startedAt,
+                order: .reverse
+            )
+        } else {
+            _periodRecords = Query(sort: \RequestRecord.startedAt, order: .reverse)
+        }
+        let monthInterval = Calendar.current.dateInterval(of: .month, for: now) ?? DateInterval(start: now, duration: 0)
+        let monthStart = monthInterval.start
+        let monthEnd = monthInterval.end
+        let webSearchRaw = RequestKind.webSearch.rawValue
+        _currentMonthRecords = Query(
+            filter: #Predicate<RequestRecord> {
+                $0.startedAt >= monthStart && $0.startedAt < monthEnd && $0.kindRaw != webSearchRaw
+            }
+        )
+    }
+
+    var body: some View {
+        content(periodRecords, currentMonthRecords)
+    }
+}
+
 struct RequestLedgerView: View {
     var onClose: (() -> Void)? = nil
 
@@ -14,7 +55,6 @@ struct RequestLedgerView: View {
     }
 
     @Environment(\.modelContext) private var modelContext
-    @Query(sort: \RequestRecord.startedAt, order: .reverse) private var records: [RequestRecord]
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
     @State private var period: LedgerPeriod = .month
     @State private var referenceDate = Date()
@@ -54,16 +94,20 @@ struct RequestLedgerView: View {
         return "\(count)"
     }
 
-    private var providerOptions: [(UUID, String)] {
+    private func providerOptions(in records: [RequestRecord]) -> [(UUID, String)] {
         var seen = Set<UUID>()
-        return records.filter { seen.insert($0.providerID).inserted }.map { ($0.providerID, $0.providerName) }
+        var options = records.filter { seen.insert($0.providerID).inserted }.map { ($0.providerID, $0.providerName) }
+        for provider in providers where seen.insert(provider.id).inserted {
+            options.append((provider.id, provider.name))
+        }
+        return options
     }
 
-    private var modelOptions: [String] {
+    private func modelOptions(in records: [RequestRecord]) -> [String] {
         Set(records.filter { providerID == nil || $0.providerID == providerID }.map(\.modelID)).sorted()
     }
 
-    private var filtered: [RequestRecord] {
+    private func filteredRecords(in records: [RequestRecord]) -> [RequestRecord] {
         records.filter {
             period.includes($0.startedAt, now: referenceDate) && (providerID == nil || $0.providerID == providerID)
                 && (modelID == nil || $0.modelID == modelID)
@@ -121,7 +165,14 @@ struct RequestLedgerView: View {
     }
 
     var body: some View {
-        let rows = filtered
+        RequestLedgerRecordsProvider(period: period, referenceDate: referenceDate) { records, currentMonthModelRecords in
+            ledgerContent(records: records, currentMonthModelRecords: currentMonthModelRecords)
+        }
+    }
+
+    @ViewBuilder
+    private func ledgerContent(records: [RequestRecord], currentMonthModelRecords: [RequestRecord]) -> some View {
+        let rows = filteredRecords(in: records)
         let modelRows = rows.filter { $0.kind != .webSearch }
         let totalPrompt = rows.compactMap { LLMUsage.valid($0.promptTokens) }.reduce(0, LLMUsage.saturatedSum)
         let totalCompletion = rows.compactMap { LLMUsage.valid($0.completionTokens) }.reduce(0, LLMUsage.saturatedSum)
@@ -131,9 +182,7 @@ struct RequestLedgerView: View {
         let savings = RequestLedger.cacheSavings(modelRows)
         let unpricedCount = modelRows.filter { $0.status != .running && $0.status != .blocked && !$0.hasModelPricing }.count
         let unpricedTargets = distinctUnpricedTargets(in: modelRows)
-        let monthSpentByCurrency = RequestLedger.costs(
-            records.filter { $0.kind != .webSearch && LedgerPeriod.month.includes($0.startedAt) }
-        )
+        let monthSpentByCurrency = RequestLedger.costs(currentMonthModelRecords)
         let budgetEval = MonthlyBudgetEvaluator.evaluate(
             spentByCurrency: monthSpentByCurrency,
             limit: preferences.monthlyBudgetLimit,
@@ -256,7 +305,7 @@ struct RequestLedgerView: View {
                     }
                 }
 
-                filterSection
+                filterSection(records: records)
                 if !rows.isEmpty {
                     Section("Token 与费用明细") {
                         let buckets = RequestLedger.trendBuckets(rows, period: period)
@@ -581,16 +630,18 @@ struct RequestLedgerView: View {
         }
     }
 
-    private var filterSection: some View {
-        Section {
+    private func filterSection(records: [RequestRecord]) -> some View {
+        let availableProviders = providerOptions(in: records)
+        let availableModels = modelOptions(in: records)
+        return Section {
             DisclosureGroup(isExpanded: $showsFilters) {
                 Picker("服务商", selection: $providerID) {
                     Text("全部").tag(UUID?.none)
-                    ForEach(providerOptions, id: \.0) { id, name in Text(name).tag(Optional(id)) }
+                    ForEach(availableProviders, id: \.0) { id, name in Text(name).tag(Optional(id)) }
                 }
                 Picker("模型", selection: $modelID) {
                     Text("全部").tag(String?.none)
-                    ForEach(modelOptions, id: \.self) { Text($0).tag(Optional($0)) }
+                    ForEach(availableModels, id: \.self) { Text($0).tag(Optional($0)) }
                 }
                 if providerID != nil || modelID != nil {
                     Button("清除筛选", role: .destructive) {
@@ -602,7 +653,7 @@ struct RequestLedgerView: View {
                 HStack {
                     Label("按服务商与模型筛选", systemImage: "line.3.horizontal.decrease")
                     Spacer()
-                    Text(verbatim: [providerOptions.first { $0.0 == providerID }?.1, modelID]
+                    Text(verbatim: [availableProviders.first { $0.0 == providerID }?.1, modelID]
                         .compactMap { $0 }.joined(separator: " · "))
                         .font(.subheadline).foregroundStyle(.secondary)
                 }

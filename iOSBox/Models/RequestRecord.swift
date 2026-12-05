@@ -7,6 +7,8 @@ import SwiftData
 /// Deleting a conversation or regenerating its answer must not erase historical spending.
 @Model
 final class RequestRecord {
+    #Index<RequestRecord>([\.startedAt], [\.providerID, \.modelID], [\.conversationID])
+
     typealias Snapshot = RequestRecordSnapshot
 
     @Attribute(.unique) var id: UUID

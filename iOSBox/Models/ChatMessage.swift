@@ -4,6 +4,8 @@ import SwiftData
 
 @Model
 final class ChatMessage {
+    #Index<ChatMessage>([\.createdAt], [\.isBookmarked, \.isContextDivider, \.createdAt], [\.comparisonGroupID])
+
     @Attribute(.unique) var id: UUID
     var roleRaw: String
     var content: String

@@ -3,6 +3,8 @@ import SwiftData
 
 @Model
 final class ReadingAnnotation {
+    #Index<ReadingAnnotation>([\.volumeID, \.updatedAt], [\.updatedAt])
+
     @Attribute(.unique) var id: UUID
     var volumeID: UUID
     var bookTitle: String

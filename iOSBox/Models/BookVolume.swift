@@ -6,6 +6,8 @@ import SwiftData
 
 @Model
 final class BookVolume {
+    #Index<BookVolume>([\.importedAt])
+
     @Attribute(.unique) var id: UUID
     var title: String
     var chapterTitles: [String]

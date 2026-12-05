@@ -13,9 +13,14 @@ enum LedgerPeriod: String, CaseIterable, Identifiable {
         }
     }
 
+    func dateInterval(for now: Date = Date(), calendar: Calendar = .current) -> DateInterval? {
+        guard self != .all else { return nil }
+        return calendar.dateInterval(of: self == .today ? .day : .month, for: now)
+    }
+
     func includes(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> Bool {
         guard self != .all else { return true }
-        guard let interval = calendar.dateInterval(of: self == .today ? .day : .month, for: now) else { return false }
+        guard let interval = dateInterval(for: now, calendar: calendar) else { return false }
         return date >= interval.start && date < interval.end
     }
 }

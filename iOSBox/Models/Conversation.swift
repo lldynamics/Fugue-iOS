@@ -74,6 +74,8 @@ private struct StoredConversationSettings: Codable {
 
 @Model
 final class Conversation {
+    #Index<Conversation>([\.updatedAt], [\.isPinned, \.updatedAt])
+
     @Attribute(.unique) var id: UUID
     var title: String
     var isPinned: Bool

@@ -60,7 +60,7 @@ struct BookmarksHubSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Query(
-        filter: #Predicate<ChatMessage> { $0.assistanceMetadataData != nil },
+        filter: #Predicate<ChatMessage> { $0.isBookmarked && !$0.isContextDivider },
         sort: \ChatMessage.createdAt,
         order: .reverse
     ) private var candidateMessages: [ChatMessage]
@@ -74,23 +74,17 @@ struct BookmarksHubSheet: View {
 
     private var theme: DS.AccentTheme { preferences.accentTheme }
 
-    private var bookmarkedMessages: [UUID: ChatMessage] {
-        var map: [UUID: ChatMessage] = [:]
-        for msg in candidateMessages {
-            let meta = msg.assistanceMetadata
-            if meta.isBookmarked, !meta.isContextDivider, msg.conversation != nil {
-                map[msg.id] = msg
-            }
-        }
-        return map
-    }
+    private func projectBookmarks() -> (entries: [BookmarkedMessageEntry], messageMap: [UUID: ChatMessage]) {
+        var entries: [BookmarkedMessageEntry] = []
+        entries.reserveCapacity(candidateMessages.count)
+        var messageMap: [UUID: ChatMessage] = [:]
+        messageMap.reserveCapacity(candidateMessages.count)
 
-    private var allEntries: [BookmarkedMessageEntry] {
-        candidateMessages.compactMap { msg -> BookmarkedMessageEntry? in
-            let meta = msg.assistanceMetadata
-            guard meta.isBookmarked, !meta.isContextDivider, let conv = msg.conversation else {
-                return nil
+        for msg in candidateMessages {
+            guard msg.isBookmarked, !msg.isContextDivider, let conv = msg.conversation else {
+                continue
             }
+            messageMap[msg.id] = msg
             let speaker: String = {
                 if msg.role == .user { return String(localized: "我") }
                 let resolved = ArenaSynthesis.visibleSpeakerName(for: msg).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -98,23 +92,27 @@ struct BookmarksHubSheet: View {
                 let provider = msg.providerName.trimmingCharacters(in: .whitespacesAndNewlines)
                 return provider.isEmpty ? String(localized: "助手") : provider
             }()
-            return BookmarkedMessageEntry(
-                id: msg.id,
-                conversationID: conv.id,
-                conversationTitle: conv.title,
-                folderTag: conv.folderTag,
-                speaker: speaker,
-                content: msg.content,
-                createdAt: msg.createdAt
+            entries.append(
+                BookmarkedMessageEntry(
+                    id: msg.id,
+                    conversationID: conv.id,
+                    conversationTitle: conv.title,
+                    folderTag: conv.folderTag,
+                    speaker: speaker,
+                    content: msg.content,
+                    createdAt: msg.createdAt
+                )
             )
         }
+        return (entries, messageMap)
     }
 
     var body: some View {
-        let entries = allEntries
+        let projection = projectBookmarks()
+        let entries = projection.entries
         let tags = BookmarksHubFilter.availableTags(from: entries)
         let filtered = BookmarksHubFilter.filter(entries, query: searchText, tag: selectedTag)
-        let messageMap = bookmarkedMessages
+        let messageMap = projection.messageMap
 
         NavigationStack {
             List {
