@@ -45,22 +45,25 @@ enum AudioHTTPExecutor {
             var req = try buildURLRequest(candidateKey)
             req.cachePolicy = .reloadIgnoringLocalCacheData
             do {
-                let (bytes, response) = try await activeSession.bytes(for: req, delegate: SameOriginRedirectDelegate.shared)
-                defer { bytes.task.cancel() }
-                try await LLMHTTPPolicy.validateHTTPResponse(response, bytes: bytes)
-                if response.expectedContentLength > Int64(maxResponseBytes) {
+                let data: Data
+                let response: HTTPURLResponse
+                do {
+                    (data, response) = try await BoundedHTTPDataReader.data(
+                        for: req,
+                        session: activeSession,
+                        maxBytes: maxResponseBytes,
+                        errorMaxBytes: 32_768,
+                        truncateErrorBody: true,
+                        redirectPolicy: .sameOrigin
+                    )
+                } catch BoundedHTTPDataError.payloadTooLarge {
                     throw LLMError.apiError(String(localized: "音频响应数据超出大小上限。"))
+                } catch BoundedHTTPDataError.nonHTTPResponse {
+                    throw LLMError.emptyResponse
                 }
-                var data = Data()
-                for try await byte in bytes {
-                    try Task.checkCancellation()
-                    guard data.count < maxResponseBytes else {
-                        throw LLMError.apiError(String(localized: "音频响应数据超出大小上限。"))
-                    }
-                    data.append(byte)
-                }
+                try LLMHTTPPolicy.validateHTTPResponse(response, errorData: data)
                 keyRouter.markHealthy(key: candidateKey, protocolType: .openAICompatible, baseURL: baseURL)
-                let contentType = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type")
+                let contentType = response.value(forHTTPHeaderField: "Content-Type")
                 return (data, contentType)
             } catch let urlErr as URLError where urlErr.code == .cancelled {
                 throw CancellationError()

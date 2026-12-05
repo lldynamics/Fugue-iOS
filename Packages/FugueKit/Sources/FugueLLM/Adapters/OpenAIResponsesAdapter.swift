@@ -720,21 +720,7 @@ public enum OpenAIResponsesAdapter {
         maximumBytes: Int = 16 * 1024 * 1024,
         onActivity: @escaping @Sendable () -> Void
     ) async throws -> Data where Bytes.Element == UInt8 {
-        var fullData = Data()
-        var bytesSinceTouch = 0
-        for try await b in bytes {
-            try Task.checkCancellation()
-            fullData.append(b)
-            guard fullData.count <= maximumBytes else { throw LLMError.interruptedStream }
-            if fullData.count <= 4096 || bytesSinceTouch >= 256 {
-                bytesSinceTouch = 0
-                onActivity()
-            } else {
-                bytesSinceTouch += 1
-            }
-        }
-        onActivity()
-        return fullData
+        try await LLMHTTPPolicy.readNonStreamingData(bytes, maximumBytes: maximumBytes, onActivity: onActivity)
     }
 
     public static func parseNonStreamingResponse(_ data: Data, retainsToolOutput: Bool = true) throws -> [LLMStreamEvent] {

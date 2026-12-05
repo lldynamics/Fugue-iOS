@@ -143,6 +143,40 @@ public enum LLMHTTPPolicy {
         }
     }
 
+    public static func validateHTTPResponse(
+        _ response: HTTPURLResponse,
+        errorData: Data
+    ) throws {
+        guard (200..<300).contains(response.statusCode) else {
+            let message = enrichErrorMessage(extractReadableErrorMessage(from: errorData), response: response)
+            throw LLMError.httpError(response.statusCode, message)
+        }
+    }
+
+    public static func readNonStreamingData<Bytes: AsyncSequence>(
+        _ bytes: Bytes,
+        maximumBytes: Int = 16 * 1024 * 1024,
+        onActivity: @escaping @Sendable () -> Void
+    ) async throws -> Data where Bytes.Element == UInt8 {
+        var fullData = Data()
+        fullData.reserveCapacity(min(maximumBytes, 16_384))
+        var bytesSinceTouch = 0
+        for try await b in bytes {
+            fullData.append(b)
+            guard fullData.count <= maximumBytes else { throw LLMError.interruptedStream }
+            if fullData.count <= 4096 || bytesSinceTouch >= 256 {
+                try Task.checkCancellation()
+                bytesSinceTouch = 0
+                onActivity()
+            } else {
+                bytesSinceTouch += 1
+            }
+        }
+        try Task.checkCancellation()
+        onActivity()
+        return fullData
+    }
+
     public static func parseRetryAfter(from http: HTTPURLResponse, now: Date = Date()) -> TimeInterval? {
         if let rawMs = http.value(forHTTPHeaderField: "retry-after-ms")?.trimmingCharacters(in: .whitespacesAndNewlines),
            let ms = Double(rawMs), ms.isFinite, ms >= 0 {

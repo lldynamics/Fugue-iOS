@@ -120,7 +120,7 @@ public enum GeminiAdapter {
             .value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
         if contentType.contains("application/json") && !contentType.contains("event-stream") {
             continuation.yield(.nonStreamingResponse)
-            let fullData = try await OpenAIResponsesAdapter.readNonStreamingData(bytes, maximumBytes: 20 * 1024 * 1024, onActivity: onActivity)
+            let fullData = try await LLMHTTPPolicy.readNonStreamingData(bytes, maximumBytes: 20 * 1024 * 1024, onActivity: onActivity)
             for event in try parseNonStreamingResponse(fullData) {
                 continuation.yield(event)
             }

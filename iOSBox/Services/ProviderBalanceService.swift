@@ -450,17 +450,20 @@ enum ProviderBalanceService {
         req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         LLMHTTPPolicy.applyCustomHeaders(headers, to: &req)
 
-        let (bytes, response) = try await session.bytes(for: req, delegate: SameOriginRedirectDelegate.shared)
-        defer { bytes.task.cancel() }
-
-        guard let http = response as? HTTPURLResponse else {
-            throw ProviderBalanceError.invalidResponse
-        }
         let maxBytes = 256 * 1024
-        var body = Data()
-        for try await b in bytes {
-            guard body.count < maxBytes else { throw ProviderBalanceError.invalidResponse }
-            body.append(b)
+        let body: Data
+        let http: HTTPURLResponse
+        do {
+            (body, http) = try await BoundedHTTPDataReader.data(
+                for: req,
+                session: session,
+                maxBytes: maxBytes,
+                errorMaxBytes: maxBytes,
+                truncateErrorBody: false,
+                redirectPolicy: .sameOrigin
+            )
+        } catch BoundedHTTPDataError.payloadTooLarge, BoundedHTTPDataError.nonHTTPResponse {
+            throw ProviderBalanceError.invalidResponse
         }
         guard (200...299).contains(http.statusCode) else {
             let detail = extractErrorMessage(from: body)

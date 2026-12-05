@@ -466,8 +466,14 @@ public enum RemoteMCPClient {
             customHeaders: customHeaders,
             sessionID: sessionID
         )
-        let (bytes, _) = try await (session ?? Self.session).bytes(for: request, delegate: MCPNoRedirectDelegate())
-        bytes.task.cancel()
+        _ = try? await BoundedHTTPDataReader.data(
+            for: request,
+            session: session ?? Self.session,
+            maxBytes: 4096,
+            errorMaxBytes: 0,
+            truncateErrorBody: true,
+            redirectPolicy: .disallow
+        )
     }
 
     private static func postJSONRPC(
@@ -486,46 +492,29 @@ public enum RemoteMCPClient {
             customHeaders: customHeaders,
             sessionID: sessionID
         )
-        let (bytes, response) = try await (session ?? Self.session).bytes(for: request, delegate: MCPNoRedirectDelegate())
-        defer { bytes.task.cancel() }
-        guard let http = response as? HTTPURLResponse else {
+        let data: Data
+        let http: HTTPURLResponse
+        do {
+            (data, http) = try await BoundedHTTPDataReader.data(
+                for: request,
+                session: session ?? Self.session,
+                maxBytes: maximumResponseBytes,
+                errorMaxBytes: 4096,
+                truncateErrorBody: true,
+                redirectPolicy: .disallow
+            )
+        } catch BoundedHTTPDataError.payloadTooLarge {
+            throw RemoteMCPError.payloadTooLarge
+        } catch BoundedHTTPDataError.nonHTTPResponse {
             throw RemoteMCPError.invalidResponse
         }
         let nextSessionID = http.value(forHTTPHeaderField: "Mcp-Session-Id")
         guard (200..<300).contains(http.statusCode) else {
-            var errorBody = Data()
-            do {
-                for try await byte in bytes {
-                    errorBody.append(byte)
-                    if errorBody.count >= 4096 { break }
-                }
-            } catch {}
-            let detail = String(decoding: errorBody, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            let detail = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             throw RemoteMCPError.httpError(http.statusCode, detail.isEmpty ? nil : String(detail.prefix(200)))
-        }
-        guard response.expectedContentLength <= maximumResponseBytes else {
-            throw RemoteMCPError.payloadTooLarge
-        }
-        var data = Data()
-        for try await byte in bytes {
-            try Task.checkCancellation()
-            guard data.count < maximumResponseBytes else { throw RemoteMCPError.payloadTooLarge }
-            data.append(byte)
         }
         let contentType = http.value(forHTTPHeaderField: "Content-Type") ?? "application/json"
         let parsed = try parseJSONRPCResponse(data: data, contentType: contentType, expectedID: expectedID)
         return (parsed, nextSessionID)
-    }
-}
-
-private final class MCPNoRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
-    ) {
-        completionHandler(nil)
     }
 }

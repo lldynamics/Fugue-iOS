@@ -271,19 +271,21 @@ final class OpenRouterOAuthCoordinator: NSObject, ASWebAuthenticationPresentatio
         ]
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
-        let (bytes, response) = try await session.bytes(for: req, delegate: SameOriginRedirectDelegate.shared)
-        defer { bytes.task.cancel() }
-        guard let http = response as? HTTPURLResponse else {
+        let data: Data
+        let http: HTTPURLResponse
+        do {
+            (data, http) = try await BoundedHTTPDataReader.data(
+                for: req,
+                session: session,
+                maxBytes: 64 * 1024,
+                errorMaxBytes: 64 * 1024,
+                truncateErrorBody: false,
+                redirectPolicy: .sameOrigin
+            )
+        } catch BoundedHTTPDataError.payloadTooLarge {
+            throw OpenRouterOAuthError.invalidKeyResponse
+        } catch BoundedHTTPDataError.nonHTTPResponse {
             throw OpenRouterOAuthError.exchangeFailed("")
-        }
-        var data = Data()
-        data.reserveCapacity(1024)
-        for try await byte in bytes {
-            try Task.checkCancellation()
-            if data.count >= 64 * 1024 {
-                throw OpenRouterOAuthError.invalidKeyResponse
-            }
-            data.append(byte)
         }
         guard (200...299).contains(http.statusCode) else {
             var detail = "HTTP \(http.statusCode)"

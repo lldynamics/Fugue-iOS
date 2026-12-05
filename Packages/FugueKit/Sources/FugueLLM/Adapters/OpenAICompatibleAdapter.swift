@@ -230,22 +230,7 @@ public enum OpenAICompatibleAdapter {
 
         if contentType.contains("application/json") && !contentType.contains("event-stream") {
             continuation.yield(.nonStreamingResponse)
-            let maxJSONBytes = 16 * 1024 * 1024
-            var fullData = Data()
-            var sinceTouch = 0
-            for try await b in bytes {
-                try Task.checkCancellation()
-                fullData.append(b)
-                guard fullData.count <= maxJSONBytes else {
-                    throw LLMError.interruptedStream
-                }
-                sinceTouch += 1
-                if sinceTouch >= 1024 {
-                    sinceTouch = 0
-                    onActivity()
-                }
-            }
-            onActivity()
+            let fullData = try await LLMHTTPPolicy.readNonStreamingData(bytes, maximumBytes: 16 * 1024 * 1024, onActivity: onActivity)
             try emitNonStreamingJSON(fullData, viaOpenRouter: viaOpenRouter, continuation: continuation)
             return
         }

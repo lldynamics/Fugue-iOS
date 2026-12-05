@@ -117,7 +117,7 @@ public enum AnthropicAdapter {
             .value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
         if contentType.contains("application/json") && !contentType.contains("event-stream") {
             continuation.yield(.nonStreamingResponse)
-            let fullData = try await OpenAIResponsesAdapter.readNonStreamingData(bytes, onActivity: onActivity)
+            let fullData = try await LLMHTTPPolicy.readNonStreamingData(bytes, onActivity: onActivity)
             for event in try parseNonStreamingResponse(fullData) {
                 continuation.yield(event)
             }

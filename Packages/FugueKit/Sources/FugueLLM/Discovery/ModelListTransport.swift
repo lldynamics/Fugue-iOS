@@ -28,16 +28,22 @@ public enum ModelListTransport {
         session: URLSession,
         maximumBytes: Int
     ) async throws -> Data {
-        let (bytes, response) = try await session.bytes(for: request, delegate: SameOriginRedirectDelegate.shared)
-        defer { bytes.task.cancel() }
-        try await LLMHTTPPolicy.validateHTTPResponse(response, bytes: bytes)
-        guard response.expectedContentLength <= Int64(maximumBytes) else { throw URLError(.dataLengthExceedsMaximum) }
-        var data = Data()
-        for try await byte in bytes {
-            guard data.count < maximumBytes else { throw URLError(.dataLengthExceedsMaximum) }
-            data.append(byte)
+        do {
+            let (data, response) = try await BoundedHTTPDataReader.data(
+                for: request,
+                session: session,
+                maxBytes: maximumBytes,
+                errorMaxBytes: 32_768,
+                truncateErrorBody: true,
+                redirectPolicy: .sameOrigin
+            )
+            try LLMHTTPPolicy.validateHTTPResponse(response, errorData: data)
+            return data
+        } catch BoundedHTTPDataError.payloadTooLarge {
+            throw URLError(.dataLengthExceedsMaximum)
+        } catch BoundedHTTPDataError.nonHTTPResponse {
+            throw URLError(.badServerResponse)
         }
-        return data
     }
 
     private static func validateStructure(_ data: Data) throws {

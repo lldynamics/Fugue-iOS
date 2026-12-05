@@ -107,18 +107,23 @@ public enum URLReader {
         try await follow(request, accepting: types, authorizeRedirect: authorizeRedirect) { request, types in
             if let suppliedSession {
                 // In-process URLProtocol fixtures can supply a session. Production always uses pinned HTTPS.
-                let (bytes, result) = try await suppliedSession.bytes(for: request, delegate: ReaderFixtureDelegate())
-                defer { bytes.task.cancel() }
-                guard let response = result as? HTTPURLResponse else { throw URLReaderError.empty }
-                guard (200..<300).contains(response.statusCode) else { return (Data(), response) }
-                try checkResponse(response, accepting: types)
-                var data = Data()
-                for try await byte in bytes {
-                    try Task.checkCancellation()
-                    guard data.count < maximumBytes else { throw URLReaderError.tooLarge }
-                    data.append(byte)
+                do {
+                    return try await BoundedHTTPDataReader.data(
+                        for: request,
+                        session: suppliedSession,
+                        maxBytes: maximumBytes,
+                        errorMaxBytes: 0,
+                        truncateErrorBody: true,
+                        redirectPolicy: .disallow,
+                        validate2xxResponse: { response in
+                            try checkResponse(response, accepting: types)
+                        }
+                    )
+                } catch BoundedHTTPDataError.payloadTooLarge {
+                    throw URLReaderError.tooLarge
+                } catch BoundedHTTPDataError.nonHTTPResponse {
+                    throw URLReaderError.empty
                 }
-                return (data, response)
             }
             return try await PinnedHTTPSReader.exchange(request, accepting: types)
         }
@@ -197,13 +202,6 @@ public enum URLReader {
             }
         }
         return nil
-    }
-}
-
-private final class ReaderFixtureDelegate: NSObject, URLSessionTaskDelegate, Sendable {
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
     }
 }
 

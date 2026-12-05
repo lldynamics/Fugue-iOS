@@ -176,28 +176,25 @@ public enum EmbeddingClient {
         }
 
         LLMHTTPPolicy.applyCustomHeaders(request.customHeaders, to: &urlRequest)
-        let (bytes, response) = try await (session ?? Self.session).bytes(for: urlRequest, delegate: EmbeddingNoRedirectDelegate())
-        defer { bytes.task.cancel() }
-        guard let http = response as? HTTPURLResponse else { throw EmbeddingError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else {
-            var errData = Data()
-            do {
-                for try await b in bytes {
-                    errData.append(b)
-                    if errData.count >= 2048 { break }
-                }
-            } catch {}
-            let detail = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            throw EmbeddingError.httpError(http.statusCode, detail.isEmpty ? nil : String(detail.prefix(200)))
-        }
-        guard response.expectedContentLength <= Int64(maximumResponseBytes) else {
+        let data: Data
+        let http: HTTPURLResponse
+        do {
+            (data, http) = try await BoundedHTTPDataReader.data(
+                for: urlRequest,
+                session: session ?? Self.session,
+                maxBytes: maximumResponseBytes,
+                errorMaxBytes: 2048,
+                truncateErrorBody: true,
+                redirectPolicy: .disallow
+            )
+        } catch BoundedHTTPDataError.payloadTooLarge {
             throw EmbeddingError.payloadTooLarge
+        } catch BoundedHTTPDataError.nonHTTPResponse {
+            throw EmbeddingError.invalidResponse
         }
-        var data = Data()
-        for try await byte in bytes {
-            try Task.checkCancellation()
-            guard data.count < maximumResponseBytes else { throw EmbeddingError.payloadTooLarge }
-            data.append(byte)
+        guard (200..<300).contains(http.statusCode) else {
+            let detail = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            throw EmbeddingError.httpError(http.statusCode, detail.isEmpty ? nil : String(detail.prefix(200)))
         }
 
         switch request.protocolType {
@@ -242,17 +239,5 @@ public enum EmbeddingClient {
             throw EmbeddingError.dimensionMismatch
         }
         return decoded.embeddings.map(\.values)
-    }
-}
-
-private final class EmbeddingNoRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
-    ) {
-        completionHandler(nil)
     }
 }

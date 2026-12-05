@@ -123,28 +123,27 @@ enum TavilySearchClient {
             "include_answer": false, "include_raw_content": false, "include_images": false,
             "auto_parameters": false, "include_usage": true
         ])
-        let (bytes, response) = try await (session ?? Self.session).bytes(for: request, delegate: SearchRedirectDelegate())
-        defer { bytes.task.cancel() }
-        guard let http = response as? HTTPURLResponse else { throw SearchError.invalidResponse }
+        let data: Data
+        let http: HTTPURLResponse
+        do {
+            (data, http) = try await BoundedHTTPDataReader.data(
+                for: request,
+                session: session ?? Self.session,
+                maxBytes: maximumBytes,
+                errorMaxBytes: 4096,
+                truncateErrorBody: true,
+                redirectPolicy: .disallow
+            )
+        } catch BoundedHTTPDataError.payloadTooLarge {
+            throw SearchError.tooLarge
+        } catch BoundedHTTPDataError.nonHTTPResponse {
+            throw SearchError.invalidResponse
+        }
         guard (200..<300).contains(http.statusCode) else {
-            var errorBody = Data()
-            do {
-                for try await byte in bytes {
-                    errorBody.append(byte)
-                    if errorBody.count >= 4096 { break }
-                }
-            } catch {}
-            if let detail = extractErrorMessage(from: errorBody) {
+            if let detail = extractErrorMessage(from: data) {
                 throw SearchError.httpDetail(http.statusCode, detail)
             }
             throw SearchError.http(http.statusCode)
-        }
-        guard response.expectedContentLength <= maximumBytes else { throw SearchError.tooLarge }
-        var data = Data()
-        for try await byte in bytes {
-            try Task.checkCancellation()
-            guard data.count < maximumBytes else { throw SearchError.tooLarge }
-            data.append(byte)
         }
         return try decode(data, query: query)
     }
@@ -193,14 +192,5 @@ enum TavilySearchClient {
             }
         }
         return nil
-    }
-}
-
-private final class SearchRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
-                    completionHandler: @escaping (URLRequest?) -> Void) {
-        // The API origin is fixed; never forward a key or private query to a redirect target.
-        completionHandler(nil)
     }
 }
