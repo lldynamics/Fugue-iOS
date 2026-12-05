@@ -8,6 +8,9 @@ struct AboutAndPrivacyView: View {
     @AppStorage(SpotlightIndexService.enabledKey) private var spotlightEnabled = false
     @AppStorage(WidgetSnapshotService.showRecentTitlesKey) private var widgetShowRecentTitles = false
     @State private var preferences = AppPreferences.shared
+    @State private var diagnosticsLogURL: URL?
+    @State private var diagnosticsExportError: String?
+    @State private var isExportingDiagnostics = false
 
     private var appVersion: String {
         let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
@@ -129,12 +132,56 @@ struct AboutAndPrivacyView: View {
                         Label("联系与反馈 (\(email))", systemImage: "envelope")
                     }
                 }
+
+                Button {
+                    exportRedactedDiagnostics()
+                } label: {
+                    if isExportingDiagnostics {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("正在生成诊断日志…")
+                        }
+                    } else {
+                        Label("导出脱敏诊断日志", systemImage: "doc.badge.gearshape")
+                    }
+                }
+                .disabled(isExportingDiagnostics)
+
+                if let diagnosticsLogURL {
+                    ShareLink(item: diagnosticsLogURL) {
+                        Label("分享脱敏诊断日志", systemImage: "square.and.arrow.up")
+                    }
+                }
+
+                if let diagnosticsExportError {
+                    Text(verbatim: diagnosticsExportError)
+                        .font(.caption)
+                        .foregroundStyle(DS.StatusText.error)
+                }
             }
         }
         .scrollContentBackground(.hidden)
         .background(DS.Surface.grouped)
         .navigationTitle("关于与隐私声明")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func exportRedactedDiagnostics() {
+        isExportingDiagnostics = true
+        diagnosticsExportError = nil
+        diagnosticsLogURL = nil
+        let version = appVersion
+        Task {
+            do {
+                let url = try await Task.detached(priority: .userInitiated) {
+                    try DiagnosticLogExporter.exportTemporaryFile(appVersion: version)
+                }.value
+                diagnosticsLogURL = url
+            } catch {
+                diagnosticsExportError = error.localizedDescription
+            }
+            isExportingDiagnostics = false
+        }
     }
 }
 

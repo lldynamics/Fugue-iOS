@@ -15,7 +15,7 @@ enum PersistenceController {
         let startupNotice: String?
     }
 
-    private static let logger = Logger(subsystem: "com.iosbox.app", category: "Persistence")
+    private static let logger = FugueLog.persistence
     private static let recoveryStoreName = "TransientRecovery"
     static let pendingRebuildNoticeKey = "com.iosbox.pendingDatabaseRebuildNotice.v1"
 

@@ -125,7 +125,7 @@ private final class WebDAVRedirectGuardDelegate: NSObject, URLSessionTaskDelegat
 /// Counts HTTP body bytes reported by URLSession, including retries and partial transfers.
 final class WebDAVTransferMeter: @unchecked Sendable {
     @TaskLocal static var current: WebDAVTransferMeter?
-    private static let logger = Logger(subsystem: "com.iosbox.app", category: "WebDAV")
+    private static let logger = FugueLog.sync
     private let lock = NSLock()
     private var sent: Int64 = 0
     private var received: Int64 = 0

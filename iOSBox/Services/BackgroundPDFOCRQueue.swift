@@ -168,7 +168,7 @@ final class BackgroundPDFOCRQueue {
         let ids: [UUID]
         do { ids = try await Task.detached(priority: .utility) { try store.ids() }.value }
         catch {
-            Logger(subsystem: "Fugue", category: "PDFOCR").error("Could not enumerate saved OCR jobs: \(error.localizedDescription)")
+            FugueLog.ocr.error("Could not enumerate saved OCR jobs: \(error.localizedDescription, privacy: .public)")
             return
         }
         let reader = ModelContext(context.container)
@@ -364,7 +364,7 @@ final class BackgroundPDFOCRQueue {
         else { store = retainedStores[bookID] }
         if let container, let owner = owners[bookID], owner != ObjectIdentifier(container) {
             do { try store?.remove(bookID) }
-            catch { Logger(subsystem: "Fugue", category: "PDFOCR").error("Could not remove a saved OCR job: \(error.localizedDescription)") }
+            catch { FugueLog.ocr.error("Could not remove a saved OCR job: \(error.localizedDescription, privacy: .public)") }
             return
         }
         let title = activeJobs[bookID]?.bookTitle ?? bookID.uuidString
