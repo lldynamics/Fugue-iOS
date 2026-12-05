@@ -28,9 +28,13 @@ struct MCPIntegrationTests {
             customHeaders: [CustomHeader(key: "X-API-Key", value: "leaked-secret", isSecret: true)],
             discoveredTools: [tool]
         )
-        defer { store.delete(id: server.id) }
+        defer {
+            store.delete(id: server.id)
+            store.flushPendingWrites()
+        }
 
         try store.upsert(server, bearerToken: "mcp-secret-bearer-token")
+        store.flushPendingWrites()
 
         let rawJSON = try String(contentsOf: file, encoding: .utf8)
         #expect(!rawJSON.contains("mcp-secret-bearer-token"))

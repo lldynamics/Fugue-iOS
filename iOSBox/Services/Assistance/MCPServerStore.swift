@@ -275,7 +275,7 @@ final class MCPServerStore {
     }
 
     private func load() {
-        guard let data = try? Data(contentsOf: fileURL),
+        guard let data = try? BackgroundFilePersistenceQueue.shared.readData(from: fileURL),
               let decoded = try? JSONDecoder().decode([MCPServerConfig].self, from: data) else {
             return
         }
@@ -381,16 +381,22 @@ final class MCPServerStore {
         return addedOrUpdated
     }
 
+    func flushPendingWrites() {
+        BackgroundFilePersistenceQueue.shared.flush()
+    }
+
     private func persist() {
-        do {
-            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let data = try JSONEncoder().encode(servers)
-            try data.write(to: fileURL, options: [.atomic, .completeFileProtection])
-            if !isApplyingImport && fileURL == Self.defaultFileURL() {
-                CloudSyncRuntime.shared.markLocalDataChanged()
+        guard let data = try? JSONEncoder().encode(servers) else { return }
+        BackgroundFilePersistenceQueue.shared.enqueueWrite(
+            data,
+            to: fileURL,
+            options: [.atomic, .completeFileProtection],
+            onError: { error in
+                FugueLog.mcp.error("Failed to persist MCP server configs: \(error.localizedDescription, privacy: .public)")
             }
-        } catch {
-            // Non-fatal persistence error; keep in-memory state consistent.
+        )
+        if !isApplyingImport && fileURL == Self.defaultFileURL() {
+            CloudSyncRuntime.shared.markLocalDataChanged()
         }
     }
 }

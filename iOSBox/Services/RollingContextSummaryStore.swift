@@ -242,19 +242,28 @@ final class RollingContextSummaryStore {
 
     private func load() {
         guard let fileURL,
-              let data = try? Data(contentsOf: fileURL),
+              let data = try? BackgroundFilePersistenceQueue.shared.readData(from: fileURL),
               let decoded = try? JSONDecoder().decode([RollingContextSummary].self, from: data) else {
             return
         }
         summaries = Dictionary(uniqueKeysWithValues: decoded.map { ($0.conversationID, $0) })
     }
 
+    func flushPendingWrites() {
+        BackgroundFilePersistenceQueue.shared.flush()
+    }
+
     private func persist() {
         guard let fileURL else { return }
         let values = Array(summaries.values).sorted { $0.updatedAt > $1.updatedAt }
         guard let data = try? JSONEncoder().encode(values) else { return }
-        let dir = fileURL.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try? data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        BackgroundFilePersistenceQueue.shared.enqueueWrite(
+            data,
+            to: fileURL,
+            options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication],
+            onError: { error in
+                FugueLog.persistence.error("Failed to persist rolling summaries: \(error.localizedDescription, privacy: .public)")
+            }
+        )
     }
 }

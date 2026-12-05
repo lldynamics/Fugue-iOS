@@ -24,6 +24,12 @@ final class AppEnvironment {
     let sessionStore: ConversationSessionStore
     let chat: ChatRuntime
     let lockController: AppLockController
+    let friendMemory: FriendMemoryStore
+    let speech: SpeechService
+    let pdfOCRQueue: BackgroundPDFOCRQueue
+    let mcpServers: MCPServerStore
+    let balanceStore: ProviderBalanceStore
+    let rollingSummaries: RollingContextSummaryStore
 
     var searchIndexer: SearchIndexer { search.indexer }
 
@@ -41,7 +47,13 @@ final class AppEnvironment {
         draftStore: ChatDraftStore = .shared,
         sessionStore: ConversationSessionStore = .shared,
         chat: ChatRuntime? = nil,
-        lockController: AppLockController = .shared
+        lockController: AppLockController = .shared,
+        friendMemory: FriendMemoryStore = .shared,
+        speech: SpeechService = .shared,
+        pdfOCRQueue: BackgroundPDFOCRQueue = .shared,
+        mcpServers: MCPServerStore = .shared,
+        balanceStore: ProviderBalanceStore = .shared,
+        rollingSummaries: RollingContextSummaryStore = .shared
     ) {
         self.preferences = preferences
         self.casStore = casStore
@@ -61,5 +73,11 @@ final class AppEnvironment {
             searchIndexer: search.indexer
         )
         self.lockController = lockController
+        self.friendMemory = friendMemory
+        self.speech = speech
+        self.pdfOCRQueue = pdfOCRQueue
+        self.mcpServers = mcpServers
+        self.balanceStore = balanceStore
+        self.rollingSummaries = rollingSummaries
     }
 }
