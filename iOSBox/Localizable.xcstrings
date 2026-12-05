@@ -21615,6 +21615,40 @@
         }
       }
     },
+    "分享脱敏诊断日志": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Share Redacted Diagnostic Log"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Share Redacted Diagnostic Log"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マスク済み診断ログを共有"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分享脱敏诊断日志"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分享脫敏診斷日誌"
+          }
+        }
+      }
+    },
     "分享草稿": {
       "localizations": {
         "en": {
@@ -39427,6 +39461,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "匯出此回覆"
+          }
+        }
+      }
+    },
+    "导出脱敏诊断日志": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export Redacted Diagnostic Log"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export Redacted Diagnostic Log"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マスク済み診断ログを書き出す"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出脱敏诊断日志"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "匯出脫敏診斷日誌"
           }
         }
       }
@@ -72747,6 +72815,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在建立備份…"
+          }
+        }
+      }
+    },
+    "正在生成诊断日志…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Generating diagnostic log…"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Generating diagnostic log…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "診断ログを生成中…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在生成诊断日志…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在產生診斷日誌…"
           }
         }
       }

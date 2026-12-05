@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    - cron: '0 20 * * 0'
   workflow_dispatch:
 
 concurrency:
@@ -98,7 +100,17 @@ jobs:
           present_forbidden = forbidden_keys.intersection(info["strings"].keys())
           assert not present_forbidden, f"Deprecated InfoPlist keys still present: {present_forbidden}"
 
-          print(f"String catalogs OK ({', '.join(expected_langs)}): {len(loc['strings'])} Localizable, {len(info['strings'])} InfoPlist, {len(shortcuts['strings'])} AppShortcuts.")
+          import plistlib
+          privacy = plistlib.loads(Path("iOSBox/PrivacyInfo.xcprivacy").read_bytes())
+          api_map = {
+              item["NSPrivacyAccessedAPIType"]: set(item.get("NSPrivacyAccessedAPITypeReasons", []))
+              for item in privacy.get("NSPrivacyAccessedAPITypes", [])
+          }
+          assert "CA92.1" in api_map.get("NSPrivacyAccessedAPICategoryUserDefaults", set()), "Missing UserDefaults CA92.1"
+          assert "C617.1" in api_map.get("NSPrivacyAccessedAPICategoryFileTimestamp", set()), "Missing FileTimestamp C617.1"
+          assert "E174.1" in api_map.get("NSPrivacyAccessedAPICategoryDiskSpace", set()), "Missing DiskSpace E174.1"
+
+          print(f"String catalogs & PrivacyInfo OK ({', '.join(expected_langs)}): {len(loc['strings'])} Localizable, {len(info['strings'])} InfoPlist, {len(shortcuts['strings'])} AppShortcuts.")
           PY
 
       - name: Run FugueKit SwiftPM package tests
@@ -199,3 +211,59 @@ jobs:
             -parallel-testing-enabled NO \
             -only-testing:iOSBoxUITests/PhoneInboxFlowTests/testResumeAndNewQuestionKeepIndependentDrafts \
             -only-testing:iOSBoxUITests/ModelPickerFlowTests/testArenaSendReviewShowsModelsAndCancelPreservesDraft
+
+  ui-regression-ipad:
+    name: iPad Layout & Extended UI Regression
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-15
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Pick available iPad Simulator
+        id: ipad_sim
+        run: |
+          SIM_INFO=$(python3 - <<'PY'
+          import json, re, subprocess, sys
+
+          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "--json"]))
+          candidates = []
+
+          def parse_runtime_version(runtime_id: str) -> tuple[int, ...]:
+              m = re.search(r"iOS[- ](\d+)(?:[-.](\d+))?(?:[-.](\d+))?", runtime_id)
+              return (int(m.group(1)), int(m.group(2) or 0), int(m.group(3) or 0)) if m else (0, 0, 0)
+
+          for runtime, devices in data.get("devices", {}).items():
+              if "iOS" not in runtime:
+                  continue
+              rt_ver = parse_runtime_version(runtime)
+              for dev in devices:
+                  name = dev.get("name", "")
+                  if dev.get("isAvailable") and "iPad" in name:
+                      tier = 3 if "Pro 13" in name else (2 if "Pro" in name else 1)
+                      candidates.append(((1 if rt_ver[0] >= 18 else 0, rt_ver, tier, name), dev["udid"], f"{name} ({runtime})"))
+
+          if not candidates:
+              sys.exit("No available iPad simulator found")
+          candidates.sort(key=lambda item: item[0], reverse=True)
+          print(f"{candidates[0][1]}\t{candidates[0][2]}")
+          PY
+          )
+          SIM_ID=$(printf '%s' "$SIM_INFO" | cut -f1)
+          SIM_LABEL=$(printf '%s' "$SIM_INFO" | cut -f2-)
+          echo "id=$SIM_ID" >> "$GITHUB_OUTPUT"
+          echo "Selected iPad simulator: $SIM_LABEL [$SIM_ID]"
+          xcrun simctl boot "$SIM_ID" || true
+
+      - name: Build and run iPad layout UI tests
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project iOSBox.xcodeproj \
+            -scheme iOSBox \
+            -derivedDataPath build/ci-ipad-derived-data \
+            -destination "platform=iOS Simulator,id=${{ steps.ipad_sim.outputs.id }}" \
+            -parallel-testing-enabled NO \
+            -only-testing:iOSBoxUITests/PadWorkspaceLayoutTests

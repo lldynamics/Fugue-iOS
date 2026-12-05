@@ -306,7 +306,15 @@ def main(argv=None):
         action="store_true",
         help="Validate and fail if committed .xcstrings files differ from generated output or pbxproj knownRegions is incomplete",
     )
+    parser.add_argument(
+        "--prune-unused",
+        action="store_true",
+        help="Remove unused localizable keys from scripts/l10n/<lang>.json (requires --extract-from)",
+    )
     args = parser.parse_args(argv)
+
+    if args.prune_unused and not args.extract_from:
+        parser.error("--prune-unused requires --extract-from so only compiled keys are used as the source of truth")
 
     root = args.root or (pathlib.Path(args.positional_root) if args.positional_root else repo_root / "iOSBox")
     keys_path = args.keys or (pathlib.Path(args.positional_keys) if args.positional_keys else None)
@@ -347,8 +355,32 @@ def main(argv=None):
             print(f"... and {len(all_problems) - 100} more problems")
         sys.exit(1)
 
-    for lang, unused in sorted(unused_by_lang.items()):
-        print(f"note [{lang}]: {len(unused)} unused translation(s): {unused[:10]}")
+    if args.prune_unused:
+        pruned_total = 0
+        for lang, unused in sorted(unused_by_lang.items()):
+            if not unused:
+                continue
+            lang_path = args.l10n_dir / f"{lang}.json"
+            raw = json.loads(lang_path.read_text(encoding="utf-8"))
+            loc = raw.get("localizable", {})
+            removed = 0
+            for key in unused:
+                if key in loc:
+                    del loc[key]
+                    removed += 1
+            if removed > 0:
+                raw["localizable"] = loc
+                lang_path.write_text(
+                    json.dumps(raw, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                    encoding="utf-8",
+                )
+                pruned_total += removed
+                print(f"pruned [{lang}]: removed {removed} unused translation(s)")
+        if pruned_total == 0:
+            print("prune: no unused translations found")
+    else:
+        for lang, unused in sorted(unused_by_lang.items()):
+            print(f"note [{lang}]: {len(unused)} unused translation(s): {unused[:10]}")
 
     outputs = {
         "Localizable.xcstrings": json.dumps(localizable, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
