@@ -179,7 +179,7 @@ extension ConversationListView {
     }
 
     private func toggleBatchSelection() {
-        withAnimation(.easeInOut(duration: 0.16)) {
+        DS.Motion.withAccessibleAnimation(.easeInOut(duration: 0.16)) {
             isBatchSelecting.toggle()
             batchSelectedIDs.removeAll()
         }

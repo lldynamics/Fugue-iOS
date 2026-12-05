@@ -366,7 +366,7 @@ struct GroupSetupSheet: View {
 
         VStack(alignment: .leading, spacing: 10) {
             Button {
-                withAnimation(.snappy(duration: 0.2)) {
+                DS.Motion.withAccessibleAnimation(.snappy(duration: 0.2)) {
                     expandedMemberID = isExpanded ? nil : m.id
                 }
             } label: {

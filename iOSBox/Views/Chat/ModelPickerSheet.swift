@@ -286,7 +286,7 @@ struct ModelPickerSheet: View {
                 }
             }
             .onChange(of: SystemIntegration.fingerprint(providers)) { reloadProviders() }
-            .onReceive(NotificationCenter.default.publisher(for: .init("IOSBoxCredentialsChanged"))) { _ in reloadProviders() }
+            .onReceive(NotificationCenter.default.publisher(for: .iosBoxCredentialsChanged)) { _ in reloadProviders() }
         }
     }
 

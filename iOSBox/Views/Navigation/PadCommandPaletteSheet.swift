@@ -510,7 +510,7 @@ struct PadCommandPaletteSheet: View {
                     .background(DS.Surface.grouped)
                     .onChange(of: highlightedIndex) { _, _ in
                         if let active = activeItem {
-                            withAnimation(.snappy(duration: 0.15)) {
+                            DS.Motion.withAccessibleAnimation(.snappy(duration: 0.15)) {
                                 proxy.scrollTo(active.id)
                             }
                         }

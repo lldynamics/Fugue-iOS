@@ -140,7 +140,7 @@ struct RealtimeModelDiscoveryPicker: View {
                             .foregroundStyle(DS.Surface.inkSecondary)
                         Spacer()
                         Button {
-                            withAnimation(.snappy(duration: 0.18)) {
+                            DS.Motion.withAccessibleAnimation(.snappy(duration: 0.18)) {
                                 showCustomModelInput.toggle()
                             }
                         } label: {
@@ -257,7 +257,7 @@ struct RealtimeVoiceWaveformBar: View {
                 Capsule(style: .continuous)
                     .fill(barColor)
                     .frame(width: 3.5, height: height)
-                    .animation(.easeOut(duration: 0.12), value: activeLevel)
+                    .dsAnimation(.easeOut(duration: 0.12), value: activeLevel)
             }
         }
         .frame(height: 30)

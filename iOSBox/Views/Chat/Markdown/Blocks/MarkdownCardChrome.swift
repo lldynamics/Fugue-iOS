@@ -10,13 +10,13 @@ struct MarkdownCopyButton: View {
         Button {
             UIPasteboard.general.string = text
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            withAnimation(.easeInOut(duration: 0.2)) {
+            DS.Motion.withAccessibleAnimation(.easeInOut(duration: 0.2)) {
                 copied = true
             }
             Task {
                 try? await Task.sleep(for: .seconds(1.8))
                 await MainActor.run {
-                    withAnimation(.easeInOut(duration: 0.2)) {
+                    DS.Motion.withAccessibleAnimation(.easeInOut(duration: 0.2)) {
                         copied = false
                     }
                 }

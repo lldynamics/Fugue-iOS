@@ -133,7 +133,7 @@ extension ConversationListView {
             },
             onCollapseSidebar: {
                 if columnVisibility != .detailOnly {
-                    withAnimation(.snappy(duration: 0.22)) {
+                    DS.Motion.withAccessibleAnimation(.snappy(duration: 0.22)) {
                         columnVisibility = .detailOnly
                     }
                 }

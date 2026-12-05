@@ -162,7 +162,7 @@ extension ChatDetailView {
         #endif
         .onTapGesture(count: 2) {
             preferences.triggerLightHaptic()
-            withAnimation(.snappy(duration: 0.22)) {
+            DS.Motion.withAccessibleAnimation(.snappy(duration: 0.22)) {
                 readingSplitFraction = 0.56
             }
         }
@@ -208,7 +208,7 @@ extension ChatDetailView {
         #endif
         .onTapGesture(count: 2) {
             preferences.triggerLightHaptic()
-            withAnimation(.snappy(duration: 0.22)) {
+            DS.Motion.withAccessibleAnimation(.snappy(duration: 0.22)) {
                 artifactSplitFraction = 0.46
             }
         }
@@ -244,7 +244,7 @@ extension ChatDetailView {
             presentSheet(.inspector)
             return
         }
-        withAnimation(.snappy(duration: 0.22)) {
+        DS.Motion.withAccessibleAnimation(.snappy(duration: 0.22)) {
             if let tab {
                 if showPadInspector && padInspectorTab == tab {
                     showPadInspector = false
@@ -267,7 +267,7 @@ extension ChatDetailView {
     }
 
     func openDockedArtifactPanel(_ payload: DockedArtifactPayload) {
-        withAnimation(.snappy(duration: 0.22)) {
+        DS.Motion.withAccessibleAnimation(.snappy(duration: 0.22)) {
             if stageWidth < 1200 {
                 showPadInspector = false
             }
@@ -278,7 +278,7 @@ extension ChatDetailView {
     }
 
     func closeDockedArtifactPanel() {
-        withAnimation(.snappy(duration: 0.22)) {
+        DS.Motion.withAccessibleAnimation(.snappy(duration: 0.22)) {
             activeDockedArtifact = nil
             if !showPadInspector {
                 restoreReadingSplitAfterSidePane()
@@ -319,7 +319,7 @@ extension ChatDetailView {
         readingRequest = ReadingRequest(citation: citation)
         if hasInlineBook {
             if readingSplitLayout == .chatOnly {
-                withAnimation(.snappy(duration: 0.22)) {
+                DS.Motion.withAccessibleAnimation(.snappy(duration: 0.22)) {
                     readingSplitLayout = .split
                 }
             }
@@ -341,7 +341,7 @@ extension ChatDetailView {
                 )
             )
         }
-        withAnimation(.snappy(duration: 0.22)) {
+        DS.Motion.withAccessibleAnimation(.snappy(duration: 0.22)) {
             readingSplitLayout = .chatOnly
         }
     }
@@ -514,8 +514,8 @@ extension ChatDetailView {
                 }
             }
         }
-        .animation(.snappy(duration: 0.22), value: showPadInspector)
-        .animation(.snappy(duration: 0.22), value: activeDockedArtifact != nil)
+        .dsAnimation(.snappy(duration: 0.22), value: showPadInspector)
+        .dsAnimation(.snappy(duration: 0.22), value: activeDockedArtifact != nil)
         .background(DS.Surface.canvas.ignoresSafeArea())
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
@@ -713,7 +713,7 @@ extension ChatDetailView {
                     .foregroundStyle(.primary)
                 Spacer()
                 Button {
-                    withAnimation(.snappy(duration: 0.22)) {
+                    DS.Motion.withAccessibleAnimation(.snappy(duration: 0.22)) {
                         showPadInspector = false
                         if activeDockedArtifact == nil {
                             restoreReadingSplitAfterSidePane()

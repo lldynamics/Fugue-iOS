@@ -38,7 +38,7 @@ struct CodeBlockCard: View {
 
                 if ArtifactDocumentBuilder.isPreviewable(language: language) && cacheable {
                     Button {
-                        withAnimation(.snappy(duration: 0.2)) {
+                        DS.Motion.withAccessibleAnimation(.snappy(duration: 0.2)) {
                             showInlinePreview.toggle()
                         }
                     } label: {
@@ -153,7 +153,7 @@ struct CodeBlockCard: View {
                 if isLongCode {
                     Divider().opacity(0.4)
                     Button {
-                        withAnimation(.easeInOut(duration: 0.2)) {
+                        DS.Motion.withAccessibleAnimation(.easeInOut(duration: 0.2)) {
                             isExpanded.toggle()
                         }
                     } label: {

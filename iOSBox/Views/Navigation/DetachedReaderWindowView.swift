@@ -204,14 +204,14 @@ struct DetachedReaderWindowView: View {
     private func showToast(_ message: String) {
         let token = UUID()
         toastToken = token
-        withAnimation(.snappy(duration: 0.2)) {
+        DS.Motion.withAccessibleAnimation(.snappy(duration: 0.2)) {
             toastMessage = message
         }
         Task {
             try? await Task.sleep(for: .seconds(2.2))
             await MainActor.run {
                 if toastToken == token {
-                    withAnimation(.easeOut(duration: 0.2)) {
+                    DS.Motion.withAccessibleAnimation(.easeOut(duration: 0.2)) {
                         toastMessage = nil
                     }
                 }

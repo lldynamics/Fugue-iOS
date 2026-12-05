@@ -112,7 +112,7 @@ struct ArtifactDockedCanvasView: View {
                 let isFollowing = followLatest.wrappedValue
                 Button {
                     preferences.triggerSelectionHaptic()
-                    withAnimation(.snappy(duration: 0.2)) {
+                    DS.Motion.withAccessibleAnimation(.snappy(duration: 0.2)) {
                         followLatest.wrappedValue.toggle()
                     }
                 } label: {
@@ -280,13 +280,13 @@ struct ArtifactDockedCanvasView: View {
                     Button {
                         UIPasteboard.general.string = artifact.code
                         preferences.triggerLightHaptic()
-                        withAnimation(.easeInOut(duration: 0.2)) {
+                        DS.Motion.withAccessibleAnimation(.easeInOut(duration: 0.2)) {
                             copiedSource = true
                         }
                         Task {
                             try? await Task.sleep(for: .seconds(1.6))
                             await MainActor.run {
-                                withAnimation(.easeInOut(duration: 0.2)) {
+                                DS.Motion.withAccessibleAnimation(.easeInOut(duration: 0.2)) {
                                     copiedSource = false
                                 }
                             }

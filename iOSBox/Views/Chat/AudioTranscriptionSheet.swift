@@ -474,6 +474,6 @@ private struct AudioWaveformStrip: View {
             }
         }
         .frame(height: 30)
-        .animation(.easeOut(duration: 0.09), value: displayLevels)
+        .dsAnimation(.easeOut(duration: 0.09), value: displayLevels)
     }
 }

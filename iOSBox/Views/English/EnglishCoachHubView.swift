@@ -179,7 +179,7 @@ struct EnglishCoachHubView: View {
             }
             .sheet(item: $activeStudioTarget) { target in
                 CoachRoleplayStudioView(target: target, providers: providers) {
-                    withAnimation(.snappy) {
+                    DS.Motion.withAccessibleAnimation(.snappy) {
                         selectedTab = .journal
                     }
                     showToast(String(localized: "本次实战已归档至学习日志"))
@@ -855,7 +855,7 @@ struct EnglishCoachHubView: View {
     private func archiveLesson(summary: String, updatedNotes: String?) {
         do {
             try store.finalizeLessonToJournal(tutorSummary: summary, updatedTutorNotes: updatedNotes)
-            withAnimation(.snappy) { selectedTab = .journal }
+            DS.Motion.withAccessibleAnimation(.snappy) { selectedTab = .journal }
             showToast(String(localized: "已归档至学习日志"))
         } catch {
             errorMessage = error.localizedDescription
@@ -863,13 +863,13 @@ struct EnglishCoachHubView: View {
     }
 
     private func showToast(_ text: String) {
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+        DS.Motion.withAccessibleAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
             toastMessage = text
         }
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(2.2))
             if toastMessage == text {
-                withAnimation(.easeOut(duration: 0.2)) {
+                DS.Motion.withAccessibleAnimation(.easeOut(duration: 0.2)) {
                     toastMessage = nil
                 }
             }

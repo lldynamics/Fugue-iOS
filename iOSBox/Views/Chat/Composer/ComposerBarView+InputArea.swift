@@ -152,7 +152,7 @@ extension ComposerBarView {
                     )
                     .allowsHitTesting(false)
             }
-            .animation(.easeOut(duration: 0.16), value: inputFocus.wrappedValue)
+            .dsAnimation(.easeOut(duration: 0.16), value: inputFocus.wrappedValue)
             .shadow(color: Color.black.opacity(0.05), radius: 8, x: 0, y: 3)
 
             if widthClass == .compact || typeSize.isAccessibilitySize {
@@ -243,7 +243,7 @@ extension ComposerBarView {
         }
         speech.stopDictationIfActive()
         if isCapabilityDrawerOpen {
-            withAnimation(.snappy(duration: 0.18)) {
+            DS.Motion.withAccessibleAnimation(.snappy(duration: 0.18)) {
                 isCapabilityDrawerOpen = false
             }
         }
@@ -311,7 +311,7 @@ extension ComposerBarView {
                     )
                     .allowsHitTesting(false)
             )
-            .animation(.easeOut(duration: 0.16), value: inputFocus.wrappedValue)
+            .dsAnimation(.easeOut(duration: 0.16), value: inputFocus.wrappedValue)
 
             if isGenerating {
                 HStack(spacing: DS.Spacing.xs) {
@@ -346,7 +346,7 @@ extension ComposerBarView {
                 Button {
                     speech.stopDictationIfActive()
                     if isCapabilityDrawerOpen {
-                        withAnimation(.snappy(duration: 0.18)) {
+                        DS.Motion.withAccessibleAnimation(.snappy(duration: 0.18)) {
                             isCapabilityDrawerOpen = false
                         }
                     }

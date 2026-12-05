@@ -477,7 +477,7 @@ extension MessageRowView {
         let hasExtra = (message.latestRequest?.firstOutputMs ?? 0) > 0 || (message.cachedTokens ?? 0) > 0
         Button {
             if hasExtra {
-                withAnimation(.easeInOut(duration: 0.18)) {
+                DS.Motion.withAccessibleAnimation(.easeInOut(duration: 0.18)) {
                     showExpandedMetrics.toggle()
                 }
             }

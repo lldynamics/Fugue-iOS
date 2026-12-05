@@ -263,7 +263,7 @@ struct ComposerBarView: View {
         }
         .onChange(of: isGenerating) { _, generating in
             if generating && isCapabilityDrawerOpen {
-                withAnimation(.snappy(duration: 0.2)) {
+                DS.Motion.withAccessibleAnimation(.snappy(duration: 0.2)) {
                     isCapabilityDrawerOpen = false
                 }
             }

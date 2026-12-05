@@ -344,7 +344,7 @@ struct ConversationListView: View {
             guard !usesPhoneWorkspace,
                   !AppLockController.shared.effectiveIsLocked(),
                   isActiveCommandScene else { return }
-            withAnimation(.snappy(duration: 0.22)) {
+            DS.Motion.withAccessibleAnimation(.snappy(duration: 0.22)) {
                 if columnVisibility == .detailOnly {
                     preferredPadColumn = .sidebar
                     columnVisibility = .all
@@ -418,7 +418,7 @@ struct ConversationListView: View {
         }
         .onChange(of: preferences.defaultAssistantID) { refreshUntouchedLanding() }
         .onChange(of: SystemIntegration.fingerprint(providers)) { updateReadiness(); refreshUntouchedLanding() }
-        .onReceive(NotificationCenter.default.publisher(for: .init("IOSBoxCredentialsChanged"))) { _ in updateReadiness() }
+        .onReceive(NotificationCenter.default.publisher(for: .iosBoxCredentialsChanged)) { _ in updateReadiness() }
     }
 
     var body: some View {
@@ -565,7 +565,7 @@ struct ConversationListView: View {
                 }
                 .padding(.horizontal, DS.Spacing.lg)
                 .padding(.bottom, DS.Spacing.lg)
-                .animation(.snappy(duration: 0.22), value: deletionUndo?.id)
+                .dsAnimation(.snappy(duration: 0.22), value: deletionUndo?.id)
             }
         }
         .safeAreaInset(edge: .bottom) {

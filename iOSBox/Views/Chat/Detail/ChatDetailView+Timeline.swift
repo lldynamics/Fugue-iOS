@@ -180,7 +180,7 @@ extension ChatDetailView {
                 .onChange(of: conversation.messages.count) { _, _ in
                     dismissUndoIfRestored()
                     guard isPinnedToBottom, !isUserScrolling, pendingScrollMessageID == nil else { return }
-                    withAnimation(.easeOut(duration: 0.2)) {
+                    DS.Motion.withAccessibleAnimation(.easeOut(duration: 0.2)) {
                         proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom)
                     }
                 }
@@ -210,7 +210,7 @@ extension ChatDetailView {
                 if !isPinnedToBottom && !items.isEmpty {
                     Button {
                         isPinnedToBottom = true
-                        withAnimation(.easeOut(duration: 0.25)) {
+                        DS.Motion.withAccessibleAnimation(.easeOut(duration: 0.25)) {
                             proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom)
                         }
                     } label: {

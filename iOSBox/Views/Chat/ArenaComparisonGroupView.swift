@@ -77,7 +77,7 @@ struct ArenaComparisonGroupView: View {
 
                 if sideBySideLayout && completedReasoningCount >= 2 {
                     Button {
-                        withAnimation(.snappy(duration: 0.25)) {
+                        DS.Motion.withAccessibleAnimation(.snappy(duration: 0.25)) {
                             syncedReasoningExpanded = !effectiveReasoningExpanded
                         }
                     } label: {
@@ -97,7 +97,7 @@ struct ArenaComparisonGroupView: View {
 
                 Button {
                     userOverrodeLayout = true
-                    withAnimation(.snappy(duration: 0.25)) {
+                    DS.Motion.withAccessibleAnimation(.snappy(duration: 0.25)) {
                         sideBySideLayout.toggle()
                     }
                 } label: {
@@ -151,7 +151,7 @@ struct ArenaComparisonGroupView: View {
                         ForEach(pool) { msg in
                             let isSelectedTab = (currentActiveMessage?.id == msg.id)
                             Button {
-                                withAnimation(.easeInOut(duration: 0.18)) {
+                                DS.Motion.withAccessibleAnimation(.easeInOut(duration: 0.18)) {
                                     activeTabID = msg.id
                                 }
                             } label: {
@@ -329,7 +329,7 @@ struct ArenaComparisonGroupView: View {
             )
             .environment(\.arenaReasoningExpanded, sideBySideLayout ? syncedReasoningExpanded : nil)
             .environment(\.onToggleArenaReasoning, sideBySideLayout && syncedReasoningExpanded != nil ? {
-                withAnimation(.snappy(duration: 0.25)) {
+                DS.Motion.withAccessibleAnimation(.snappy(duration: 0.25)) {
                     let current = syncedReasoningExpanded ?? !preferences.autoCollapseReasoning
                     syncedReasoningExpanded = !current
                 }

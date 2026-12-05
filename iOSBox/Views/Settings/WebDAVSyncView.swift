@@ -626,7 +626,7 @@ struct WebDAVSyncView: View {
             statusIsError = true
             statusMessage = err
             if err == WebDAVSyncError.snapshotTrustRequired.localizedDescription {
-                withAnimation(.easeInOut(duration: 0.2)) {
+                DS.Motion.withAccessibleAnimation(.easeInOut(duration: 0.2)) {
                     showAdvancedSync = true
                 }
             }

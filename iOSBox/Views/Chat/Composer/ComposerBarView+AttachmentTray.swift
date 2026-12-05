@@ -182,7 +182,7 @@ extension ComposerBarView {
     var attachmentButton: some View {
         Button {
             preferences.triggerSelectionHaptic()
-            withAnimation(.snappy(duration: 0.22)) {
+            DS.Motion.withAccessibleAnimation(.snappy(duration: 0.22)) {
                 isCapabilityDrawerOpen.toggle()
             }
         } label: {

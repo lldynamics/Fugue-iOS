@@ -294,7 +294,7 @@ struct CoachRoleplayStudioView: View {
                 .padding(DS.Spacing.lg)
             }
             .onChange(of: controller.sharedTurns.count) { _, _ in
-                withAnimation(.easeOut(duration: 0.2)) {
+                DS.Motion.withAccessibleAnimation(.easeOut(duration: 0.2)) {
                     proxy.scrollTo("STUDIO_BOTTOM", anchor: .bottom)
                 }
             }
@@ -335,7 +335,7 @@ struct CoachRoleplayStudioView: View {
 
             if let hint = turn.hintZh, !hint.isEmpty {
                 Button {
-                    withAnimation(.snappy(duration: 0.18)) { controller.showHints.toggle() }
+                    DS.Motion.withAccessibleAnimation(.snappy(duration: 0.18)) { controller.showHints.toggle() }
                 } label: {
                     Text(controller.showHints ? hint : String(localized: "显示中文提示"))
                         .font(.caption)

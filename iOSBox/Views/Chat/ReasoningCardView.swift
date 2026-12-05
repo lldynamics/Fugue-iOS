@@ -32,7 +32,7 @@ struct ReasoningCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Spacing.sm) {
             Button {
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                DS.Motion.withAccessibleAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
                     let current = effectiveExpanded
                     hasUserToggled = true
                     isExpanded = !current

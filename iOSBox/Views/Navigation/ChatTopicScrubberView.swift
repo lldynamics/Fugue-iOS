@@ -73,7 +73,7 @@ struct ChatTopicScrubberView: View {
                             Capsule()
                                 .fill(isCurrent ? theme.solidFill : Color.secondary.opacity(0.32))
                                 .frame(width: isCurrent ? 13 : 7, height: isCurrent ? 3 : 2)
-                                .animation(.snappy(duration: 0.16), value: isCurrent)
+                                .dsAnimation(.snappy(duration: 0.16), value: isCurrent)
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
@@ -86,12 +86,12 @@ struct ChatTopicScrubberView: View {
                             let ratio = min(max(location.y / height, 0), 0.999)
                             let targetIdx = Int(ratio * CGFloat(items.count))
                             if hoveredIndex != targetIdx, items.indices.contains(targetIdx) {
-                                withAnimation(.snappy(duration: 0.14)) {
+                                DS.Motion.withAccessibleAnimation(.snappy(duration: 0.14)) {
                                     hoveredIndex = targetIdx
                                 }
                             }
                         case .ended:
-                            withAnimation(.easeOut(duration: 0.18)) {
+                            DS.Motion.withAccessibleAnimation(.easeOut(duration: 0.18)) {
                                 hoveredIndex = nil
                             }
                         }
@@ -109,7 +109,7 @@ struct ChatTopicScrubberView: View {
                                 }
                             }
                             .onEnded { _ in
-                                withAnimation(.easeOut(duration: 0.2)) {
+                                DS.Motion.withAccessibleAnimation(.easeOut(duration: 0.2)) {
                                     activeIndex = nil
                                 }
                             }

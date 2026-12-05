@@ -233,4 +233,41 @@ enum DS {
             })
         }
     }
+
+    /// Accessibility-aware animation helpers respecting the system "Reduce Motion" preference.
+    enum Motion {
+        @MainActor
+        static var isReduceMotionEnabled: Bool {
+            UIAccessibility.isReduceMotionEnabled
+        }
+
+        @MainActor
+        @discardableResult
+        static func withAccessibleAnimation<Result>(
+            _ animation: Animation? = .default,
+            reduceMotion: Bool? = nil,
+            _ body: () throws -> Result
+        ) rethrows -> Result {
+            if reduceMotion ?? UIAccessibility.isReduceMotionEnabled {
+                return try body()
+            }
+            return try SwiftUI.withAnimation(animation, body)
+        }
+    }
+}
+
+private struct AccessibleAnimationModifier<Value: Equatable>: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let animation: Animation?
+    let value: Value
+
+    func body(content: Content) -> some View {
+        content.animation(reduceMotion ? nil : animation, value: value)
+    }
+}
+
+extension View {
+    func dsAnimation<Value: Equatable>(_ animation: Animation?, value: Value) -> some View {
+        modifier(AccessibleAnimationModifier(animation: animation, value: value))
+    }
 }
