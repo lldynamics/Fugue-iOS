@@ -19,12 +19,17 @@ extension ChatDetailView {
     }
 
     func modelPickerButton(title: String? = nil) -> some View {
-        let target = requestOptions.temporaryTarget ?? routedTarget ?? conversation.primaryTarget
-        let actionTitle = canPickConnectedModel ? String(localized: "选择模型") : String(localized: "连接模型")
-        return ChatModelPickerButton(conversationTitle: title,
-                                     modelName: needsAPIKeyBanner ? actionTitle : (target?.modelDisplayName ?? actionTitle),
-                                     action: beginModelSetup)
-            .disabled(session.isGenerating)
+        ChatRoutedModelPickerButton(
+            conversation: conversation,
+            draft: draft,
+            providers: providers,
+            temporaryTarget: requestOptions.temporaryTarget,
+            conversationTitle: title,
+            needsAPIKeyBanner: needsAPIKeyBanner,
+            canPickConnectedModel: canPickConnectedModel,
+            isGenerating: session.isGenerating,
+            action: beginModelSetup
+        )
     }
 
     func knowledgeMenu(compact: Bool = false) -> some View {
@@ -35,12 +40,11 @@ extension ChatDetailView {
     }
 
     func composer(writingFirst: Bool) -> some View {
-        ComposerBarView(
+        ChatComposerHost(
             conversation: conversation,
             draft: draft,
             providers: providers,
             presets: presets,
-            routedTarget: routedTarget,
             isGenerating: session.isGenerating,
             requestOptions: $requestOptions,
             onOpenModelPicker: beginModelSetup,
@@ -474,7 +478,7 @@ extension ChatDetailView {
             loadDraft()
         }
         .onChange(of: draftProviderFingerprint) { prepareDraftModels(chooseInitial: false) }
-        .onReceive(NotificationCenter.default.publisher(for: .init("IOSBoxCredentialsChanged"))) { _ in prepareDraftModels(chooseInitial: false) }
+        .onReceive(NotificationCenter.default.publisher(for: .iosBoxCredentialsChanged)) { _ in prepareDraftModels(chooseInitial: false) }
         .onDisappear {
             modelDirectory.cancelInFlight()
             if sheetHandoff.active == nil && sheetHandoff.isPresentingOrDismissing {
@@ -498,26 +502,14 @@ extension ChatDetailView {
         .onChange(of: scenePhase) { _, phase in if phase != .active { saveDraft() } }
         .onChange(of: inputFocused) { _, focused in if focused && !usesPhoneWorkspace { activateLandingDraft() } }
         .onChange(of: sheetHandoff.active) { _, sheet in if sheet != nil { activateLandingDraft() } }
-        .onChange(of: draft.processingAttachments) { _, count in if count > 0 { activateLandingDraft() } }
-        .onChange(of: draft.attachments) { _, items in if !items.isEmpty { activateLandingDraft() } }
-        .onChange(of: draft.text) { _, _ in
-            activateLandingDraft()
-            draft.scheduleAutosave()
-        }
-        .alert(
-            draft.isLoaded ? String(localized: "草稿保存失败") : String(localized: "草稿读取失败"),
-            isPresented: Binding(get: { draft.persistenceError != nil }, set: { if !$0 { draft.persistenceError = nil } })
-        ) {
-            Button("重试") {
-                if draft.isLoaded { saveDraft() } else { loadDraft() }
-            }
-            if !draft.isLoaded {
-                Button("重置草稿", role: .destructive) {
-                    draft.discardUnreadableDraft()
-                }
-            }
-            Button("取消", role: .cancel) { }
-        } message: { Text(draft.persistenceError ?? "") }
+        .background(
+            ChatDraftObserverHost(
+                draft: draft,
+                activateLandingDraft: activateLandingDraft,
+                saveDraft: saveDraft,
+                loadDraft: loadDraft
+            )
+        )
     }
 
     @ViewBuilder

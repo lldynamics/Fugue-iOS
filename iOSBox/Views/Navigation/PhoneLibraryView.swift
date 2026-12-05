@@ -21,7 +21,8 @@ struct PhoneLibraryView: View {
     @Query(sort: \AssistantPreset.sortOrder) private var presets: [AssistantPreset]
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
     @Query private var personaProfiles: [PersonaProfile]
-    @Query(filter: #Predicate<ChatMessage> { $0.assistanceMetadataData != nil }) private var metadataMessages: [ChatMessage]
+    @Query(filter: #Predicate<ChatMessage> { $0.isBookmarked && !$0.isContextDivider }) private var bookmarkedMessages: [ChatMessage]
+    @Query(filter: #Predicate<ChatMessage> { $0.comparisonGroupID != nil && $0.assistanceMetadataData != nil }) private var comparisonMessages: [ChatMessage]
 
     private enum CoachSheetRoute: Identifiable {
         case hub
@@ -49,30 +50,19 @@ struct PhoneLibraryView: View {
     private var theme: DS.AccentTheme { preferences.accentTheme }
 
     private var savedChapterMap: [UUID: Int] {
-        Dictionary(readingStates.map { ($0.bookID, $0.chapter) }, uniquingKeysWith: { first, _ in first })
+        BookshelfReadingMetrics.savedChapterMap(from: readingStates)
     }
 
     private var readingSession: (book: BookVolume, chat: Conversation, chapterTitle: String?, chapterIndex: Int)? {
-        guard !books.isEmpty else { return nil }
-        let stateDates = Dictionary(
-            readingStates.compactMap { state -> (UUID, Date)? in
-                guard let ts = state.updatedTimestamp, ts > 0 else { return nil }
-                return (state.bookID, Date(timeIntervalSince1970: ts))
-            },
-            uniquingKeysWith: max
-        )
-        let candidates = conversations.compactMap { chat -> (BookVolume, Conversation, Date)? in
-            guard let id = chat.readingVolumeID,
-                  let book = books.first(where: { $0.id == id }),
-                  chat.isCompanion(for: id) else { return nil }
-            let stamp = max(chat.updatedAt, stateDates[id] ?? .distantPast)
-            return (book, chat, stamp)
-        }
-        guard let best = candidates.max(by: { $0.2 < $1.2 }) else { return nil }
-        let (book, chat, _) = best
-        let index = savedChapterMap[book.id] ?? 0
-        let chapter = book.chapterTitles.indices.contains(index) ? book.chapterTitles[index] : nil
-        return (book, chat, chapter, index)
+        let chapters = savedChapterMap
+        let dates = BookshelfReadingMetrics.lastReadDateMap(readingStates: readingStates, conversations: conversations)
+        guard let session = BookshelfReadingMetrics.activeReadingSession(
+            books: books,
+            conversations: conversations,
+            chapterMap: chapters,
+            readDates: dates
+        ) else { return nil }
+        return (session.book, session.chat, session.chapterTitle, session.chapterIndex ?? 0)
     }
 
     private var pausedPracticeSession: CoachPracticeSession? {
@@ -80,15 +70,12 @@ struct PhoneLibraryView: View {
     }
 
     private var metadataCounts: (bookmarks: Int, arenaDecisions: Int) {
-        var bookmarks = 0
-        var arena = 0
-        for msg in metadataMessages {
-            let meta = msg.assistanceMetadata
-            if meta.isBookmarked, !meta.isContextDivider, msg.conversation != nil {
-                bookmarks += 1
-            }
-            if msg.comparisonGroupID != nil, let decisions = meta.arenaDecisions {
-                arena += decisions.filter { $0.isDeleted != true }.count
+        let bookmarks = bookmarkedMessages.reduce(into: 0) { count, msg in
+            if msg.conversation != nil { count += 1 }
+        }
+        let arena = comparisonMessages.reduce(into: 0) { count, msg in
+            if let decisions = msg.assistanceMetadata.arenaDecisions {
+                count += decisions.filter { $0.isDeleted != true }.count
             }
         }
         return (bookmarks, arena)
@@ -112,11 +99,8 @@ struct PhoneLibraryView: View {
         return readingAnnotations[day % readingAnnotations.count]
     }
 
-    private static let coverAccents: [DS.AccentTheme] = [.vermilion, .teal, .cobalt, .amber, .indigo, .graphite]
-
     private func coverColor(for book: BookVolume) -> Color {
-        let hash = book.id.uuidString.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
-        return Self.coverAccents[abs(hash) % Self.coverAccents.count].solidFill
+        BookshelfReadingMetrics.coverColor(for: book)
     }
 
     var body: some View {

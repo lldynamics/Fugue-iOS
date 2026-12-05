@@ -11,52 +11,21 @@ struct PadBookshelfView: View {
     @Query(sort: \Conversation.updatedAt, order: .reverse) private var conversations: [Conversation]
     @Query private var readingStates: [ShelfReadingState]
 
-    fileprivate typealias ReadingSession = (book: BookVolume, chat: Conversation, chapterTitle: String?, chapterIndex: Int?)
-
     var body: some View {
-        let chapters = savedChapterMap
-        let dates = lastReadDateMap
-        return PadBookshelfContent(books: books, conversations: conversations, chapterMap: chapters,
-                                   readDates: dates, recentSession: activeReadingSession(chapterMap: chapters, readDates: dates))
-    }
-
-    private var savedChapterMap: [UUID: Int] {
-        Dictionary(readingStates.map { ($0.bookID, $0.chapter) }, uniquingKeysWith: { first, _ in first })
-    }
-
-    private var lastReadDateMap: [UUID: Date] {
-        var map: [UUID: Date] = [:]
-        for state in readingStates {
-            if let ts = state.updatedTimestamp, ts > 0 {
-                map[state.bookID] = Date(timeIntervalSince1970: ts)
-            }
-        }
-        for chat in conversations {
-            guard let id = chat.readingVolumeID else { continue }
-            if let existing = map[id] {
-                if chat.updatedAt > existing { map[id] = chat.updatedAt }
-            } else {
-                map[id] = chat.updatedAt
-            }
-        }
-        return map
-    }
-
-    private func activeReadingSession(chapterMap: [UUID: Int], readDates: [UUID: Date]) -> ReadingSession? {
-        guard !books.isEmpty else { return nil }
-        let byID = Dictionary(books.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let candidates = conversations.lazy.compactMap { chat -> (BookVolume, Conversation, Date)? in
-            guard let id = chat.readingVolumeID,
-                  let book = byID[id],
-                  chat.isCompanion(for: id) else { return nil }
-            let stamp = max(chat.updatedAt, readDates[id] ?? .distantPast)
-            return (book, chat, stamp)
-        }
-        guard let best = candidates.max(by: { $0.2 < $1.2 }) else { return nil }
-        let (book, chat, _) = best
-        let index = chapterMap[book.id].map { min(max(0, $0), max(0, book.chapterTitles.count - 1)) }
-        let chapter = index.flatMap { book.chapterTitles.indices.contains($0) ? book.chapterTitles[$0] : nil }
-        return (book, chat, chapter, index)
+        let chapters = BookshelfReadingMetrics.savedChapterMap(from: readingStates)
+        let dates = BookshelfReadingMetrics.lastReadDateMap(readingStates: readingStates, conversations: conversations)
+        return PadBookshelfContent(
+            books: books,
+            conversations: conversations,
+            chapterMap: chapters,
+            readDates: dates,
+            recentSession: BookshelfReadingMetrics.activeReadingSession(
+                books: books,
+                conversations: conversations,
+                chapterMap: chapters,
+                readDates: dates
+            )
+        )
     }
 }
 
@@ -65,7 +34,7 @@ private struct PadBookshelfContent: View {
     let conversations: [Conversation]
     let chapterMap: [UUID: Int]
     let readDates: [UUID: Date]
-    let recentSession: PadBookshelfView.ReadingSession?
+    let recentSession: BookshelfReadingSession?
 
     private enum SortOption: String, CaseIterable, Identifiable {
         case recentRead
@@ -351,7 +320,7 @@ private struct PadBookshelfContent: View {
         }
     }
 
-    private func continueReadingBanner(_ session: (book: BookVolume, chat: Conversation, chapterTitle: String?, chapterIndex: Int?)) -> some View {
+    private func continueReadingBanner(_ session: BookshelfReadingSession) -> some View {
         let total = max(session.book.chapterTitles.count, 1)
         let progress = session.chapterIndex.map { Double($0 + 1) / Double(total) }
         let title = progress == nil ? String(localized: "打开共读对话") : String(localized: "继续阅读")
@@ -504,7 +473,7 @@ private struct PadBookshelfContent: View {
             .accessibilityLabel("排序方式")
 
             Button {
-                withAnimation(.snappy(duration: 0.2)) {
+                DS.Motion.withAccessibleAnimation(.snappy(duration: 0.2)) {
                     useListLayout.toggle()
                 }
             } label: {

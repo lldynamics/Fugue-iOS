@@ -81,78 +81,13 @@ struct PadSettingsSplitView: View {
         }
     }
 
-    private struct ActionAlert: Identifiable {
-        let id = UUID()
-        let title: String
-        let message: String
-    }
-
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
 
     @Binding var selection: Destination
     @State private var searchText = ""
-    @State private var showAddSheet = false
-    @State private var connectionDraft: ProviderSetupDraft?
-    @State private var isBatchProbing = false
-    @State private var probeTimes: [UUID: Int] = [:]
-    @State private var exportedBackupURL: URL?
-    @State private var isExporting = false
-    @State private var isImporting = false
-    @State private var showImporter = false
-    @State private var showExportPasswordAlert = false
-    @State private var includeDraftsInBackup = false
-    @State private var recoveryPlan: BackupRecoveryPlan?
-    @State private var exportPassword = ""
-    @State private var pendingEncryptedImportURL: URL?
-    @State private var importPassword = ""
-    @State private var actionAlert: ActionAlert?
-    @State private var providerPendingDeletion: ProviderConfig?
+    @State private var workspace = SettingsWorkspaceController()
     @State private var preferences = AppPreferences.shared
-    @State private var balanceStore = ProviderBalanceStore.shared
-    @State private var webDAVCoordinator = CloudSyncRuntime.shared.webDAV
-    @State private var s3Coordinator = CloudSyncRuntime.shared.s3
-    @State private var mcpStore = MCPServerStore.shared
-
-    private var webDAVStatusBadge: (text: String, color: Color) {
-        if webDAVCoordinator.isSyncing {
-            return (String(localized: "同步中…"), .secondary)
-        }
-        if webDAVCoordinator.lastSyncError != nil {
-            return (String(localized: "同步异常"), DS.StatusText.error)
-        }
-        if preferences.webDAVServerURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return (String(localized: "未配置"), .secondary)
-        }
-        if let lastSync = preferences.webDAVLastSyncAt {
-            return (lastSync.formatted(.relative(presentation: .named)), DS.StatusText.success)
-        }
-        return (preferences.webDAVAutoSyncEnabled ? String(localized: "已开启") : String(localized: "已配置"), .secondary)
-    }
-
-    private var s3StatusBadge: (text: String, color: Color) {
-        if s3Coordinator.isSyncing {
-            return (String(localized: "同步中…"), .secondary)
-        }
-        if s3Coordinator.lastError != nil {
-            return (String(localized: "同步异常"), DS.StatusText.error)
-        }
-        if !s3Coordinator.isConfigured {
-            return (String(localized: "未配置"), .secondary)
-        }
-        if let lastSync = s3Coordinator.lastSyncAt {
-            return (lastSync.formatted(.relative(presentation: .named)), DS.StatusText.success)
-        }
-        return (s3Coordinator.autoSyncEnabled ? String(localized: "已开启") : String(localized: "已配置"), .secondary)
-    }
-
-    private var mcpStatusBadge: String {
-        let enabledCount = mcpStore.servers.filter(\.isEnabled).count
-        if mcpStore.servers.isEmpty {
-            return String(localized: "未配置")
-        }
-        return String(localized: "已启用 \(enabledCount)/\(mcpStore.servers.count)")
-    }
 
     private var theme: DS.AccentTheme { preferences.accentTheme }
 
@@ -245,106 +180,18 @@ struct PadSettingsSplitView: View {
                 }
             }
         }
-        .sheet(isPresented: $showAddSheet) {
-            AddProviderSheet { created in
+        .settingsWorkspaceModals(
+            controller: workspace,
+            modelContext: modelContext,
+            onProviderCreated: { created in
                 selection = .provider(created.id)
-            }
-        }
-        .sheet(item: $connectionDraft) { draft in
-            QuickKeySetupSheet(draft: draft) { provider, _ in
-                selection = .provider(provider.id)
-            }
-        }
-        .sheet(item: $recoveryPlan) { plan in
-            BackupRecoverySheet(plan: plan) { selected in
-                recoveryPlan = nil
-                do {
-                    let summary = try plan.apply(selected, in: modelContext)
-                    actionAlert = ActionAlert(title: summary.title, message: summary.description)
-                } catch {
-                    actionAlert = ActionAlert(title: String(localized: "导入失败"), message: error.localizedDescription)
+            },
+            onProviderDeleted: { deletedID in
+                if selection == .provider(deletedID) {
+                    selection = .overview
                 }
             }
-        }
-        .fileImporter(
-            isPresented: $showImporter,
-            allowedContentTypes: [
-                UTType(filenameExtension: FugueV2Constants.backupFileExtension) ?? .data,
-                .zip,
-                .json
-            ]
-        ) { result in
-            switch result {
-            case .success(let url):
-                Task { await importBackup(from: url) }
-            case .failure(let error):
-                actionAlert = ActionAlert(title: String(localized: "无法打开文件"), message: error.localizedDescription)
-            }
-        }
-        .alert(item: $actionAlert) { alert in
-            Alert(title: Text(alert.title), message: Text(alert.message), dismissButton: .default(Text("好")))
-        }
-        .alert("设置加密备份密码", isPresented: $showExportPasswordAlert) {
-            SecureField("至少 8 位字符的密码", text: $exportPassword)
-            Button("取消", role: .cancel) { exportPassword = "" }
-            Button("加密生成") {
-                let pwd = exportPassword
-                exportPassword = ""
-                Task { await exportEncryptedBackup(password: pwd) }
-            }
-        } message: {
-            Text("将使用 AES-GCM 加密导出所有对话、服务商自定义地址及 API Key。请设置至少 8 位密码并妥善保管，遗忘后无法恢复。")
-        }
-        .alert(
-            "确认删除服务商？",
-            isPresented: Binding(get: { providerPendingDeletion != nil }, set: { if !$0 { providerPendingDeletion = nil } }),
-            presenting: providerPendingDeletion
-        ) { provider in
-            Button("取消", role: .cancel) { providerPendingDeletion = nil }
-            Button("删除并清除密钥", role: .destructive) {
-                providerPendingDeletion = nil
-                do {
-                    let deletedID = try SystemIntegration.shared.deleteProvider(provider, in: modelContext)
-                    if selection == .provider(deletedID) {
-                        selection = .overview
-                    }
-                } catch {
-                    actionAlert = ActionAlert(title: String(localized: "删除服务商失败"), message: error.localizedDescription)
-                }
-            }
-        } message: { provider in
-            Text("将移除「\(provider.name)」及其保存在本机钥匙串中的 API Key 与敏感请求头。")
-        }
-        .alert(
-            "输入备份解密密码",
-            isPresented: Binding(
-                get: { pendingEncryptedImportURL != nil },
-                set: {
-                    if !$0 {
-                        if let temp = pendingEncryptedImportURL { try? FileManager.default.removeItem(at: temp) }
-                        pendingEncryptedImportURL = nil
-                        importPassword = ""
-                    }
-                }
-            )
-        ) {
-            SecureField("加密备份密码", text: $importPassword)
-            Button("取消", role: .cancel) {
-                if let temp = pendingEncryptedImportURL { try? FileManager.default.removeItem(at: temp) }
-                pendingEncryptedImportURL = nil
-                importPassword = ""
-            }
-            Button("解密并预览") {
-                if let fileURL = pendingEncryptedImportURL {
-                    let pwd = importPassword
-                    pendingEncryptedImportURL = nil
-                    importPassword = ""
-                    Task { await applyEncryptedBackup(from: fileURL, password: pwd) }
-                }
-            }
-        } message: {
-            Text("输入密码后可以查看备份中的资料并选择要恢复的项目。")
-        }
+        )
     }
 
     @ToolbarContentBuilder
@@ -352,19 +199,19 @@ struct PadSettingsSplitView: View {
         ToolbarItemGroup(placement: .topBarTrailing) {
             if accounts.contains(where: \.isReadyForChat) {
                 Button {
-                    Task { await probeAllReadyProviders() }
+                    Task { await workspace.probeAllReadyProviders(accounts) }
                 } label: {
-                    if isBatchProbing {
+                    if workspace.isBatchProbing {
                         ProgressView().controlSize(.small)
                     } else {
                         Label("一键测速", systemImage: "bolt.horizontal.circle")
                     }
                 }
-                .disabled(isBatchProbing)
+                .disabled(workspace.isBatchProbing)
             }
 
             Button {
-                showAddSheet = true
+                workspace.showAddSheet = true
             } label: {
                 Label("手动添加服务商", systemImage: "plus")
             }
@@ -438,7 +285,7 @@ struct PadSettingsSplitView: View {
             if trimmedSearch.isEmpty {
                 Section {
                     Button {
-                        connectionDraft = ProviderSetupDraft()
+                        workspace.connectionDraft = ProviderSetupDraft()
                     } label: {
                         Label {
                             VStack(alignment: .leading, spacing: 2) {
@@ -568,7 +415,7 @@ struct PadSettingsSplitView: View {
                         Text("已启用 \(provider.enabledModels.count) 个模型")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
-                        if let ms = probeTimes[provider.id] {
+                        if let ms = workspace.probeTimeMs(for: provider.id) {
                             Text("\(ms) ms")
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(DS.StatusText.success)
@@ -589,7 +436,7 @@ struct PadSettingsSplitView: View {
         )
         .contextMenu {
             Button(role: .destructive) {
-                providerPendingDeletion = provider
+                workspace.providerPendingDeletion = provider
             } label: {
                 Label("删除", systemImage: "trash")
             }
@@ -608,17 +455,17 @@ struct PadSettingsSplitView: View {
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 if dest == .webDAV {
-                    Text(webDAVStatusBadge.text)
+                    Text(workspace.webDAVStatusBadge.text)
                         .font(.caption2)
-                        .foregroundStyle(webDAVStatusBadge.color)
+                        .foregroundStyle(workspace.webDAVStatusBadge.color)
                         .lineLimit(1)
                 } else if dest == .s3Sync {
-                    Text(s3StatusBadge.text)
+                    Text(workspace.s3StatusBadge.text)
                         .font(.caption2)
-                        .foregroundStyle(s3StatusBadge.color)
+                        .foregroundStyle(workspace.s3StatusBadge.color)
                         .lineLimit(1)
                 } else if dest == .mcpServers {
-                    Text(mcpStatusBadge)
+                    Text(workspace.mcpStatusBadge)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -698,7 +545,7 @@ struct PadSettingsSplitView: View {
             providersOverviewPanel
         case .provider(let id):
             if let provider = providers.first(where: { $0.id == id }) {
-                ProviderDetailView(provider: provider, correctKey: { connectionDraft = $0 })
+                ProviderDetailView(provider: provider, correctKey: { workspace.connectionDraft = $0 })
                     .id(provider.credentialID)
             } else {
                 providersOverviewPanel
@@ -753,7 +600,7 @@ struct PadSettingsSplitView: View {
                     }
                     Spacer()
                     Button {
-                        connectionDraft = ProviderSetupDraft()
+                        workspace.connectionDraft = ProviderSetupDraft()
                     } label: {
                         Text("连接模型")
                             .font(.subheadline.weight(.semibold))
@@ -796,7 +643,7 @@ struct PadSettingsSplitView: View {
                                                 cornerRadius: DS.Radius.sm
                                             )
                                             Spacer()
-                                            if let ms = probeTimes[provider.id] {
+                                            if let ms = workspace.probeTimeMs(for: provider.id) {
                                                 Text("\(ms) ms")
                                                     .font(.caption.monospacedDigit().weight(.semibold))
                                                     .foregroundStyle(DS.StatusText.success)
@@ -908,9 +755,9 @@ struct PadSettingsSplitView: View {
                 }
 
                 Button {
-                    Task { await exportBackup() }
+                    Task { await workspace.exportBackup(in: modelContext) }
                 } label: {
-                    if isExporting {
+                    if workspace.isExporting {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
                             Text("正在生成备份…")
@@ -919,19 +766,19 @@ struct PadSettingsSplitView: View {
                         Label("导出普通备份 (.fuguebackup)", systemImage: "square.and.arrow.up")
                     }
                 }
-                .disabled(isExporting || !PersistenceController.canCommitUserData(in: modelContext))
+                .disabled(workspace.isExporting || !PersistenceController.canCommitUserData(in: modelContext))
 
-                Toggle("加密换机备份包含未发送草稿", isOn: $includeDraftsInBackup)
+                Toggle("加密换机备份包含未发送草稿", isOn: $workspace.includeDraftsInBackup)
 
                 Button {
-                    exportPassword = ""
-                    showExportPasswordAlert = true
+                    workspace.exportPassword = ""
+                    workspace.showExportPasswordAlert = true
                 } label: {
                     Label("导出密码加密备份 (含 API Key)", systemImage: "lock.doc.fill")
                 }
-                .disabled(isExporting || !PersistenceController.canCommitUserData(in: modelContext))
+                .disabled(workspace.isExporting || !PersistenceController.canCommitUserData(in: modelContext))
 
-                if let url = exportedBackupURL {
+                if let url = workspace.exportedBackupURL {
                     ShareLink(item: url) {
                         Label("点击分享或保存导出的备份文件", systemImage: "arrow.up.doc.fill")
                             .foregroundStyle(theme.readableText)
@@ -939,9 +786,9 @@ struct PadSettingsSplitView: View {
                 }
 
                 Button {
-                    showImporter = true
+                    workspace.showImporter = true
                 } label: {
-                    if isImporting {
+                    if workspace.isImporting {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
                             Text("正在导入…")
@@ -950,7 +797,7 @@ struct PadSettingsSplitView: View {
                         Label("从备份文件导入", systemImage: "square.and.arrow.down")
                     }
                 }
-                .disabled(isImporting)
+                .disabled(workspace.isImporting)
             } header: {
                 Text("导出与恢复备份")
             } footer: {
@@ -961,120 +808,5 @@ struct PadSettingsSplitView: View {
         .background(DS.Surface.grouped)
         .navigationTitle("导出与恢复备份")
         .navigationBarTitleDisplayMode(.inline)
-    }
-
-    @MainActor
-    private func probeAllReadyProviders() async {
-        let targets = accounts.filter(\.isReadyForChat)
-        guard !targets.isEmpty else { return }
-        isBatchProbing = true
-        defer { isBatchProbing = false }
-        var tasks: [Task<Void, Never>] = []
-        for item in targets {
-            tasks.append(Task { @MainActor in
-                guard let spec = item.enabledModels.first, item.hasConfiguredChatAPI else { return }
-                if let result = try? await LLMTransportRuntime.shared.pingModel(
-                    providerName: item.name,
-                    protocolType: item.protocolType,
-                    baseURL: item.baseURL,
-                    apiKey: LLMHTTPPolicy.sanitizedAPIKey(item.apiKey),
-                    apiKeys: item.extraAPIKeys,
-                    customHeaders: item.resolvedCustomHeaders,
-                    modelID: spec.id,
-                    supportsReasoning: spec.supportsReasoning,
-                    idleTimeoutSeconds: item.customIdleTimeout
-                ) {
-                    probeTimes[item.id] = result.ttftMs
-                }
-            })
-            if ProviderBalanceService.supportsBalanceQuery(protocolType: item.protocolType, baseURL: item.baseURL) {
-                tasks.append(Task { @MainActor in
-                    await balanceStore.refresh(provider: item)
-                })
-            }
-        }
-        let running = tasks
-        await withTaskCancellationHandler {
-            for task in running {
-                await task.value
-            }
-        } onCancel: {
-            for task in running {
-                task.cancel()
-            }
-        }
-    }
-
-    private func exportBackup() async {
-        exportedBackupURL = nil
-        isExporting = true
-        defer { isExporting = false }
-        do {
-            exportedBackupURL = try await BackupService.exportPlainV2TemporaryFile(context: modelContext)
-        } catch {
-            actionAlert = ActionAlert(title: String(localized: "导出失败"), message: error.localizedDescription)
-        }
-    }
-
-    private func exportEncryptedBackup(password: String) async {
-        exportedBackupURL = nil
-        isExporting = true
-        defer { isExporting = false }
-        do {
-            let url = try await EncryptedBackupService.exportEncryptedTemporaryFile(
-                context: modelContext,
-                password: password,
-                includeDrafts: includeDraftsInBackup
-            )
-            exportedBackupURL = url
-        } catch {
-            actionAlert = ActionAlert(title: String(localized: "导出失败"), message: error.localizedDescription)
-        }
-    }
-
-    private func importBackup(from url: URL) async {
-        isImporting = true
-        defer { isImporting = false }
-        do {
-            let (stagedURL, isEncrypted) = try await Task.detached(priority: .userInitiated) {
-                let tempURL = try BackupService.stageImportFile(from: url)
-                return (tempURL, EncryptedBackupService.isEncryptedBackupFile(at: tempURL))
-            }.value
-            if isEncrypted {
-                importPassword = ""
-                pendingEncryptedImportURL = stagedURL
-                return
-            }
-            defer { try? FileManager.default.removeItem(at: stagedURL) }
-            let staging = ZIPFoundationContainerReader.isZipFile(at: stagedURL) ? BackupBlobStaging() : nil
-            let decoded = try await Task.detached(priority: .userInitiated) {
-                try BackupService.decodeFile(at: stagedURL, staging: staging)
-            }.value
-            recoveryPlan = try BackupRecoveryPlan(.plain(decoded), in: modelContext, staging: staging)
-        } catch {
-            actionAlert = ActionAlert(title: String(localized: "导入失败"), message: error.localizedDescription)
-        }
-    }
-
-    private func applyEncryptedBackup(from url: URL, password: String) async {
-        isImporting = true
-        defer { isImporting = false }
-        do {
-            let staging = ZIPFoundationContainerReader.isZipFile(at: url) ? BackupBlobStaging() : nil
-            let payload = try await Task.detached(priority: .userInitiated) {
-                try EncryptedBackupService.decryptFile(at: url, password: password, staging: staging)
-            }.value
-            try? FileManager.default.removeItem(at: url)
-            pendingEncryptedImportURL = nil
-            recoveryPlan = try BackupRecoveryPlan(.encrypted(payload), in: modelContext, staging: staging)
-        } catch {
-            if case .wrongPasswordOrCorrupted = error as? EncryptedBackupError {
-                pendingEncryptedImportURL = url
-            } else {
-                try? FileManager.default.removeItem(at: url)
-                pendingEncryptedImportURL = nil
-            }
-            actionAlert = ActionAlert(title: String(localized: "导入失败"), message: error.localizedDescription)
-        }
     }
 }
