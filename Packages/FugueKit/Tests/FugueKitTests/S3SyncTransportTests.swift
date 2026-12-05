@@ -69,11 +69,31 @@ struct S3SyncTransportTests {
         <?xml version="1.0" encoding="UTF-8"?>
         <ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
           <Name>fugue-sync</Name>
+          <IsTruncated>true</IsTruncated>
+          <NextContinuationToken>tok/abc+123==</NextContinuationToken>
           <Contents><Key>Fugue/v2/kdf.json</Key><Size>120</Size></Contents>
           <Contents><Key>Fugue/v2/blobs/abc123.enc</Key><Size>2048</Size></Contents>
         </ListBucketResult>
         """
-        let keys = S3SyncTransport.parseListObjectsV2Keys(from: Data(xml.utf8))
-        #expect(keys == ["Fugue/v2/kdf.json", "Fugue/v2/blobs/abc123.enc"])
+        let page = S3SyncTransport.parseListObjectsV2Page(from: Data(xml.utf8))
+        #expect(page.keys == ["Fugue/v2/kdf.json", "Fugue/v2/blobs/abc123.enc"])
+        #expect(page.isTruncated == true)
+        #expect(page.nextContinuationToken == "tok/abc+123==")
+        #expect(S3SyncTransport.parseListObjectsV2Keys(from: Data(xml.utf8)) == page.keys)
+    }
+
+    @Test("bucketListURL encodes continuation-token for paginated listing")
+    func bucketListURLContinuationToken() throws {
+        let config = S3SyncConfig(
+            endpointURL: "https://account123.r2.cloudflarestorage.com",
+            region: "auto",
+            bucket: "fugue-sync",
+            prefix: "Fugue/v2"
+        )
+        let transport = try S3SyncTransport(config: config, accessKeyID: "AK", secretAccessKey: "SK")
+        let url = try transport.bucketListURL(prefix: "blobs/", maxKeys: 1000, continuationToken: "page-2-token")
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        #expect(items.contains(URLQueryItem(name: "continuation-token", value: "page-2-token")))
+        #expect(items.contains(URLQueryItem(name: "list-type", value: "2")))
     }
 }

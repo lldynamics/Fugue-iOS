@@ -5,7 +5,9 @@ import FuguePersistence
 
 /// Stores only the server's ciphertext. The manifest digest names the entry, and every
 /// read still authenticates with the current server key and verifies the plaintext digest.
-struct WebDAVColdArchiveCache: Sendable {
+typealias WebDAVColdArchiveCache = ColdArchiveCache
+
+struct ColdArchiveCache: Sendable {
     let directory: URL
 
     func location(scope: String, digest: String) -> URL {

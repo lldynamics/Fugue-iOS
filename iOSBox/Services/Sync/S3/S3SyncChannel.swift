@@ -31,6 +31,7 @@ final class S3SyncChannel {
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let keychain: KeychainService
+    @ObservationIgnored private let coldCache: ColdArchiveCache
     private let changeTracker: CloudSyncChangeTracker
 
     var isSyncing = false
@@ -67,10 +68,12 @@ final class S3SyncChannel {
 
     init(
         defaults: UserDefaults = .standard,
-        keychain: KeychainService = .shared
+        keychain: KeychainService = .shared,
+        coldCache: ColdArchiveCache = .init(directory: URL.cachesDirectory.appendingPathComponent("S3ColdArchives"))
     ) {
         self.defaults = defaults
         self.keychain = keychain
+        self.coldCache = coldCache
         let epoch = defaults.double(forKey: StorageKeys.lastSyncEpoch)
         if epoch > 0 { lastSyncAt = Date(timeIntervalSince1970: epoch) }
         self.autoSyncEnabled = defaults.bool(forKey: StorageKeys.autoSyncEnabled)
@@ -124,9 +127,11 @@ final class S3SyncChannel {
 
         let transport: any SyncObjectTransport
         let passphrase: String
+        let cacheScope: String
         if let transportOverride, let passphraseOverride {
             transport = transportOverride
             passphrase = passphraseOverride
+            cacheScope = "override"
         } else {
             let config = S3SyncCredentialsStore.loadConfig(defaults: defaults)
             let creds = S3SyncCredentialsStore.loadCredentials(keychain: keychain)
@@ -142,6 +147,7 @@ final class S3SyncChannel {
             }
             transport = built
             passphrase = creds.passphrase
+            cacheScope = FugueV2S3SyncEngine.cacheScope(for: config)
         }
 
         let backgroundGuard = CloudSyncBackgroundGuard()
@@ -155,6 +161,7 @@ final class S3SyncChannel {
                 trigger: trigger,
                 transport: transport,
                 passphrase: passphrase,
+                cacheScope: cacheScope,
                 casStore: casStore,
                 context: context,
                 now: now
@@ -172,6 +179,7 @@ final class S3SyncChannel {
         trigger: CloudSyncTrigger,
         transport: any SyncObjectTransport,
         passphrase: String,
+        cacheScope: String,
         casStore: CASBlobStore,
         context: ModelContext,
         now: Date
@@ -211,6 +219,7 @@ final class S3SyncChannel {
 
             var pulledCount = 0
             var expectedETag: String? = remoteMeta.exists ? remoteMeta.etag : nil
+            var cachedKey: FugueV2S3SyncEngine.DerivedKeyContext? = nil
 
             if decision == .pullThenMerge || decision == .pullMergeThenPush {
                 let staging = BackupBlobStaging()
@@ -218,8 +227,12 @@ final class S3SyncChannel {
                     password: passphrase,
                     transport: transport,
                     casStore: staging.store,
-                    reusableStore: casStore
+                    reusableStore: casStore,
+                    coldCache: coldCache,
+                    coldCacheScope: cacheScope,
+                    cachedKey: cachedKey
                 )
+                cachedKey = pulled.derivedKey
                 expectedETag = pulled.manifestETag
                 let summary = try changeTracker.withRemoteMergeSuppressed {
                     try EncryptedBackupService.applyDecryptedPayload(
@@ -239,8 +252,10 @@ final class S3SyncChannel {
                 let report = try await pushWithConflictRetry(
                     passphrase: passphrase,
                     transport: transport,
+                    cacheScope: cacheScope,
                     casStore: casStore,
                     expectedETag: expectedETag,
+                    cachedKey: cachedKey,
                     context: context
                 )
                 if let etag = report.manifestETag {
@@ -259,6 +274,7 @@ final class S3SyncChannel {
         } catch is CancellationError {
             return .skipCooldown
         } catch {
+            FugueLog.sync.error("S3 auto-sync failed: \(EndpointRedactor.redactSecrets(in: error.localizedDescription), privacy: .public)")
             lastError = error.localizedDescription
             return .skipCooldown
         }
@@ -267,11 +283,14 @@ final class S3SyncChannel {
     private func pushWithConflictRetry(
         passphrase: String,
         transport: any SyncObjectTransport,
+        cacheScope: String,
         casStore: CASBlobStore,
         expectedETag: String?,
+        cachedKey: FugueV2S3SyncEngine.DerivedKeyContext?,
         context: ModelContext
     ) async throws -> FugueV2S3SyncEngine.PushReport {
         var currentExpected = expectedETag
+        var activeKey = cachedKey
         for attempt in 0..<2 {
             let fullPayload = try await BackupService.makeV2Payload(
                 context: context,
@@ -285,17 +304,23 @@ final class S3SyncChannel {
                     password: passphrase,
                     transport: transport,
                     casStore: casStore,
-                    expectedManifestETag: currentExpected
+                    expectedManifestETag: currentExpected,
+                    cachedKey: activeKey
                 )
             } catch S3SyncError.preconditionFailed where attempt == 0 {
+                FugueLog.sync.notice("S3 manifest ETag conflict detected; pulling and merging before retry")
                 // Another device published a newer revision concurrently: pull & merge before retrying push.
                 let staging = BackupBlobStaging()
                 let pulled = try await FugueV2S3SyncEngine.pullPayload(
                     password: passphrase,
                     transport: transport,
                     casStore: staging.store,
-                    reusableStore: casStore
+                    reusableStore: casStore,
+                    coldCache: coldCache,
+                    coldCacheScope: cacheScope,
+                    cachedKey: activeKey
                 )
+                activeKey = pulled.derivedKey
                 currentExpected = pulled.manifestETag
                 _ = try changeTracker.withRemoteMergeSuppressed {
                     try EncryptedBackupService.applyDecryptedPayload(
@@ -319,6 +344,7 @@ final class S3SyncChannel {
     ) async throws -> String {
         guard !isSyncing else { return String(localized: "正在同步中") }
         let transport = try S3SyncTransport(config: config, accessKeyID: accessKey, secretAccessKey: secretKey)
+        let cacheScope = FugueV2S3SyncEngine.cacheScope(for: config)
         isSyncing = true
         lastError = nil
         defer { isSyncing = false }
@@ -328,6 +354,7 @@ final class S3SyncChannel {
             let remoteMeta = try await transport.headObject(relativePath: FugueV2Constants.manifestEncryptedFileName)
             var pulledCount = 0
             var expectedETag: String? = nil
+            var cachedKey: FugueV2S3SyncEngine.DerivedKeyContext? = nil
 
             if remoteMeta.exists {
                 let staging = BackupBlobStaging()
@@ -335,8 +362,12 @@ final class S3SyncChannel {
                     password: passphrase,
                     transport: transport,
                     casStore: staging.store,
-                    reusableStore: .shared
+                    reusableStore: .shared,
+                    coldCache: coldCache,
+                    coldCacheScope: cacheScope,
+                    cachedKey: cachedKey
                 )
+                cachedKey = pulled.derivedKey
                 expectedETag = pulled.manifestETag
                 let summary = try changeTracker.withRemoteMergeSuppressed {
                     try EncryptedBackupService.applyDecryptedPayload(
@@ -352,8 +383,10 @@ final class S3SyncChannel {
             let report = try await pushWithConflictRetry(
                 passphrase: passphrase,
                 transport: transport,
+                cacheScope: cacheScope,
                 casStore: .shared,
                 expectedETag: expectedETag,
+                cachedKey: cachedKey,
                 context: context
             )
             let now = Date()
@@ -367,6 +400,7 @@ final class S3SyncChannel {
             lastSummary = msg
             return msg
         } catch {
+            FugueLog.sync.error("S3 smartSync failed: \(EndpointRedactor.redactSecrets(in: error.localizedDescription), privacy: .public)")
             lastError = error.localizedDescription
             throw error
         }

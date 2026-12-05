@@ -518,4 +518,110 @@ extension S3EncryptedSyncTests {
         let finalIDs = try await device.cloudIDs()
         #expect(Set(finalIDs) == [oldID, newID])
     }
+
+    @Test("S3 sync prunes superseded hot/cold revisions while retaining active and immediate predecessor, and reuses local cold cache")
+    func revisionGCAndColdArchiveCache() async throws {
+        let casDir = FileManager.default.temporaryDirectory.appendingPathComponent("s3-gc-cas-\(UUID().uuidString)", isDirectory: true)
+        let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("s3-gc-cache-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            try? FileManager.default.removeItem(at: casDir)
+            try? FileManager.default.removeItem(at: cacheDir)
+        }
+        let cas = CASBlobStore(rootDirectory: casDir)
+        let coldCache = ColdArchiveCache(directory: cacheDir)
+        let transport = InMemoryObjectTransport()
+        let password = "correct-horse-battery"
+
+        func makePayload(hotTitle: String, coldDate: Date) -> EncryptedBackupService.FullPayload {
+            let coldConv = ConversationBackup(
+                id: UUID(uuidString: "11111111-1111-1111-1111-111111111111")!,
+                title: "Historical Cold Chat",
+                isPinned: false,
+                assistantID: nil,
+                assistantEmoji: "📚",
+                systemPrompt: "",
+                temperature: 0.7,
+                useCustomTemperature: false,
+                topP: 1,
+                maxOutputTokens: 2048,
+                contextMessageLimit: 20,
+                enableThinking: false,
+                thinkingBudgetTokens: 1024,
+                isArenaMode: false,
+                primaryTarget: nil,
+                arenaTargets: [],
+                assistanceSettings: nil,
+                activeLeafMessageID: nil,
+                folderTag: nil,
+                createdAt: coldDate,
+                updatedAt: coldDate,
+                messages: []
+            )
+            let hotConv = ConversationBackup(
+                id: UUID(uuidString: "22222222-2222-2222-2222-222222222222")!,
+                title: hotTitle,
+                isPinned: false,
+                assistantID: nil,
+                assistantEmoji: "💬",
+                systemPrompt: "",
+                temperature: 0.7,
+                useCustomTemperature: false,
+                topP: 1,
+                maxOutputTokens: 2048,
+                contextMessageLimit: 20,
+                enableThinking: false,
+                thinkingBudgetTokens: 1024,
+                isArenaMode: false,
+                primaryTarget: nil,
+                arenaTargets: [],
+                assistanceSettings: nil,
+                activeLeafMessageID: nil,
+                folderTag: nil,
+                createdAt: Date(),
+                updatedAt: Date(),
+                messages: []
+            )
+            let archive = BackupArchive(
+                formatVersion: BackupArchive.currentFormatVersion,
+                exportedAt: Date(),
+                appVersion: "1.0",
+                providers: [],
+                presets: [],
+                conversations: [coldConv, hotConv]
+            )
+            return EncryptedBackupService.FullPayload(archive: archive, providerSecrets: [], tavilyAPIKey: "")
+        }
+
+        let oldDate = Date(timeIntervalSinceNow: -90 * 86_400)
+        let r1 = try await FugueV2S3SyncEngine.pushPayload(makePayload(hotTitle: "Rev 1", coldDate: oldDate), password: password, transport: transport, casStore: cas)
+        let r2 = try await FugueV2S3SyncEngine.pushPayload(makePayload(hotTitle: "Rev 2", coldDate: oldDate), password: password, transport: transport, casStore: cas, expectedManifestETag: r1.manifestETag)
+        let r3 = try await FugueV2S3SyncEngine.pushPayload(makePayload(hotTitle: "Rev 3", coldDate: oldDate), password: password, transport: transport, casStore: cas, expectedManifestETag: r2.manifestETag)
+
+        // After 3 distinct hot revisions, Rev 1 must be pruned while Rev 2 & Rev 3 remain.
+        #expect(r3.prunedRevisions == 1)
+        let remainingHot = transport.allPaths.filter { $0.hasPrefix("hot-") && $0.hasSuffix(".enc") }
+        #expect(remainingHot.count == 2)
+
+        // First pull populates local cold cache; second pull hits cache without re-fetching cold object.
+        let pull1 = try await FugueV2S3SyncEngine.pullPayload(
+            password: password,
+            transport: transport,
+            casStore: cas,
+            coldCache: coldCache,
+            coldCacheScope: "test-scope"
+        )
+        #expect(pull1.reusedCachedColdArchive == false)
+        #expect(pull1.payload.archive.conversations.count == 2)
+
+        let pull2 = try await FugueV2S3SyncEngine.pullPayload(
+            password: password,
+            transport: transport,
+            casStore: cas,
+            coldCache: coldCache,
+            coldCacheScope: "test-scope",
+            cachedKey: pull1.derivedKey
+        )
+        #expect(pull2.reusedCachedColdArchive == true)
+        #expect(pull2.payload.archive.conversations.count == 2)
+    }
 }

@@ -2,6 +2,18 @@ import CryptoKit
 import Foundation
 import FugueCore
 
+public struct S3ListObjectsPage: Equatable, Sendable {
+    public let keys: [String]
+    public let isTruncated: Bool
+    public let nextContinuationToken: String?
+
+    public init(keys: [String], isTruncated: Bool, nextContinuationToken: String?) {
+        self.keys = keys
+        self.isTruncated = isTruncated
+        self.nextContinuationToken = nextContinuationToken
+    }
+}
+
 public struct SyncObjectMetadata: Equatable, Sendable {
     public let exists: Bool
     public let etag: String?
@@ -352,7 +364,7 @@ public final class S3SyncTransport: SyncObjectTransport, Sendable {
         return url
     }
 
-    public func bucketListURL(prefix: String, maxKeys: Int) throws -> URL {
+    public func bucketListURL(prefix: String, maxKeys: Int, continuationToken: String? = nil) throws -> URL {
         let base = try config.validatedEndpointURL()
         guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
             throw S3SyncError.invalidEndpoint
@@ -368,11 +380,15 @@ public final class S3SyncTransport: SyncObjectTransport, Sendable {
             components.path = basePath.isEmpty ? "/" : "/" + basePath
         }
         let fullPrefix = prefix.isEmpty ? config.normalizedPrefix + "/" : config.normalizedPrefix + "/" + prefix.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        components.queryItems = [
+        var queryItems = [
             URLQueryItem(name: "list-type", value: "2"),
             URLQueryItem(name: "max-keys", value: String(min(max(1, maxKeys), 1000))),
             URLQueryItem(name: "prefix", value: fullPrefix)
         ]
+        if let continuationToken, !continuationToken.isEmpty {
+            queryItems.append(URLQueryItem(name: "continuation-token", value: continuationToken))
+        }
+        components.queryItems = queryItems
         guard let url = components.url else { throw S3SyncError.invalidEndpoint }
         return url
     }
@@ -393,18 +409,24 @@ public final class S3SyncTransport: SyncObjectTransport, Sendable {
         var req = URLRequest(url: try objectURL(for: relativePath))
         req.httpMethod = "GET"
         try AWSV4Signer.sign(request: &req, payload: Data(), accessKeyID: accessKeyID, secretAccessKey: secretAccessKey, region: config.normalizedRegion)
-        let (bytes, response) = try await session.bytes(for: req, delegate: S3NoRedirectDelegate())
-        defer { bytes.task.cancel() }
-        guard let http = response as? HTTPURLResponse else { throw S3SyncError.invalidResponse }
+        let data: Data
+        let http: HTTPURLResponse
+        do {
+            (data, http) = try await BoundedHTTPDataReader.data(
+                for: req,
+                session: session,
+                maxBytes: maxBytes,
+                errorMaxBytes: 0,
+                truncateErrorBody: true,
+                redirectPolicy: .disallow
+            )
+        } catch BoundedHTTPDataError.payloadTooLarge {
+            throw S3SyncError.payloadTooLarge
+        } catch BoundedHTTPDataError.nonHTTPResponse {
+            throw S3SyncError.invalidResponse
+        }
         if http.statusCode == 404 { throw S3SyncError.notFound }
         try validateHTTPStatus(http.statusCode)
-        if response.expectedContentLength > Int64(maxBytes) { throw S3SyncError.payloadTooLarge }
-        var data = Data()
-        for try await byte in bytes {
-            try Task.checkCancellation()
-            guard data.count < maxBytes else { throw S3SyncError.payloadTooLarge }
-            data.append(byte)
-        }
         return (data, metadata(from: http))
     }
 
@@ -434,25 +456,53 @@ public final class S3SyncTransport: SyncObjectTransport, Sendable {
     }
 
     public func listObjects(prefix: String, maxKeys: Int = 1000) async throws -> [String] {
-        var req = URLRequest(url: try bucketListURL(prefix: prefix, maxKeys: maxKeys))
-        req.httpMethod = "GET"
-        try AWSV4Signer.sign(request: &req, payload: Data(), accessKeyID: accessKeyID, secretAccessKey: secretAccessKey, region: config.normalizedRegion)
-        let (bytes, response) = try await session.bytes(for: req, delegate: S3NoRedirectDelegate())
-        defer { bytes.task.cancel() }
-        guard let http = response as? HTTPURLResponse else { throw S3SyncError.invalidResponse }
-        try validateHTTPStatus(http.statusCode)
-        var data = Data()
-        for try await byte in bytes {
-            try Task.checkCancellation()
-            guard data.count < 4 * 1024 * 1024 else { throw S3SyncError.payloadTooLarge }
-            data.append(byte)
-        }
-        let keys = Self.parseListObjectsV2Keys(from: data)
+        let limit = max(1, maxKeys)
+        let maxPages = 200
         let basePrefix = config.normalizedPrefix + "/"
-        return keys.compactMap { key in
-            guard key.hasPrefix(basePrefix) else { return nil }
-            return String(key.dropFirst(basePrefix.count))
+        var collected: [String] = []
+        var continuationToken: String? = nil
+        var seenTokens = Set<String>()
+
+        for _ in 0..<maxPages {
+            try Task.checkCancellation()
+            let remaining = limit - collected.count
+            guard remaining > 0 else { break }
+            let pageLimit = min(remaining, 1000)
+            var req = URLRequest(url: try bucketListURL(prefix: prefix, maxKeys: pageLimit, continuationToken: continuationToken))
+            req.httpMethod = "GET"
+            try AWSV4Signer.sign(request: &req, payload: Data(), accessKeyID: accessKeyID, secretAccessKey: secretAccessKey, region: config.normalizedRegion)
+            let data: Data
+            let http: HTTPURLResponse
+            do {
+                (data, http) = try await BoundedHTTPDataReader.data(
+                    for: req,
+                    session: session,
+                    maxBytes: 4 * 1024 * 1024,
+                    errorMaxBytes: 0,
+                    truncateErrorBody: true,
+                    redirectPolicy: .disallow
+                )
+            } catch BoundedHTTPDataError.payloadTooLarge {
+                throw S3SyncError.payloadTooLarge
+            } catch BoundedHTTPDataError.nonHTTPResponse {
+                throw S3SyncError.invalidResponse
+            }
+            try validateHTTPStatus(http.statusCode)
+            let page = Self.parseListObjectsV2Page(from: data)
+            for key in page.keys {
+                guard key.hasPrefix(basePrefix) else { continue }
+                collected.append(String(key.dropFirst(basePrefix.count)))
+                if collected.count >= limit { break }
+            }
+            guard page.isTruncated,
+                  let nextToken = page.nextContinuationToken,
+                  !nextToken.isEmpty,
+                  seenTokens.insert(nextToken).inserted else {
+                break
+            }
+            continuationToken = nextToken
         }
+        return collected
     }
 
     public func deleteObject(relativePath: String, ifMatch: String?) async throws {
@@ -470,12 +520,20 @@ public final class S3SyncTransport: SyncObjectTransport, Sendable {
     }
 
     public static func parseListObjectsV2Keys(from xmlData: Data) -> [String] {
+        parseListObjectsV2Page(from: xmlData).keys
+    }
+
+    public static func parseListObjectsV2Page(from xmlData: Data) -> S3ListObjectsPage {
         let parser = S3ListKeysXMLParser()
         let xml = XMLParser(data: xmlData)
         xml.delegate = parser
         xml.shouldProcessNamespaces = false
         _ = xml.parse()
-        return parser.keys
+        return S3ListObjectsPage(
+            keys: parser.keys,
+            isTruncated: parser.isTruncated,
+            nextContinuationToken: parser.nextContinuationToken
+        )
     }
 
     private func validateHTTPStatus(_ code: Int) throws {
@@ -519,28 +577,40 @@ private final class S3NoRedirectDelegate: NSObject, URLSessionTaskDelegate, Send
 
 private final class S3ListKeysXMLParser: NSObject, XMLParserDelegate {
     var keys: [String] = []
+    var isTruncated = false
+    var nextContinuationToken: String?
     private var inContents = false
-    private var inKey = false
+    private var activeField: String?
     private var currentText = ""
 
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
         if elementName == "Contents" {
             inContents = true
         } else if inContents && elementName == "Key" {
-            inKey = true
+            activeField = "Key"
+            currentText = ""
+        } else if !inContents && (elementName == "IsTruncated" || elementName == "NextContinuationToken") {
+            activeField = elementName
             currentText = ""
         }
     }
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
-        if inKey { currentText += string }
+        if activeField != nil { currentText += string }
     }
 
     func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
-        if elementName == "Key" && inKey {
-            inKey = false
+        if elementName == "Key" && activeField == "Key" {
+            activeField = nil
             let trimmed = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty { keys.append(trimmed) }
+        } else if elementName == "IsTruncated" && activeField == "IsTruncated" {
+            activeField = nil
+            isTruncated = currentText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "true"
+        } else if elementName == "NextContinuationToken" && activeField == "NextContinuationToken" {
+            activeField = nil
+            let trimmed = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
+            nextContinuationToken = trimmed.isEmpty ? nil : trimmed
         } else if elementName == "Contents" {
             inContents = false
         }
