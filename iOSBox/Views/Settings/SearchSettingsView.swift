@@ -154,7 +154,7 @@ struct SearchSettingsView: View {
                         searxngURL = cleanURL
                         savedSearxngURL = cleanURL
                     }
-                    NotificationCenter.default.post(name: .init("IOSBoxCredentialsChanged"), object: nil)
+                    NotificationCenter.default.post(name: .iosBoxCredentialsChanged, object: nil)
                     if ok {
                         apiKey = trimmed
                         savedAPIKey = trimmed
@@ -222,7 +222,7 @@ struct SearchSettingsView: View {
         }
         .onChange(of: preferences.activeWebSearchEngine) { _, _ in
             loadCurrentEngineDraft()
-            NotificationCenter.default.post(name: .init("IOSBoxCredentialsChanged"), object: nil)
+            NotificationCenter.default.post(name: .iosBoxCredentialsChanged, object: nil)
         }
     }
 

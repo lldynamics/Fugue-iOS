@@ -3,6 +3,10 @@ import Security
 import Synchronization
 import os
 
+public extension Notification.Name {
+    static let iosBoxCredentialsChanged = Notification.Name("IOSBoxCredentialsChanged")
+}
+
 public protocol CredentialsStore: Sendable {
     @discardableResult func saveAPIKey(_ rawKey: String, for providerID: UUID) -> Bool
     func loadAPIKey(for providerID: UUID) -> String
@@ -15,6 +19,11 @@ public protocol CredentialsStore: Sendable {
     @discardableResult func saveSecret(_ rawValue: String, account: String) -> Bool
     func loadSecret(account: String) -> String
     func deleteSecret(account: String)
+    func clearCache()
+}
+
+public extension CredentialsStore {
+    func clearCache() {}
 }
 
 public final class KeychainService: CredentialsStore, Sendable {
@@ -25,7 +34,7 @@ public final class KeychainService: CredentialsStore, Sendable {
     /// Only holds values that were confirmed by the Keychain (successful read/write or a
     /// definite "not found"), so a transient failure is never cached as "no key".
     private let cache = Mutex<[String: String]>([:])
-    private let logger = Logger(subsystem: "com.iosbox.app", category: "Keychain")
+    private let logger = FugueLog.keychain
 
     private init() {}
 
@@ -196,7 +205,7 @@ public final class KeychainService: CredentialsStore, Sendable {
                 logger.error("Keychain save failed: \(result.status)")
             }
         } else {
-            NotificationCenter.default.post(name: .init("IOSBoxCredentialsChanged"), object: nil)
+            NotificationCenter.default.post(name: .iosBoxCredentialsChanged, object: nil)
         }
         return result.ok
     }
@@ -264,7 +273,14 @@ public final class KeychainService: CredentialsStore, Sendable {
         if !ok {
             logger.error("Keychain delete failed: \(status)")
         }
-        NotificationCenter.default.post(name: .init("IOSBoxCredentialsChanged"), object: nil)
+        NotificationCenter.default.post(name: .iosBoxCredentialsChanged, object: nil)
+    }
+
+    /// Evicts all in-memory cached secrets (e.g. when privacy lock engages or app enters background).
+    public func clearCache() {
+        cache.withLock { store in
+            store.removeAll(keepingCapacity: false)
+        }
     }
 }
 

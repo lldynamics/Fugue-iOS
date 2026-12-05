@@ -442,7 +442,7 @@ struct MainTabView: View {
                 integration.refresh(context: modelContext)
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .init("IOSBoxCredentialsChanged")).receive(on: DispatchQueue.main)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .iosBoxCredentialsChanged).receive(on: DispatchQueue.main)) { _ in
             if hasPersistentStore && !AppLockController.shared.effectiveIsLocked() {
                 integration.refresh(context: modelContext)
             }

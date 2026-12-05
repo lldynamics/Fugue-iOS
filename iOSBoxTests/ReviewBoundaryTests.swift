@@ -247,5 +247,7 @@ final class ReviewBoundaryTests: XCTestCase {
         let plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil) as? [String: Any])
         let categories = try XCTUnwrap(plist["NSPrivacyAccessedAPITypes"] as? [[String: Any]])
         XCTAssertTrue(categories.contains { ($0["NSPrivacyAccessedAPIType"] as? String) == "NSPrivacyAccessedAPICategoryUserDefaults" && ($0["NSPrivacyAccessedAPITypeReasons"] as? [String])?.contains("CA92.1") == true })
+        XCTAssertTrue(categories.contains { ($0["NSPrivacyAccessedAPIType"] as? String) == "NSPrivacyAccessedAPICategoryFileTimestamp" && ($0["NSPrivacyAccessedAPITypeReasons"] as? [String])?.contains("C617.1") == true })
+        XCTAssertTrue(categories.contains { ($0["NSPrivacyAccessedAPIType"] as? String) == "NSPrivacyAccessedAPICategoryDiskSpace" && ($0["NSPrivacyAccessedAPITypeReasons"] as? [String])?.contains("E174.1") == true })
     }
 }

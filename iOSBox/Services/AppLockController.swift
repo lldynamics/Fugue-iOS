@@ -51,6 +51,7 @@ final class AppLockController {
         didSet {
             if isLocked && !oldValue {
                 SystemEntryLocation.invalidateAuthorization()
+                KeychainService.shared.clearCache()
                 LiveVoiceRegistry.shared.stopAllForPrivacyLock()
                 SpeechService.shared.stopDictationIfActive()
                 CoachSpeechRuntime.shared.stopRecording()
@@ -166,6 +167,7 @@ final class AppLockController {
 
         case .background:
             if preferences.appLockEnabled {
+                KeychainService.shared.clearCache()
                 if backgroundedAt == nil && !isLocked {
                     backgroundedAt = now
                 }

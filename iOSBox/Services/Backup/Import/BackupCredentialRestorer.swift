@@ -212,6 +212,6 @@ enum BackupCredentialRestorer {
                 }
             }
         }
-        NotificationCenter.default.post(name: .init("IOSBoxCredentialsChanged"), object: nil)
+        NotificationCenter.default.post(name: .iosBoxCredentialsChanged, object: nil)
     }
 }

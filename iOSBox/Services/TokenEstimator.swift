@@ -50,7 +50,7 @@ enum TokenEstimator {
     private static let cachedTavilyPresence: OSAllocatedUnfairLock<Bool?> = {
         let lock = OSAllocatedUnfairLock<Bool?>(initialState: nil)
         NotificationCenter.default.addObserver(
-            forName: Notification.Name("IOSBoxCredentialsChanged"),
+            forName: .iosBoxCredentialsChanged,
             object: nil,
             queue: nil
         ) { _ in
