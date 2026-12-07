@@ -50,7 +50,7 @@ public final class CASBlobStore: Sendable {
 
     public static func sha256Hex(of data: Data) -> String {
         let digest = SHA256.hash(data: data)
-        return digest.map { String(format: "%02x", $0) }.joined()
+        return digest.lowercaseHexString()
     }
 
     public static func isValidDigest(_ digest: String) -> Bool {
@@ -108,15 +108,16 @@ public final class CASBlobStore: Sendable {
 
     /// A verified backup may repair a truncated or corrupted pre-existing content file.
     public func restoreData(_ data: Data, digest: String) throws {
-        guard Self.sha256Hex(of: data) == digest else { throw CASBlobStoreError.invalidDigest }
+        guard Self.sha256Hex(of: data) == digest.lowercased() else { throw CASBlobStoreError.invalidDigest }
         try writeVerified(data, to: fileURL(forDigest: digest))
     }
 
     public func retainVerifiedBlob(digest: String) throws -> Bool {
         let url = try fileURL(forDigest: digest)
+        let normalizedDigest = digest.lowercased()
         return try withFileLock {
             guard let current = try? Data(contentsOf: url, options: [.mappedIfSafe]),
-                  Self.sha256Hex(of: current) == digest else { return false }
+                  Self.sha256Hex(of: current) == normalizedDigest else { return false }
             try FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
             return true
         }

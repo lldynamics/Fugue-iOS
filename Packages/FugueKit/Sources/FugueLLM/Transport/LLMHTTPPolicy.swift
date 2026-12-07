@@ -17,15 +17,7 @@ public final class SameOriginRedirectDelegate: NSObject, URLSessionTaskDelegate,
     public static let shared = SameOriginRedirectDelegate()
 
     public static func shouldAllowRedirect(from source: URL?, to next: URL?) -> Bool {
-        guard let source, let next,
-              let srcScheme = source.scheme?.lowercased(),
-              let dstScheme = next.scheme?.lowercased(),
-              srcScheme == dstScheme,
-              source.host?.lowercased() == next.host?.lowercased(),
-              effectivePort(of: source) == effectivePort(of: next) else {
-            return false
-        }
-        return true
+        BoundedHTTPRedirectPolicy.sameOrigin.allowsRedirect(from: source, to: next)
     }
 
     public func urlSession(
@@ -35,20 +27,13 @@ public final class SameOriginRedirectDelegate: NSObject, URLSessionTaskDelegate,
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        if Self.shouldAllowRedirect(from: response.url, to: request.url) {
-            completionHandler(request)
-        } else {
-            completionHandler(nil)
-        }
-    }
-
-    private static func effectivePort(of url: URL) -> Int? {
-        if let port = url.port { return port }
-        switch url.scheme?.lowercased() {
-        case "https": return 443
-        case "http": return 80
-        default: return nil
-        }
+        BoundedHTTPRedirectDelegate.sameOrigin.urlSession(
+            session,
+            task: task,
+            willPerformHTTPRedirection: response,
+            newRequest: request,
+            completionHandler: completionHandler
+        )
     }
 }
 
@@ -177,6 +162,52 @@ public enum LLMHTTPPolicy {
         return fullData
     }
 
+    public static func makeStreamingPOSTRequest(
+        for request: LLMChatRequest,
+        protocolType: APIProtocolType,
+        authHeader: (field: String, value: String)?,
+        extraHeaders: [(String, String)] = [],
+        body: [String: Any]
+    ) throws -> URLRequest {
+        let url = try EndpointResolver.chatEndpoint(
+            baseURL: request.baseURL,
+            protocolType: protocolType,
+            modelID: request.modelID
+        )
+        var urlRequest = URLRequest(url: url)
+        urlRequest.httpMethod = "POST"
+        urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        urlRequest.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        for (field, value) in extraHeaders {
+            urlRequest.setValue(value, forHTTPHeaderField: field)
+        }
+        if let authHeader, !authHeader.value.isEmpty {
+            urlRequest.setValue(authHeader.value, forHTTPHeaderField: authHeader.field)
+        }
+        applyCustomHeaders(request.customHeaders, to: &urlRequest)
+        urlRequest.httpBody = try JSONSerialization.data(withJSONObject: body)
+        return urlRequest
+    }
+
+    public static func consumeNonStreamingJSONIfNeeded(
+        bytes: URLSession.AsyncBytes,
+        response: URLResponse,
+        maximumBytes: Int = 16 * 1024 * 1024,
+        onActivity: @escaping @Sendable () -> Void,
+        continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation,
+        handle: (Data) throws -> Void
+    ) async throws -> Bool {
+        let contentType = (response as? HTTPURLResponse)?
+            .value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
+        guard contentType.contains("application/json"), !contentType.contains("event-stream") else {
+            return false
+        }
+        continuation.yield(.nonStreamingResponse)
+        let fullData = try await readNonStreamingData(bytes, maximumBytes: maximumBytes, onActivity: onActivity)
+        try handle(fullData)
+        return true
+    }
+
     public static func parseRetryAfter(from http: HTTPURLResponse, now: Date = Date()) -> TimeInterval? {
         if let rawMs = http.value(forHTTPHeaderField: "retry-after-ms")?.trimmingCharacters(in: .whitespacesAndNewlines),
            let ms = Double(rawMs), ms.isFinite, ms >= 0 {
@@ -189,11 +220,7 @@ public enum LLMHTTPPolicy {
         if let secs = Double(raw), secs.isFinite, secs >= 0 {
             return secs
         }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
-        if let date = formatter.date(from: raw) {
+        if let date = HTTPDateParser.parseRFC1123(raw) {
             return max(0, date.timeIntervalSince(now))
         }
         return nil
@@ -219,6 +246,26 @@ public enum LLMHTTPPolicy {
             return message
         }
         return "\(message) [Request ID: \(reqID)]"
+    }
+
+    public static func makeModelsGETRequest(
+        baseURL: String,
+        protocolType: APIProtocolType,
+        authHeader: (String, String)? = nil,
+        extraHeaders: [(String, String)] = [],
+        customHeaders: [CustomHeader]
+    ) throws -> URLRequest {
+        let url = try EndpointResolver.modelsEndpoint(baseURL: baseURL, protocolType: protocolType)
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        for (name, value) in extraHeaders {
+            req.setValue(value, forHTTPHeaderField: name)
+        }
+        if let authHeader {
+            req.setValue(authHeader.1, forHTTPHeaderField: authHeader.0)
+        }
+        applyCustomHeaders(customHeaders, to: &req)
+        return req
     }
 
     public static func redactedEndpointDisplay(_ raw: String) -> String {
@@ -247,23 +294,20 @@ public enum LLMHTTPPolicy {
         return raw.isEmpty ? String(localized: "请求被服务端拒绝") : redactSecrets(in: String(raw.prefix(600)))
     }
 
+    private static func firstNonEmpty(_ dict: [String: Any], keys: [String]) -> String? {
+        for key in keys {
+            if let value = dict[key] as? String, !value.isEmpty { return value }
+        }
+        return nil
+    }
+
     private static func extractMessage(fromErrorDict json: [String: Any]) -> String? {
-        if let errDict = json["error"] as? [String: Any] {
-            if let msg = errDict["message"] as? String, !msg.isEmpty { return msg }
-            if let msg = errDict["msg"] as? String, !msg.isEmpty { return msg }
-            if let detail = errDict["detail"] as? String, !detail.isEmpty { return detail }
+        if let errDict = json["error"] as? [String: Any],
+           let found = firstNonEmpty(errDict, keys: ["message", "msg", "detail"]) {
+            return found
         }
-        if let errStr = json["error"] as? String, !errStr.isEmpty {
-            return errStr
-        }
-        if let msg = json["message"] as? String, !msg.isEmpty {
-            return msg
-        }
-        if let msg = json["msg"] as? String, !msg.isEmpty {
-            return msg
-        }
-        if let detail = json["detail"] as? String, !detail.isEmpty {
-            return detail
+        if let found = firstNonEmpty(json, keys: ["error", "message", "msg", "detail"]) {
+            return found
         }
         if let detailList = json["detail"] as? [[String: Any]], !detailList.isEmpty {
             let parts = detailList.prefix(3).compactMap { item -> String? in

@@ -1,3 +1,4 @@
+import FugueCore
 import CryptoKit
 import Foundation
 import SQLite3
@@ -23,12 +24,14 @@ final class SQLiteSearchDatabase {
     static let transientDestructor = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
     let databaseURL: URL?
+    private let readOnly: Bool
     private var dbBox: SQLiteHandleBox?
     private var db: OpaquePointer? { dbBox?.pointer }
     private var walBackupExclusionApplied = false
 
-    init(databaseURL: URL?) {
+    init(databaseURL: URL?, readOnly: Bool = false) {
         self.databaseURL = databaseURL
+        self.readOnly = readOnly
     }
 
     static func defaultDatabaseURL() -> URL? {
@@ -38,7 +41,7 @@ final class SQLiteSearchDatabase {
     }
 
     static func textHashHex(_ text: String) -> String {
-        SHA256.hash(data: Data(text.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+        SHA256.hash(data: Data(text.utf8)).prefix(16).lowercaseHexString()
     }
 
     // MARK: - Lifecycle & Schema Migration
@@ -53,60 +56,44 @@ final class SQLiteSearchDatabase {
     private func openAndInitialize() throws -> OpaquePointer {
         let path: String
         if let databaseURL {
-            try FileManager.default.createDirectory(
-                at: databaseURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
+            if !readOnly {
+                try FileManager.default.createDirectory(at: databaseURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            }
             path = databaseURL.path
         } else {
             path = ":memory:"
         }
 
+        return try open(at: path, canRepair: !readOnly && databaseURL != nil)
+    }
+
+    private func open(at path: String, canRepair: Bool) throws -> OpaquePointer {
         var handle: OpaquePointer?
-        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
-        let openResult = sqlite3_open_v2(path, &handle, flags, nil)
-        guard openResult == SQLITE_OK, let opened = handle else {
+        let access = readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE
+        let flags = access | SQLITE_OPEN_FULLMUTEX
+        let rc = sqlite3_open_v2(path, &handle, flags, nil)
+        guard rc == SQLITE_OK, let opened = handle else {
             if let handle { sqlite3_close_v2(handle) }
-            if let databaseURL {
+            if canRepair, isCorruptionCode(rc), let databaseURL {
                 removeDatabaseFiles(at: databaseURL)
-                var retryHandle: OpaquePointer?
-                guard sqlite3_open_v2(path, &retryHandle, flags, nil) == SQLITE_OK, let retried = retryHandle else {
-                    if let retryHandle { sqlite3_close_v2(retryHandle) }
-                    throw FTSDatabaseError.openFailed
-                }
-                do {
-                    try configureAndMigrate(retried)
-                    applyFileProtectionIfNeeded()
-                    return retried
-                } catch {
-                    sqlite3_close_v2(retried)
-                    throw error
-                }
+                return try open(at: path, canRepair: false)
             }
             throw FTSDatabaseError.openFailed
         }
-
         do {
-            try configureAndMigrate(opened)
-            applyFileProtectionIfNeeded()
+            try exec(opened, "PRAGMA busy_timeout = 3000;")
+            if !readOnly {
+                try configureAndMigrate(opened)
+                applyFileProtectionIfNeeded()
+                SearchRebuildScratchFile.removeAbandonedFiles()
+            }
             return opened
         } catch {
+            let corrupted = isCorruptionCode(sqlite3_extended_errcode(opened))
             sqlite3_close_v2(opened)
-            if let databaseURL {
+            if canRepair, corrupted, let databaseURL {
                 removeDatabaseFiles(at: databaseURL)
-                var fresh: OpaquePointer?
-                guard sqlite3_open_v2(path, &fresh, flags, nil) == SQLITE_OK, let freshOpened = fresh else {
-                    if let fresh { sqlite3_close_v2(fresh) }
-                    throw error
-                }
-                do {
-                    try configureAndMigrate(freshOpened)
-                    applyFileProtectionIfNeeded()
-                    return freshOpened
-                } catch {
-                    sqlite3_close_v2(freshOpened)
-                    throw error
-                }
+                return try open(at: path, canRepair: false)
             }
             throw error
         }
@@ -137,25 +124,43 @@ final class SQLiteSearchDatabase {
     }
 
     private func configureAndMigrate(_ handle: OpaquePointer) throws {
-        try exec(handle, "PRAGMA busy_timeout = 3000;")
         if databaseURL != nil {
             try exec(handle, "PRAGMA journal_mode = WAL;")
             try exec(handle, "PRAGMA synchronous = NORMAL;")
         }
         try exec(handle, "PRAGMA temp_store = MEMORY;")
 
-        let currentVersion = querySingleInt32(handle, sql: "PRAGMA user_version;") ?? 0
-        if currentVersion != Self.schemaVersion {
-            try exec(handle, """
-            DROP TABLE IF EXISTS search_docs;
-            DROP TABLE IF EXISTS search_meta;
-            DROP TABLE IF EXISTS rag_volumes;
-            DROP TABLE IF EXISTS rag_chunks;
-            DROP TABLE IF EXISTS rag_chunks_fts;
-            DROP TABLE IF EXISTS index_state;
-            """)
+        let currentVersion = try readableSchemaVersion(handle)
+        guard currentVersion != Self.schemaVersion else {
+            try createSchema(handle)
+            return
         }
+        try withTransaction(handle) {
+            // Another opener can finish migration while this connection waits for the writer.
+            guard try readableSchemaVersion(handle) != Self.schemaVersion else { return }
+            try exec(handle, """
+                DROP TABLE IF EXISTS search_docs;
+                DROP TABLE IF EXISTS search_meta;
+                DROP TABLE IF EXISTS rag_volumes;
+                DROP TABLE IF EXISTS rag_chunks;
+                DROP TABLE IF EXISTS rag_chunks_fts;
+                DROP TABLE IF EXISTS index_state;
+                """)
+            try createSchema(handle)
+            try exec(handle, "PRAGMA user_version = \(Self.schemaVersion);")
+        }
+        if databaseURL != nil { try? exec(handle, "PRAGMA wal_checkpoint(TRUNCATE);") }
+    }
 
+    private func readableSchemaVersion(_ handle: OpaquePointer) throws -> Int32 {
+        let version = try requiredInt32(handle, sql: "PRAGMA user_version;")
+        guard version <= Self.schemaVersion else {
+            throw FTSDatabaseError.executionFailed("Unsupported search schema version \(version)")
+        }
+        return version
+    }
+
+    private func createSchema(_ handle: OpaquePointer) throws {
         try exec(handle, """
         CREATE VIRTUAL TABLE IF NOT EXISTS search_docs USING fts5(
             title_tokens,
@@ -228,13 +233,6 @@ final class SQLiteSearchDatabase {
             value TEXT NOT NULL
         );
         """)
-
-        if currentVersion != Self.schemaVersion {
-            try exec(handle, "PRAGMA user_version = \(Self.schemaVersion);")
-            if databaseURL != nil {
-                try? exec(handle, "PRAGMA wal_checkpoint(TRUNCATE);")
-            }
-        }
     }
 
     // MARK: - Introspection, Index State & Maintenance
@@ -309,12 +307,12 @@ final class SQLiteSearchDatabase {
 
     // MARK: - Transactions & Low-Level SQLite Helpers
 
-    func withTransaction(_ handle: OpaquePointer, _ body: () throws -> Void) throws {
-        try exec(handle, "BEGIN IMMEDIATE;")
+    func withTransaction(_ handle: OpaquePointer, deferred: Bool = false, _ body: () throws -> Void) throws {
+        try exec(handle, deferred ? "BEGIN;" : "BEGIN IMMEDIATE;")
         do {
             try body()
             try exec(handle, "COMMIT;")
-            if !walBackupExclusionApplied {
+            if !readOnly && !walBackupExclusionApplied {
                 walBackupExclusionApplied = true
                 applyFileProtectionIfNeeded()
             }
@@ -327,10 +325,12 @@ final class SQLiteSearchDatabase {
     }
 
     func discardCorruptedDatabase(_ handle: OpaquePointer) {
-        guard db == handle else { return }
+        // A malformed attached scratch file reports SQLITE_CORRUPT on the same handle.
+        // Discard that generation first. A subsequent main-only operation can confirm corruption.
+        guard db == handle, sqlite3_db_filename(handle, "staging") == nil else { return }
         dbBox = nil
         walBackupExclusionApplied = false
-        if let databaseURL {
+        if !readOnly, let databaseURL {
             removeDatabaseFiles(at: databaseURL)
         }
     }
@@ -381,6 +381,15 @@ final class SQLiteSearchDatabase {
         try checkStepTerminal(handle, rc)
     }
 
+    func requiredInt32(_ handle: OpaquePointer, sql: String) throws -> Int32 {
+        let stmt = try prepare(handle, sql)
+        defer { sqlite3_finalize(stmt) }
+        let rc = sqlite3_step(stmt)
+        try checkStepTerminal(handle, rc)
+        guard rc == SQLITE_ROW else { throw FTSDatabaseError.executionFailed("SQLite returned no value") }
+        return sqlite3_column_int(stmt, 0)
+    }
+
     func querySingleInt32(_ handle: OpaquePointer, sql: String) -> Int32? {
         guard let stmt = try? prepare(handle, sql) else { return nil }
         defer { sqlite3_finalize(stmt) }
@@ -410,6 +419,25 @@ final class SQLiteSearchDatabase {
         } else {
             sqlite3_bind_null(stmt, index)
         }
+    }
+
+    func bindDocument(_ doc: FTSIndexedDocument, to stmt: OpaquePointer) {
+        bindText(stmt, 1, doc.docKey)
+        bindText(stmt, 2, doc.entityType.rawValue)
+        bindText(stmt, 3, doc.parentID)
+        bindText(stmt, 4, doc.itemID)
+        bindText(stmt, 5, doc.title)
+        bindText(stmt, 6, doc.subtitle)
+        bindOptionalText(stmt, 7, doc.folderTag)
+        sqlite3_bind_int(stmt, 8, doc.isBookmarked ? 1 : 0)
+        sqlite3_bind_int(stmt, 9, doc.isOtherBranch ? 1 : 0)
+        bindOptionalText(stmt, 10, doc.role)
+        bindOptionalText(stmt, 11, doc.speaker)
+        bindOptionalInt(stmt, 12, doc.chapterIndex)
+        bindOptionalInt(stmt, 13, doc.utf16Offset)
+        sqlite3_bind_double(stmt, 14, doc.createdAt.timeIntervalSince1970)
+        sqlite3_bind_double(stmt, 15, doc.updatedAt.timeIntervalSince1970)
+        bindText(stmt, 16, doc.fingerprint)
     }
 
     func columnString(_ stmt: OpaquePointer, _ index: Int32) -> String {

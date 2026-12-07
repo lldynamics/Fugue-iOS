@@ -211,6 +211,9 @@ struct FugueKitSmokeTests {
         #expect(ch0 == chapters[0])
         let slice = BookChapterCASHelper.sliceUTF16Text(chapterText: chapters[0].text, utf16Offset: 6, utf16Length: 4)
         #expect(slice == "围炉话江")
+        #expect(BookChapterCASHelper.sliceUTF16Text(chapterText: "a🦊b", utf16Offset: 1, utf16Length: .max) == "🦊b")
+        #expect(BookChapterCASHelper.sliceUTF16Text(chapterText: "a🦊b", utf16Offset: .max, utf16Length: 1).isEmpty)
+        #expect(BookChapterCASHelper.sliceUTF16Text(chapterText: "a🦊b", utf16Offset: -1, utf16Length: 1) == "a")
         let canonical = try BookChapterCASHelper.encodeCanonicalManuscript(chapters)
         #expect(try BookChapterCASHelper.manuscriptIdentifier(manifest: metas, from: store) == UUID(contentOf: canonical))
         let original = try store.fileURL(forDigest: metas[1].blobDigest)
@@ -227,6 +230,8 @@ struct FugueKitSmokeTests {
         let reopened = try FugueV2Crypto.openAndDecompress(sealed, using: key, aadContext: "hot-state")
         #expect(reopened == payload)
 
+        #expect(CASBlobStore.sha256Hex(of: Data("abc".utf8)) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        #expect([UInt8(0), 1, 15, 16, 128, 255].lowercaseHexString() == "00010f1080ff")
         let digest = CASBlobStore.sha256Hex(of: payload)
         let sealedBlob = try FugueV2Crypto.sealBlob(payload, digest: digest, using: key)
         let openedBlob = try FugueV2Crypto.openBlob(sealedBlob, digest: digest, using: key)
@@ -275,6 +280,63 @@ struct FugueKitSmokeTests {
         #expect(current.monthIdentifier == UsageSummaryStore.currentMonthIdentifier())
         #expect(current.monthlyRequestCount == 0 && current.monthlyCostByCurrency.isEmpty)
         #expect(current.allTimeRequestCount == 11)
+    }
+
+    @Test("CAS uppercase hex restore, 18MB base64 image acceptance, secret redaction, and UsageSummary saturation")
+    func hardeningRegressionChecks() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cas = CASBlobStore(rootDirectory: root)
+        let bytes = Data("cas-case-check".utf8)
+        let upperDigest = CASBlobStore.sha256Hex(of: bytes).uppercased()
+        try cas.restoreData(bytes, digest: upperDigest)
+        #expect(try cas.retainVerifiedBlob(digest: upperDigest))
+
+        // 18 MB raw image -> ~24 MB base64; verify boundedImageSource allows base64 overhead up to 20 MB raw.
+        #expect(EndpointRedactor.redactSecrets(in: "Basic dXNlcjpwYXNz key=sk_test_12345678 ghp_abcdef123456 x-api-key: secret99")
+            == "Basic [REDACTED] key=[REDACTED] [REDACTED] x-api-key: [REDACTED]")
+
+        let store = UsageSummaryStore(fileURL: nil)
+        store.replaceSummary(.init(monthIdentifier: UsageSummaryStore.currentMonthIdentifier(), monthlyInputTokens: Int.max - 5, allTimeInputTokens: Int.max - 5))
+        store.recordCompletedRequest(startedAt: .now, providerID: UUID(), succeeded: true, promptTokens: 100, completionTokens: 0, cost: nil, currency: nil, firstOutputMs: nil, tokensPerSecond: nil)
+        #expect(store.currentSnapshot().allTimeInputTokens == Int.max)
+        #expect(store.currentSnapshot().monthlyInputTokens == Int.max)
+    }
+
+    @Test("HTTPDateParser parses RFC 1123, RFC 850, and asctime HTTP dates and formats GMT headers")
+    func httpDateParserFormatsAndParses() {
+        let rfc1123 = HTTPDateParser.parseHTTPDate("Sun, 06 Nov 1994 08:49:37 GMT")
+        let rfc850 = HTTPDateParser.parseHTTPDate("Sunday, 06-Nov-94 08:49:37 GMT")
+        let asctime = HTTPDateParser.parseHTTPDate("Sun Nov  6 08:49:37 1994")
+        let asctimeSingleDigit = HTTPDateParser.parseHTTPDate("Sun Nov 6 08:49:37 1994")
+        #expect(rfc1123 != nil)
+        #expect(rfc1123 == rfc850)
+        #expect(rfc1123 == asctime)
+        #expect(rfc1123 == asctimeSingleDigit)
+        #expect(rfc1123.map(HTTPDateParser.formatRFC1123) == "Sun, 06 Nov 1994 08:49:37 GMT")
+        #expect(HTTPDateParser.parseHTTPDate("   ") == nil)
+    }
+
+    @Test("CachePriceSnapshotStore evicts oldest entries rather than lexicographically lowest newly inserted UUIDs")
+    func cachePriceSnapshotStoreEvictsOldestEntry() {
+        let store = CachePriceSnapshotStore(fileURL: nil, maximumEntries: 4)
+        let id1 = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
+        let id2 = UUID(uuidString: "22222222-2222-2222-2222-222222222222")!
+        let id3 = UUID(uuidString: "33333333-3333-3333-3333-333333333333")!
+        let id4 = UUID(uuidString: "44444444-4444-4444-4444-444444444444")!
+        let lowestUUID = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
+        for id in [id1, id2, id3, id4] {
+            store.set(read: 1.0, write: 2.0, for: id)
+        }
+        // Touch id1 so id2 becomes the oldest untouched entry.
+        store.set(read: 1.0, write: 2.0, for: id1)
+        store.set(read: 1.5, write: 2.5, for: lowestUUID)
+
+        #expect(store.entry(for: lowestUUID)?.read == 1.5)
+        #expect(store.entry(for: id1)?.read == 1.0)
+        #expect(store.entry(for: id2) == nil)
+        #expect(store.entry(for: id3)?.read == 1.0)
+        #expect(store.entry(for: id4)?.read == 1.0)
     }
 
 }

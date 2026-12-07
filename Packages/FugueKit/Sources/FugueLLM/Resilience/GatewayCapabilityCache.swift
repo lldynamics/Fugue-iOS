@@ -63,7 +63,25 @@ public final class GatewayCapabilityCache: Sendable {
         let cleanModel = modelID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let raw = "\(protocolType.rawValue)|\(cleanURL)|\(cleanModel)"
         let digest = SHA256.hash(data: Data(raw.utf8))
-        return digest.map { String(format: "%02x", $0) }.joined()
+        return digest.lowercaseHexString()
+    }
+
+    public func unsupportedFeatures(
+        protocolType: APIProtocolType,
+        baseURL: String,
+        modelID: String,
+        now: Date = Date()
+    ) -> Set<GatewayUnsupportedFeature> {
+        let key = Self.cacheKey(protocolType: protocolType, baseURL: baseURL, modelID: modelID)
+        return entries.withLock { map in
+            guard let entry = map[key] else { return [] }
+            if now.timeIntervalSince(entry.updatedAt) > ttlSeconds {
+                map.removeValue(forKey: key)
+                persist(map)
+                return []
+            }
+            return entry.features
+        }
     }
 
     public func isUnsupported(
@@ -73,17 +91,12 @@ public final class GatewayCapabilityCache: Sendable {
         modelID: String,
         now: Date = Date()
     ) -> Bool {
-        let key = Self.cacheKey(protocolType: protocolType, baseURL: baseURL, modelID: modelID)
-        let (result, snapshotToPersist) = entries.withLock { map -> (Bool, [String: Entry]?) in
-            guard let entry = map[key] else { return (false, nil) }
-            if now.timeIntervalSince(entry.updatedAt) > ttlSeconds {
-                map.removeValue(forKey: key)
-                return (false, map)
-            }
-            return (entry.features.contains(feature), nil)
-        }
-        if let snapshotToPersist { persist(snapshotToPersist) }
-        return result
+        unsupportedFeatures(
+            protocolType: protocolType,
+            baseURL: baseURL,
+            modelID: modelID,
+            now: now
+        ).contains(feature)
     }
 
     public func markUnsupported(
@@ -95,7 +108,7 @@ public final class GatewayCapabilityCache: Sendable {
     ) {
         guard !features.isEmpty else { return }
         let key = Self.cacheKey(protocolType: protocolType, baseURL: baseURL, modelID: modelID)
-        let snapshot = entries.withLock { map -> [String: Entry] in
+        entries.withLock { map in
             var merged = map[key]?.features ?? []
             merged.formUnion(features)
             map[key] = Entry(features: merged, updatedAt: now)
@@ -105,14 +118,15 @@ public final class GatewayCapabilityCache: Sendable {
                     map.removeValue(forKey: k)
                 }
             }
-            return map
+            persist(map)
         }
-        persist(snapshot)
     }
 
     public func clearAll() {
-        entries.withLock { $0.removeAll() }
-        defaults?.removeObject(forKey: Self.storageKey)
+        entries.withLock {
+            $0.removeAll()
+            defaults?.removeObject(forKey: Self.storageKey)
+        }
     }
 
     public func degradedModelCount(protocolType: APIProtocolType, baseURL: String, modelIDs: [String], now: Date = Date()) -> Int {
@@ -130,21 +144,20 @@ public final class GatewayCapabilityCache: Sendable {
     public func clear(protocolType: APIProtocolType, baseURL: String, modelIDs: [String]) -> Int {
         let keys = Set(modelIDs.map { Self.cacheKey(protocolType: protocolType, baseURL: baseURL, modelID: $0) })
         guard !keys.isEmpty else { return 0 }
-        let (removed, snapshot) = entries.withLock { map -> (Int, [String: Entry]?) in
+        return entries.withLock { map -> Int in
             var removed = 0
             for key in keys where map.removeValue(forKey: key) != nil {
                 removed += 1
             }
-            return (removed, removed > 0 ? map : nil)
-        }
-        if let snapshot {
-            if snapshot.isEmpty {
-                defaults?.removeObject(forKey: Self.storageKey)
-            } else {
-                persist(snapshot)
+            if removed > 0 {
+                if map.isEmpty {
+                    defaults?.removeObject(forKey: Self.storageKey)
+                } else {
+                    persist(map)
+                }
             }
+            return removed
         }
-        return removed
     }
 
     private func persist(_ snapshot: [String: Entry]) {

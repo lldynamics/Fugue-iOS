@@ -10,64 +10,45 @@ public enum APIProtocolType: String, Codable, CaseIterable, Identifiable, Sendab
 
     public var displayName: String {
         switch self {
-        case .openAICompatible:
-            return String(localized: "OpenAI 兼容协议")
-        case .openAIResponses:
-            return String(localized: "OpenAI Responses API")
-        case .anthropic:
-            return String(localized: "Anthropic Claude 原生")
-        case .gemini:
-            return String(localized: "Google Gemini 原生")
+        case .openAICompatible: String(localized: "OpenAI 兼容协议")
+        case .openAIResponses: String(localized: "OpenAI Responses API")
+        case .anthropic: String(localized: "Anthropic Claude 原生")
+        case .gemini: String(localized: "Google Gemini 原生")
         }
     }
 
     public var shortBadge: String {
         switch self {
-        case .openAICompatible:
-            return "Chat Completions"
-        case .openAIResponses:
-            return "Responses API"
-        case .anthropic:
-            return "Claude"
-        case .gemini:
-            return "Gemini"
+        case .openAICompatible: "Chat Completions"
+        case .openAIResponses: "Responses API"
+        case .anthropic: "Claude"
+        case .gemini: "Gemini"
         }
     }
 
     public var subtitle: String {
         switch self {
-        case .openAICompatible:
-            return String(localized: "支持 OpenAI / DeepSeek / OpenRouter / 硅基流动 / Ollama / 各类中转站")
-        case .openAIResponses:
-            return String(localized: "使用 /v1/responses 新一代接口，支持推理摘要、原生联网检索与多轮工具调用")
-        case .anthropic:
-            return String(localized: "使用 /v1/messages 接口，原生支持 Extended Thinking 与 PDF 文档")
-        case .gemini:
-            return String(localized: "使用 streamGenerateContent 接口，原生支持多模态与思考链")
+        case .openAICompatible: String(localized: "支持 OpenAI / DeepSeek / OpenRouter / 硅基流动 / Ollama / 各类中转站")
+        case .openAIResponses: String(localized: "使用 /v1/responses 新一代接口，支持推理摘要、原生联网检索与多轮工具调用")
+        case .anthropic: String(localized: "使用 /v1/messages 接口，原生支持 Extended Thinking 与 PDF 文档")
+        case .gemini: String(localized: "使用 streamGenerateContent 接口，原生支持多模态与思考链")
         }
     }
 
     public var defaultBaseURL: String {
         switch self {
-        case .openAICompatible, .openAIResponses:
-            return "https://api.openai.com/v1"
-        case .anthropic:
-            return "https://api.anthropic.com/v1"
-        case .gemini:
-            return "https://generativelanguage.googleapis.com/v1beta"
+        case .openAICompatible, .openAIResponses: "https://api.openai.com/v1"
+        case .anthropic: "https://api.anthropic.com/v1"
+        case .gemini: "https://generativelanguage.googleapis.com/v1beta"
         }
     }
 
     public var symbolName: String {
         switch self {
-        case .openAICompatible:
-            return "point.3.connected.trianglepath.dotted"
-        case .openAIResponses:
-            return "bolt.horizontal.circle"
-        case .anthropic:
-            return "sparkles"
-        case .gemini:
-            return "wand.and.stars"
+        case .openAICompatible: "point.3.connected.trianglepath.dotted"
+        case .openAIResponses: "bolt.horizontal.circle"
+        case .anthropic: "sparkles"
+        case .gemini: "wand.and.stars"
         }
     }
 }
@@ -98,11 +79,14 @@ public struct CustomHeader: Codable, Hashable, Identifiable, Sendable {
         isSecret = try c.decodeIfPresent(Bool.self, forKey: .isSecret) ?? false
     }
 
+    private static let sensitiveSubstrings = [
+        "authorization", "api-key", "apikey", "api_key", "token", "secret", "cookie", "password", "x-key"
+    ]
+
     /// Header names that typically carry credentials.
     public static func looksSensitive(_ key: String) -> Bool {
         let lower = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return lower == "x-auth" || lower.hasSuffix("-key") || ["authorization", "api-key", "apikey", "api_key", "token", "secret", "cookie", "password", "x-key"]
-            .contains { lower.contains($0) }
+        return lower == "x-auth" || lower.hasSuffix("-key") || sensitiveSubstrings.contains { lower.contains($0) }
     }
 }
 
@@ -129,12 +113,12 @@ public enum ModelMediaFeature: String, CaseIterable, Sendable {
 
     public var title: String {
         switch self {
-        case .imageInput: return String(localized: "图像输入")
-        case .imageOutput: return String(localized: "图像输出")
-        case .audioInput: return String(localized: "语音输入")
-        case .audioOutput: return String(localized: "语音输出")
-        case .videoInput: return String(localized: "视频输入")
-        case .videoOutput: return String(localized: "视频输出")
+        case .imageInput: String(localized: "图像输入")
+        case .imageOutput: String(localized: "图像输出")
+        case .audioInput: String(localized: "语音输入")
+        case .audioOutput: String(localized: "语音输出")
+        case .videoInput: String(localized: "视频输入")
+        case .videoOutput: String(localized: "视频输出")
         }
     }
 }
@@ -250,25 +234,26 @@ public struct ModelSpec: Codable, Hashable, Identifiable, Sendable {
         return capabilities
     }
 
+    private static let reasoningKeywords = [
+        "reasoner", "r1", "deepseek-flash", "deepseek-v4", "qwq", "o1", "o3", "o4", "gpt-5", "gpt-6", "thinking", "magistral", "qwen3",
+        "claude-3-7", "claude-sonnet-4", "claude-opus-4", "claude-haiku-4", "claude-4",
+        "claude-sonnet-5", "claude-opus-5", "claude-haiku-5", "claude-fable-5", "gemini-2.5", "gemini-3", "gemini-4"
+    ]
+    private static let visionKeywords = [
+        "gpt-4", "gpt-5", "gpt-6", "o1", "o3", "o4", "claude", "gemini", "vl", "vision", "pixtral", "qvq", "omni", "deepseek-flash", "deepseek-v4.1-flash"
+    ]
+
     /// Default for newly added models; users can toggle it per model. This flag decides
     /// whether thinking / reasoning parameters are sent to the API.
     public static func inferReasoningSupport(modelID: String) -> Bool {
         let lower = modelID.lowercased()
-        let keywords = [
-            "reasoner", "r1", "deepseek-flash", "deepseek-v4", "qwq", "o1", "o3", "o4", "gpt-5", "gpt-6", "thinking", "magistral", "qwen3",
-            "claude-3-7", "claude-sonnet-4", "claude-opus-4", "claude-haiku-4", "claude-4",
-            "claude-sonnet-5", "claude-opus-5", "claude-haiku-5", "claude-fable-5", "gemini-2.5", "gemini-3", "gemini-4"
-        ]
-        return keywords.contains { lower.contains($0) }
+        return reasoningKeywords.contains { lower.contains($0) }
     }
 
     public static func inferVisionSupport(modelID: String) -> Bool {
         let lower = modelID.lowercased()
-        if lower.contains("deepseek-chat") || lower.contains("deepseek-reasoner") {
-            return false
-        }
-        let keywords = ["gpt-4", "gpt-5", "gpt-6", "o1", "o3", "o4", "claude", "gemini", "vl", "vision", "pixtral", "qvq", "omni", "deepseek-flash", "deepseek-v4.1-flash"]
-        return keywords.contains { lower.contains($0) }
+        if lower.contains("deepseek-chat") || lower.contains("deepseek-reasoner") { return false }
+        return visionKeywords.contains { lower.contains($0) }
     }
 }
 
@@ -282,9 +267,7 @@ public struct ResolvedModelTarget: Codable, Hashable, Identifiable, Sendable {
     public var supportsVision: Bool
     public var supportsReasoning: Bool
 
-    public var id: String {
-        "\(providerID.uuidString)::\(modelID)"
-    }
+    public var id: String { "\(providerID.uuidString)::\(modelID)" }
 
     public init(
         providerID: UUID,

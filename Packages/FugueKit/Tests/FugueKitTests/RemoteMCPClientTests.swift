@@ -67,6 +67,11 @@ struct RemoteMCPClientTests {
         let server = MCPServerConfig(name: "GitHub", endpointURL: "https://mcp.github.example/mcp")
         let longName = "create_or_update_repository_pull_request_review_comment_with_extra_long_suffix"
         let toolID = server.namespacedToolName(for: longName)
+        #expect(toolID != server.namespacedToolName(for: longName + "_v2"))
+        #expect(server.namespacedToolName(for: "a.b") != server.namespacedToolName(for: "a_b"))
+        var other = server
+        other.id = UUID(uuidString: server.id.uuidString.prefix(8) + "-0000-4000-8000-000000000001")!
+        #expect(toolID != other.namespacedToolName(for: longName))
         #expect(toolID.count <= 64)
         #expect(toolID.hasPrefix("mcp__\(server.shortPrefix)__"))
         #expect(toolID.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") })

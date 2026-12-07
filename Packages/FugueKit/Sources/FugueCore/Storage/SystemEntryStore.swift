@@ -26,21 +26,21 @@ public enum SystemEntryLocation {
     public static var sharedAuthorizationNotification: CFNotificationName { CFNotificationName("com.iosbox.share.authorizationChanged" as CFString) }
     public static let authorizationEpochKey = "com.iosbox.share.authorizationEpoch"
     private static let authorizationDeadlineKey = "com.iosbox.share.authorizationDeadline"
-    public static var authorizationEpoch: String? {
-        UserDefaults(suiteName: groupID)?.string(forKey: authorizationEpochKey)
-    }
+    private static var sharedDefaults: UserDefaults? { UserDefaults(suiteName: groupID) }
+
+    public static var authorizationEpoch: String? { sharedDefaults?.string(forKey: authorizationEpochKey) }
 
     public static func invalidateAuthorization() {
-        UserDefaults(suiteName: groupID)?.set(UUID().uuidString, forKey: authorizationEpochKey)
+        sharedDefaults?.set(UUID().uuidString, forKey: authorizationEpochKey)
         notifyAuthorizationChanged()
     }
 
     public static var authorizationDeadline: Date? {
-        UserDefaults(suiteName: groupID)?.object(forKey: authorizationDeadlineKey) as? Date
+        sharedDefaults?.object(forKey: authorizationDeadlineKey) as? Date
     }
 
     public static func setAuthorizationDeadline(_ deadline: Date?) {
-        let defaults = UserDefaults(suiteName: groupID)
+        let defaults = sharedDefaults
         guard (defaults?.object(forKey: authorizationDeadlineKey) as? Date) != deadline else { return }
         defaults?.set(deadline, forKey: authorizationDeadlineKey)
         notifyAuthorizationChanged()
@@ -50,9 +50,7 @@ public enum SystemEntryLocation {
         CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), sharedAuthorizationNotification, nil, nil, true)
     }
 
-    public static var isSharedAppLockEnabled: Bool {
-        UserDefaults(suiteName: groupID)?.bool(forKey: WidgetSnapshotStore.sharedLockKey) == true
-    }
+    public static var isSharedAppLockEnabled: Bool { sharedDefaults?.bool(forKey: WidgetSnapshotStore.sharedLockKey) == true }
 
     public static func sharedDirectory() throws -> URL {
         guard let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID) else {
@@ -170,24 +168,28 @@ public struct SharedConnectionKeychain: Sendable {
         self.groupID = groupID
     }
 
+    private var baseQuery: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccessGroup as String: groupID]
+    }
+
     private func query(_ id: UUID) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-         kSecAttrAccount as String: id.uuidString, kSecAttrAccessGroup as String: groupID]
+        var q = baseQuery
+        q[kSecAttrAccount as String] = id.uuidString
+        return q
     }
 
     public func save(_ connection: SharedConnection, id: UUID) throws {
         let encoded = try JSONEncoder().encode(connection)
+        let secretAttributes: [String: Any] = [
+            kSecValueData as String: encoded,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]
         let matchQuery = query(id)
         var addQuery = matchQuery
-        addQuery[kSecValueData as String] = encoded
-        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        for (key, value) in secretAttributes { addQuery[key] = value }
         var status = SecItemAdd(addQuery as CFDictionary, nil)
         if status == errSecDuplicateItem {
-            let attributes: [String: Any] = [
-                kSecValueData as String: encoded,
-                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            ]
-            status = SecItemUpdate(matchQuery as CFDictionary, attributes as CFDictionary)
+            status = SecItemUpdate(matchQuery as CFDictionary, secretAttributes as CFDictionary)
         }
         guard status == errSecSuccess else { throw SystemEntryError.credentials(status) }
     }
@@ -205,13 +207,9 @@ public struct SharedConnectionKeychain: Sendable {
     public func delete(id: UUID) { SecItemDelete(query(id) as CFDictionary) }
 
     public func sweep(retaining activeIDs: Set<UUID>) {
-        let q: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccessGroup as String: groupID,
-            kSecReturnAttributes as String: true,
-            kSecMatchLimit as String: kSecMatchLimitAll
-        ]
+        var q = baseQuery
+        q[kSecReturnAttributes as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitAll
         var result: AnyObject?
         let status = SecItemCopyMatching(q as CFDictionary, &result)
         guard status == errSecSuccess, let rows = result as? [[String: Any]] else { return }
@@ -278,7 +276,9 @@ public struct SystemEntryStore: Sendable {
         try write(encoder.encode(fitting), to: directory.appendingPathComponent("models.json"))
     }
 
+    private static let sidecarPrefix = "__SIDECAR__:"
     private var draftInbox: URL { directory.appendingPathComponent("PendingDrafts", isDirectory: true) }
+    private var resultsDirectory: URL { directory.appendingPathComponent("Results", isDirectory: true) }
 
     private func sidecarURL(draftID: UUID, attachmentID: UUID) -> URL {
         draftInbox.appendingPathComponent("\(draftID.uuidString)-\(attachmentID.uuidString).blob")
@@ -304,16 +304,13 @@ public struct SystemEntryStore: Sendable {
                     let blobURL = sidecarURL(draftID: draft.id, attachmentID: att.id)
                     try write(rawBytes, to: blobURL)
                     writtenSidecars.append(blobURL)
-                    att.dataBase64 = "__SIDECAR__:\(att.id.uuidString)"
+                    att.dataBase64 = "\(Self.sidecarPrefix)\(att.id.uuidString)"
                 }
                 slimAttachments.append(att)
             }
             let slimDraft = SharedDraftEntry(
-                id: draft.id,
-                createdAt: draft.createdAt,
-                title: draft.title,
-                text: draft.text,
-                attachments: slimAttachments
+                id: draft.id, createdAt: draft.createdAt, title: draft.title,
+                text: draft.text, attachments: slimAttachments
             )
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.withoutEscapingSlashes]
@@ -327,9 +324,7 @@ public struct SystemEntryStore: Sendable {
     }
 
     public func draftFiles() throws -> [URL] {
-        guard FileManager.default.fileExists(atPath: draftInbox.path) else { return [] }
-        return try FileManager.default.contentsOfDirectory(at: draftInbox, includingPropertiesForKeys: nil)
-            .filter { $0.pathExtension == "json" }
+        try jsonFiles(in: draftInbox)
     }
 
     public func sweepOrphanedDraftBlobs(now: Date = Date(), minimumAge: TimeInterval = 180) {
@@ -337,11 +332,14 @@ public struct SystemEntryStore: Sendable {
             at: draftInbox,
             includingPropertiesForKeys: [.contentModificationDateKey]
         ) else { return }
-        let activeDraftStems = Set(all.filter { $0.pathExtension == "json" }.map { $0.deletingPathExtension().lastPathComponent })
+        let activeStems = all.compactMap { $0.pathExtension == "json" ? $0.deletingPathExtension().lastPathComponent : nil }
+        let uuidStems = Set(activeStems.filter { $0.count == 36 })
+        let otherPrefixes = activeStems.filter { $0.count != 36 }.map { $0 + "-" }
         for candidate in all where candidate.pathExtension == "blob" {
             let name = candidate.deletingPathExtension().lastPathComponent
-            let hasParent = activeDraftStems.contains { name.hasPrefix($0 + "-") }
-            guard !hasParent else { continue }
+            let hasUUIDParent = name.count > 36 && name[name.index(name.startIndex, offsetBy: 36)] == "-"
+                && uuidStems.contains(String(name.prefix(36)))
+            guard !hasUUIDParent && !otherPrefixes.contains(where: { name.hasPrefix($0) }) else { continue }
             let modified = (try? candidate.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
             if now.timeIntervalSince(modified) > minimumAge {
                 try? FileManager.default.removeItem(at: candidate)
@@ -354,8 +352,8 @@ public struct SystemEntryStore: Sendable {
         guard file.deletingPathExtension().lastPathComponent == entry.id.uuidString else { throw SystemEntryError.importFailed }
         var hydrated: [MessageAttachment] = []
         for var att in entry.attachments {
-            if let marker = att.dataBase64, marker.hasPrefix("__SIDECAR__:") {
-                let rawID = String(marker.dropFirst("__SIDECAR__:".count))
+            if let marker = att.dataBase64, marker.hasPrefix(Self.sidecarPrefix) {
+                let rawID = String(marker.dropFirst(Self.sidecarPrefix.count))
                 guard let attID = UUID(uuidString: rawID), attID == att.id else { throw SystemEntryError.importFailed }
                 let blobURL = sidecarURL(draftID: entry.id, attachmentID: attID)
                 let bytes = try boundedData(blobURL, limit: ShareLimits.maximumSharedPDFBytes)
@@ -364,29 +362,26 @@ public struct SystemEntryStore: Sendable {
             hydrated.append(att)
         }
         return SharedDraftEntry(
-            id: entry.id,
-            createdAt: entry.createdAt,
-            title: entry.title,
-            text: entry.text,
-            attachments: hydrated
+            id: entry.id, createdAt: entry.createdAt, title: entry.title, text: entry.text, attachments: hydrated
         )
     }
 
     public static let maximumReceiptBytes = 12_000_000
 
     public func save(_ receipt: ExternalRunReceipt) throws {
-        let url = directory.appendingPathComponent("Results", isDirectory: true)
-            .appendingPathComponent(receipt.id.uuidString + ".json")
         let data = try JSONEncoder().encode(receipt)
         guard data.count <= Self.maximumReceiptBytes else { throw SystemEntryError.storage }
-        try write(data, to: url)
+        try write(data, to: resultsDirectory.appendingPathComponent(receipt.id.uuidString + ".json"))
     }
 
     public func receiptFiles() throws -> [URL] {
-        let folder = directory.appendingPathComponent("Results", isDirectory: true)
+        try jsonFiles(in: resultsDirectory).sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    private func jsonFiles(in folder: URL) throws -> [URL] {
         guard FileManager.default.fileExists(atPath: folder.path) else { return [] }
         return try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
-            .filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+            .filter { $0.pathExtension == "json" }
     }
 
     public func readReceipt(_ url: URL, now: Date = Date()) throws -> ExternalRunReceipt? {

@@ -127,6 +127,7 @@ public enum FugueV2Crypto {
     }
 
     public static func randomSalt(byteCount: Int = 16) throws -> Data {
+        guard byteCount > 0 else { throw FugueV2CryptoError.keyDerivationFailed }
         var salt = Data(count: byteCount)
         let status = salt.withUnsafeMutableBytes { buf in
             SecRandomCopyBytes(kSecRandomDefault, byteCount, buf.baseAddress!)
@@ -141,8 +142,22 @@ public enum FugueV2Crypto {
               salt.count >= 16 else {
             throw FugueV2CryptoError.invalidKDF
         }
-        let passwordData = Data(password.utf8)
+        var passwordData = Data(password.utf8)
         var derived = Data(count: 32)
+        defer {
+            let passwordCount = passwordData.count
+            passwordData.withUnsafeMutableBytes { buf in
+                if let base = buf.baseAddress, passwordCount > 0 {
+                    _ = memset_s(base, passwordCount, 0, passwordCount)
+                }
+            }
+            let derivedCount = derived.count
+            derived.withUnsafeMutableBytes { buf in
+                if let base = buf.baseAddress, derivedCount > 0 {
+                    _ = memset_s(base, derivedCount, 0, derivedCount)
+                }
+            }
+        }
         let status = derived.withUnsafeMutableBytes { derivedBytes in
             salt.withUnsafeBytes { saltBytes in
                 passwordData.withUnsafeBytes { passBytes in
@@ -221,25 +236,26 @@ public enum FugueV2Crypto {
     }
 
     public static func blobFileName(_ digest: String, key: SymmetricKey, keyed: Bool) -> String {
-        guard keyed else { return digest + ".enc" }
-        let tag = HMAC<SHA256>.authenticationCode(for: Data(("fugue.blob.name." + digest).utf8), using: key)
-        return tag.map { String(format: "%02x", $0) }.joined() + ".enc"
+        let normalized = digest.lowercased()
+        guard keyed else { return normalized + ".enc" }
+        let tag = HMAC<SHA256>.authenticationCode(for: Data(("fugue.blob.name." + normalized).utf8), using: key)
+        return tag.lowercaseHexString() + ".enc"
+    }
+
+    public static func blobAuthenticationData(for digest: String) -> Data {
+        Data("fugue.v2.blob:\(digest.lowercased())".utf8)
     }
 
     public static func sealBlob(_ rawData: Data, digest: String, using key: SymmetricKey) throws -> Data {
-        let normalized = digest.lowercased()
-        let aad = Data("fugue.v2.blob:\(normalized)".utf8)
-        let sealed = try AES.GCM.seal(rawData, using: key, authenticating: aad)
+        let sealed = try AES.GCM.seal(rawData, using: key, authenticating: blobAuthenticationData(for: digest))
         guard let combined = sealed.combined else { throw FugueV2CryptoError.keyDerivationFailed }
         return combined
     }
 
     public static func openBlob(_ combinedCiphertext: Data, digest: String, using key: SymmetricKey) throws -> Data {
-        let normalized = digest.lowercased()
-        let aad = Data("fugue.v2.blob:\(normalized)".utf8)
         do {
             let box = try AES.GCM.SealedBox(combined: combinedCiphertext)
-            return try AES.GCM.open(box, using: key, authenticating: aad)
+            return try AES.GCM.open(box, using: key, authenticating: blobAuthenticationData(for: digest))
         } catch {
             throw FugueV2CryptoError.wrongPasswordOrCorrupted
         }

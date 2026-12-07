@@ -35,9 +35,15 @@ public enum EndpointResolver {
         }
     }
 
+    private static let credentialPrefixes = ["sk-", "sk_", "gsk_", "xai-", "aiza", "ghp_", "github_pat_"]
+    private static let openAIVersionSegments: Set<String> = ["v1", "v2", "v3", "v4", "v1beta", "openai"]
+    private static let anthropicVersionSegments: Set<String> = ["v1"]
+    private static let geminiVersionSegments: Set<String> = ["v1beta", "v1"]
+    private static let forbiddenGeminiChars: Set<Character> = ["/", "\\", "?", "#", "%"]
+
     private static func looksLikeProviderCredential(_ value: String) -> Bool {
         let normalized = value.lowercased()
-        return ["sk-", "sk_", "gsk_", "xai-", "aiza", "ghp_", "github_pat_"].contains { normalized.hasPrefix($0) }
+        return credentialPrefixes.contains { normalized.hasPrefix($0) }
     }
 
     public static func requireSafeProviderAddress(_ raw: String) throws {
@@ -55,37 +61,23 @@ public enum EndpointResolver {
 
         switch protocolType {
         case .openAICompatible:
-            if path.hasSuffix("/chat/completions") {
-                break
-            } else if forceRaw {
-                path += "/chat/completions"
-            } else {
-                let versioned = ensureOpenAIVersionPrefix(path: path)
-                path = "\(versioned)/chat/completions"
-            }
+            path = appendVersionedEndpoint(
+                path: path, suffix: "/chat/completions", forceRaw: forceRaw,
+                defaultPrefix: "/v1", recognized: openAIVersionSegments
+            )
 
         case .openAIResponses:
-            if path.hasSuffix("/chat/completions") {
-                path = stripTrailingSlash(String(path.dropLast("/chat/completions".count)))
-            }
-            if path.hasSuffix("/responses") {
-                break
-            } else if forceRaw {
-                path += "/responses"
-            } else {
-                let versioned = ensureOpenAIVersionPrefix(path: path)
-                path = "\(versioned)/responses"
-            }
+            path = stripFirstMatchingSuffix(path, suffixes: ["/chat/completions"])
+            path = appendVersionedEndpoint(
+                path: path, suffix: "/responses", forceRaw: forceRaw,
+                defaultPrefix: "/v1", recognized: openAIVersionSegments
+            )
 
         case .anthropic:
-            if path.hasSuffix("/messages") {
-                break
-            } else if forceRaw {
-                path += "/messages"
-            } else {
-                let versioned = ensureAnthropicVersionPrefix(path: path)
-                path = "\(versioned)/messages"
-            }
+            path = appendVersionedEndpoint(
+                path: path, suffix: "/messages", forceRaw: forceRaw,
+                defaultPrefix: "/v1", recognized: anthropicVersionSegments
+            )
 
         case .gemini:
             let trimmedModel = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -97,12 +89,11 @@ public enum EndpointResolver {
                 guard let segment = path.range(of: "/models/", options: .backwards),
                       path.hasSuffix(":streamGenerateContent") else { throw LLMError.invalidURL(baseURL) }
                 path = String(path[..<segment.lowerBound]) + "/" + encodedModel + ":streamGenerateContent"
-                ensureQueryItem(name: "alt", value: "sse", in: &components)
             } else {
-                let root = forceRaw ? path : ensureGeminiVersionPrefix(path: path)
+                let root = forceRaw ? path : ensureVersionPrefix(path: path, defaultPrefix: "/v1beta", recognized: geminiVersionSegments)
                 path = "\(root)/\(encodedModel):streamGenerateContent"
-                ensureQueryItem(name: "alt", value: "sse", in: &components)
             }
+            ensureQueryItem(name: "alt", value: "sse", in: &components)
         }
 
         return try finalizeURL(components: components, path: path, forceRaw: forceRaw, rawInput: baseURL)
@@ -114,12 +105,9 @@ public enum EndpointResolver {
     ) throws -> URL {
         var (components, path, forceRaw) = try parseBaseComponents(baseURL)
 
-        if path.hasSuffix("/chat/completions") {
-            path = stripTrailingSlash(String(path.dropLast("/chat/completions".count)))
-        } else if path.hasSuffix("/responses") {
-            path = stripTrailingSlash(String(path.dropLast("/responses".count)))
-        } else if path.hasSuffix("/messages") {
-            path = stripTrailingSlash(String(path.dropLast("/messages".count)))
+        let stripped = stripFirstMatchingSuffix(path, suffixes: ["/chat/completions", "/responses", "/messages"])
+        if stripped != path {
+            path = stripped
         } else if protocolType == .gemini,
                   (path.contains(":streamGenerateContent") || path.contains(":generateContent")),
                   let modelsRange = path.range(of: "/models/") {
@@ -128,29 +116,21 @@ public enum EndpointResolver {
 
         switch protocolType {
         case .openAICompatible, .openAIResponses:
-            if path.hasSuffix("/models") {
-                break
-            } else if forceRaw {
-                path += "/models"
-            } else {
-                path = "\(ensureOpenAIVersionPrefix(path: path))/models"
-            }
-
+            path = appendVersionedEndpoint(
+                path: path, suffix: "/models", forceRaw: forceRaw,
+                defaultPrefix: "/v1", recognized: openAIVersionSegments
+            )
         case .anthropic:
-            if path.hasSuffix("/models") {
-                break
-            } else if forceRaw {
-                path += "/models"
-            } else {
-                path = "\(ensureAnthropicVersionPrefix(path: path))/models"
-            }
-
+            path = appendVersionedEndpoint(
+                path: path, suffix: "/models", forceRaw: forceRaw,
+                defaultPrefix: "/v1", recognized: anthropicVersionSegments
+            )
         case .gemini:
-            if path.hasSuffix("/models") {
-                break
-            } else {
-                let root = forceRaw ? path : ensureGeminiVersionPrefix(path: path)
-                path = "\(root)/models"
+            if !path.hasSuffix("/models") {
+                path = appendVersionedEndpoint(
+                    path: path, suffix: "/models", forceRaw: forceRaw,
+                    defaultPrefix: "/v1beta", recognized: geminiVersionSegments
+                )
                 ensureQueryItem(name: "pageSize", value: "200", in: &components)
             }
         }
@@ -177,19 +157,10 @@ public enum EndpointResolver {
 
     private static func openAIAudioEndpoint(baseURL: String, suffix: String, siblingSuffix: String) throws -> URL {
         let (components, rawPath, forceRaw) = try parseBaseComponents(baseURL)
-        var path = rawPath
-        if path.hasSuffix("/chat/completions") {
-            path = stripTrailingSlash(String(path.dropLast("/chat/completions".count)))
-        } else if path.hasSuffix("/responses") {
-            path = stripTrailingSlash(String(path.dropLast("/responses".count)))
-        } else if path.hasSuffix("/models") {
-            path = stripTrailingSlash(String(path.dropLast("/models".count)))
-        } else if path.hasSuffix(siblingSuffix) {
-            path = stripTrailingSlash(String(path.dropLast(siblingSuffix.count)))
-        }
-        if !path.hasSuffix(suffix) {
-            path = forceRaw ? "\(path)\(suffix)" : "\(ensureOpenAIVersionPrefix(path: path))\(suffix)"
-        }
+        let path = appendVersionedEndpoint(
+            path: stripFirstMatchingSuffix(rawPath, suffixes: ["/chat/completions", "/responses", "/models", siblingSuffix]),
+            suffix: suffix, forceRaw: forceRaw, defaultPrefix: "/v1", recognized: openAIVersionSegments
+        )
         return try finalizeURL(components: components, path: path, forceRaw: forceRaw, rawInput: baseURL)
     }
 
@@ -255,47 +226,29 @@ public enum EndpointResolver {
         }
     }
 
-    private static func ensureOpenAIVersionPrefix(path: String) -> String {
-        let lower = path.lowercased()
-        if lower.isEmpty || lower == "/" {
-            return "/v1"
-        }
-        let segments = lower.split(separator: "/").map(String.init)
-        let hasVersionSegment = segments.contains { seg in
-            seg == "v1" || seg == "v2" || seg == "v3" || seg == "v4" || seg == "v1beta" || seg == "openai"
-        }
-        return hasVersionSegment ? path : "\(path)/v1"
+    private static func stripFirstMatchingSuffix(_ path: String, suffixes: [String]) -> String {
+        guard let matched = suffixes.first(where: { path.hasSuffix($0) }) else { return path }
+        return stripTrailingSlash(String(path.dropLast(matched.count)))
     }
 
-    private static func ensureAnthropicVersionPrefix(path: String) -> String {
-        if path.isEmpty || path == "/" {
-            return "/v1"
-        }
+    private static func ensureVersionPrefix(path: String, defaultPrefix: String, recognized: Set<String>) -> String {
+        if path.isEmpty || path == "/" { return defaultPrefix }
         let segments = path.lowercased().split(separator: "/").map(String.init)
-        return segments.contains("v1") ? path : "\(path)/v1"
+        return segments.contains(where: recognized.contains) ? path : "\(path)\(defaultPrefix)"
     }
 
-    private static func ensureGeminiVersionPrefix(path: String) -> String {
-        if path.isEmpty || path == "/" {
-            return "/v1beta"
-        }
-        let segments = path.lowercased().split(separator: "/").map(String.init)
-        return (segments.contains("v1beta") || segments.contains("v1")) ? path : "\(path)/v1beta"
+    private static func appendVersionedEndpoint(
+        path: String, suffix: String, forceRaw: Bool, defaultPrefix: String, recognized: Set<String>
+    ) -> String {
+        if path.hasSuffix(suffix) { return path }
+        let base = forceRaw ? path : ensureVersionPrefix(path: path, defaultPrefix: defaultPrefix, recognized: recognized)
+        return "\(base)\(suffix)"
     }
 
     private static func isSafeGeminiModelIdentifier(_ modelID: String) -> Bool {
         if modelID.isEmpty { return true }
         let bare = modelID.hasPrefix("models/") ? String(modelID.dropFirst("models/".count)) : modelID
-        guard !bare.isEmpty,
-              !bare.contains(".."),
-              !bare.contains("/"),
-              !bare.contains("\\"),
-              !bare.contains("?"),
-              !bare.contains("#"),
-              !bare.contains("%") else {
-            return false
-        }
-        return true
+        return !bare.isEmpty && !bare.contains("..") && !bare.contains(where: forbiddenGeminiChars.contains)
     }
 
     private static func normalizeGeminiModelPath(_ modelID: String) -> String {

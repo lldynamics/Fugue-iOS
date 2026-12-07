@@ -73,43 +73,18 @@ public enum OpenAIResponsesAdapter {
     ) -> AsyncThrowingStream<LLMStreamEvent, Error> {
         let wantsReasoning = request.supportsReasoning && request.enableThinking
         let statelessToolReasoning = usesStatelessToolReasoning(request)
+        let unsupported = capabilityCache.unsupportedFeatures(
+            protocolType: .openAIResponses,
+            baseURL: request.baseURL,
+            modelID: request.modelID
+        )
         let initial = WireOptions(
-            useReasoningOption: wantsReasoning && !capabilityCache.isUnsupported(
-                .reasoningParams,
-                protocolType: .openAIResponses,
-                baseURL: request.baseURL,
-                modelID: request.modelID
-            ),
-            useReasoningSummary: wantsReasoning && !capabilityCache.isUnsupported(
-                .reasoningSummary,
-                protocolType: .openAIResponses,
-                baseURL: request.baseURL,
-                modelID: request.modelID
-            ),
-            includeEncryptedReasoning: statelessToolReasoning && !request.tools.isEmpty && !capabilityCache.isUnsupported(
-                .encryptedReasoning,
-                protocolType: .openAIResponses,
-                baseURL: request.baseURL,
-                modelID: request.modelID
-            ),
-            useNativeSearch: request.enableNativeSearch && !capabilityCache.isUnsupported(
-                .nativeSearch,
-                protocolType: .openAIResponses,
-                baseURL: request.baseURL,
-                modelID: request.modelID
-            ),
-            useStoreFalse: statelessToolReasoning || !capabilityCache.isUnsupported(
-                .storeFlag,
-                protocolType: .openAIResponses,
-                baseURL: request.baseURL,
-                modelID: request.modelID
-            ),
-            useSamplingParams: !capabilityCache.isUnsupported(
-                .samplingParams,
-                protocolType: .openAIResponses,
-                baseURL: request.baseURL,
-                modelID: request.modelID
-            )
+            useReasoningOption: wantsReasoning && !unsupported.contains(.reasoningParams),
+            useReasoningSummary: wantsReasoning && !unsupported.contains(.reasoningSummary),
+            includeEncryptedReasoning: statelessToolReasoning && !request.tools.isEmpty && !unsupported.contains(.encryptedReasoning),
+            useNativeSearch: request.enableNativeSearch && !unsupported.contains(.nativeSearch),
+            useStoreFalse: statelessToolReasoning || !unsupported.contains(.storeFlag),
+            useSamplingParams: !unsupported.contains(.samplingParams)
         )
 
         let omitSamplingByModel = isReasoningFamilyModel(request.modelID) || wantsReasoning
@@ -122,19 +97,6 @@ public enum OpenAIResponsesAdapter {
             keyRouter: keyRouter,
             session: session,
             buildURLRequest: { activeKey, state in
-                let url = try EndpointResolver.chatEndpoint(
-                    baseURL: request.baseURL,
-                    protocolType: .openAIResponses,
-                    modelID: request.modelID
-                )
-                var urlRequest = URLRequest(url: url)
-                urlRequest.httpMethod = "POST"
-                urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                urlRequest.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-                if !activeKey.isEmpty {
-                    urlRequest.setValue("Bearer \(activeKey)", forHTTPHeaderField: "Authorization")
-                }
-                LLMHTTPPolicy.applyCustomHeaders(request.customHeaders, to: &urlRequest)
                 let body = buildRequestBody(
                     request,
                     includeReasoning: state.useReasoningOption,
@@ -144,8 +106,12 @@ public enum OpenAIResponsesAdapter {
                     includeStoreFalse: state.useStoreFalse,
                     includeSamplingParams: state.useSamplingParams
                 )
-                urlRequest.httpBody = try JSONSerialization.data(withJSONObject: body)
-                return urlRequest
+                return try LLMHTTPPolicy.makeStreamingPOSTRequest(
+                    for: request,
+                    protocolType: .openAIResponses,
+                    authHeader: activeKey.isEmpty ? nil : ("Authorization", "Bearer \(activeKey)"),
+                    body: body
+                )
             },
             degradeOn400: { _, detail, state, newlyDisabled in
                 let lower = detail.lowercased()
@@ -421,16 +387,18 @@ public enum OpenAIResponsesAdapter {
         onActivity: @escaping @Sendable () -> Void,
         continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
     ) async throws {
-        let contentType = (response as? HTTPURLResponse)?
-            .value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
-
-        if contentType.contains("application/json") && !contentType.contains("event-stream") {
-            continuation.yield(.nonStreamingResponse)
-            let maxBytes = expectsImage ? 20 * 1024 * 1024 : 16 * 1024 * 1024
-            let fullData = try await readNonStreamingData(bytes, maximumBytes: maxBytes, onActivity: onActivity)
-            for event in try parseNonStreamingResponse(fullData, retainsToolOutput: retainsToolOutput) {
-                continuation.yield(event)
+        if try await LLMHTTPPolicy.consumeNonStreamingJSONIfNeeded(
+            bytes: bytes,
+            response: response,
+            maximumBytes: expectsImage ? 20 * 1024 * 1024 : 16 * 1024 * 1024,
+            onActivity: onActivity,
+            continuation: continuation,
+            handle: { fullData in
+                for event in try parseNonStreamingResponse(fullData, retainsToolOutput: retainsToolOutput) {
+                    continuation.yield(event)
+                }
             }
+        ) {
             return
         }
 
@@ -465,7 +433,7 @@ public enum OpenAIResponsesAdapter {
             dedupKey = rawID
         } else {
             let digest = SHA256.hash(data: Data(encoded.utf8))
-            dedupKey = "sha256:" + digest.map { String(format: "%02x", $0) }.joined()
+            dedupKey = "sha256:" + digest.lowercaseHexString()
         }
         if state.emittedImageIDs.contains(dedupKey) { return nil }
         let padding = encoded.hasSuffix("==") ? 2 : (encoded.hasSuffix("=") ? 1 : 0)

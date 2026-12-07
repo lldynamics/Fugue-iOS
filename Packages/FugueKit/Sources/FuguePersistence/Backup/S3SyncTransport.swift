@@ -195,7 +195,7 @@ public enum AWSV4Signer {
     }
 
     public static func sha256Hex(_ data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        SHA256.hash(data: data).lowercaseHexString()
     }
 
     public static func hmacSHA256(key: Data, message: String) -> Data {
@@ -244,7 +244,7 @@ public enum AWSV4Signer {
 
         let hostHeader: String
         if let port = components.port,
-           !((components.scheme == "https" && port == 443) || (components.scheme == "http" && port == 80)) {
+           !((components.scheme?.lowercased() == "https" && port == 443) || (components.scheme?.lowercased() == "http" && port == 80)) {
             hostHeader = "\(host):\(port)"
         } else {
             hostHeader = host
@@ -300,7 +300,7 @@ public enum AWSV4Signer {
         ].joined(separator: "\n")
 
         let key = signingKey(secretKey: secretAccessKey, dateStamp: dateStamp, region: region, service: service)
-        let signature = hmacSHA256(key: key, message: stringToSign).map { String(format: "%02x", $0) }.joined()
+        let signature = hmacSHA256(key: key, message: stringToSign).lowercaseHexString()
         let auth = "AWS4-HMAC-SHA256 Credential=\(accessKeyID)/\(credentialScope), SignedHeaders=\(signedHeaders), Signature=\(signature)"
         request.setValue(auth, forHTTPHeaderField: "Authorization")
     }
@@ -397,9 +397,7 @@ public final class S3SyncTransport: SyncObjectTransport, Sendable {
         var req = URLRequest(url: try objectURL(for: relativePath))
         req.httpMethod = "HEAD"
         try AWSV4Signer.sign(request: &req, payload: Data(), accessKeyID: accessKeyID, secretAccessKey: secretAccessKey, region: config.normalizedRegion)
-        let (bytes, response) = try await session.bytes(for: req, delegate: S3NoRedirectDelegate())
-        bytes.task.cancel()
-        guard let http = response as? HTTPURLResponse else { throw S3SyncError.invalidResponse }
+        let (_, http) = try await performBoundedRequest(req, maxBytes: 4096)
         if http.statusCode == 404 { return .missing }
         try validateHTTPStatus(http.statusCode)
         return metadata(from: http)
@@ -409,22 +407,7 @@ public final class S3SyncTransport: SyncObjectTransport, Sendable {
         var req = URLRequest(url: try objectURL(for: relativePath))
         req.httpMethod = "GET"
         try AWSV4Signer.sign(request: &req, payload: Data(), accessKeyID: accessKeyID, secretAccessKey: secretAccessKey, region: config.normalizedRegion)
-        let data: Data
-        let http: HTTPURLResponse
-        do {
-            (data, http) = try await BoundedHTTPDataReader.data(
-                for: req,
-                session: session,
-                maxBytes: maxBytes,
-                errorMaxBytes: 0,
-                truncateErrorBody: true,
-                redirectPolicy: .disallow
-            )
-        } catch BoundedHTTPDataError.payloadTooLarge {
-            throw S3SyncError.payloadTooLarge
-        } catch BoundedHTTPDataError.nonHTTPResponse {
-            throw S3SyncError.invalidResponse
-        }
+        let (data, http) = try await performBoundedRequest(req, maxBytes: maxBytes)
         if http.statusCode == 404 { throw S3SyncError.notFound }
         try validateHTTPStatus(http.statusCode)
         return (data, metadata(from: http))
@@ -448,9 +431,7 @@ public final class S3SyncTransport: SyncObjectTransport, Sendable {
         }
         req.httpBody = data
         try AWSV4Signer.sign(request: &req, payload: data, accessKeyID: accessKeyID, secretAccessKey: secretAccessKey, region: config.normalizedRegion)
-        let (bytes, response) = try await session.bytes(for: req, delegate: S3NoRedirectDelegate())
-        bytes.task.cancel()
-        guard let http = response as? HTTPURLResponse else { throw S3SyncError.invalidResponse }
+        let (_, http) = try await performBoundedRequest(req, maxBytes: 4096)
         try validateHTTPStatus(http.statusCode)
         return metadata(from: http)
     }
@@ -471,24 +452,9 @@ public final class S3SyncTransport: SyncObjectTransport, Sendable {
             var req = URLRequest(url: try bucketListURL(prefix: prefix, maxKeys: pageLimit, continuationToken: continuationToken))
             req.httpMethod = "GET"
             try AWSV4Signer.sign(request: &req, payload: Data(), accessKeyID: accessKeyID, secretAccessKey: secretAccessKey, region: config.normalizedRegion)
-            let data: Data
-            let http: HTTPURLResponse
-            do {
-                (data, http) = try await BoundedHTTPDataReader.data(
-                    for: req,
-                    session: session,
-                    maxBytes: 4 * 1024 * 1024,
-                    errorMaxBytes: 0,
-                    truncateErrorBody: true,
-                    redirectPolicy: .disallow
-                )
-            } catch BoundedHTTPDataError.payloadTooLarge {
-                throw S3SyncError.payloadTooLarge
-            } catch BoundedHTTPDataError.nonHTTPResponse {
-                throw S3SyncError.invalidResponse
-            }
+            let (data, http) = try await performBoundedRequest(req, maxBytes: 4 * 1024 * 1024)
             try validateHTTPStatus(http.statusCode)
-            let page = Self.parseListObjectsV2Page(from: data)
+            let page = try Self.parseListObjectsV2PageStrict(from: data)
             for key in page.keys {
                 guard key.hasPrefix(basePrefix) else { continue }
                 collected.append(String(key.dropFirst(basePrefix.count)))
@@ -512,11 +478,26 @@ public final class S3SyncTransport: SyncObjectTransport, Sendable {
             req.setValue(ifMatch, forHTTPHeaderField: "If-Match")
         }
         try AWSV4Signer.sign(request: &req, payload: Data(), accessKeyID: accessKeyID, secretAccessKey: secretAccessKey, region: config.normalizedRegion)
-        let (bytes, response) = try await session.bytes(for: req, delegate: S3NoRedirectDelegate())
-        bytes.task.cancel()
-        guard let http = response as? HTTPURLResponse else { throw S3SyncError.invalidResponse }
+        let (_, http) = try await performBoundedRequest(req, maxBytes: 4096)
         if http.statusCode == 404 { return }
         try validateHTTPStatus(http.statusCode)
+    }
+
+    private func performBoundedRequest(_ req: URLRequest, maxBytes: Int) async throws -> (Data, HTTPURLResponse) {
+        do {
+            return try await BoundedHTTPDataReader.data(
+                for: req,
+                session: session,
+                maxBytes: maxBytes,
+                errorMaxBytes: 0,
+                truncateErrorBody: true,
+                redirectPolicy: .disallow
+            )
+        } catch BoundedHTTPDataError.payloadTooLarge {
+            throw S3SyncError.payloadTooLarge
+        } catch BoundedHTTPDataError.nonHTTPResponse {
+            throw S3SyncError.invalidResponse
+        }
     }
 
     public static func parseListObjectsV2Keys(from xmlData: Data) -> [String] {
@@ -529,6 +510,21 @@ public final class S3SyncTransport: SyncObjectTransport, Sendable {
         xml.delegate = parser
         xml.shouldProcessNamespaces = false
         _ = xml.parse()
+        return S3ListObjectsPage(
+            keys: parser.keys,
+            isTruncated: parser.isTruncated,
+            nextContinuationToken: parser.nextContinuationToken
+        )
+    }
+
+    public static func parseListObjectsV2PageStrict(from xmlData: Data) throws -> S3ListObjectsPage {
+        let parser = S3ListKeysXMLParser()
+        let xml = XMLParser(data: xmlData)
+        xml.delegate = parser
+        xml.shouldProcessNamespaces = false
+        guard xml.parse(), xml.parserError == nil else {
+            throw S3SyncError.invalidResponse
+        }
         return S3ListObjectsPage(
             keys: parser.keys,
             isTruncated: parser.isTruncated,
@@ -550,28 +546,8 @@ public final class S3SyncTransport: SyncObjectTransport, Sendable {
     private func metadata(from http: HTTPURLResponse) -> SyncObjectMetadata {
         let etag = http.value(forHTTPHeaderField: "ETag")?.trimmingCharacters(in: .whitespacesAndNewlines)
         let len = http.value(forHTTPHeaderField: "Content-Length").flatMap(Int64.init)
-        let mod = http.value(forHTTPHeaderField: "Last-Modified").flatMap(Self.parseHTTPDate)
+        let mod = http.value(forHTTPHeaderField: "Last-Modified").flatMap(HTTPDateParser.parseRFC1123)
         return SyncObjectMetadata(exists: true, etag: etag, lastModified: mod, contentLength: len)
-    }
-
-    private static func parseHTTPDate(_ raw: String) -> Date? {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
-        return formatter.date(from: raw)
-    }
-}
-
-private final class S3NoRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
-    ) {
-        completionHandler(nil)
     }
 }
 

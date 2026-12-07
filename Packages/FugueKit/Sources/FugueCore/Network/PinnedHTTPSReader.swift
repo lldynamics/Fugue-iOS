@@ -15,11 +15,12 @@ public enum PinnedHTTPSReader {
         let requestBytes = try makeRequest(request, host: host)
         let deadline = DispatchTime.now() + 30
         let addresses = try await resolve(host)
+        let attempts = addresses.prefix(4)
         var lastError: Error = URLError(.cannotConnectToHost)
-        for (index, address) in addresses.prefix(4).enumerated() {
+        for (index, address) in attempts.enumerated() {
             try Task.checkCancellation()
             guard DispatchTime.now() < deadline else { throw URLError(.timedOut) }
-            let attemptDeadline = index + 1 < min(addresses.count, 4) ? min(deadline, .now() + 8) : deadline
+            let attemptDeadline = index + 1 < attempts.count ? min(deadline, .now() + 8) : deadline
             let operation = Exchange(endpoint: address, host: host, url: url, types: types, bytes: requestBytes)
             do {
                 return try await operation.run(connectDeadline: attemptDeadline, requestDeadline: deadline)
@@ -31,19 +32,17 @@ public enum PinnedHTTPSReader {
     }
 
     private struct ConnectFailure: Error { let cause: Error }
+    private static let teredoPrefix: [UInt8] = [0x20, 0x01, 0, 0]
+    private static let nat64Prefix: [UInt8] = [0, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0]
 
     public static func publicEndpoint(_ ip: String) -> NWEndpoint.Host? {
         guard !NetworkLocation.isLocalOrPrivate(host: ip) else { return nil }
-        if let address = IPv4Address(ip), let first = address.rawValue.first, first < 224 {
-            return .ipv4(address)
-        }
+        if let address = IPv4Address(ip), let first = address.rawValue.first, first < 224 { return .ipv4(address) }
         if let address = IPv6Address(ip) {
             let bytes = Array(address.rawValue)
             // Global unicast, excluding IPv6 transition forms, and the well-known NAT64 prefix.
-            let native = (bytes[0] & 0xe0) == 0x20 &&
-                !(bytes[0] == 0x20 && bytes[1] == 0x02) &&
-                !(bytes[0..<4].elementsEqual([0x20, 0x01, 0, 0]))
-            let nat64 = bytes[0..<12].elementsEqual([0, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0])
+            let native = (bytes[0] & 0xe0) == 0x20 && !(bytes[0] == 0x20 && bytes[1] == 0x02) && !bytes[0..<4].elementsEqual(teredoPrefix)
+            let nat64 = bytes[0..<12].elementsEqual(nat64Prefix)
             if native || (nat64 && bytes[12] < 224) { return .ipv6(address) }
         }
         return nil
@@ -59,7 +58,6 @@ public enum PinnedHTTPSReader {
         }
 
         private let state = Mutex(GateState())
-
         var isFinished: Bool { state.withLock { $0.finished } }
 
         func install(_ continuation: CheckedContinuation<[NWEndpoint.Host], Error>) {
@@ -72,19 +70,14 @@ public enum PinnedHTTPSReader {
                 s.continuation = continuation
                 return nil
             }
-            if let immediate {
-                continuation.resume(with: immediate)
-            }
+            if let immediate { continuation.resume(with: immediate) }
         }
 
         func resume(with result: Result<[NWEndpoint.Host], Error>) {
             let cont = state.withLock { s -> CheckedContinuation<[NWEndpoint.Host], Error>? in
                 guard !s.finished else { return nil }
                 s.finished = true
-                if let current = s.continuation {
-                    s.continuation = nil
-                    return current
-                }
+                if let current = s.continuation { s.continuation = nil; return current }
                 s.earlyResult = result
                 return nil
             }
@@ -93,17 +86,13 @@ public enum PinnedHTTPSReader {
     }
 
     private static func interleaveAddressFamilies(_ addresses: [NWEndpoint.Host]) -> [NWEndpoint.Host] {
-        var v6: [NWEndpoint.Host] = []
-        var v4: [NWEndpoint.Host] = []
+        var v6: [NWEndpoint.Host] = [], v4: [NWEndpoint.Host] = []
         for addr in addresses {
-            switch addr {
-            case .ipv6: v6.append(addr)
-            default: v4.append(addr)
-            }
+            if case .ipv6 = addr { v6.append(addr) } else { v4.append(addr) }
         }
         var interleaved: [NWEndpoint.Host] = []
-        let count = max(v6.count, v4.count)
-        for i in 0..<count {
+        interleaved.reserveCapacity(addresses.count)
+        for i in 0..<max(v6.count, v4.count) {
             if i < v6.count { interleaved.append(v6[i]) }
             if i < v4.count { interleaved.append(v4[i]) }
         }
@@ -116,14 +105,11 @@ public enum PinnedHTTPSReader {
         let result = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[NWEndpoint.Host], Error>) in
                 gate.install(continuation)
-                dnsQueue.asyncAfter(deadline: .now() + 10) {
-                    gate.resume(with: .failure(URLError(.timedOut)))
-                }
+                dnsQueue.asyncAfter(deadline: .now() + 10) { gate.resume(with: .failure(URLError(.timedOut))) }
                 dnsQueue.async {
                     guard !gate.isFinished else { return }
                     var hints = addrinfo()
-                    hints.ai_socktype = SOCK_STREAM
-                    hints.ai_family = AF_UNSPEC
+                    hints.ai_socktype = SOCK_STREAM; hints.ai_family = AF_UNSPEC
                     var results: UnsafeMutablePointer<addrinfo>?
                     guard getaddrinfo(host, nil, &hints, &results) == 0, let head = results else {
                         gate.resume(with: .failure(URLReaderError.unsafeURL))
@@ -135,26 +121,21 @@ public enum PinnedHTTPSReader {
                     var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
                     while let info = current {
                         defer { current = info.pointee.ai_next }
-                        guard [AF_INET, AF_INET6].contains(info.pointee.ai_family) else { continue }
+                        guard info.pointee.ai_family == AF_INET || info.pointee.ai_family == AF_INET6 else { continue }
                         let status = getnameinfo(info.pointee.ai_addr, info.pointee.ai_addrlen, &buffer,
                                                  socklen_t(buffer.count), nil, 0, NI_NUMERICHOST)
-                        let ipString = String(decoding: buffer.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+                        let ipString = status == 0 ? buffer.withUnsafeBytes { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) } : ""
                         guard status == 0, let address = publicEndpoint(ipString) else {
                             gate.resume(with: .failure(URLReaderError.unsafeURL))
                             return
                         }
                         if !addresses.contains(address) { addresses.append(address) }
                     }
-                    guard !addresses.isEmpty else {
-                        gate.resume(with: .failure(URLReaderError.unsafeURL))
-                        return
-                    }
+                    guard !addresses.isEmpty else { gate.resume(with: .failure(URLReaderError.unsafeURL)); return }
                     gate.resume(with: .success(interleaveAddressFamilies(addresses)))
                 }
             }
-        } onCancel: {
-            gate.resume(with: .failure(CancellationError()))
-        }
+        } onCancel: { gate.resume(with: .failure(CancellationError())) }
         try Task.checkCancellation()
         return result
     }
@@ -291,6 +272,12 @@ public enum PinnedHTTPSReader {
         private enum Phase: Sendable { case headers, fixed(Int), untilEnd, chunkSize, chunk(Int), chunkEnd, trailers }
         private static let newline = Data([13, 10])
         private static let headerEnd = Data([13, 10, 13, 10])
+        private static let supportedEncodings: Set<String> = ["identity", "gzip", "x-gzip", "deflate", "br"]
+        private static let chunkSizeTrimChars = CharacterSet(charactersIn: " \t")
+        private static let headerNamePunctuation: Set<UInt8> = Set("!#$%&'*+-.^_`|~".utf8)
+        private static let singleValueHeaders: Set<String> = [
+            "location", "content-length", "transfer-encoding", "content-encoding", "content-type"
+        ]
         public let url: URL
         public let types: Set<String>?
         private var pending = Data()
@@ -325,11 +312,8 @@ public enum PinnedHTTPSReader {
                     guard (200..<300).contains(parsed.statusCode) else { return (Data(), parsed) }
                     try URLReader.checkResponse(parsed, accepting: types)
                     let encoding = parsed.value(forHTTPHeaderField: "Content-Encoding")?
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                        .lowercased() ?? "identity"
-                    guard ["identity", "gzip", "x-gzip", "deflate", "br"].contains(encoding) else {
-                        throw URLReaderError.unsupportedType
-                    }
+                        .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "identity"
+                    guard Self.supportedEncodings.contains(encoding) else { throw URLReaderError.unsupportedType }
                     contentEncoding = encoding
                     if parsed.statusCode == 204 || parsed.statusCode == 205 { return (Data(), parsed) }
                     if let transfer = parsed.value(forHTTPHeaderField: "Transfer-Encoding") {
@@ -358,7 +342,7 @@ public enum PinnedHTTPSReader {
                     guard count <= 1_024 else { throw URLError(.badServerResponse) }
                     let line = String(decoding: pending.prefix(count), as: UTF8.self)
                     pending.removeFirst(count + 2)
-                    let size = line.prefix(while: { $0 != ";" }).trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
+                    let size = line.prefix(while: { $0 != ";" }).trimmingCharacters(in: Self.chunkSizeTrimChars)
                     guard !size.isEmpty, size.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }),
                           let length = Int(size, radix: 16) else { throw URLError(.badServerResponse) }
                     guard length <= URLReader.maximumBytes - body.count else { throw URLReaderError.tooLarge }
@@ -429,42 +413,36 @@ public enum PinnedHTTPSReader {
         }
 
         private static func stripGzipEnvelope(_ data: Data) throws -> Data {
-            let bytes = [UInt8](data)
-            guard bytes.count >= 18, bytes[0] == 0x1F, bytes[1] == 0x8B, bytes[2] == 8 else {
-                throw URLError(.cannotDecodeContentData)
+            let payloadStart = try data.withUnsafeBytes { raw throws -> Int in
+                let bytes = raw.bindMemory(to: UInt8.self)
+                guard bytes.count >= 18, bytes[0] == 0x1F, bytes[1] == 0x8B, bytes[2] == 8 else {
+                    throw URLError(.cannotDecodeContentData)
+                }
+                let flags = bytes[3]
+                var index = 10
+                if (flags & 0x04) != 0 {
+                    guard index + 2 <= bytes.count else { throw URLError(.cannotDecodeContentData) }
+                    index += 2 + (Int(bytes[index]) | (Int(bytes[index + 1]) << 8))
+                }
+                func skipCString() {
+                    while index < bytes.count && bytes[index] != 0 { index += 1 }
+                    index += 1
+                }
+                if (flags & 0x08) != 0 { skipCString() }
+                if (flags & 0x10) != 0 { skipCString() }
+                if (flags & 0x02) != 0 { index += 2 }
+                guard index < bytes.count - 8 else { throw URLError(.cannotDecodeContentData) }
+                return index
             }
-            let flags = bytes[3]
-            var index = 10
-            if (flags & 0x04) != 0 {
-                guard index + 2 <= bytes.count else { throw URLError(.cannotDecodeContentData) }
-                let xlen = Int(bytes[index]) | (Int(bytes[index + 1]) << 8)
-                index += 2 + xlen
-            }
-            if (flags & 0x08) != 0 {
-                while index < bytes.count && bytes[index] != 0 { index += 1 }
-                index += 1
-            }
-            if (flags & 0x10) != 0 {
-                while index < bytes.count && bytes[index] != 0 { index += 1 }
-                index += 1
-            }
-            if (flags & 0x02) != 0 {
-                index += 2
-            }
-            guard index < bytes.count - 8 else { throw URLError(.cannotDecodeContentData) }
-            return Data(bytes[index..<(bytes.count - 8)])
+            return data.subdata(in: data.index(data.startIndex, offsetBy: payloadStart)..<data.index(data.endIndex, offsetBy: -8))
         }
 
         private static func inflate(_ input: Data, algorithm: compression_algorithm, maxBytes: Int) throws -> Data {
-            var stream = compression_stream(
-                dst_ptr: UnsafeMutablePointer<UInt8>.allocate(capacity: 1),
-                dst_size: 0,
-                src_ptr: UnsafePointer<UInt8>(bitPattern: 1)!,
-                src_size: 0,
-                state: nil
-            )
-            let dummyDst = stream.dst_ptr
+            let dummyDst = UnsafeMutablePointer<UInt8>.allocate(capacity: 1)
             defer { dummyDst.deallocate() }
+            var stream = compression_stream(
+                dst_ptr: dummyDst, dst_size: 0, src_ptr: UnsafePointer<UInt8>(bitPattern: 1)!, src_size: 0, state: nil
+            )
             guard compression_stream_init(&stream, COMPRESSION_STREAM_DECODE, algorithm) == COMPRESSION_STATUS_OK else {
                 throw URLError(.cannotDecodeContentData)
             }
@@ -485,20 +463,13 @@ public enum PinnedHTTPSReader {
                     let status = compression_stream_process(&stream, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
                     let produced = chunkSize - stream.dst_size
                     if produced > 0 {
-                        guard output.count + produced <= maxBytes else {
-                            throw URLReaderError.tooLarge
-                        }
+                        guard output.count + produced <= maxBytes else { throw URLReaderError.tooLarge }
                         output.append(dstBuffer, count: produced)
                     }
                     switch status {
-                    case COMPRESSION_STATUS_OK:
-                        if produced == 0 && stream.src_size == 0 {
-                            return
-                        }
-                    case COMPRESSION_STATUS_END:
-                        return
-                    default:
-                        throw URLError(.cannotDecodeContentData)
+                    case COMPRESSION_STATUS_OK: if produced == 0 && stream.src_size == 0 { return }
+                    case COMPRESSION_STATUS_END: return
+                    default: throw URLError(.cannotDecodeContentData)
                     }
                 }
             }
@@ -508,7 +479,7 @@ public enum PinnedHTTPSReader {
         private func parseHead(_ heading: String) throws -> HTTPURLResponse {
             let lines = heading.components(separatedBy: "\r\n")
             let first = (lines.first ?? "").split(separator: " ", maxSplits: 2)
-            guard (2...3).contains(first.count), ["HTTP/1.0", "HTTP/1.1"].contains(String(first[0])),
+            guard (2...3).contains(first.count), first[0] == "HTTP/1.0" || first[0] == "HTTP/1.1",
                   let status = Int(first[1]), (100...599).contains(status), lines.count <= 129 else {
                 throw URLError(.badServerResponse)
             }
@@ -517,12 +488,10 @@ public enum PinnedHTTPSReader {
                 guard let separator = line.firstIndex(of: ":"), separator > line.startIndex else { throw URLError(.badServerResponse) }
                 let name = line[..<separator].lowercased()
                 let value = line[line.index(after: separator)...].trimmingCharacters(in: .whitespaces)
-                guard name.utf8.allSatisfy({ (97...122).contains($0) || (48...57).contains($0) || "!#$%&'*+-.^_`|~".utf8.contains($0) }),
+                guard name.utf8.allSatisfy({ (97...122).contains($0) || (48...57).contains($0) || Self.headerNamePunctuation.contains($0) }),
                       !value.utf8.contains(where: { ($0 < 32 && $0 != 9) || $0 == 127 }) else { throw URLError(.badServerResponse) }
                 if let old = headers[name] {
-                    if ["location", "content-length", "transfer-encoding", "content-encoding", "content-type"].contains(name), old != value {
-                        throw URLError(.badServerResponse)
-                    }
+                    if Self.singleValueHeaders.contains(name), old != value { throw URLError(.badServerResponse) }
                 } else { headers[name] = value }
             }
             guard let result = HTTPURLResponse(url: url, statusCode: status, httpVersion: String(first[0]), headerFields: headers)

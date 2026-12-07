@@ -12,19 +12,11 @@ private final class AttemptCancellationBox: Sendable {
     private let state = Mutex(BoxState())
 
     func bind(task: Task<Void, Error>) {
-        let shouldCancel = state.withLock { s -> Bool in
-            s.task = task
-            return s.cancelled
-        }
-        if shouldCancel { task.cancel() }
+        if state.withLock({ s in s.task = task; return s.cancelled }) { task.cancel() }
     }
 
     func bind(urlTask: URLSessionTask) {
-        let shouldCancel = state.withLock { s -> Bool in
-            s.urlTask = urlTask
-            return s.cancelled
-        }
-        if shouldCancel { urlTask.cancel() }
+        if state.withLock({ s in s.urlTask = urlTask; return s.cancelled }) { urlTask.cancel() }
     }
 
     func cancel() {
@@ -39,14 +31,8 @@ private final class AttemptCancellationBox: Sendable {
 
 private final class AcceptedHTTPFlag: Sendable {
     private let accepted = Mutex(false)
-
-    func markAccepted() {
-        accepted.withLock { $0 = true }
-    }
-
-    var isAccepted: Bool {
-        accepted.withLock { $0 }
-    }
+    func markAccepted() { accepted.withLock { $0 = true } }
+    var isAccepted: Bool { accepted.withLock { $0 } }
 }
 
 public enum LLMResilienceExecutor {
@@ -69,6 +55,10 @@ public enum LLMResilienceExecutor {
         return Int(dur.components.seconds * 1000) + Int(dur.components.attoseconds / 1_000_000_000_000_000)
     }
 
+    private static let hardQuotaPhrases = ["insufficient_quota", "insufficient balance", "余额不足", "billing"]
+    private static let keyRotationStatusCodes: Set<Int> = [401, 402, 403, 429]
+    private static let transientRetryStatusCodes: Set<Int> = [408, 429, 500, 502, 503, 504, 529]
+
     public static func transientRetryDelay(
         statusCode: Int,
         retryAfter: TimeInterval?,
@@ -81,11 +71,7 @@ public enum LLMResilienceExecutor {
         switch statusCode {
         case 429:
             let lower = message.lowercased()
-            let isHardQuota = lower.contains("insufficient_quota")
-                || lower.contains("insufficient balance")
-                || lower.contains("余额不足")
-                || lower.contains("billing")
-            return isHardQuota ? nil : 0.8
+            return hardQuotaPhrases.contains(where: { lower.contains($0) }) ? nil : 0.8
         case 502, 503, 504, 529:
             return 0.5
         default:
@@ -132,6 +118,13 @@ public enum LLMResilienceExecutor {
                     var degradeRetriesUsed = 0
                     let idleTimeout = resolvedIdleTimeout(for: request)
 
+                    func markUnhealthy(key: String, statusCode: Int, retryAfter: TimeInterval?) {
+                        keyRouter.markUnhealthy(
+                            key: key, protocolType: request.protocolType, baseURL: request.baseURL,
+                            statusCode: statusCode, retryAfter: retryAfter
+                        )
+                    }
+
                     while true {
                         try Task.checkCancellation()
                         let activeKey = orderedKeys[keyIndex]
@@ -143,15 +136,12 @@ public enum LLMResilienceExecutor {
 
                         let cancelBox = AttemptCancellationBox()
                         let acceptedFlag = AcceptedHTTPFlag()
-                        let watchdog = StreamIdleWatchdog(timeoutSeconds: idleTimeout) {
-                            cancelBox.cancel()
-                        }
+                        let watchdog = StreamIdleWatchdog(timeoutSeconds: idleTimeout) { cancelBox.cancel() }
 
                         do {
                             let attemptTask = Task<Void, Error> {
                                 let (bytes, response) = try await session.bytes(
-                                    for: urlRequest,
-                                    delegate: SameOriginRedirectDelegate.shared
+                                    for: urlRequest, delegate: SameOriginRedirectDelegate.shared
                                 )
                                 cancelBox.bind(urlTask: bytes.task)
                                 defer { bytes.task.cancel() }
@@ -164,23 +154,13 @@ public enum LLMResilienceExecutor {
                             cancelBox.bind(task: attemptTask)
                             defer { watchdog.stop() }
 
-                            try await withTaskCancellationHandler {
-                                try await attemptTask.value
-                            } onCancel: {
-                                cancelBox.cancel()
-                            }
+                            try await withTaskCancellationHandler { try await attemptTask.value } onCancel: { cancelBox.cancel() }
 
-                            keyRouter.markHealthy(
-                                key: activeKey,
-                                protocolType: request.protocolType,
-                                baseURL: request.baseURL
-                            )
+                            keyRouter.markHealthy(key: activeKey, protocolType: request.protocolType, baseURL: request.baseURL)
                             if !newlyDisabled.isEmpty {
                                 capabilityCache.markUnsupported(
-                                    newlyDisabled,
-                                    protocolType: request.protocolType,
-                                    baseURL: request.baseURL,
-                                    modelID: request.modelID
+                                    newlyDisabled, protocolType: request.protocolType,
+                                    baseURL: request.baseURL, modelID: request.modelID
                                 )
                             }
                             break
@@ -190,22 +170,15 @@ public enum LLMResilienceExecutor {
                                 throw LLMError.httpError(statusErr.statusCode, statusErr.message)
                             }
                             let code = statusErr.statusCode
-                            if (400...422).contains(code),
-                               degradeRetriesUsed < 6,
+                            if (400...422).contains(code), degradeRetriesUsed < 6,
                                degradeOn400(code, statusErr.message, &state, &newlyDisabled) {
                                 degradeRetriesUsed += 1
                                 continuation.yield(.retrying(httpStatus: code))
                                 continue
                             }
-                            if [401, 402, 403, 429].contains(code) {
+                            if Self.keyRotationStatusCodes.contains(code) {
                                 if orderedKeys.count > 1 {
-                                    keyRouter.markUnhealthy(
-                                        key: activeKey,
-                                        protocolType: request.protocolType,
-                                        baseURL: request.baseURL,
-                                        statusCode: code,
-                                        retryAfter: statusErr.retryAfterSeconds
-                                    )
+                                    markUnhealthy(key: activeKey, statusCode: code, retryAfter: statusErr.retryAfterSeconds)
                                 }
                                 if keyIndex + 1 < orderedKeys.count, keyRotationsUsed < 3 {
                                     keyIndex += 1
@@ -214,21 +187,12 @@ public enum LLMResilienceExecutor {
                                     continue
                                 }
                             }
-                            if [408, 429, 500, 502, 503, 504, 529].contains(code),
-                               transientRetriesUsed < 2,
+                            if Self.transientRetryStatusCodes.contains(code), transientRetriesUsed < 2,
                                let waitSec = transientRetryDelay(
-                                   statusCode: code,
-                                   retryAfter: statusErr.retryAfterSeconds,
-                                   message: statusErr.message
+                                   statusCode: code, retryAfter: statusErr.retryAfterSeconds, message: statusErr.message
                                ) {
                                 if code == 429 {
-                                    keyRouter.markUnhealthy(
-                                        key: activeKey,
-                                        protocolType: request.protocolType,
-                                        baseURL: request.baseURL,
-                                        statusCode: code,
-                                        retryAfter: statusErr.retryAfterSeconds
-                                    )
+                                    markUnhealthy(key: activeKey, statusCode: code, retryAfter: statusErr.retryAfterSeconds)
                                 }
                                 transientRetriesUsed += 1
                                 continuation.yield(.retrying(httpStatus: code))
@@ -241,13 +205,9 @@ public enum LLMResilienceExecutor {
                         } catch {
                             let timedOut = watchdog.didExpire && !Task.isCancelled
                             watchdog.stop()
-                            if timedOut {
-                                throw URLError(.timedOut)
-                            }
-                            if !acceptedFlag.isAccepted,
-                               !Task.isCancelled,
-                               transientRetriesUsed < 2,
-                               isTransientConnectionDrop(error) {
+                            if timedOut { throw URLError(.timedOut) }
+                            if !acceptedFlag.isAccepted, !Task.isCancelled,
+                               transientRetriesUsed < 2, isTransientConnectionDrop(error) {
                                 transientRetriesUsed += 1
                                 try await Task.sleep(for: .milliseconds(200 * transientRetriesUsed))
                                 continue

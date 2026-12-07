@@ -225,8 +225,12 @@ public final class CachePriceSnapshotStore: Sendable {
         }
     }
 
+    public static let maximumEntries = 10_000
+
     private struct State: Sendable {
         var cache: [String: Pair]
+        var touchOrder: [String: UInt64] = [:]
+        var nextOrder: UInt64 = 1
         var writeScheduled = false
         var needsInitialRead = false
     }
@@ -235,6 +239,7 @@ public final class CachePriceSnapshotStore: Sendable {
 
     private let state: Mutex<State>
     private let fileURL: URL?
+    private let entryLimit: Int
     private let writeQueue = DispatchQueue(label: "com.iosbox.cache-price-snapshots", qos: .utility)
 
     private convenience init() {
@@ -242,14 +247,57 @@ public final class CachePriceSnapshotStore: Sendable {
             .appendingPathComponent("cache-price-snapshots.json"))
     }
 
-    public init(fileURL: URL?) {
+    public convenience init(fileURL: URL?) {
+        self.init(fileURL: fileURL, maximumEntries: Self.maximumEntries)
+    }
+
+    init(fileURL: URL?, maximumEntries: Int) {
         self.fileURL = fileURL
+        self.entryLimit = max(1, maximumEntries)
         var loaded = State(cache: [:])
         if let fileURL {
-            do { loaded.cache = try Self.read(fileURL) }
+            do {
+                loaded.cache = try Self.read(fileURL)
+                Self.trimIfNeeded(&loaded, limit: self.entryLimit)
+            }
+            catch is DecodingError { loaded.needsInitialRead = false }
             catch { loaded.needsInitialRead = true }
         }
         state = Mutex(loaded)
+    }
+
+    private static func trimIfNeeded(_ state: inout State, limit: Int) {
+        guard state.cache.count > limit else { return }
+        let overflow = state.cache.count - limit
+        let victims = state.cache.keys.sorted { lhs, rhs in
+            let lo = state.touchOrder[lhs] ?? 0
+            let ro = state.touchOrder[rhs] ?? 0
+            if lo != ro { return lo < ro }
+            return lhs < rhs
+        }.prefix(overflow)
+        for key in victims {
+            state.cache.removeValue(forKey: key)
+            state.touchOrder.removeValue(forKey: key)
+        }
+    }
+
+    private static func record(_ entries: [UUID: Pair], into state: inout State, limit: Int) -> Bool {
+        var mutated = false
+        for (id, pair) in entries where pair.hasAnyValue {
+            let key = id.uuidString
+            let existing = state.cache[key] ?? Pair()
+            let merged = pair.fillingMissing(from: existing)
+            state.touchOrder[key] = state.nextOrder
+            state.nextOrder &+= 1
+            if merged != existing {
+                state.cache[key] = merged
+                mutated = true
+            }
+        }
+        if mutated {
+            trimIfNeeded(&state, limit: limit)
+        }
+        return mutated
     }
 
     private static func read(_ url: URL) throws -> [String: Pair] {
@@ -289,16 +337,9 @@ public final class CachePriceSnapshotStore: Sendable {
 
     public func setBatch(_ entries: [UUID: Pair]) {
         guard !entries.isEmpty else { return }
+        let limit = entryLimit
         let shouldSchedule = state.withLock { s -> Bool in
-            var mutated = false
-            for (id, pair) in entries where pair.hasAnyValue {
-                let existing = s.cache[id.uuidString] ?? Pair()
-                let merged = pair.fillingMissing(from: existing)
-                if merged != existing {
-                    s.cache[id.uuidString] = merged
-                    mutated = true
-                }
-            }
+            let mutated = Self.record(entries, into: &s, limit: limit)
             guard mutated, fileURL != nil, !s.writeScheduled else { return false }
             s.writeScheduled = true
             return true
@@ -309,11 +350,10 @@ public final class CachePriceSnapshotStore: Sendable {
     /// Acknowledge database price receipts only after this atomic file write succeeds.
     public func persistBatch(_ entries: [UUID: Pair]) throws {
         guard !entries.isEmpty else { return }
+        let limit = entryLimit
         try writeQueue.sync {
             state.withLock { s in
-                for (id, pair) in entries where pair.hasAnyValue {
-                    s.cache[id.uuidString] = pair.fillingMissing(from: s.cache[id.uuidString] ?? Pair())
-                }
+                _ = Self.record(entries, into: &s, limit: limit)
             }
             try persist()
         }
@@ -321,11 +361,17 @@ public final class CachePriceSnapshotStore: Sendable {
 
     private func persist() throws {
         guard let fileURL else { return }
+        let limit = entryLimit
         if state.withLock({ $0.needsInitialRead }) {
-            let disk = try Self.read(fileURL)
-            state.withLock { s in
-                s.cache = s.cache.merging(disk) { edited, saved in edited.fillingMissing(from: saved) }
-                s.needsInitialRead = false
+            do {
+                let disk = try Self.read(fileURL)
+                state.withLock { s in
+                    s.cache = s.cache.merging(disk) { edited, saved in edited.fillingMissing(from: saved) }
+                    Self.trimIfNeeded(&s, limit: limit)
+                    s.needsInitialRead = false
+                }
+            } catch is DecodingError {
+                state.withLock { $0.needsInitialRead = false }
             }
         }
         let snapshot = state.withLock { $0.cache }

@@ -32,53 +32,34 @@ public enum SearchTokenizer {
         }
     }
 
+    private static let queryTrimCharacters = CharacterSet.punctuationCharacters.subtracting(CharacterSet(charactersIn: "-_."))
+
     /// Converts raw text into space-separated tokens compatible with SQLite FTS5 `unicode61`.
     public static func indexText(_ raw: String, maxCharacters: Int = 120_000) -> String {
         guard !raw.isEmpty else { return "" }
         let bounded = raw.count > maxCharacters ? String(raw.prefix(maxCharacters)) : raw
-        let lowered = bounded.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+        let lowered = bounded.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
 
-        var tokens: [String] = []
-        tokens.reserveCapacity(min(lowered.count, 4096))
+        var output = ""
+        output.reserveCapacity(min(lowered.utf8.count * 3, 262_144))
 
-        var latinWord = ""
-        var cjkRun: [Character] = []
-
-        func flushLatin() {
-            if !latinWord.isEmpty {
-                tokens.append(latinWord)
-                latinWord.removeAll(keepingCapacity: true)
-            }
-        }
-
-        func flushCJK() {
-            guard !cjkRun.isEmpty else { return }
+        scanTokenRuns(in: lowered) { latinWord in
+            if !output.isEmpty { output.append(" ") }
+            output.append(latinWord)
+        } onCJK: { cjkRun in
             for ch in cjkRun {
-                tokens.append(String(ch))
+                if !output.isEmpty { output.append(" ") }
+                output.append(ch)
             }
             if cjkRun.count >= 2 {
                 for i in 0..<(cjkRun.count - 1) {
-                    tokens.append(String([cjkRun[i], cjkRun[i + 1]]))
+                    output.append(" ")
+                    output.append(cjkRun[i])
+                    output.append(cjkRun[i + 1])
                 }
             }
-            cjkRun.removeAll(keepingCapacity: true)
         }
-
-        for ch in lowered {
-            if let scalar = ch.unicodeScalars.first, isCJK(scalar) {
-                flushLatin()
-                cjkRun.append(ch)
-            } else if ch.isLetter || ch.isNumber {
-                flushCJK()
-                latinWord.append(ch)
-            } else {
-                flushLatin()
-                flushCJK()
-            }
-        }
-        flushLatin()
-        flushCJK()
-        return tokens.joined(separator: " ")
+        return output
     }
 
     public static func queryHighlightTerms(for rawQuery: String) -> [String] {
@@ -87,9 +68,7 @@ public enum SearchTokenizer {
         var seen = Set<String>()
         var terms: [String] = []
         for rawPart in trimmed.split(whereSeparator: \.isWhitespace) {
-            let clean = String(rawPart).trimmingCharacters(
-                in: CharacterSet.punctuationCharacters.subtracting(CharacterSet(charactersIn: "-_."))
-            )
+            let clean = String(rawPart).trimmingCharacters(in: queryTrimCharacters)
             guard !clean.isEmpty else { continue }
             let key = clean.lowercased()
             if seen.insert(key).inserted {
@@ -109,20 +88,12 @@ public enum SearchTokenizer {
         let joiner = useOR ? " OR " : " AND "
         var groupClauses: [String] = []
         for term in highlightTerms {
-            let folded = term.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+            let folded = term.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
             var subClauses: [String] = []
-            var latinWord = ""
-            var cjkRun: [Character] = []
-
-            func flushLatin() {
-                guard !latinWord.isEmpty else { return }
+            scanTokenRuns(in: folded) { latinWord in
                 let escaped = ftsQuoted(latinWord)
                 subClauses.append(latinWord.count >= 2 ? "\(escaped)*" : escaped)
-                latinWord.removeAll(keepingCapacity: true)
-            }
-
-            func flushCJK() {
-                guard !cjkRun.isEmpty else { return }
+            } onCJK: { cjkRun in
                 if cjkRun.count == 1 {
                     subClauses.append(ftsQuoted(String(cjkRun[0])))
                 } else {
@@ -130,23 +101,7 @@ public enum SearchTokenizer {
                         subClauses.append(ftsQuoted(String([cjkRun[i], cjkRun[i + 1]])))
                     }
                 }
-                cjkRun.removeAll(keepingCapacity: true)
             }
-
-            for ch in folded {
-                if let scalar = ch.unicodeScalars.first, isCJK(scalar) {
-                    flushLatin()
-                    cjkRun.append(ch)
-                } else if ch.isLetter || ch.isNumber {
-                    flushCJK()
-                    latinWord.append(ch)
-                } else {
-                    flushLatin()
-                    flushCJK()
-                }
-            }
-            flushLatin()
-            flushCJK()
 
             if subClauses.count == 1 {
                 groupClauses.append(subClauses[0])
@@ -165,6 +120,46 @@ public enum SearchTokenizer {
         let terms = queryHighlightTerms(for: query)
         guard !terms.isEmpty, !text.isEmpty else { return false }
         return terms.allSatisfy { text.localizedStandardRange(of: $0) != nil }
+    }
+
+    private static func scanTokenRuns(
+        in text: String,
+        onLatin: (String) -> Void,
+        onCJK: ([Character]) -> Void
+    ) {
+        var latinWord = ""
+        latinWord.reserveCapacity(32)
+        var cjkRun: [Character] = []
+        cjkRun.reserveCapacity(64)
+
+        func flushLatin() {
+            if !latinWord.isEmpty {
+                onLatin(latinWord)
+                latinWord.removeAll(keepingCapacity: true)
+            }
+        }
+
+        func flushCJK() {
+            if !cjkRun.isEmpty {
+                onCJK(cjkRun)
+                cjkRun.removeAll(keepingCapacity: true)
+            }
+        }
+
+        for ch in text {
+            if let scalar = ch.unicodeScalars.first, isCJK(scalar) {
+                flushLatin()
+                cjkRun.append(ch)
+            } else if ch.isLetter || ch.isNumber {
+                flushCJK()
+                latinWord.append(ch)
+            } else {
+                flushLatin()
+                flushCJK()
+            }
+        }
+        flushLatin()
+        flushCJK()
     }
 
     private static func ftsQuoted(_ token: String) -> String {

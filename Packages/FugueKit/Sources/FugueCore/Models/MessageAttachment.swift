@@ -121,7 +121,8 @@ public struct MessageAttachment: Codable, Hashable, Identifiable, Sendable {
     }
 
     public static func boundedImageSource(_ base64: String) -> CGImageSource? {
-        guard base64.utf8.count <= maximumEncodedImageBytes,
+        let maxBase64Bytes = ((maximumEncodedImageBytes + 2) / 3) * 4 + 4
+        guard base64.utf8.count <= maxBase64Bytes,
               let data = Data(base64Encoded: base64) else { return nil }
         return boundedImageSource(data: data)
     }

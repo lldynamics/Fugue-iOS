@@ -110,31 +110,59 @@ public enum EmbeddingClient {
 
     public static func endpointURL(baseURL: String, protocolType: APIProtocolType, modelID: String) throws -> URL {
         let raw = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !raw.isEmpty else { throw EmbeddingError.invalidEndpoint }
-        let forceRaw = raw.hasSuffix("#")
-        let stripped = (forceRaw ? String(raw.dropLast()) : raw).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard let base = URL(string: stripped), base.host != nil else {
+        guard !raw.isEmpty,
+              EndpointResolver.isSafeProviderAddress(raw),
+              !NetworkLocation.isInsecureServiceURL(raw) else {
             throw EmbeddingError.invalidEndpoint
         }
+        let forceRaw = raw.hasSuffix("#")
+        let stripped = (forceRaw ? String(raw.dropLast()) : raw).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard var components = URLComponents(string: stripped),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "https" || scheme == "http",
+              components.host?.isEmpty == false else {
+            throw EmbeddingError.invalidEndpoint
+        }
+        var path = components.path
+        while path.count > 1 && path.hasSuffix("/") { path.removeLast() }
+        if path == "/" { path = "" }
+
         switch protocolType {
         case .openAICompatible, .openAIResponses:
-            if forceRaw { return base }
-            if stripped.hasSuffix("/embeddings") {
-                return base
+            if !forceRaw && !path.hasSuffix("/embeddings") {
+                if path.hasSuffix("/v1") || path.range(of: #"/v\d+(beta)?$"#, options: .regularExpression) != nil {
+                    path += "/embeddings"
+                } else {
+                    path += "/v1/embeddings"
+                }
             }
-            if stripped.hasSuffix("/v1") || stripped.range(of: #"/v\d+(beta)?$"#, options: .regularExpression) != nil {
-                guard let url = URL(string: stripped + "/embeddings") else { throw EmbeddingError.invalidEndpoint }
-                return url
-            }
-            guard let url = URL(string: stripped + "/v1/embeddings") else { throw EmbeddingError.invalidEndpoint }
+            components.path = path.isEmpty ? "/" : path
+            guard let url = components.url else { throw EmbeddingError.invalidEndpoint }
             return url
         case .gemini:
-            if forceRaw { return base }
-            let cleanModel = modelID.hasPrefix("models/") ? modelID : "models/\(modelID)"
-            guard let encoded = cleanModel.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
-                  let url = URL(string: stripped + "/\(encoded):batchEmbedContents") else {
+            if forceRaw {
+                components.path = path.isEmpty ? "/" : path
+                guard let url = components.url else { throw EmbeddingError.invalidEndpoint }
+                return url
+            }
+            let trimmedModel = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedModel.isEmpty,
+                  !trimmedModel.contains(".."),
+                  !trimmedModel.contains("?"),
+                  !trimmedModel.contains("#"),
+                  !trimmedModel.contains("\\"),
+                  !trimmedModel.contains(where: \.isWhitespace) else {
                 throw EmbeddingError.invalidEndpoint
             }
+            let rawModel = trimmedModel.hasPrefix("models/") ? String(trimmedModel.dropFirst("models/".count)) : trimmedModel
+            guard !rawModel.isEmpty, !rawModel.contains("/") else {
+                throw EmbeddingError.invalidEndpoint
+            }
+            guard let encodedModel = rawModel.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
+                throw EmbeddingError.invalidEndpoint
+            }
+            components.path = "\(path)/models/\(encodedModel):batchEmbedContents"
+            guard let url = components.url else { throw EmbeddingError.invalidEndpoint }
             return url
         case .anthropic:
             throw EmbeddingError.unsupportedProtocol
@@ -193,7 +221,9 @@ public enum EmbeddingClient {
             throw EmbeddingError.invalidResponse
         }
         guard (200..<300).contains(http.statusCode) else {
-            let detail = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            let detail = EndpointRedactor.redactSecrets(
+                in: String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            )
             throw EmbeddingError.httpError(http.statusCode, detail.isEmpty ? nil : String(detail.prefix(200)))
         }
 
@@ -219,7 +249,13 @@ public enum EmbeddingClient {
             throw EmbeddingError.invalidResponse
         }
         let sorted = decoded.data.sorted { $0.index < $1.index }
-        guard sorted.count == expectedCount, sorted.allSatisfy({ !$0.embedding.isEmpty }) else {
+        guard sorted.count == expectedCount,
+              let firstDim = sorted.first?.embedding.count, firstDim > 0,
+              sorted.enumerated().allSatisfy({ idx, item in
+                  item.index == idx
+                      && item.embedding.count == firstDim
+                      && item.embedding.allSatisfy(\.isFinite)
+              }) else {
             throw EmbeddingError.dimensionMismatch
         }
         return sorted.map(\.embedding)
@@ -235,7 +271,9 @@ public enum EmbeddingClient {
         guard let decoded = try? JSONDecoder().decode(Response.self, from: data) else {
             throw EmbeddingError.invalidResponse
         }
-        guard decoded.embeddings.count == expectedCount, decoded.embeddings.allSatisfy({ !$0.values.isEmpty }) else {
+        guard decoded.embeddings.count == expectedCount,
+              let firstDim = decoded.embeddings.first?.values.count, firstDim > 0,
+              decoded.embeddings.allSatisfy({ $0.values.count == firstDim && $0.values.allSatisfy(\.isFinite) }) else {
             throw EmbeddingError.dimensionMismatch
         }
         return decoded.embeddings.map(\.values)

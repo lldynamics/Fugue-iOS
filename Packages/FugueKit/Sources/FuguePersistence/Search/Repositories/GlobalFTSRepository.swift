@@ -20,7 +20,6 @@ struct GlobalFTSRepository {
     func indexedConversationSyncState() throws -> IndexedConversationSyncState {
         let handle = try database.ensureOpen()
         var convEpochs: [String: Double] = [:]
-        var msgTitles: [String: IndexedConversationSyncState.AttachmentNames] = [:]
 
         let convStmt = try database.prepare(handle, "SELECT doc_key, updated_at FROM search_meta WHERE entity_type = ?;")
         defer { sqlite3_finalize(convStmt) }
@@ -29,22 +28,37 @@ struct GlobalFTSRepository {
             convEpochs[database.columnString(convStmt, 0)] = sqlite3_column_double(convStmt, 1)
         }
 
-        let msgStmt = try database.prepare(handle, "SELECT doc_key, title, fingerprint FROM search_meta WHERE entity_type = ? AND title != '';")
-        defer { sqlite3_finalize(msgStmt) }
-        database.bindText(msgStmt, 1, FTSIndexEntityType.message.rawValue)
-        while sqlite3_step(msgStmt) == SQLITE_ROW {
-            let fingerprint = database.columnString(msgStmt, 2)
-            guard let end = fingerprint.firstIndex(of: ":") else { continue } // Pre-digest index
-            msgTitles[database.columnString(msgStmt, 0)] = .init(
-                names: database.columnString(msgStmt, 1),
-                sourceDigest: String(fingerprint[..<end])
-            )
-        }
-
         return IndexedConversationSyncState(
             conversationEpochs: convEpochs,
-            verifiedAttachmentNames: msgTitles
+            verifiedAttachmentNames: try indexedAttachmentNames(for: nil)
         )
+    }
+
+    func indexedAttachmentNames(for keys: [String]?) throws -> [String: IndexedConversationSyncState.AttachmentNames] {
+        if let keys, keys.isEmpty { return [:] }
+        let handle = try database.ensureOpen()
+        var names: [String: IndexedConversationSyncState.AttachmentNames] = [:]
+        let batches: [[String]] = if let keys {
+            stride(from: 0, to: keys.count, by: 500).map { Array(keys[$0..<min($0 + 500, keys.count)]) }
+        } else {
+            [[]]
+        }
+        for batch in batches {
+            var sql = "SELECT doc_key, title, fingerprint FROM search_meta WHERE entity_type = 'message' AND title != ''"
+            if !batch.isEmpty { sql += " AND doc_key IN (" + batch.map { _ in "?" }.joined(separator: ",") + ")" }
+            let stmt = try database.prepare(handle, sql)
+            defer { sqlite3_finalize(stmt) }
+            for (offset, key) in batch.enumerated() { database.bindText(stmt, Int32(offset + 1), key) }
+            while true {
+                let rc = sqlite3_step(stmt)
+                try database.checkStepTerminal(handle, rc)
+                guard rc == SQLITE_ROW else { break }
+                let fingerprint = database.columnString(stmt, 2)
+                guard let end = fingerprint.firstIndex(of: ":") else { continue }
+                names[database.columnString(stmt, 0)] = .init(names: database.columnString(stmt, 1), sourceDigest: String(fingerprint[..<end]))
+            }
+        }
+        return names
     }
 
     func removeIndexedConversation(_ conversationID: UUID) throws {
@@ -76,7 +90,7 @@ struct GlobalFTSRepository {
         importedAt: Date,
         chapters: [BookChapter]
     ) throws {
-        try indexBookVolume(volumeID: volumeID, title: title, importedAt: importedAt, count: chapters.count) { position in
+        try indexBookVolume(volumeID: volumeID, title: title, importedAt: importedAt, positions: chapters.indices) { position in
             let chapter = chapters[position]
             return (chapter.title, CASBlobStore.sha256Hex(of: Data(chapter.text.utf8)))
         } loadText: { chapters[$0].text }
@@ -90,11 +104,26 @@ struct GlobalFTSRepository {
         manifest: [BookChapterMeta],
         store: CASBlobStore = .shared
     ) throws {
-        try indexBookVolume(volumeID: volumeID, title: title, importedAt: importedAt, count: manifest.count, store: store) { position in
-            let chapter = manifest[position]
+        _ = try indexManifest(volumeID: volumeID, title: title, importedAt: importedAt, chapters: manifest[...], store: store)
+    }
+
+    func stageBookChapters(
+        volumeID: UUID, title: String, importedAt: Date, chapters: ArraySlice<BookChapterMeta>,
+        store: CASBlobStore, rebuild: GlobalSearchRebuild
+    ) throws -> Set<String> {
+        try indexManifest(volumeID: volumeID, title: title, importedAt: importedAt, chapters: chapters, store: store, rebuild: rebuild)
+    }
+
+    private func indexManifest(
+        volumeID: UUID, title: String, importedAt: Date, chapters: ArraySlice<BookChapterMeta>,
+        store: CASBlobStore, rebuild: GlobalSearchRebuild? = nil
+    ) throws -> Set<String> {
+        try indexBookVolume(volumeID: volumeID, title: title, importedAt: importedAt, positions: chapters.indices,
+                            store: store, rebuild: rebuild) { position in
+            let chapter = chapters[position]
             return (chapter.title, chapter.blobDigest)
         } loadText: { position in
-            let chapter = manifest[position]
+            let chapter = chapters[position]
             guard chapter.byteSize >= 0, chapter.byteSize <= BookManuscript.maximumTextBytes,
                   let bytes = store.loadData(forDigest: chapter.blobDigest, maximumBytes: chapter.byteSize),
                   bytes.count == chapter.byteSize,
@@ -103,44 +132,60 @@ struct GlobalFTSRepository {
         }
     }
 
+    @discardableResult
     private func indexBookVolume(
         volumeID: UUID,
         title: String,
         importedAt: Date,
-        count: Int,
+        positions: Range<Int>,
         store: CASBlobStore? = nil,
+        rebuild: GlobalSearchRebuild? = nil,
         chapterMetadata: (Int) -> (title: String, digest: String),
         loadText: (Int) -> String?
-    ) throws {
+    ) throws -> Set<String> {
         let handle = try database.ensureOpen()
         let volumeKey = volumeID.uuidString
+        let key = Self.missingChaptersPrefix + volumeKey
+        let previousMissing = Set((database.stateValue(forKey: key) ?? "").split(separator: ",").compactMap {
+            $0.split(separator: ":", maxSplits: 1).first.map(String.init)
+        })
         var existingFingerprints: [String: String] = [:]
 
-        let selectStmt = try database.prepare(
-            handle,
-            "SELECT doc_key, fingerprint FROM search_meta WHERE entity_type = ? AND parent_id = ?;"
-        )
-        defer { sqlite3_finalize(selectStmt) }
-        database.bindText(selectStmt, 1, FTSIndexEntityType.bookChunk.rawValue)
-        database.bindText(selectStmt, 2, volumeKey)
-        while sqlite3_step(selectStmt) == SQLITE_ROW {
-            existingFingerprints[database.columnString(selectStmt, 0)] = database.columnString(selectStmt, 1)
+        if rebuild == nil {
+            let selectStmt = try database.prepare(
+                handle,
+                "SELECT doc_key, fingerprint FROM search_meta WHERE entity_type = ? AND parent_id = ?;"
+            )
+            defer { sqlite3_finalize(selectStmt) }
+            database.bindText(selectStmt, 1, FTSIndexEntityType.bookChunk.rawValue)
+            database.bindText(selectStmt, 2, volumeKey)
+            while sqlite3_step(selectStmt) == SQLITE_ROW {
+                existingFingerprints[database.columnString(selectStmt, 0)] = database.columnString(selectStmt, 1)
+            }
         }
 
         var docs: [FTSIndexedDocument] = []
         var retained = Set<String>()
         var missing = Set<String>()
-        for chapIdx in 0..<count {
+        for chapIdx in positions {
             try Task.checkCancellation()
             let chapter = chapterMetadata(chapIdx)
             guard chapter.digest != Self.pendingPDFPageDigest else { continue }
             let docKey = "book:\(volumeKey):\(chapIdx)"
             let fp = "\(title.utf8.count):\(title)\(chapter.title.utf8.count):\(chapter.title)|\(chapter.digest)|\(importedAt.timeIntervalSinceReferenceDate)"
-            if existingFingerprints[docKey] == fp {
-                retained.insert(docKey)
-                continue
+            if !previousMissing.contains(chapter.digest) {
+                if let rebuild, !rebuild.force, try rebuild.retainChapterIfCurrent(key: docKey, fingerprint: fp) { continue }
+                if existingFingerprints[docKey] == fp {
+                    retained.insert(docKey)
+                    continue
+                }
             }
             guard let text = loadText(chapIdx) else {
+                if let rebuild {
+                    _ = try rebuild.retainChapterIfCurrent(key: docKey, fingerprint: fp)
+                } else if existingFingerprints[docKey] == fp {
+                    retained.insert(docKey)
+                }
                 if let store {
                     let stamp = Self.fileStamp(for: chapter.digest, in: store) ?? ""
                     missing.insert("\(chapter.digest):\(stamp)")
@@ -148,8 +193,7 @@ struct GlobalFTSRepository {
                 continue
             }
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-            retained.insert(docKey)
-            docs.append(FTSIndexedDocument(
+            let document = FTSIndexedDocument(
                 docKey: docKey,
                 entityType: .bookChunk,
                 parentID: volumeKey,
@@ -168,11 +212,18 @@ struct GlobalFTSRepository {
                 createdAt: importedAt,
                 updatedAt: importedAt,
                 fingerprint: fp
-            ))
+            )
+            if rebuild == nil {
+                retained.insert(docKey)
+            }
+            docs.append(document)
+        }
+        if let rebuild {
+            if !docs.isEmpty { try rebuild.stage(docs) }
+            return missing
         }
 
         let deletedKeys = existingFingerprints.keys.filter { !retained.contains($0) }
-        let key = Self.missingChaptersPrefix + volumeKey
         let value = missing.isEmpty ? nil : missing.sorted().joined(separator: ",")
         try applyDocumentChanges(
             handle: handle,
@@ -180,6 +231,7 @@ struct GlobalFTSRepository {
             changedDocs: docs,
             stateChange: database.stateValue(forKey: key) == value ? nil : (key, value)
         )
+        return missing
     }
 
     private static func fileStamp(for digest: String, in store: CASBlobStore) -> String? {
@@ -322,6 +374,23 @@ struct GlobalFTSRepository {
         }
         let changedDocs = documents.filter { existingFingerprints[$0.docKey] != $0.fingerprint }
         try applyDocumentChanges(handle: handle, deletedKeys: deletedKeys, changedDocs: changedDocs)
+    }
+
+    func historyHits(
+        query: String, folderTag: String?, bookmarkedChatsOnly: Bool, includeReasoning: Bool, conversations: Bool, books: Bool
+    ) throws -> (conversations: [FTSHitRecord], messages: [FTSHitRecord], books: [FTSHitRecord]) {
+        let handle = try database.ensureOpen()
+        var titles: [FTSHitRecord] = [], messages: [FTSHitRecord] = [], chapters: [FTSHitRecord] = []
+        try database.withTransaction(handle, deferred: true) {
+            if conversations {
+                titles = try search(query: query, entityTypes: [.conversation], folderTag: folderTag,
+                                    bookmarkedChatsOnly: bookmarkedChatsOnly, limit: 120)
+                messages = try search(query: query, entityTypes: [.message], folderTag: folderTag,
+                                      bookmarkedChatsOnly: bookmarkedChatsOnly, includeAux: includeReasoning, limit: 120)
+            }
+            if books { chapters = try search(query: query, entityTypes: [.bookChunk], limit: 30) }
+        }
+        return (titles, messages, chapters)
     }
 
     func search(
@@ -543,22 +612,7 @@ struct GlobalFTSRepository {
                         targetRowID = existingRowID
                     } else {
                         sqlite3_reset(insMeta)
-                        database.bindText(insMeta, 1, doc.docKey)
-                        database.bindText(insMeta, 2, doc.entityType.rawValue)
-                        database.bindText(insMeta, 3, doc.parentID)
-                        database.bindText(insMeta, 4, doc.itemID)
-                        database.bindText(insMeta, 5, doc.title)
-                        database.bindText(insMeta, 6, doc.subtitle)
-                        database.bindOptionalText(insMeta, 7, doc.folderTag)
-                        sqlite3_bind_int(insMeta, 8, doc.isBookmarked ? 1 : 0)
-                        sqlite3_bind_int(insMeta, 9, doc.isOtherBranch ? 1 : 0)
-                        database.bindOptionalText(insMeta, 10, doc.role)
-                        database.bindOptionalText(insMeta, 11, doc.speaker)
-                        database.bindOptionalInt(insMeta, 12, doc.chapterIndex)
-                        database.bindOptionalInt(insMeta, 13, doc.utf16Offset)
-                        sqlite3_bind_double(insMeta, 14, doc.createdAt.timeIntervalSince1970)
-                        sqlite3_bind_double(insMeta, 15, doc.updatedAt.timeIntervalSince1970)
-                        database.bindText(insMeta, 16, doc.fingerprint)
+                        database.bindDocument(doc, to: insMeta)
                         try database.stepDone(handle, insMeta)
                         targetRowID = sqlite3_last_insert_rowid(handle)
                     }

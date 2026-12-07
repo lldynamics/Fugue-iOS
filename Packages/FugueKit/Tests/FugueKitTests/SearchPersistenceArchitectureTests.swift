@@ -224,7 +224,7 @@ struct SearchPersistenceArchitectureTests {
     }
 
     @Test("SearchTokenizer, SearchExcerpt, and SearchIndexerCoalescer enforce query and batch invariants")
-    func tokenizerExcerptAndCoalescer() async {
+    func tokenizerExcerptAndCoalescer() async throws {
         let parsed = SearchTokenizer.parseQuery("量子 纠缠 Swift6")
         #expect(parsed.highlightTerms == ["量子", "纠缠", "Swift6"])
         #expect(parsed.ftsMatchExpression.contains("\"量子\""))
@@ -252,6 +252,21 @@ struct SearchPersistenceArchitectureTests {
         #expect(batches[0].dirtyConversations == [convA])
         #expect(batches[0].changedMessages.isEmpty)
         #expect(batches[0].removedConversations == [convB])
+
+        // Locale-independent tokenization & >1000-ID RAG vector lookup chunking
+        #expect(SearchTokenizer.indexText("Swift6 测试文本") == "swift6 测 试 文 本 测试 试文 文本")
+        let memDB = SQLiteSearchDatabase(databaseURL: nil)
+        let ragRepo = RAGIndexRepository(database: memDB)
+        let vol = UUID()
+        let manyChunks = (0..<1_050).map { idx in
+            RAGStoredChunk(chunkID: "\(vol):0:\(idx)", volumeID: vol, documentTitle: "T", sectionIndex: 0, sectionTitle: "S", utf16Offset: idx, rawText: "text \(idx)")
+        }
+        try ragRepo.storeRAGVolume(volumeID: vol, title: "T", contentHash: "h", chunks: manyChunks)
+        let vectorUpdates = Dictionary(uniqueKeysWithValues: manyChunks.map { ($0.chunkID, RAGStoredVector(textHash: SQLiteSearchDatabase.textHashHex($0.rawText), values: [1.0, 2.0])) })
+        try ragRepo.storePassageVectors(vectorUpdates, model: "m")
+        let fetchedVectors = try ragRepo.passageVectors(ids: manyChunks.map(\.chunkID), model: "m")
+        #expect(fetchedVectors.count == 1_050)
+        #expect(fetchedVectors[manyChunks[0].chunkID]?.values == [1.0, 2.0])
     }
 }
 

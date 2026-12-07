@@ -30,10 +30,15 @@ public enum OpenAICompatibleAdapter {
         let isOpenAIReasoning = isOpenAIReasoningModel(baseModel)
         let directOpenAIHost = isDirectOpenAIHost(request.baseURL)
         let defaultMaxCompletion = isOpenAIReasoning && !viaOpenRouter
+        let unsupported = capabilityCache.unsupportedFeatures(
+            protocolType: .openAICompatible,
+            baseURL: request.baseURL,
+            modelID: request.modelID
+        )
         let resolvedMaxCompletion: Bool
-        if capabilityCache.isUnsupported(.maxCompletionTokens, protocolType: .openAICompatible, baseURL: request.baseURL, modelID: request.modelID) {
+        if unsupported.contains(.maxCompletionTokens) {
             resolvedMaxCompletion = false
-        } else if capabilityCache.isUnsupported(.requiresMaxCompletionTokens, protocolType: .openAICompatible, baseURL: request.baseURL, modelID: request.modelID) {
+        } else if unsupported.contains(.requiresMaxCompletionTokens) {
             resolvedMaxCompletion = true
         } else {
             resolvedMaxCompletion = defaultMaxCompletion
@@ -49,43 +54,13 @@ public enum OpenAICompatibleAdapter {
         let usesOpenRouterAnthropicCache = viaOpenRouter && isAnthropicModel(request.modelID)
 
         let initial = WireOptions(
-            useUsageOption: !capabilityCache.isUnsupported(
-                .streamOptions,
-                protocolType: .openAICompatible,
-                baseURL: request.baseURL,
-                modelID: request.modelID
-            ),
-            usePromptCaching: request.enablePromptCaching && usesOpenRouterAnthropicCache && !capabilityCache.isUnsupported(
-                .promptCaching,
-                protocolType: .openAICompatible,
-                baseURL: request.baseURL,
-                modelID: request.modelID
-            ),
-            useNativeSearch: request.enableNativeSearch && !capabilityCache.isUnsupported(
-                .nativeSearch,
-                protocolType: .openAICompatible,
-                baseURL: request.baseURL,
-                modelID: request.modelID
-            ),
-            useReasoningContent: !capabilityCache.isUnsupported(
-                .reasoningContent,
-                protocolType: .openAICompatible,
-                baseURL: request.baseURL,
-                modelID: request.modelID
-            ),
-            useReasoningParams: !capabilityCache.isUnsupported(
-                .reasoningParams,
-                protocolType: .openAICompatible,
-                baseURL: request.baseURL,
-                modelID: request.modelID
-            ),
+            useUsageOption: !unsupported.contains(.streamOptions),
+            usePromptCaching: request.enablePromptCaching && usesOpenRouterAnthropicCache && !unsupported.contains(.promptCaching),
+            useNativeSearch: request.enableNativeSearch && !unsupported.contains(.nativeSearch),
+            useReasoningContent: !unsupported.contains(.reasoningContent),
+            useReasoningParams: !unsupported.contains(.reasoningParams),
             useMaxCompletionTokens: resolvedMaxCompletion,
-            useSamplingParams: !capabilityCache.isUnsupported(
-                .samplingParams,
-                protocolType: .openAICompatible,
-                baseURL: request.baseURL,
-                modelID: request.modelID
-            )
+            useSamplingParams: !unsupported.contains(.samplingParams)
         )
         return LLMResilienceExecutor.streamWithResilience(
             request: request,
@@ -94,19 +69,6 @@ public enum OpenAICompatibleAdapter {
             keyRouter: keyRouter,
             session: session,
             buildURLRequest: { activeKey, state in
-                let url = try EndpointResolver.chatEndpoint(
-                    baseURL: request.baseURL,
-                    protocolType: .openAICompatible,
-                    modelID: request.modelID
-                )
-                var urlRequest = URLRequest(url: url)
-                urlRequest.httpMethod = "POST"
-                urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                urlRequest.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-                if !activeKey.isEmpty {
-                    urlRequest.setValue("Bearer \(activeKey)", forHTTPHeaderField: "Authorization")
-                }
-                LLMHTTPPolicy.applyCustomHeaders(request.customHeaders, to: &urlRequest)
                 let payload = buildRequestBody(
                     request,
                     includeUsageOption: state.useUsageOption,
@@ -117,8 +79,12 @@ public enum OpenAICompatibleAdapter {
                     useMaxCompletionTokens: state.useMaxCompletionTokens,
                     includeSamplingParams: state.useSamplingParams
                 )
-                urlRequest.httpBody = try JSONSerialization.data(withJSONObject: payload)
-                return urlRequest
+                return try LLMHTTPPolicy.makeStreamingPOSTRequest(
+                    for: request,
+                    protocolType: .openAICompatible,
+                    authHeader: activeKey.isEmpty ? nil : ("Authorization", "Bearer \(activeKey)"),
+                    body: payload
+                )
             },
             degradeOn400: { _, detail, state, newlyDisabled in
                 let lower = detail.lowercased()
@@ -225,13 +191,15 @@ public enum OpenAICompatibleAdapter {
         onActivity: @escaping @Sendable () -> Void,
         continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
     ) async throws {
-        let contentType = (response as? HTTPURLResponse)?
-            .value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
-
-        if contentType.contains("application/json") && !contentType.contains("event-stream") {
-            continuation.yield(.nonStreamingResponse)
-            let fullData = try await LLMHTTPPolicy.readNonStreamingData(bytes, maximumBytes: 16 * 1024 * 1024, onActivity: onActivity)
-            try emitNonStreamingJSON(fullData, viaOpenRouter: viaOpenRouter, continuation: continuation)
+        if try await LLMHTTPPolicy.consumeNonStreamingJSONIfNeeded(
+            bytes: bytes,
+            response: response,
+            onActivity: onActivity,
+            continuation: continuation,
+            handle: { fullData in
+                try emitNonStreamingJSON(fullData, viaOpenRouter: viaOpenRouter, continuation: continuation)
+            }
+        ) {
             return
         }
 
@@ -754,13 +722,12 @@ public enum OpenAICompatibleAdapter {
         customHeaders: [CustomHeader],
         session: URLSession
     ) async throws -> [ModelSpec] {
-        let url = try EndpointResolver.modelsEndpoint(baseURL: baseURL, protocolType: .openAICompatible)
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        if !apiKey.isEmpty {
-            req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        }
-        LLMHTTPPolicy.applyCustomHeaders(customHeaders, to: &req)
+        let req = try LLMHTTPPolicy.makeModelsGETRequest(
+            baseURL: baseURL,
+            protocolType: .openAICompatible,
+            authHeader: apiKey.isEmpty ? nil : ("Authorization", "Bearer \(apiKey)"),
+            customHeaders: customHeaders
+        )
 
         let json = try await ModelListTransport.json(for: req, session: session)
         let items: [[String: Any]]
@@ -775,12 +742,13 @@ public enum OpenAICompatibleAdapter {
         }
         guard items.count <= ModelListTransport.maximumEntries else { throw URLError(.dataLengthExceedsMaximum) }
 
+        let isDirectOpenAI = req.url?.host?.lowercased() == "api.openai.com"
+        let router = req.url.map { isOpenRouter($0.absoluteString) } ?? false
         var officialPrices: [String: ProviderPricing] = [:]
-        if !items.isEmpty, url.host?.lowercased() == "api.openai.com" {
+        if !items.isEmpty, isDirectOpenAI {
             officialPrices = (try? await ProviderPricing.fetchOpenAI(session: session)) ?? [:]
             try Task.checkCancellation()
         }
-        let router = isOpenRouter(url.absoluteString)
         var ranked: [(model: ModelSpec, created: Double, position: Int)] = []
         var seen = Set<String>()
         for (position, item) in items.enumerated() {
@@ -791,13 +759,13 @@ public enum OpenAICompatibleAdapter {
             let architecture = item["architecture"] as? [String: Any]
             let outputs = (item["output_modalities"] ?? architecture?["output_modalities"]) as? [String]
             if let outputs, ModelMediaCapabilities.normalized(outputs)?.contains("text") != true { continue }
-            if url.host?.lowercased() == "api.openai.com", !isOpenAIChatModel(id) { continue }
+            if isDirectOpenAI, !isOpenAIChatModel(id) { continue }
             seen.insert(id)
             let displayName = (item["name"] as? String) ?? id
             let inputs = (item["input_modalities"] ?? architecture?["input_modalities"]) as? [String]
             let efforts = ((item["effort"] as? [String: Any])?["supported_levels"] ?? item["supported_reasoning_efforts"]) as? [String]
             let media = ModelMediaCapabilities(inputs: inputs, outputs: outputs)
-            let documented = url.host?.lowercased() == "api.openai.com" ? ModelMediaCapabilities.documentedOpenAI(id) : nil
+            let documented = isDirectOpenAI ? ModelMediaCapabilities.documentedOpenAI(id) : nil
             var spec = ModelSpec(id: id, displayName: displayName, supportsVision: media[.imageInput] ?? documented?[.imageInput],
                                  supportsReasoning: efforts.map { !$0.isEmpty })
             spec.reportedMedia = media.hasInformation ? media : nil

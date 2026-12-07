@@ -176,32 +176,42 @@ struct RAGIndexRepository {
     func passageVectors(ids: [String], model: String) throws -> [String: RAGStoredVector] {
         guard !ids.isEmpty else { return [:] }
         let handle = try database.ensureOpen()
-        let placeholders = ids.map { _ in "?" }.joined(separator: ",")
-        let stmt = try database.prepare(
-            handle,
-            "SELECT chunk_id, text_hash, embedding_blob FROM rag_chunks WHERE embedding_model = ? AND chunk_id IN (\(placeholders));"
-        )
-        defer { sqlite3_finalize(stmt) }
-        database.bindText(stmt, 1, model)
-        for (i, key) in ids.enumerated() {
-            database.bindText(stmt, Int32(i + 2), key)
-        }
-
         var values: [String: RAGStoredVector] = [:]
-        while true {
-            let rc = sqlite3_step(stmt)
-            if rc == SQLITE_ROW {
-                let size = Int(sqlite3_column_bytes(stmt, 2))
-                guard size > 0, size <= 65536, size.isMultiple(of: 4),
-                      let bytes = sqlite3_column_blob(stmt, 2) else { continue }
-                let floats = (0..<size / 4).map { bytes.loadUnaligned(fromByteOffset: 4 * $0, as: Float.self) }
-                values[database.columnString(stmt, 0)] = RAGStoredVector(
-                    textHash: database.columnString(stmt, 1),
-                    values: floats
-                )
-            } else {
-                try database.checkStepTerminal(handle, rc)
-                break
+        values.reserveCapacity(ids.count)
+        for start in stride(from: 0, to: ids.count, by: 500) {
+            let slice = Array(ids[start..<min(start + 500, ids.count)])
+            let placeholders = slice.map { _ in "?" }.joined(separator: ",")
+            let stmt = try database.prepare(
+                handle,
+                "SELECT chunk_id, text_hash, embedding_blob FROM rag_chunks WHERE embedding_model = ? AND chunk_id IN (\(placeholders));"
+            )
+            defer { sqlite3_finalize(stmt) }
+            database.bindText(stmt, 1, model)
+            for (i, key) in slice.enumerated() {
+                database.bindText(stmt, Int32(i + 2), key)
+            }
+
+            while true {
+                let rc = sqlite3_step(stmt)
+                if rc == SQLITE_ROW {
+                    let size = Int(sqlite3_column_bytes(stmt, 2))
+                    guard size > 0, size <= 65536, size.isMultiple(of: 4),
+                          let bytes = sqlite3_column_blob(stmt, 2) else { continue }
+                    let count = size / 4
+                    let floats = Array<Float>(unsafeUninitializedCapacity: count) { buffer, initializedCount in
+                        UnsafeMutableRawBufferPointer(buffer).copyMemory(
+                            from: UnsafeRawBufferPointer(start: bytes, count: size)
+                        )
+                        initializedCount = count
+                    }
+                    values[database.columnString(stmt, 0)] = RAGStoredVector(
+                        textHash: database.columnString(stmt, 1),
+                        values: floats
+                    )
+                } else {
+                    try database.checkStepTerminal(handle, rc)
+                    break
+                }
             }
         }
         return values

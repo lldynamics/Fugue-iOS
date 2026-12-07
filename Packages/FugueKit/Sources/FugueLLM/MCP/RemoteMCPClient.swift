@@ -59,14 +59,14 @@ public struct MCPServerConfig: Codable, Hashable, Identifiable, Sendable {
         String(id.uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(8))
     }
 
-    /// Generates an LLM-safe, collision-free tool identifier (`<= 64` chars, `[a-zA-Z0-9_-]`).
+    /// Generates a stable, provider-safe tool identifier (`<= 64` chars, `[a-zA-Z0-9_-]`).
     public func namespacedToolName(for rawToolName: String) -> String {
-        let sanitized = rawToolName.map { ch -> Character in
+        let prefix = "mcp__\(shortPrefix)__"
+        let digest = CASBlobStore.sha256Hex(of: Data("\(id.uuidString)/\(rawToolName)".utf8)).prefix(24)
+        let label = rawToolName.prefix(64 - prefix.count - digest.count - 1).map { ch -> Character in
             (ch.isASCII && (ch.isLetter || ch.isNumber || ch == "_" || ch == "-")) ? ch : "_"
         }
-        let prefix = "mcp__\(shortPrefix)__"
-        let maxToolLen = max(1, 64 - prefix.count)
-        return prefix + String(sanitized.prefix(maxToolLen))
+        return prefix + String(label) + "_" + digest
     }
 }
 
@@ -510,7 +510,9 @@ public enum RemoteMCPClient {
         }
         let nextSessionID = http.value(forHTTPHeaderField: "Mcp-Session-Id")
         guard (200..<300).contains(http.statusCode) else {
-            let detail = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            let detail = EndpointRedactor.redactSecrets(
+                in: String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            )
             throw RemoteMCPError.httpError(http.statusCode, detail.isEmpty ? nil : String(detail.prefix(200)))
         }
         let contentType = http.value(forHTTPHeaderField: "Content-Type") ?? "application/json"

@@ -96,4 +96,12 @@ struct S3SyncTransportTests {
         #expect(items.contains(URLQueryItem(name: "continuation-token", value: "page-2-token")))
         #expect(items.contains(URLQueryItem(name: "list-type", value: "2")))
     }
+
+    @Test("Strict ListObjectsV2 XML parser rejects malformed or truncated XML")
+    func strictListObjectsV2ParserRejectsTruncatedXML() {
+        let truncated = Data("<ListBucketResult><Contents><Key>Fugue/v2/kdf.json".utf8)
+        #expect(throws: S3SyncError.invalidResponse) {
+            _ = try S3SyncTransport.parseListObjectsV2PageStrict(from: truncated)
+        }
+    }
 }

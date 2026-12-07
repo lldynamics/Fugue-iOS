@@ -37,7 +37,7 @@ let package = Package(
         ),
         .target(
             name: "FuguePersistence",
-            dependencies: ["FugueCore", "FugueLLM"],
+            dependencies: ["FugueCore"],
             swiftSettings: [
                 .swiftLanguageMode(.v6)
             ]

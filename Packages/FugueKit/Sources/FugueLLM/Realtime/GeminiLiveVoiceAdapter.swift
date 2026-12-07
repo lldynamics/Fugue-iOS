@@ -139,8 +139,8 @@ public struct GeminiLiveVoiceAdapter: RealtimeVoiceProtocolAdapter {
         ]
         // 32,000 bytes = 1 second of 16kHz 16-bit mono PCM.
         let chunkSize = 32_000
-        for offset in stride(from: 0, to: pcmBytes.count, by: chunkSize) {
-            let chunk = pcmBytes[offset..<min(offset + chunkSize, pcmBytes.count)]
+        for offset in stride(from: pcmBytes.startIndex, to: pcmBytes.endIndex, by: chunkSize) {
+            let chunk = pcmBytes[offset..<min(offset + chunkSize, pcmBytes.endIndex)]
             frames.append(audioAppendFrame(pcmBytes: Data(chunk)))
         }
         frames.append(["realtimeInput": ["activityEnd": [:] as [String: Any]]])

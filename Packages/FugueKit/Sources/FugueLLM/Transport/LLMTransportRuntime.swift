@@ -4,14 +4,13 @@ import FugueCore
 public final class LLMTransportRuntime: Sendable {
     public static let shared = LLMTransportRuntime()
 
+    private static let keyRotationStatusCodes: Set<Int> = [401, 402, 403, 429]
+
     public static func makeDefaultSession() -> URLSession {
         let config = URLSessionConfiguration.ephemeral
-        config.httpCookieStorage = nil
-        config.httpShouldSetCookies = false
-        config.urlCredentialStorage = nil
-        config.urlCache = nil
-        config.timeoutIntervalForRequest = 120
-        config.timeoutIntervalForResource = 3600
+        config.httpCookieStorage = nil; config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil; config.urlCache = nil
+        config.timeoutIntervalForRequest = 120; config.timeoutIntervalForResource = 3600
         return URLSession(configuration: config)
     }
 
@@ -77,86 +76,44 @@ public final class LLMTransportRuntime: Sendable {
                     continuation.finish(throwing: error)
                 }
             }
-            continuation.onTermination = { _ in
-                task.cancel()
-            }
+            continuation.onTermination = { _ in task.cancel() }
         }
     }
 
-    private func dispatchAdapterStream(
-        _ hydratedRequest: LLMChatRequest,
-        session: URLSession
-    ) -> AsyncThrowingStream<LLMStreamEvent, Error> {
+    private func dispatchAdapterStream(_ hydratedRequest: LLMChatRequest, session: URLSession) -> AsyncThrowingStream<LLMStreamEvent, Error> {
         guard let adapter = adapters[hydratedRequest.protocolType] else {
             return AsyncThrowingStream { $0.finish(throwing: LLMError.invalidURL(hydratedRequest.baseURL)) }
         }
-        return adapter.streamChat(
-            hydratedRequest,
-            capabilityCache: capabilityCache,
-            keyRouter: keyRouter,
-            session: session
-        )
+        return adapter.streamChat(hydratedRequest, capabilityCache: capabilityCache, keyRouter: keyRouter, session: session)
     }
 
     public static func buildPingRequest(
-        providerName: String,
-        protocolType: APIProtocolType,
-        baseURL: String,
-        apiKey: String,
-        apiKeys: [String] = [],
-        customHeaders: [CustomHeader],
-        modelID: String,
-        supportsReasoning: Bool = false,
-        idleTimeoutSeconds: TimeInterval? = nil
+        providerName: String, protocolType: APIProtocolType, baseURL: String, apiKey: String,
+        apiKeys: [String] = [], customHeaders: [CustomHeader], modelID: String,
+        supportsReasoning: Bool = false, idleTimeoutSeconds: TimeInterval? = nil
     ) -> LLMChatRequest {
         let effectiveReasoning = supportsReasoning || ModelSpec.inferReasoningSupport(modelID: modelID)
         return LLMChatRequest(
-            providerName: providerName,
-            protocolType: protocolType,
-            baseURL: baseURL,
-            apiKey: apiKey,
-            apiKeys: apiKeys,
-            customHeaders: customHeaders,
-            modelID: modelID,
-            supportsReasoning: effectiveReasoning,
-            systemPrompt: "",
-            messages: [
-                LLMPromptMessage(role: .user, content: "Reply with: OK", attachments: [])
-            ],
-            temperature: nil,
-            topP: 1.0,
-            maxOutputTokens: effectiveReasoning ? 1024 : 64,
-            enableThinking: false,
-            thinkingBudgetTokens: 1024,
-            idleTimeoutSeconds: idleTimeoutSeconds
+            providerName: providerName, protocolType: protocolType, baseURL: baseURL,
+            apiKey: apiKey, apiKeys: apiKeys, customHeaders: customHeaders, modelID: modelID,
+            supportsReasoning: effectiveReasoning, systemPrompt: "",
+            messages: [LLMPromptMessage(role: .user, content: "Reply with: OK", attachments: [])],
+            temperature: nil, topP: 1.0, maxOutputTokens: effectiveReasoning ? 1024 : 64,
+            enableThinking: false, thinkingBudgetTokens: 1024, idleTimeoutSeconds: idleTimeoutSeconds
         )
     }
 
     /// Sends a minimal 1-turn probe request to verify credentials/endpoint and measure TTFT.
     public func pingModel(
-        providerName: String,
-        protocolType: APIProtocolType,
-        baseURL: String,
-        apiKey: String,
-        apiKeys: [String] = [],
-        customHeaders: [CustomHeader],
-        modelID: String,
-        supportsReasoning: Bool = false,
-        idleTimeoutSeconds: TimeInterval? = nil,
-        session customSession: URLSession? = nil
+        providerName: String, protocolType: APIProtocolType, baseURL: String, apiKey: String,
+        apiKeys: [String] = [], customHeaders: [CustomHeader], modelID: String,
+        supportsReasoning: Bool = false, idleTimeoutSeconds: TimeInterval? = nil, session customSession: URLSession? = nil
     ) async throws -> LLMPingResult {
         let req = Self.buildPingRequest(
-            providerName: providerName,
-            protocolType: protocolType,
-            baseURL: baseURL,
-            apiKey: apiKey,
-            apiKeys: apiKeys,
-            customHeaders: customHeaders,
-            modelID: modelID,
-            supportsReasoning: supportsReasoning,
-            idleTimeoutSeconds: idleTimeoutSeconds
+            providerName: providerName, protocolType: protocolType, baseURL: baseURL,
+            apiKey: apiKey, apiKeys: apiKeys, customHeaders: customHeaders, modelID: modelID,
+            supportsReasoning: supportsReasoning, idleTimeoutSeconds: idleTimeoutSeconds
         )
-
         let start = ContinuousClock.now
         var firstMs: Int?
         var sawOutput = false
@@ -166,23 +123,20 @@ public final class LLMTransportRuntime: Sendable {
         var cachedTokens: Int?
         var cacheWriteTokens: Int?
         var providerCostUSD: Double?
+        func markOutput() {
+            if firstMs == nil { firstMs = LLMResilienceExecutor.elapsedMs(since: start) }
+            sawOutput = true
+        }
 
         // The user explicitly requested this fixed probe; it has no conversation data.
         streamLoop: for try await event in startStream(req, session: customSession ?? session) {
             switch event {
-            case .reasoningDelta(let r) where !r.isEmpty:
-                if firstMs == nil { firstMs = LLMResilienceExecutor.elapsedMs(since: start) }
-                sawOutput = true
-            case .thinkingBlock:
-                if firstMs == nil { firstMs = LLMResilienceExecutor.elapsedMs(since: start) }
-                sawOutput = true
+            case .reasoningDelta(let r) where !r.isEmpty: markOutput()
+            case .thinkingBlock: markOutput()
             case .contentDelta(let c) where !c.isEmpty:
-                if firstMs == nil { firstMs = LLMResilienceExecutor.elapsedMs(since: start) }
-                sawOutput = true
+                markOutput()
                 visibleCharacters += c.count
-                if visibleCharacters >= 32 {
-                    break streamLoop
-                }
+                if visibleCharacters >= 32 { break streamLoop }
             case .usage(let prompt, let completion):
                 if let valid = LLMUsage.valid(prompt) { promptTokens = valid }
                 if let valid = LLMUsage.valid(completion) { completionTokens = valid }
@@ -191,73 +145,47 @@ public final class LLMTransportRuntime: Sendable {
                 if let valid = LLMUsage.valid(write) { cacheWriteTokens = valid }
             case .providerCost(let cost):
                 providerCostUSD = PricingValidation.validPrice(cost)
-            default:
-                break
+            default: break
             }
         }
 
         let total = LLMResilienceExecutor.elapsedMs(since: start)
         guard sawOutput else { throw LLMError.emptyResponse }
         return LLMPingResult(
-            modelID: modelID,
-            ttftMs: firstMs ?? total,
-            totalMs: total,
-            promptTokens: promptTokens,
-            completionTokens: completionTokens,
-            cachedTokens: cachedTokens,
-            cacheWriteTokens: cacheWriteTokens,
-            providerCostUSD: providerCostUSD
+            modelID: modelID, ttftMs: firstMs ?? total, totalMs: total,
+            promptTokens: promptTokens, completionTokens: completionTokens,
+            cachedTokens: cachedTokens, cacheWriteTokens: cacheWriteTokens, providerCostUSD: providerCostUSD
         )
     }
 
     public func fetchModels(
-        providerName _: String,
-        protocolType: APIProtocolType,
-        baseURL: String,
-        apiKey: String,
-        apiKeys: [String] = [],
-        customHeaders: [CustomHeader],
-        keyRouter customKeyRouter: APIKeyPoolRouter? = nil,
-        session customSession: URLSession? = nil
+        providerName _: String, protocolType: APIProtocolType, baseURL: String, apiKey: String,
+        apiKeys: [String] = [], customHeaders: [CustomHeader],
+        keyRouter customKeyRouter: APIKeyPoolRouter? = nil, session customSession: URLSession? = nil
     ) async throws -> [ModelSpec] {
         let endpoint = try EndpointResolver.modelsEndpoint(baseURL: baseURL, protocolType: protocolType)
-        guard ["http", "https"].contains(endpoint.scheme?.lowercased() ?? ""),
-              !NetworkLocation.isInsecureServiceURL(baseURL) else {
+        let scheme = endpoint.scheme?.lowercased()
+        guard (scheme == "http" || scheme == "https"), !NetworkLocation.isInsecureServiceURL(baseURL) else {
             throw LLMError.invalidURL(baseURL)
         }
         let router = customKeyRouter ?? self.keyRouter
-        let orderedKeys = try router.orderedKeys(
-            from: [apiKey] + apiKeys,
-            protocolType: protocolType,
-            baseURL: baseURL
-        )
-        guard let adapter = adapters[protocolType] else {
-            throw LLMError.invalidURL(baseURL)
-        }
+        let orderedKeys = try router.orderedKeys(from: [apiKey] + apiKeys, protocolType: protocolType, baseURL: baseURL)
+        guard let adapter = adapters[protocolType] else { throw LLMError.invalidURL(baseURL) }
         let activeSession = customSession ?? session
+        let candidates = orderedKeys.prefix(4)
         var lastError: Error?
 
-        for (index, candidateKey) in orderedKeys.prefix(4).enumerated() {
+        for (index, candidateKey) in candidates.enumerated() {
             do {
-                let specs = try await adapter.fetchModels(
-                    baseURL: baseURL,
-                    apiKey: candidateKey,
-                    customHeaders: customHeaders,
-                    session: activeSession
-                )
+                let specs = try await adapter.fetchModels(baseURL: baseURL, apiKey: candidateKey, customHeaders: customHeaders, session: activeSession)
                 router.markHealthy(key: candidateKey, protocolType: protocolType, baseURL: baseURL)
                 return specs
-            } catch LLMError.httpError(let code, let msg) where [401, 402, 403, 429].contains(code) {
+            } catch LLMError.httpError(let code, let msg) where Self.keyRotationStatusCodes.contains(code) {
                 if orderedKeys.count > 1 {
-                    router.markUnhealthy(
-                        key: candidateKey,
-                        protocolType: protocolType,
-                        baseURL: baseURL,
-                        statusCode: code
-                    )
+                    router.markUnhealthy(key: candidateKey, protocolType: protocolType, baseURL: baseURL, statusCode: code)
                 }
                 let err = LLMError.httpError(code, msg)
-                if index + 1 < min(orderedKeys.count, 4) {
+                if index + 1 < candidates.count {
                     lastError = err
                     continue
                 }

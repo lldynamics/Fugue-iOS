@@ -41,7 +41,7 @@ public final class ProviderConnectionSettingsStore: Sendable {
         let clean = EndpointRedactor.sanitizedAPIKey(rawKey)
         guard !clean.isEmpty else { return "" }
         let digest = SHA256.hash(data: Data(clean.utf8))
-        return digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+        return digest.prefix(16).lowercaseHexString()
     }
 
     public func idleTimeoutSeconds(for providerID: UUID) -> Int {
@@ -54,7 +54,7 @@ public final class ProviderConnectionSettingsStore: Sendable {
     public func setIdleTimeoutSeconds(_ seconds: Int, for providerID: UUID) {
         let normalized = seconds > 0 ? min(max(seconds, 5), 3600) : 0
         let idKey = providerID.uuidString
-        let snapshot = entries.withLock { map -> [String: Settings] in
+        entries.withLock { map in
             var current = map[idKey] ?? Settings()
             current.idleTimeoutSeconds = normalized
             if current.isEmpty {
@@ -62,9 +62,8 @@ public final class ProviderConnectionSettingsStore: Sendable {
             } else {
                 map[idKey] = current
             }
-            return map
+            persist(map)
         }
-        persist(snapshot)
     }
 
     public func keyLabel(for rawKey: String, providerID: UUID) -> String? {
@@ -81,7 +80,7 @@ public final class ProviderConnectionSettingsStore: Sendable {
         guard !digest.isEmpty else { return }
         let cleanLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let idKey = providerID.uuidString
-        let snapshot = entries.withLock { map -> [String: Settings] in
+        entries.withLock { map in
             var current = map[idKey] ?? Settings()
             var labels = current.keyLabels ?? [:]
             if cleanLabel.isEmpty {
@@ -95,18 +94,15 @@ public final class ProviderConnectionSettingsStore: Sendable {
             } else {
                 map[idKey] = current
             }
-            return map
+            persist(map)
         }
-        persist(snapshot)
     }
 
     public func remove(for providerID: UUID) {
-        let (removed, snapshot) = entries.withLock { map -> (Bool, [String: Settings]) in
-            let removed = map.removeValue(forKey: providerID.uuidString) != nil
-            return (removed, map)
-        }
-        if removed {
-            persist(snapshot)
+        entries.withLock { map in
+            if map.removeValue(forKey: providerID.uuidString) != nil {
+                persist(map)
+            }
         }
     }
 

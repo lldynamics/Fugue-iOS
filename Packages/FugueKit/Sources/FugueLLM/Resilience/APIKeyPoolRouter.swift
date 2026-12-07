@@ -187,11 +187,11 @@ public final class APIKeyPoolRouter: Sendable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let digest = SHA256.hash(data: Data("\(protocolType.rawValue)|\(clean)".utf8))
-        return digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+        return digest.prefix(16).lowercaseHexString()
     }
 
     private static func keyHash(poolID: String, key: String) -> String {
         let digest = SHA256.hash(data: Data("\(poolID)|\(key)".utf8))
-        return digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+        return digest.prefix(16).lowercaseHexString()
     }
 }

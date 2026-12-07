@@ -17,25 +17,15 @@ public enum AnthropicAdapter {
         keyRouter: APIKeyPoolRouter = .shared,
         session: URLSession
     ) -> AsyncThrowingStream<LLMStreamEvent, Error> {
+        let unsupported = capabilityCache.unsupportedFeatures(
+            protocolType: .anthropic,
+            baseURL: request.baseURL,
+            modelID: request.modelID
+        )
         let initial = WireOptions(
-            useCache: request.enablePromptCaching && !capabilityCache.isUnsupported(
-                .promptCaching,
-                protocolType: .anthropic,
-                baseURL: request.baseURL,
-                modelID: request.modelID
-            ),
-            useNativeSearch: request.enableNativeSearch && !capabilityCache.isUnsupported(
-                .nativeSearch,
-                protocolType: .anthropic,
-                baseURL: request.baseURL,
-                modelID: request.modelID
-            ),
-            useThinking: request.enableThinking && request.supportsReasoning && !capabilityCache.isUnsupported(
-                .thinkingConfig,
-                protocolType: .anthropic,
-                baseURL: request.baseURL,
-                modelID: request.modelID
-            ),
+            useCache: request.enablePromptCaching && !unsupported.contains(.promptCaching),
+            useNativeSearch: request.enableNativeSearch && !unsupported.contains(.nativeSearch),
+            useThinking: request.enableThinking && request.supportsReasoning && !unsupported.contains(.thinkingConfig),
             clampMaxTokensTo4096: false
         )
         return LLMResilienceExecutor.streamWithResilience(
@@ -45,20 +35,6 @@ public enum AnthropicAdapter {
             keyRouter: keyRouter,
             session: session,
             buildURLRequest: { activeKey, state in
-                let url = try EndpointResolver.chatEndpoint(
-                    baseURL: request.baseURL,
-                    protocolType: .anthropic,
-                    modelID: request.modelID
-                )
-                var urlRequest = URLRequest(url: url)
-                urlRequest.httpMethod = "POST"
-                urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                urlRequest.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-                urlRequest.setValue(anthropicVersion, forHTTPHeaderField: "anthropic-version")
-                if !activeKey.isEmpty {
-                    urlRequest.setValue(activeKey, forHTTPHeaderField: "x-api-key")
-                }
-                LLMHTTPPolicy.applyCustomHeaders(request.customHeaders, to: &urlRequest)
                 let payload = buildRequestBody(
                     request,
                     includeCacheControl: state.useCache,
@@ -66,8 +42,13 @@ public enum AnthropicAdapter {
                     includeThinking: state.useThinking,
                     maxTokensCap: state.clampMaxTokensTo4096 ? 4096 : nil
                 )
-                urlRequest.httpBody = try JSONSerialization.data(withJSONObject: payload)
-                return urlRequest
+                return try LLMHTTPPolicy.makeStreamingPOSTRequest(
+                    for: request,
+                    protocolType: .anthropic,
+                    authHeader: activeKey.isEmpty ? nil : ("x-api-key", activeKey),
+                    extraHeaders: [("anthropic-version", anthropicVersion)],
+                    body: payload
+                )
             },
             degradeOn400: { _, detail, state, newlyDisabled in
                 let lower = detail.lowercased()
@@ -113,14 +94,17 @@ public enum AnthropicAdapter {
         onActivity: @escaping @Sendable () -> Void,
         continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
     ) async throws {
-        let contentType = (response as? HTTPURLResponse)?
-            .value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
-        if contentType.contains("application/json") && !contentType.contains("event-stream") {
-            continuation.yield(.nonStreamingResponse)
-            let fullData = try await LLMHTTPPolicy.readNonStreamingData(bytes, onActivity: onActivity)
-            for event in try parseNonStreamingResponse(fullData) {
-                continuation.yield(event)
+        if try await LLMHTTPPolicy.consumeNonStreamingJSONIfNeeded(
+            bytes: bytes,
+            response: response,
+            onActivity: onActivity,
+            continuation: continuation,
+            handle: { fullData in
+                for event in try parseNonStreamingResponse(fullData) {
+                    continuation.yield(event)
+                }
             }
+        ) {
             return
         }
         var completed = false
@@ -687,14 +671,13 @@ public enum AnthropicAdapter {
         customHeaders: [CustomHeader],
         session: URLSession
     ) async throws -> [ModelSpec] {
-        let url = try EndpointResolver.modelsEndpoint(baseURL: baseURL, protocolType: .anthropic)
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        req.setValue(anthropicVersion, forHTTPHeaderField: "anthropic-version")
-        if !apiKey.isEmpty {
-            req.setValue(apiKey, forHTTPHeaderField: "x-api-key")
-        }
-        LLMHTTPPolicy.applyCustomHeaders(customHeaders, to: &req)
+        let req = try LLMHTTPPolicy.makeModelsGETRequest(
+            baseURL: baseURL,
+            protocolType: .anthropic,
+            authHeader: apiKey.isEmpty ? nil : ("x-api-key", apiKey),
+            extraHeaders: [("anthropic-version", anthropicVersion)],
+            customHeaders: customHeaders
+        )
 
         return try await ModelListTransport.pages(request: req, session: session, itemsKey: "data", cursorName: "after_id") { page, items in
             let models = try items.map { item -> ModelSpec in

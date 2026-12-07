@@ -130,8 +130,8 @@ public struct OpenAIRealtimeVoiceAdapter: RealtimeVoiceProtocolAdapter {
     public func manualTurnSubmitFrames(pcmBytes: Data, triggerResponse: Bool) -> [[String: Any]] {
         var frames: [[String: Any]] = []
         let chunkSize = 48_000
-        for offset in stride(from: 0, to: pcmBytes.count, by: chunkSize) {
-            let chunk = pcmBytes[offset..<min(offset + chunkSize, pcmBytes.count)]
+        for offset in stride(from: pcmBytes.startIndex, to: pcmBytes.endIndex, by: chunkSize) {
+            let chunk = pcmBytes[offset..<min(offset + chunkSize, pcmBytes.endIndex)]
             frames.append([
                 "type": "input_audio_buffer.append",
                 "audio": chunk.base64EncodedString()

@@ -184,6 +184,21 @@ struct RealtimeVoiceAdapterTests {
         #expect(finished[1] == .responseFinished(responseID: "resp-42", errorMessage: nil))
     }
 
+    @Test("Realtime adapters handle non-zero-based Data slices without trapping")
+    func adaptersHandleNonZeroBasedDataSlices() {
+        let backing = Data((0..<120_000).map { UInt8($0 & 0xFF) })
+        let slice = backing[100..<90_000]
+        #expect(slice.startIndex == 100)
+
+        let openAI = OpenAIRealtimeVoiceAdapter()
+        let openAIFrames = openAI.manualTurnSubmitFrames(pcmBytes: slice, triggerResponse: true)
+        #expect(openAIFrames.count == 4)
+
+        let gemini = GeminiLiveVoiceAdapter()
+        let geminiFrames = gemini.manualTurnSubmitFrames(pcmBytes: slice, triggerResponse: true)
+        #expect(geminiFrames.count == 5)
+    }
+
     @Test("Gemini adapter emits turn activity signal before transcript deltas")
     func geminiTurnActivityAndTranscriptMetadata() {
         var adapter = GeminiLiveVoiceAdapter()

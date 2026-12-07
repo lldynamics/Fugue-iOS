@@ -133,4 +133,41 @@ struct BoundedHTTPDataReaderTests {
         #expect(!BoundedHTTPRedirectPolicy.sameOrigin.allowsRedirect(from: origin, to: otherHost))
         #expect(!BoundedHTTPRedirectPolicy.sameOrigin.allowsRedirect(from: origin, to: downgrade))
     }
+
+    @Test("validateResponse aborts early and onBytesTransferred accounts received bytes")
+    func responseValidatorAndTransferMetering() async throws {
+        enum ProbeError: Error, Equatable { case forbidden }
+        let session = makeSession()
+        let url = URL(string: "https://example.test/metered")!
+        let receivedTotal = Mutex<Int64>(0)
+
+        try await MockURLProtocol.withHandler({ request in
+            if request.url?.path == "/forbidden" {
+                return .init(statusCode: 403, headers: [:], chunks: [Data(repeating: 0x01, count: 64)])
+            }
+            return .init(statusCode: 200, headers: [:], chunks: [Data(repeating: 0x02, count: 25), Data(repeating: 0x03, count: 15)])
+        }) {
+            let (data, _) = try await BoundedHTTPDataReader.data(
+                for: URLRequest(url: url),
+                session: session,
+                maxBytes: 128,
+                onBytesTransferred: { _, received in
+                    receivedTotal.withLock { $0 += received }
+                }
+            )
+            #expect(data.count == 40)
+            #expect(receivedTotal.withLock { $0 } == 40)
+
+            await #expect(throws: ProbeError.forbidden) {
+                _ = try await BoundedHTTPDataReader.data(
+                    for: URLRequest(url: URL(string: "https://example.test/forbidden")!),
+                    session: session,
+                    maxBytes: 128,
+                    validateResponse: { http in
+                        if http.statusCode == 403 { throw ProbeError.forbidden }
+                    }
+                )
+            }
+        }
+    }
 }

@@ -64,4 +64,22 @@ struct EmbeddingClientTests {
         #expect(abs(VectorSimilarity.cosineWithUnitQuery(unitQ, candidate: candidate) - 1.0) < 0.0001)
         #expect(abs(VectorSimilarity.cosineWithUnitQuery(unitQ, candidate: ortho) - 0.0) < 0.0001)
     }
+
+    @Test("EmbeddingClient rejects insecure public HTTP and malformed model paths, and validates dimensions")
+    func endpointSecurityAndResponseValidation() throws {
+        #expect(throws: EmbeddingError.invalidEndpoint) {
+            _ = try EmbeddingClient.endpointURL(baseURL: "http://api.example.com/v1", protocolType: .openAICompatible, modelID: "text-embedding-3-small")
+        }
+        #expect(throws: EmbeddingError.invalidEndpoint) {
+            _ = try EmbeddingClient.endpointURL(baseURL: "https://generativelanguage.googleapis.com/v1beta", protocolType: .gemini, modelID: "../evil")
+        }
+        let nonFinite = Data(#"{"data":[{"index":0,"embedding":[0.1,1e40]}]}"#.utf8)
+        #expect(throws: EmbeddingError.invalidResponse) {
+            _ = try EmbeddingClient.decodeOpenAI(nonFinite, expectedCount: 1)
+        }
+        let inconsistentDims = Data(#"{"data":[{"index":0,"embedding":[0.1,0.2]},{"index":1,"embedding":[0.3]}]}"#.utf8)
+        #expect(throws: EmbeddingError.dimensionMismatch) {
+            _ = try EmbeddingClient.decodeOpenAI(inconsistentDims, expectedCount: 2)
+        }
+    }
 }

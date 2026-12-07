@@ -12,6 +12,9 @@ public extension ProviderPricing {
 
     private static let openAITableCache = Mutex<(fetchedAt: Date, table: [String: ProviderPricing])?>(nil)
     private static let openAITableTTL: TimeInterval = 30 * 60
+    private static let defaultProtocolClasses: Set<ObjectIdentifier> = Set(
+        (URLSessionConfiguration.ephemeral.protocolClasses ?? []).map { ObjectIdentifier($0) }
+    )
 
     /// Manual lookup also works for keys that may chat but cannot list account models.
     static func publishedModel(id: String, baseURL: String, session: URLSession? = nil) async throws -> ModelSpec? {
@@ -34,7 +37,9 @@ public extension ProviderPricing {
     }
 
     static func fetchOpenAI(session: URLSession) async throws -> [String: ProviderPricing] {
-        let allowCache = (session.configuration.protocolClasses ?? []).isEmpty
+        let allowCache = (session.configuration.protocolClasses ?? []).allSatisfy {
+            defaultProtocolClasses.contains(ObjectIdentifier($0))
+        }
         if allowCache,
            let cached = openAITableCache.withLock({ $0 }),
            Date().timeIntervalSince(cached.fetchedAt) < openAITableTTL {

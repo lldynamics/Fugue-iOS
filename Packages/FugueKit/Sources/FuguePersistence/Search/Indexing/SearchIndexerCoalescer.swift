@@ -31,6 +31,7 @@ public actor SearchIndexerCoalescer {
     private var flushTask: Task<Void, Never>?
     private var waiters: [CheckedContinuation<Void, Never>] = []
     private var isProcessing = false
+    private var isProcessingFullRebuild = false
 
     public init(
         debounceDuration: Duration = .milliseconds(200),
@@ -82,7 +83,8 @@ public actor SearchIndexerCoalescer {
         scheduleFlush()
     }
 
-    public func flushNow() async {
+    public func flushNow(allowReadsDuringRebuild: Bool = false) async {
+        if allowReadsDuringRebuild && (pending.fullRebuild || isProcessingFullRebuild) { return }
         flushTask?.cancel()
         flushTask = nil
         await drainPending()
@@ -132,7 +134,9 @@ public actor SearchIndexerCoalescer {
         while !pending.isEmpty {
             let batch = pending
             pending = SearchIndexerBatch()
+            isProcessingFullRebuild = batch.fullRebuild
             await handler(batch)
+            isProcessingFullRebuild = false
         }
     }
 }

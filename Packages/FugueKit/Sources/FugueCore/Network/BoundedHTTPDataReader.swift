@@ -39,6 +39,77 @@ public enum BoundedHTTPRedirectPolicy: Sendable {
     }
 }
 
+/// Shared URLSessionTaskDelegate enforcing `BoundedHTTPRedirectPolicy`.
+public final class BoundedHTTPRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+    public static let disallow = BoundedHTTPRedirectDelegate(policy: .disallow)
+    public static let sameOrigin = BoundedHTTPRedirectDelegate(policy: .sameOrigin)
+
+    public let policy: BoundedHTTPRedirectPolicy
+
+    public init(policy: BoundedHTTPRedirectPolicy) {
+        self.policy = policy
+    }
+
+    public func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(policy.allowsRedirect(from: response.url, to: request.url) ? request : nil)
+    }
+}
+
+/// Thread-safe reusable HTTP date parser and RFC 1123 formatter.
+public enum HTTPDateParser {
+    private static func makeFormatter(_ format: String) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = format
+        return formatter
+    }
+
+    private static let rfc1123Formatter: Mutex<DateFormatter> = Mutex(
+        makeFormatter("EEE, dd MMM yyyy HH:mm:ss zzz")
+    )
+
+    private static let rfc1123GMTFormatter: Mutex<DateFormatter> = Mutex(
+        makeFormatter("EEE, dd MMM yyyy HH:mm:ss 'GMT'")
+    )
+
+    private static let fallbackFormatters: Mutex<[DateFormatter]> = Mutex([
+        makeFormatter("EEEE, dd-MMM-yy HH:mm:ss zzz"),
+        makeFormatter("EEE MMM d HH:mm:ss yyyy"),
+        makeFormatter("EEE MMM  d HH:mm:ss yyyy")
+    ])
+
+    public static func parseRFC1123(_ raw: String) -> Date? {
+        rfc1123Formatter.withLock { $0.date(from: raw) }
+    }
+
+    public static func parseHTTPDate(_ raw: String) -> Date? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let date = parseRFC1123(trimmed) {
+            return date
+        }
+        return fallbackFormatters.withLock { formatters in
+            for formatter in formatters {
+                if let date = formatter.date(from: trimmed) {
+                    return date
+                }
+            }
+            return nil
+        }
+    }
+
+    public static func formatRFC1123(_ date: Date) -> String {
+        rfc1123GMTFormatter.withLock { $0.string(from: date) }
+    }
+}
+
 /// Chunked, memory-bounded HTTP response reader backed by `URLSessionDataDelegate`.
 ///
 /// Replaces per-byte `URLSession.AsyncBytes` iteration loops so multi-megabyte responses
@@ -53,7 +124,10 @@ public enum BoundedHTTPDataReader {
         errorMaxBytes: Int = 32_768,
         truncateErrorBody: Bool = true,
         redirectPolicy: BoundedHTTPRedirectPolicy = .disallow,
-        validate2xxResponse: (@Sendable (HTTPURLResponse) throws -> Void)? = nil
+        uploadFile: URL? = nil,
+        validateResponse: (@Sendable (HTTPURLResponse) throws -> Void)? = nil,
+        validate2xxResponse: (@Sendable (HTTPURLResponse) throws -> Void)? = nil,
+        onBytesTransferred: (@Sendable (_ sent: Int64, _ received: Int64) -> Void)? = nil
     ) async throws -> (data: Data, response: HTTPURLResponse) {
         try Task.checkCancellation()
         let delegate = BoundedDataDelegate(
@@ -61,11 +135,17 @@ public enum BoundedHTTPDataReader {
             errorMaxBytes: max(0, errorMaxBytes),
             truncateErrorBody: truncateErrorBody,
             redirectPolicy: redirectPolicy,
-            validate2xxResponse: validate2xxResponse
+            validateResponse: validateResponse,
+            validate2xxResponse: validate2xxResponse,
+            onBytesTransferred: onBytesTransferred
         )
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                let task = session.dataTask(with: request)
+                let task: URLSessionDataTask = if let uploadFile {
+                    session.uploadTask(with: request, fromFile: uploadFile)
+                } else {
+                    session.dataTask(with: request)
+                }
                 task.delegate = delegate
                 if delegate.start(continuation: continuation, task: task) {
                     task.resume()
@@ -95,7 +175,9 @@ private final class BoundedDataDelegate: NSObject, URLSessionDataDelegate, @unch
     private let errorMaxBytes: Int
     private let truncateErrorBody: Bool
     private let redirectPolicy: BoundedHTTPRedirectPolicy
+    private let validateResponse: (@Sendable (HTTPURLResponse) throws -> Void)?
     private let validate2xxResponse: (@Sendable (HTTPURLResponse) throws -> Void)?
+    private let onBytesTransferred: (@Sendable (_ sent: Int64, _ received: Int64) -> Void)?
     private let state = Mutex(State())
 
     init(
@@ -103,13 +185,17 @@ private final class BoundedDataDelegate: NSObject, URLSessionDataDelegate, @unch
         errorMaxBytes: Int,
         truncateErrorBody: Bool,
         redirectPolicy: BoundedHTTPRedirectPolicy,
-        validate2xxResponse: (@Sendable (HTTPURLResponse) throws -> Void)?
+        validateResponse: (@Sendable (HTTPURLResponse) throws -> Void)?,
+        validate2xxResponse: (@Sendable (HTTPURLResponse) throws -> Void)?,
+        onBytesTransferred: (@Sendable (_ sent: Int64, _ received: Int64) -> Void)?
     ) {
         self.maxBytes = maxBytes
         self.errorMaxBytes = errorMaxBytes
         self.truncateErrorBody = truncateErrorBody
         self.redirectPolicy = redirectPolicy
+        self.validateResponse = validateResponse
         self.validate2xxResponse = validate2xxResponse
+        self.onBytesTransferred = onBytesTransferred
     }
 
     func start(
@@ -176,6 +262,16 @@ private final class BoundedDataDelegate: NSObject, URLSessionDataDelegate, @unch
             return
         }
 
+        if let validateResponse {
+            do {
+                try validateResponse(http)
+            } catch {
+                state.withLock { $0.terminalError = error }
+                completionHandler(.cancel)
+                return
+            }
+        }
+
         let is2xx = (200..<300).contains(http.statusCode)
         if is2xx {
             if let validate2xxResponse {
@@ -207,7 +303,8 @@ private final class BoundedDataDelegate: NSObject, URLSessionDataDelegate, @unch
 
         // Non-2xx response
         if !truncateErrorBody {
-            if http.expectedContentLength > Int64(errorMaxBytes) {
+            if dataTask.originalRequest?.httpMethod != "HEAD",
+               http.expectedContentLength > Int64(errorMaxBytes) {
                 state.withLock {
                     $0.httpResponse = http
                     $0.terminalError = BoundedHTTPDataError.payloadTooLarge
@@ -246,7 +343,18 @@ private final class BoundedDataDelegate: NSObject, URLSessionDataDelegate, @unch
         completionHandler(.allow)
     }
 
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didSendBodyData bytesSent: Int64,
+        totalBytesSent: Int64,
+        totalBytesExpectedToSend: Int64
+    ) {
+        onBytesTransferred?(bytesSent, 0)
+    }
+
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        onBytesTransferred?(0, Int64(data.count))
         let shouldCancel: Bool = state.withLock { s in
             guard !s.finished, !s.cancelledByCaller else { return true }
             if s.is2xx || !truncateErrorBody {

@@ -1,4 +1,5 @@
 import Foundation
+import FugueCore
 import Synchronization
 
 public struct UsageSummarySnapshot: Codable, Equatable, Sendable {
@@ -144,8 +145,10 @@ public final class UsageSummaryStore: Sendable {
             s.allTimeRequestCount += 1
             let safeIn = max(0, promptTokens ?? 0)
             let safeOut = max(0, completionTokens ?? 0)
-            s.allTimeInputTokens = s.allTimeInputTokens + safeIn
-            s.allTimeOutputTokens = s.allTimeOutputTokens + safeOut
+            let (inSum, inOverflow) = s.allTimeInputTokens.addingReportingOverflow(safeIn)
+            s.allTimeInputTokens = inOverflow ? Int.max : inSum
+            let (outSum, outOverflow) = s.allTimeOutputTokens.addingReportingOverflow(safeOut)
+            s.allTimeOutputTokens = outOverflow ? Int.max : outSum
 
             if let currency, !currency.isEmpty, let cost, cost.isFinite, cost >= 0 {
                 s.allTimeCostByCurrency[currency, default: 0] += cost
@@ -159,8 +162,10 @@ public final class UsageSummaryStore: Sendable {
 
             if requestMonth == nowMonth {
                 s.monthlyRequestCount += 1
-                s.monthlyInputTokens += safeIn
-                s.monthlyOutputTokens += safeOut
+                let (mIn, mInOverflow) = s.monthlyInputTokens.addingReportingOverflow(safeIn)
+                s.monthlyInputTokens = mInOverflow ? Int.max : mIn
+                let (mOut, mOutOverflow) = s.monthlyOutputTokens.addingReportingOverflow(safeOut)
+                s.monthlyOutputTokens = mOutOverflow ? Int.max : mOut
             }
 
             if succeeded {

@@ -187,18 +187,19 @@ public enum URLReader {
         return String(data: data, encoding: .windowsCP1252) ?? ""
     }
 
+    private static let charsetRegexes: [NSRegularExpression] = [
+        #"<meta[^>]+charset\s*=\s*["']?([a-z0-9_\-]+)"#,
+        #"content\s*=\s*["'][^"']*charset\s*=\s*([a-z0-9_\-]+)"#
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+
     private static func sniffHTMLCharset(in data: Data) -> String? {
         let head = String(decoding: data.prefix(2048), as: UTF8.self).lowercased()
-        let patterns = [
-            #"<meta[^>]+charset\s*=\s*["']?([a-z0-9_\-]+)"#,
-            #"content\s*=\s*["'][^"']*charset\s*=\s*([a-z0-9_\-]+)"#
-        ]
-        for pattern in patterns {
-            if let regex = try? NSRegularExpression(pattern: pattern),
-               let match = regex.firstMatch(in: head, range: NSRange(head.startIndex..., in: head)),
+        let range = NSRange(head.startIndex..., in: head)
+        for regex in charsetRegexes {
+            if let match = regex.firstMatch(in: head, range: range),
                match.numberOfRanges >= 2,
-               let range = Range(match.range(at: 1), in: head) {
-                return String(head[range])
+               let swiftRange = Range(match.range(at: 1), in: head) {
+                return String(head[swiftRange])
             }
         }
         return nil
@@ -370,7 +371,7 @@ public enum HTMLTextExtractor {
                let end = bytes[(index + 1)..<min(bytes.count, index + 24)].firstIndex(of: 59) {
                 let key = String(decoding: bytes[(index + 1)..<end], as: UTF8.self)
                 var value = names[key]
-                if key.hasPrefix("#x"), let code = UInt32(key.dropFirst(2), radix: 16), let scalar = UnicodeScalar(code) { value = String(scalar) }
+                if key.hasPrefix("#x") || key.hasPrefix("#X"), let code = UInt32(key.dropFirst(2), radix: 16), let scalar = UnicodeScalar(code) { value = String(scalar) }
                 else if key.hasPrefix("#"), let code = UInt32(key.dropFirst()), let scalar = UnicodeScalar(code) { value = String(scalar) }
                 if let value {
                     decoded.append(contentsOf: value.utf8)

@@ -165,10 +165,11 @@ public enum BookChapterCASHelper {
     public static func sliceUTF16Text(chapterText: String, utf16Offset: Int, utf16Length: Int) -> String {
         guard !chapterText.isEmpty, utf16Length > 0 else { return "" }
         let utf16 = chapterText.utf16
-        let safeStartOffset = max(0, min(utf16Offset, utf16.count))
-        let safeEndOffset = max(safeStartOffset, min(utf16.count, safeStartOffset + utf16Length))
-        let startIdx = utf16.index(utf16.startIndex, offsetBy: safeStartOffset)
-        let endIdx = utf16.index(utf16.startIndex, offsetBy: safeEndOffset)
+        let count = utf16.count
+        let start = max(0, min(utf16Offset, count))
+        let length = min(utf16Length, count - start)
+        let startIdx = utf16.index(utf16.startIndex, offsetBy: start)
+        let endIdx = utf16.index(startIdx, offsetBy: length)
         return String(utf16[startIdx..<endIdx]) ?? ""
     }
 }

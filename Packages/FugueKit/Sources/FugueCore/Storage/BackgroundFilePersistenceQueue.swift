@@ -40,20 +40,20 @@ public final class BackgroundFilePersistenceQueue: Sendable {
             return s.generation
         }
 
-        queue.async { [weak self] in
-            guard let self else { return }
+        queue.async {
             // Skip superseded writes when rapid mutations have already queued a newer snapshot.
-            let shouldWrite: Bool = self.state.withLock { s in
-                s.pendingByURL[canonical]?.generation == token
+            let snapshot = self.state.withLock { s -> Data? in
+                guard let write = s.pendingByURL[canonical], write.generation == token else { return nil }
+                return write.data
             }
-            guard shouldWrite else { return }
+            guard let snapshot else { return }
 
             do {
                 try FileManager.default.createDirectory(
                     at: canonical.deletingLastPathComponent(),
                     withIntermediateDirectories: true
                 )
-                try data.write(to: canonical, options: options)
+                try snapshot.write(to: canonical, options: options)
             } catch {
                 onError?(error)
             }

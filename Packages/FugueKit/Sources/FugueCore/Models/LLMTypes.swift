@@ -36,8 +36,13 @@ public enum EndpointRedactor {
     public static func redactSecrets(in text: String) -> String {
         guard !text.isEmpty else { return text }
         var out = text
-        out = out.replacing(#/(?i)Bearer\s+[A-Za-z0-9._\-]{12,}/#, with: "Bearer [REDACTED]")
-        out = out.replacing(#/(?:sk-[A-Za-z0-9_\-]{12,}|AIza[A-Za-z0-9_\-]{20,}|gsk_[A-Za-z0-9_\-]{16,}|xai-[A-Za-z0-9_\-]{16,}|tvly-[A-Za-z0-9_\-]{12,})/#, with: "[REDACTED]")
+        out = out.replacing(#/(?i)(Bearer|Basic)\s+[A-Za-z0-9._+/=\-]{8,}/#) { match in
+            "\(match.1) [REDACTED]"
+        }
+        out = out.replacing(#/(?:sk-[A-Za-z0-9_\-]{12,}|sk_[A-Za-z0-9_\-]{8,}|AIza[A-Za-z0-9_\-]{20,}|gsk_[A-Za-z0-9_\-]{16,}|xai-[A-Za-z0-9_\-]{16,}|tvly-[A-Za-z0-9_\-]{12,}|ghp_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|AKIA[0-9A-Z]{16})/#, with: "[REDACTED]")
+        out = out.replacing(#/(?i)(x-(?:api|goog-api)-key\s*[:=]\s*)[^\s"',;]+/#) { match in
+            "\(match.1)[REDACTED]"
+        }
         out = out.replacing(#/(?i)([?&](?:api_)?key=)[^&\s"']+/#) { match in
             "\(match.1)[REDACTED]"
         }
