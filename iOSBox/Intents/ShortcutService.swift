@@ -66,37 +66,12 @@ enum ShortcutService {
                       consentDefaults: UserDefaults = AppCompliance.consentDefaults,
                       preferences suppliedPreferences: AppPreferences? = nil,
                       lockController suppliedLockController: AppLockController? = nil) throws -> Conversation {
-        try requireUnlocked(preferences: suppliedPreferences, lockController: suppliedLockController)
-        let context = suppliedContext ?? AppRuntime.persistence.container.mainContext
-        let chat = suppliedChat ?? AppEnvironment.shared.chat
-        let providers = try context.fetch(FetchDescriptor<ProviderConfig>(sortBy: [SortDescriptor(\.sortOrder)]))
-        guard let target = ProviderConfig.readyTargets(in: providers).first(where: { $0.id == modelID }) else {
-            throw SystemEntryError.noModel
-        }
-        if image != nil && !target.supportsVision {
-            throw LLMError.apiError(String(localized: "所选模型未启用识图能力，请选择支持图片的模型。"))
-        }
-        guard text.count <= URLReader.maximumCharacters,
-              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || image != nil else {
-            throw SystemEntryError.invalidInput
-        }
-        try AppCompliance.requireConsent(defaults: consentDefaults)
-        let conversation = Conversation(primaryTarget: target)
-        conversation.useCustomTemperature = false
-        context.insert(conversation)
-        try context.save()
-        let outcome = chat.turns.sendUserMessage(text: text, attachments: image.map { [$0] } ?? [],
-                                                 in: conversation, providers: providers, context: context, kind: .shortcut)
-        guard outcome == .sent else {
-            context.delete(conversation)
-            try context.save()
-            if outcome == .saveFailed { throw SystemEntryError.storage }
-            if outcome == .noAvailableModel { throw SystemEntryError.noModel }
-            throw SystemEntryError.invalidInput
-        }
-        do { try context.save() }
-        catch { chat.stop(for: conversation.id); throw error }
-        return conversation
+        try startConversation(
+            modelID: modelID, image: image, options: GenerationOptions(),
+            context: suppliedContext, chat: suppliedChat, consentDefaults: consentDefaults,
+            preferences: suppliedPreferences, lockController: suppliedLockController,
+            prepare: { _, _ in (Conversation(primaryTarget: nil), text) }
+        )
     }
 
     static func resolveSkillModelID(
@@ -157,6 +132,58 @@ enum ShortcutService {
         preferences suppliedPreferences: AppPreferences? = nil,
         lockController suppliedLockController: AppLockController? = nil
     ) throws -> Conversation {
+        try startConversation(
+            modelID: modelID,
+            image: image,
+            options: GenerationOptions(omitMemory: true, omitKnowledge: approvedBooks.isEmpty),
+            context: suppliedContext,
+            chat: suppliedChat,
+            consentDefaults: consentDefaults,
+            preferences: suppliedPreferences,
+            lockController: suppliedLockController
+        ) { target, context in
+            let trimmedInput = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedInput.isEmpty || image != nil else { throw SystemEntryError.invalidInput }
+            let composedText: String = if !skill.userPrefix.isEmpty {
+                trimmedInput.isEmpty ? skill.userPrefix : (skill.userPrefix + trimmedInput)
+            } else if trimmedInput.isEmpty && image != nil {
+                String(localized: "请按当前助手设定分析这张图片。")
+            } else {
+                trimmedInput
+            }
+            guard composedText.count <= URLReader.maximumCharacters,
+                  !composedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || image != nil else {
+                throw SystemEntryError.invalidInput
+            }
+            let conversation = Conversation(title: skill.name, primaryTarget: target)
+            if skill.id.hasPrefix("preset:"),
+               let presetUUID = UUID(uuidString: String(skill.id.dropFirst("preset:".count))) {
+                let presets = try context.fetch(FetchDescriptor<AssistantPreset>())
+                if let preset = presets.first(where: { $0.id == presetUUID }) {
+                    conversation.applyPreset(preset)
+                }
+            } else if !skill.systemPrompt.isEmpty {
+                conversation.systemPrompt = skill.systemPrompt
+            }
+            if !approvedBooks.isEmpty {
+                guard try boundBooks(for: skill, context: context) == approvedBooks else { throw AppCompliance.RequestChanged() }
+                conversation.assistanceSettings.knowledgeVolumeIDs = approvedBooks.map(\.id)
+            }
+            return (conversation, composedText)
+        }
+    }
+
+    private static func startConversation(
+        modelID: String,
+        image: MessageAttachment?,
+        options: GenerationOptions,
+        context suppliedContext: ModelContext?,
+        chat suppliedChat: ChatRuntime?,
+        consentDefaults: UserDefaults,
+        preferences suppliedPreferences: AppPreferences?,
+        lockController suppliedLockController: AppLockController?,
+        prepare: (ResolvedModelTarget, ModelContext) throws -> (conversation: Conversation, messageText: String)
+    ) throws -> Conversation {
         try requireUnlocked(preferences: suppliedPreferences, lockController: suppliedLockController)
         let context = suppliedContext ?? AppRuntime.persistence.container.mainContext
         let chat = suppliedChat ?? AppEnvironment.shared.chat
@@ -167,44 +194,14 @@ enum ShortcutService {
         if image != nil && !target.supportsVision {
             throw LLMError.apiError(String(localized: "所选模型未启用识图能力，请选择支持图片的模型。"))
         }
-
-        let trimmedInput = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedInput.isEmpty || image != nil else {
-            throw SystemEntryError.invalidInput
-        }
-        let composedText: String
-        if !skill.userPrefix.isEmpty {
-            composedText = trimmedInput.isEmpty ? skill.userPrefix : (skill.userPrefix + trimmedInput)
-        } else {
-            composedText = trimmedInput.isEmpty && image != nil
-                ? String(localized: "请按当前助手设定分析这张图片。")
-                : trimmedInput
-        }
-
+        let (conversation, composedText) = try prepare(target, context)
         guard composedText.count <= URLReader.maximumCharacters,
               !composedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || image != nil else {
             throw SystemEntryError.invalidInput
         }
-
         try AppCompliance.requireConsent(defaults: consentDefaults)
-        let conversation = Conversation(title: skill.name, primaryTarget: target)
+        conversation.primaryTarget = target
         conversation.useCustomTemperature = false
-
-        if skill.id.hasPrefix("preset:"),
-           let presetUUID = UUID(uuidString: String(skill.id.dropFirst("preset:".count))) {
-            let presets = try context.fetch(FetchDescriptor<AssistantPreset>())
-            if let preset = presets.first(where: { $0.id == presetUUID }) {
-                conversation.applyPreset(preset)
-            }
-        } else if !skill.systemPrompt.isEmpty {
-            conversation.systemPrompt = skill.systemPrompt
-        }
-
-        if !approvedBooks.isEmpty {
-            guard try boundBooks(for: skill, context: context) == approvedBooks else { throw AppCompliance.RequestChanged() }
-            conversation.assistanceSettings.knowledgeVolumeIDs = approvedBooks.map(\.id)
-        }
-
         context.insert(conversation)
         try context.save()
         let outcome = chat.turns.sendUserMessage(
@@ -214,7 +211,7 @@ enum ShortcutService {
             providers: providers,
             context: context,
             kind: .shortcut,
-            options: GenerationOptions(omitMemory: true, omitKnowledge: approvedBooks.isEmpty)
+            options: options
         )
         guard outcome == .sent else {
             context.delete(conversation)

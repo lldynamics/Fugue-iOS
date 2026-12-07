@@ -266,21 +266,10 @@ final class GroupRelayCoordinator {
         selectedMemoryIDs: Set<UUID>? = nil,
         automaticAIPlan: AutomaticAIRecipientPlan? = nil
     ) -> SendOutcome {
-        guard conversation.isGroupMode else { return .noAvailableModel }
-        guard !sessionStore.isGenerating(in: conversation.id) else { return .busy }
-        guard PersistenceController.canCommitUserData(in: context) else { return .saveFailed }
-        guard SendTargetPlanner.sendTargets(text: "", attachments: [], in: conversation, providers: providers, forGroupAction: true) != nil else {
-            return .noAvailableModel
+        runGroupFollowUp(in: conversation, providers: providers, context: context, selectedMemoryIDs: selectedMemoryIDs, automaticAIPlan: automaticAIPlan) {
+            guard SendTargetPlanner.sendTargets(text: "", attachments: [], in: conversation, providers: providers, forGroupAction: true) != nil else { return nil }
+            return .continueDiscussion
         }
-        launchGroupRelaySession(
-            mode: .followUp(.continueDiscussion),
-            in: conversation,
-            providers: providers,
-            context: context,
-            selectedMemoryIDs: selectedMemoryIDs,
-            automaticAIPlan: automaticAIPlan
-        )
-        return .sent
     }
 
     @discardableResult
@@ -291,27 +280,10 @@ final class GroupRelayCoordinator {
         selectedMemoryIDs: Set<UUID>? = nil,
         automaticAIPlan: AutomaticAIRecipientPlan? = nil
     ) -> SendOutcome {
-        guard conversation.isGroupMode else { return .noAvailableModel }
-        guard !sessionStore.isGenerating(in: conversation.id) else { return .busy }
-        guard PersistenceController.canCommitUserData(in: context) else { return .saveFailed }
-        guard SendTargetPlanner.sendTargets(text: "", attachments: [], in: conversation, providers: providers, forGroupAction: true) != nil else {
-            return .noAvailableModel
+        runGroupFollowUp(in: conversation, providers: providers, context: context, selectedMemoryIDs: selectedMemoryIDs, automaticAIPlan: automaticAIPlan) {
+            guard SendTargetPlanner.sendTargets(text: "", attachments: [], in: conversation, providers: providers, forGroupAction: true) != nil else { return nil }
+            return .vote
         }
-        let action = GroupFollowUp.vote
-        let previousOptions = groupTurnOptions(in: ConversationTree.activeMessages(in: conversation))
-        if let text = action.hostMessage,
-           !mutator.appendHostGroupActionMessage(text, previousOptions: previousOptions, in: conversation, context: context) {
-            return .saveFailed
-        }
-        launchGroupRelaySession(
-            mode: .followUp(action),
-            in: conversation,
-            providers: providers,
-            context: context,
-            selectedMemoryIDs: selectedMemoryIDs,
-            automaticAIPlan: automaticAIPlan
-        )
-        return .sent
     }
 
     @discardableResult
@@ -323,13 +295,24 @@ final class GroupRelayCoordinator {
         selectedMemoryIDs: Set<UUID>? = nil,
         automaticAIPlan: AutomaticAIRecipientPlan? = nil
     ) -> SendOutcome {
+        runGroupFollowUp(in: conversation, providers: providers, context: context, selectedMemoryIDs: selectedMemoryIDs, automaticAIPlan: automaticAIPlan) {
+            guard let chosen = groupSummarizer(member, in: conversation, providers: providers)?.member else { return nil }
+            return .summary(chosen)
+        }
+    }
+
+    private func runGroupFollowUp(
+        in conversation: Conversation,
+        providers: [ProviderConfig],
+        context: ModelContext,
+        selectedMemoryIDs: Set<UUID>?,
+        automaticAIPlan: AutomaticAIRecipientPlan?,
+        resolveAction: () -> GroupFollowUp?
+    ) -> SendOutcome {
         guard conversation.isGroupMode else { return .noAvailableModel }
         guard !sessionStore.isGenerating(in: conversation.id) else { return .busy }
         guard PersistenceController.canCommitUserData(in: context) else { return .saveFailed }
-        guard let chosen = groupSummarizer(member, in: conversation, providers: providers)?.member else {
-            return .noAvailableModel
-        }
-        let action = GroupFollowUp.summary(chosen)
+        guard let action = resolveAction() else { return .noAvailableModel }
         let previousOptions = groupTurnOptions(in: ConversationTree.activeMessages(in: conversation))
         if let text = action.hostMessage,
            !mutator.appendHostGroupActionMessage(text, previousOptions: previousOptions, in: conversation, context: context) {

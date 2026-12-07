@@ -48,11 +48,8 @@ struct GroupStreamSanitizer: Sendable {
             prefixResolved = true
         }
 
-        if !isContinuation {
-            let trimmedCheck = rawBuffer.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-            if trimmedCheck == "[PASS]" || trimmedCheck == "[[PASS]]" || "[PASS]".hasPrefix(trimmedCheck) || "[[PASS]]".hasPrefix(trimmedCheck) {
-                return ""
-            }
+        if !isContinuation, Self.isPartialPassPrefix(rawBuffer.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()) {
+            return ""
         }
 
         let safeLimit = safeEmitUTF16Count(in: rawBuffer)
@@ -82,12 +79,9 @@ struct GroupStreamSanitizer: Sendable {
         }
 
         var directive = parsedDirective
-        if !isContinuation {
-            let upper = trimmed.uppercased()
-            if upper == "[PASS]" || upper == "[[PASS]]" {
-                directive.isPass = true
-                return FinalizedOutput(visibleText: "", directive: directive)
-            }
+        if !isContinuation, Self.isPassToken(trimmed.uppercased()) {
+            directive.isPass = true
+            return FinalizedOutput(visibleText: "", directive: directive)
         }
 
         if Self.detectsHostQuestion(in: trimmed) {
@@ -99,43 +93,36 @@ struct GroupStreamSanitizer: Sendable {
 
     // MARK: - Internal Parsing Helpers
 
+    private static let markerPrefixes: [[UInt8]] = [Array("[[GROUP_META".utf8), Array("<!--".utf8)]
+    private static let hostNextValues: Set<String> = ["HOST", "@HOST", "@YOU", "@群主", "群主", "@你"]
+
+    private static func isPassToken(_ upper: String) -> Bool {
+        upper == "[PASS]" || upper == "[[PASS]]"
+    }
+
+    private static func isPartialPassPrefix(_ upper: String) -> Bool {
+        "[PASS]".hasPrefix(upper) || "[[PASS]]".hasPrefix(upper)
+    }
+
     private func mayStillBeFormingPrefixOrPass(_ trimmedLead: String) -> Bool {
-        let upper = trimmedLead.uppercased()
-        if "[PASS]".hasPrefix(upper) || "[[PASS]]".hasPrefix(upper) {
-            return true
-        }
+        if Self.isPartialPassPrefix(trimmedLead.uppercased()) { return true }
         if trimmedLead.hasPrefix("[") || trimmedLead.hasPrefix("【") {
-            let closeIndex = trimmedLead.firstIndex(where: { $0 == "]" || $0 == "】" })
-            guard let closeIndex else { return true }
-            let afterClose = trimmedLead[trimmedLead.index(after: closeIndex)...]
-            if afterClose.isEmpty { return true }
-            return false
+            guard let closeIndex = trimmedLead.firstIndex(where: { $0 == "]" || $0 == "】" }) else { return true }
+            return trimmedLead[trimmedLead.index(after: closeIndex)...].isEmpty
         }
-        for label in [speakerDisplayLabel, speakerName] where !label.isEmpty {
-            if label.hasPrefix(trimmedLead) || trimmedLead.hasPrefix(label) {
-                if !trimmedLead.contains(":") && !trimmedLead.contains("：") {
-                    return true
-                }
-            }
+        return [speakerDisplayLabel, speakerName].contains { label in
+            !label.isEmpty
+                && (label.hasPrefix(trimmedLead) || trimmedLead.hasPrefix(label))
+                && !trimmedLead.contains(":") && !trimmedLead.contains("：")
         }
-        return false
     }
 
     private func stripLeadingSelfPrefix(from text: String) -> String {
         let leadingTrimmed = String(text.drop(while: { $0 == " " || $0 == "\t" || $0 == "\n" }))
-        var candidates: [String] = []
         for label in [speakerDisplayLabel, speakerName] where !label.isEmpty {
-            candidates.append("[\(label)]:")
-            candidates.append("[\(label)]：")
-            candidates.append("【\(label)】:")
-            candidates.append("【\(label)】：")
-            candidates.append("\(label):")
-            candidates.append("\(label)：")
-        }
-        for prefix in candidates {
-            if leadingTrimmed.hasPrefix(prefix) {
-                let rest = leadingTrimmed.dropFirst(prefix.count).drop(while: { $0 == " " || $0 == "\t" })
-                return String(rest)
+            let prefixes = ["[\(label)]:", "[\(label)]：", "【\(label)】:", "【\(label)】：", "\(label):", "\(label)："]
+            if let matched = prefixes.first(where: { leadingTrimmed.hasPrefix($0) }) {
+                return String(leadingTrimmed.dropFirst(matched.count).drop(while: { $0 == " " || $0 == "\t" }))
             }
         }
         return text
@@ -146,25 +133,26 @@ struct GroupStreamSanitizer: Sendable {
         if let metaRange = text.range(of: "[[GROUP_META", options: [.caseInsensitive, .backwards]) {
             return metaRange.lowerBound.utf16Offset(in: text)
         }
-        if let commentRange = text.range(of: "<!--", options: [.backwards]) {
-            let tail = text[commentRange.lowerBound...]
-            if tail.count <= 160 {
-                return commentRange.lowerBound.utf16Offset(in: text)
-            }
+        if let commentRange = text.range(of: "<!--", options: [.backwards]),
+           text[commentRange.lowerBound...].count <= 160 {
+            return commentRange.lowerBound.utf16Offset(in: text)
         }
 
-        // Hold back partial marker prefixes right at the end of the stream.
-        let markerPrefixes = ["[[GROUP_META", "<!--"]
-        let suffixWindow = String(text.suffix(14))
-        for marker in markerPrefixes {
-            let maxCheck = min(marker.count - 1, suffixWindow.count)
-            if maxCheck >= 1 {
-                for len in stride(from: maxCheck, through: 1, by: -1) {
-                    let candidateSuffix = suffixWindow.suffix(len)
-                    if marker.uppercased().hasPrefix(candidateSuffix.uppercased()) {
-                        return text.utf16.count - String(candidateSuffix).utf16.count
-                    }
+        // Hold back partial pure-ASCII marker prefixes right at the end of the stream.
+        let utf8 = text.utf8
+        for marker in Self.markerPrefixes {
+            let maxCheck = min(marker.count - 1, utf8.count)
+            guard maxCheck >= 1 else { continue }
+            for len in stride(from: maxCheck, through: 1, by: -1) {
+                var idx = utf8.index(utf8.endIndex, offsetBy: -len)
+                var matched = true
+                for expected in marker.prefix(len) {
+                    let b = utf8[idx]
+                    let upper = (b >= 97 && b <= 122) ? b - 32 : b
+                    if upper != expected { matched = false; break }
+                    utf8.formIndex(after: &idx)
                 }
+                if matched { return text.utf16.count - len }
             }
         }
         return text.utf16.count
@@ -176,24 +164,17 @@ struct GroupStreamSanitizer: Sendable {
 
         if let startRange = working.range(of: "[[GROUP_META:", options: [.caseInsensitive, .backwards]) {
             let afterStart = working[startRange.upperBound...]
-            if let endRange = afterStart.range(of: "]]") {
-                let body = String(afterStart[..<endRange.lowerBound])
+            let endRange = afterStart.range(of: "]]")
+            parseKeyValuePairs(String(afterStart[..<(endRange?.lowerBound ?? working.endIndex)]), into: &directive)
+            working.removeSubrange(startRange.lowerBound..<(endRange?.upperBound ?? working.endIndex))
+        } else if let startRange = working.range(of: "<!--", options: [.backwards]),
+                  working[startRange.lowerBound...].count <= 180,
+                  let endRange = working[startRange.upperBound...].range(of: "-->") {
+            let body = String(working[startRange.upperBound..<endRange.lowerBound])
+            let lower = body.lowercased()
+            if lower.contains("next") || lower.contains("intent") || lower.contains("react") {
                 parseKeyValuePairs(body, into: &directive)
                 working.removeSubrange(startRange.lowerBound..<endRange.upperBound)
-            } else {
-                let body = String(afterStart)
-                parseKeyValuePairs(body, into: &directive)
-                working.removeSubrange(startRange.lowerBound..<working.endIndex)
-            }
-        } else if let startRange = working.range(of: "<!--", options: [.backwards]),
-                  working[startRange.lowerBound...].count <= 180 {
-            let afterStart = working[startRange.upperBound...]
-            if let endRange = afterStart.range(of: "-->") {
-                let body = String(afterStart[..<endRange.lowerBound])
-                if body.lowercased().contains("next") || body.lowercased().contains("intent") || body.lowercased().contains("react") {
-                    parseKeyValuePairs(body, into: &directive)
-                    working.removeSubrange(startRange.lowerBound..<endRange.upperBound)
-                }
             }
         }
 
@@ -201,25 +182,16 @@ struct GroupStreamSanitizer: Sendable {
     }
 
     private static func parseKeyValuePairs(_ body: String, into directive: inout GroupTurnDirective) {
-        let segments = body.split(separator: "|")
-        for seg in segments {
-            let pair: [Substring]
-            if seg.contains("=") {
-                pair = seg.split(separator: "=", maxSplits: 1)
-            } else if seg.contains(":") {
-                pair = seg.split(separator: ":", maxSplits: 1)
-            } else {
-                continue
-            }
-            guard pair.count == 2 else { continue }
+        for seg in body.split(separator: "|") {
+            let pair = seg.contains("=") ? seg.split(separator: "=", maxSplits: 1) : seg.split(separator: ":", maxSplits: 1)
+            guard pair.count == 2, seg.contains("=") || seg.contains(":") else { continue }
             let key = pair[0].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let value = pair[1].trimmingCharacters(in: .whitespacesAndNewlines)
             guard !value.isEmpty else { continue }
 
             switch key {
             case "next":
-                let upper = value.uppercased()
-                if upper == "HOST" || value == "@群主" || value == "群主" || value == "@你" || upper == "@HOST" || upper == "@YOU" {
+                if hostNextValues.contains(value.uppercased()) || hostNextValues.contains(value) {
                     directive.asksHost = true
                     directive.nextTargetRaw = "HOST"
                 } else {

@@ -22,41 +22,44 @@ enum PromptAssembler {
     }
 
     static func eligiblePromptContext(_ messages: [ChatMessage]) -> [ChatMessage] {
-        let afterDivider: ArraySlice<ChatMessage>
-        if let lastDividerIdx = messages.lastIndex(where: { $0.assistanceMetadata.isContextDivider }) {
-            afterDivider = messages[messages.index(after: lastDividerIdx)...]
-        } else {
-            afterDivider = messages[...]
+        eligiblePromptContext(messages, lastDividerIndex: messages.lastIndex(where: { $0.assistanceMetadata.isContextDivider }))
+    }
+
+    private static func eligiblePromptContext(_ messages: [ChatMessage], lastDividerIndex: Int?) -> [ChatMessage] {
+        let afterDivider = lastDividerIndex.map { messages[messages.index(after: $0)...] } ?? messages[...]
+        var groups: [UUID: [ChatMessage]] = [:]
+        for msg in afterDivider {
+            if let gid = msg.comparisonGroupID { groups[gid, default: []].append(msg) }
+        }
+        var lazyAllGroups: [UUID: [ChatMessage]]?
+        func synthesisCandidates(for gid: UUID) -> [ChatMessage] {
+            guard lastDividerIndex != nil else { return groups[gid] ?? [] }
+            if lazyAllGroups == nil {
+                var map: [UUID: [ChatMessage]] = [:]
+                for msg in messages {
+                    if let id = msg.comparisonGroupID { map[id, default: []].append(msg) }
+                }
+                lazyAllGroups = map
+            }
+            return lazyAllGroups?[gid] ?? []
         }
 
         var collapsed: [ChatMessage] = []
         var processedGroups = Set<UUID>()
-        let groups = Dictionary(grouping: afterDivider.filter { $0.comparisonGroupID != nil }, by: \.comparisonGroupID)
-        let synthesisSources = Dictionary(grouping: messages.filter { $0.comparisonGroupID != nil }, by: \.comparisonGroupID)
-
         for msg in afterDivider {
-            if msg.role == .system || msg.assistanceMetadata.isExcludedFromContext {
-                continue
-            }
+            if msg.role == .system || msg.assistanceMetadata.isExcludedFromContext { continue }
             if let gid = msg.comparisonGroupID {
-                guard !processedGroups.contains(gid) else { continue }
-                processedGroups.insert(gid)
+                guard processedGroups.insert(gid).inserted else { continue }
                 let candidates = (groups[gid] ?? []).filter { candidate in
                     guard candidate.role != .system,
                           !candidate.assistanceMetadata.isExcludedFromContext,
                           (!candidate.content.isEmpty || !candidate.attachments.isEmpty) else { return false }
-                    if candidate.isSynthesis {
-                        return ArenaSynthesis.isCurrent(candidate, in: synthesisSources[gid] ?? [])
-                    }
-                    return true
+                    return candidate.isSynthesis ? ArenaSynthesis.isCurrent(candidate, in: synthesisCandidates(for: gid)) : true
                 }
                 if let winner = candidates.first(where: \.isSelectedInGroup) ?? candidates.first {
                     collapsed.append(winner)
                 }
-            } else {
-                if msg.role == .assistant && msg.content.isEmpty && msg.attachments.isEmpty {
-                    continue
-                }
+            } else if msg.role != .assistant || !msg.content.isEmpty || !msg.attachments.isEmpty {
                 collapsed.append(msg)
             }
         }
@@ -64,52 +67,38 @@ enum PromptAssembler {
     }
 
     static func buildPromptHistory(
-        messages: [ChatMessage],
-        limit: Int,
-        conversation: Conversation? = nil,
-        loadBinaryPayloads: Bool = true
+        messages: [ChatMessage], limit: Int, conversation: Conversation? = nil, loadBinaryPayloads: Bool = true
     ) -> [LLMPromptMessage] {
-        let collapsed = eligiblePromptContext(messages)
+        let dividerIndex = messages.lastIndex(where: { $0.assistanceMetadata.isContextDivider })
+        let collapsed = eligiblePromptContext(messages, lastDividerIndex: dividerIndex)
         let sliced = PromptHistoryWindow.messages(
-            collapsed,
-            limit: limit,
-            conversation: conversation,
-            dividerID: messages.last(where: { $0.assistanceMetadata.isContextDivider })?.id
+            collapsed, limit: limit, conversation: conversation,
+            dividerID: dividerIndex.map { messages[$0].id }
         )
 
         var attachmentWindow = PromptHistoryAttachments(contextLimit: limit, loadBinaryPayloads: loadBinaryPayloads)
         var history: [LLMPromptMessage] = []
+        history.reserveCapacity(sliced.count)
         for msg in sliced.reversed() {
             let attachments = attachmentWindow.attachments(for: msg)
-            let effectiveContent = promptContent(
-                msg.content,
-                quotedExcerpt: msg.role == .user ? msg.assistanceMetadata.quotedExcerpt : nil
-            )
+            let effectiveContent = promptContent(msg.content, quotedExcerpt: msg.role == .user ? msg.assistanceMetadata.quotedExcerpt : nil)
             history.append(LLMPromptMessage(role: msg.role, content: effectiveContent, attachments: attachments))
         }
         return history.reversed()
     }
 
     static func prepareMemory(
-        conversation: Conversation,
-        omitMemory: Bool,
-        selectedIDs: Set<UUID>? = nil,
-        topic: String = "",
-        context: ModelContext
+        conversation: Conversation, omitMemory: Bool, selectedIDs: Set<UUID>? = nil, topic: String = "", context: ModelContext
     ) -> (systemPrompt: String, count: Int) {
-        let base = conversation.assistanceSettings.studyCheckpoint?.tutoringPrompt(base: conversation.systemPrompt)
-            ?? conversation.systemPrompt
-        guard conversation.assistanceSettings.usePersonalMemory, !omitMemory else {
-            return (base, 0)
-        }
-        let scope = conversation.assistanceSettings.scopedMemoryIDs
-        let allowed = PersonalMemory.allowedIDs(in: scope, selecting: selectedIDs)
+        let settings = conversation.assistanceSettings
+        let base = settings.studyCheckpoint?.tutoringPrompt(base: conversation.systemPrompt) ?? conversation.systemPrompt
+        guard settings.usePersonalMemory, !omitMemory else { return (base, 0) }
+        let allowed = PersonalMemory.allowedIDs(in: settings.scopedMemoryIDs, selecting: selectedIDs)
         guard let prompt = try? PersonalMemory.prompt(in: context, allowedIDs: allowed, topic: topic), prompt.count > 0 else {
             return (base, 0)
         }
         let trimmedBase = base.trimmingCharacters(in: .whitespacesAndNewlines)
-        let combined = trimmedBase.isEmpty ? prompt.text : (trimmedBase + "\n\n" + prompt.text)
-        return (combined, prompt.count)
+        return (trimmedBase.isEmpty ? prompt.text : (trimmedBase + "\n\n" + prompt.text), prompt.count)
     }
 
     static func textOnlyVersion(of attachment: MessageAttachment, from store: CASBlobStore = .shared) -> MessageAttachment {
@@ -160,18 +149,15 @@ struct PromptHistoryAttachments {
     mutating func attachments(for message: ChatMessage) -> [MessageAttachment] {
         var attachments = message.attachments
         guard MessageAttachment.encodedPayloadSize(attachments, in: store) != nil else { return attachments }
+        var downgradeToText = false
         if attachments.contains(where: \.hasBinaryPayload) {
             let limit = AppPreferences.shared.mediaMessageLimit
             let keepOriginal = limit == 0 ? (message.role == .user && laterUserMessages == 0) : mediaTurnsKept < limit
-            if keepOriginal {
-                mediaTurnsKept += 1
-                attachments = attachments.map(prepare)
-            } else {
-                attachments = attachments.map { PromptAssembler.textOnlyVersion(of: $0, from: store) }
-            }
-        } else {
-            attachments = attachments.map(prepare)
+            if keepOriginal { mediaTurnsKept += 1 } else { downgradeToText = true }
         }
+        attachments = downgradeToText
+            ? attachments.map { PromptAssembler.textOnlyVersion(of: $0, from: store) }
+            : attachments.map(prepare)
 
         guard message.role == .user else { return attachments }
         defer { laterUserMessages += 1 }

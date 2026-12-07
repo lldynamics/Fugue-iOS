@@ -199,32 +199,7 @@ struct RunSkillIntent: AppIntent {
             approvedBooks: approvedBooks,
             context: context
         )
-        let turn = try ShortcutService.Turn(conversation)
-        do {
-            if let answer = try await ShortcutService.answer(for: turn, within: .seconds(20)) {
-                try ShortcutService.requireUnlocked()
-                return .result(value: answer, dialog: "\(answer)")
-            }
-            #if compiler(>=6.2)
-            if #available(iOS 26.0, *) {
-                try await continueInForeground("模型仍在生成，请在「夜奔」中继续。")
-            } else {
-                try await requestToContinueInForeground("模型仍在生成，请在「夜奔」中继续。")
-            }
-            #else
-            try await requestToContinueInForeground("模型仍在生成，请在「夜奔」中继续。")
-            #endif
-            try await ShortcutService.completeForegroundHandoff(to: conversation.id)
-            guard let answer = try await ShortcutService.answer(for: turn, within: .seconds(300)) else {
-                throw LLMError.apiError(String(localized: "请求耗时过长，已保留部分结果，请在对话中重答。"))
-            }
-            try ShortcutService.requireUnlocked()
-            return .result(value: answer, dialog: "\(answer)")
-        } catch {
-            await turn.stopIfCurrent()
-            try ShortcutService.requireUnlocked()
-            throw error
-        }
+        return try await answer(in: conversation)
     }
 }
 

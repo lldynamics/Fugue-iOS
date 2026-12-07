@@ -80,7 +80,8 @@ final class PostTurnJobCoordinator {
         let prefix = "\(conversationID.uuidString):"
         let friendTasks = activeFriendMemoryTasks.compactMap { key, task in key.hasPrefix(prefix) ? task : nil }
         let tasks = [activeTitleTasks[conversationID], activeSummaryTasks[conversationID]].compactMap { $0 } + friendTasks
-        activeTitleTasks[conversationID]?.cancel()
+        activeTitleTokens.removeValue(forKey: conversationID)
+        activeTitleTasks.removeValue(forKey: conversationID)?.cancel()
         activeSummaryJobs.removeValue(forKey: conversationID)
         activeSummaryTasks.removeValue(forKey: conversationID)?.cancel()
         for key in Array(activeFriendMemoryTasks.keys) where key.hasPrefix(prefix) {
@@ -347,25 +348,32 @@ final class PostTurnJobCoordinator {
         let manualToken = UUID()
         activeFriendMemoryTokens[taskKey] = manualToken
         extractingFriendKeys.insert(subject.friendKey)
+        let task = Task<Bool, Error> { @MainActor in
+            try await FriendMemoryWorker.performExtraction(
+                for: subject,
+                in: conversation,
+                relevantMessages: relevant,
+                lastMessageID: lastMsg.id,
+                force: true,
+                providers: providers,
+                context: context,
+                store: store,
+                stream: stream
+            )
+        }
+        activeFriendMemoryTasks[taskKey] = Task { @MainActor in
+            _ = try? await task.value
+        }
         refreshBackgroundLease()
         defer {
             if activeFriendMemoryTokens[taskKey] == manualToken {
                 activeFriendMemoryTokens.removeValue(forKey: taskKey)
+                activeFriendMemoryTasks.removeValue(forKey: taskKey)
             }
             refreshExtractingFriendKey(subject.friendKey)
             refreshBackgroundLease()
         }
-        return try await FriendMemoryWorker.performExtraction(
-            for: subject,
-            in: conversation,
-            relevantMessages: relevant,
-            lastMessageID: lastMsg.id,
-            force: true,
-            providers: providers,
-            context: context,
-            store: store,
-            stream: stream
-        )
+        return try await task.value
     }
 
     // MARK: - Private Lease & Tracking

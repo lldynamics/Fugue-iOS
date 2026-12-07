@@ -570,7 +570,7 @@ final class SlotStreamRunner {
                                 userProvidedURLs: slot.userProvidedURLs,
                                 approvedKnowledgeIDs: slot.approvedKnowledgeIDs ?? []
                             )
-                            if Task.isCancelled {
+                            if Task.isCancelled || !ChatExecutionUtilities.isAlive(conversation) || !ChatExecutionUtilities.isAlive(message) {
                                 cancelledDuringTools = true
                                 break
                             }
@@ -582,7 +582,7 @@ final class SlotStreamRunner {
                                 toolName: call.name
                             ))
                         }
-                        if cancelledDuringTools {
+                        if cancelledDuringTools || !ChatExecutionUtilities.isAlive(conversation) || !ChatExecutionUtilities.isAlive(message) {
                             if ChatExecutionUtilities.isAlive(message) {
                                 if message.content.isEmpty && message.reasoningContent.isEmpty && message.attachments.isEmpty {
                                     message.errorMessage = String(localized: "已停止生成")

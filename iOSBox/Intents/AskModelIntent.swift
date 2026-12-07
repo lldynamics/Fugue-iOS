@@ -15,25 +15,8 @@ private extension AppIntent {
     }
 }
 
-struct AskModelIntent: AppIntent {
-    static let title: LocalizedStringResource = "询问指定模型"
-    static let description = IntentDescription("将问题发送给你配置的模型并返回文字结果；较长请求可转入「夜奔」继续。")
-    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
-    #if compiler(>=6.2)
-    @available(iOS 26.0, *) static var supportedModes: IntentModes { [.background, .foreground(.dynamic)] }
-    #endif
-
-    @Parameter(title: "问题", inputConnectionBehavior: .connectToPreviousIntentResult)
-    var question: String
-    @Parameter(title: "模型") var model: ModelEntity
-
-    static var parameterSummary: some ParameterSummary { Summary("向 \(\.$model) 询问 \(\.$question)") }
-
-    @MainActor func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
-        try Task.checkCancellation()
-        try ShortcutService.requireUnlocked()
-        try await confirmTransmission(to: model, includesImage: false)
-        let conversation = try ShortcutService.start(text: question, modelID: model.id)
+extension AppIntent where Self: ForegroundContinuableIntent {
+    @MainActor func answer(in conversation: Conversation) async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
         let turn = try ShortcutService.Turn(conversation)
         do {
             if let answer = try await ShortcutService.answer(for: turn, within: .seconds(20)) {
@@ -60,6 +43,29 @@ struct AskModelIntent: AppIntent {
             try ShortcutService.requireUnlocked()
             throw error
         }
+    }
+}
+
+struct AskModelIntent: AppIntent {
+    static let title: LocalizedStringResource = "询问指定模型"
+    static let description = IntentDescription("将问题发送给你配置的模型并返回文字结果；较长请求可转入「夜奔」继续。")
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
+    #if compiler(>=6.2)
+    @available(iOS 26.0, *) static var supportedModes: IntentModes { [.background, .foreground(.dynamic)] }
+    #endif
+
+    @Parameter(title: "问题", inputConnectionBehavior: .connectToPreviousIntentResult)
+    var question: String
+    @Parameter(title: "模型") var model: ModelEntity
+
+    static var parameterSummary: some ParameterSummary { Summary("向 \(\.$model) 询问 \(\.$question)") }
+
+    @MainActor func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        try Task.checkCancellation()
+        try ShortcutService.requireUnlocked()
+        try await confirmTransmission(to: model, includesImage: false)
+        let conversation = try ShortcutService.start(text: question, modelID: model.id)
+        return try await answer(in: conversation)
     }
 }
 
@@ -98,32 +104,7 @@ struct AnalyzeImageIntent: AppIntent {
         try await confirmTransmission(to: model, includesImage: true)
         let conversation = try ShortcutService.start(text: prompt.isEmpty ? String(localized: "请描述并分析这张图片。") : prompt,
                                                        modelID: model.id, image: attachment)
-        let turn = try ShortcutService.Turn(conversation)
-        do {
-            if let answer = try await ShortcutService.answer(for: turn, within: .seconds(20)) {
-                try ShortcutService.requireUnlocked()
-                return .result(value: answer, dialog: "\(answer)")
-            }
-            #if compiler(>=6.2)
-            if #available(iOS 26.0, *) {
-                try await continueInForeground("模型仍在生成，请在「夜奔」中继续。")
-            } else {
-                try await requestToContinueInForeground("模型仍在生成，请在「夜奔」中继续。")
-            }
-            #else
-            try await requestToContinueInForeground("模型仍在生成，请在「夜奔」中继续。")
-            #endif
-            try await ShortcutService.completeForegroundHandoff(to: conversation.id)
-            guard let answer = try await ShortcutService.answer(for: turn, within: .seconds(300)) else {
-                throw LLMError.apiError(String(localized: "请求耗时过长，已保留部分结果，请在对话中重答。"))
-            }
-            try ShortcutService.requireUnlocked()
-            return .result(value: answer, dialog: "\(answer)")
-        } catch {
-            await turn.stopIfCurrent()
-            try ShortcutService.requireUnlocked()
-            throw error
-        }
+        return try await answer(in: conversation)
     }
 }
 

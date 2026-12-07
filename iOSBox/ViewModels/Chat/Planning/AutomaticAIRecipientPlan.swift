@@ -63,7 +63,7 @@ struct AutomaticAIRecipientPlan: Equatable, Sendable {
 
         private static func digest(_ values: [String]) -> String {
             let data = Data(values.map { "\($0.utf8.count):\($0)" }.joined().utf8)
-            return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            return SHA256.hash(data: data).lowercaseHexString()
         }
     }
 

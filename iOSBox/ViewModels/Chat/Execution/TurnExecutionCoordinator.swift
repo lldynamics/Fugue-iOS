@@ -173,27 +173,12 @@ final class TurnExecutionCoordinator {
 
         let requiresVision = historySnapshot.last?.attachments.contains(where: { $0.kind == .image }) ?? false
         let isInArena = assistantMessage.comparisonGroupID != nil
-        let backups = SendTargetPlanner.replyFallbacks(
-            for: assistantMessage,
-            after: resolvedTarget,
-            in: conversation,
-            providers: providers,
-            requiresVision: requiresVision
+        let toolsToAttach = agentTools(
+            for: conversation,
+            isArena: isInArena,
+            omitKnowledge: prevMeta.omittedKnowledge,
+            enabled: groupPersona == nil && conversation.assistanceSettings.enableAgentTools
         )
-
-        let toolsToAttach: [LLMToolDefinition]
-        if !isInArena && groupPersona == nil && conversation.assistanceSettings.enableAgentTools {
-            let omitKnowledge = prevMeta.omittedKnowledge
-            let hasSearchEngine = WebSearchClient.isConfigured
-            let hasKB = !omitKnowledge && !conversation.assistanceSettings.knowledgeVolumeIDs.isEmpty
-            toolsToAttach = AgentToolRunner.definitions(
-                hasTavilyKey: hasSearchEngine,
-                hasKnowledgeBase: hasKB,
-                mcpTools: MCPServerStore.shared.activeToolDefinitions()
-            )
-        } else {
-            toolsToAttach = []
-        }
 
         assistantMessage.providerID = resolvedTarget.providerID
         assistantMessage.providerName = resolvedTarget.providerName
@@ -241,51 +226,20 @@ final class TurnExecutionCoordinator {
 
         try? context.save()
 
-        let effectiveSystemPrompt: String
-        let tempOverride: Double?
-        let sanitizer: GroupStreamSanitizer?
-        if let groupPersona {
-            effectiveSystemPrompt = GroupPromptBuilder.buildSystemPrompt(
-                for: groupPersona,
-                activeMembers: conversation.activeGroupMembers.isEmpty ? [groupPersona] : conversation.activeGroupMembers,
-                speechStyle: conversation.assistanceSettings.groupSpeechStyle,
-                intent: prevMeta.groupSpeechIntent ?? .openPerspective,
-                baseSystemPrompt: memoryInfo.systemPrompt,
-                allowPass: false,
-                preferEnglish: preferEnglishGroup
-            )
-            tempOverride = groupPersona.temperature
-            sanitizer = GroupStreamSanitizer(
-                speakerName: groupPersona.name,
-                speakerDisplayLabel: groupPersona.displayLabel
-            )
-        } else {
-            effectiveSystemPrompt = memoryInfo.systemPrompt
-            tempOverride = nil
-            sanitizer = nil
-        }
-
-        let slot = StreamSlot(
+        launchReplySlot(
             message: assistantMessage,
-            candidates: [resolvedTarget] + backups,
-            kind: .regeneration,
-            systemPromptOverride: effectiveSystemPrompt,
-            temperatureOverride: tempOverride,
+            resolvedTarget: resolvedTarget,
+            groupPersona: groupPersona,
+            isJudge: false,
+            preferEnglishGroup: preferEnglishGroup,
+            speechIntent: prevMeta.groupSpeechIntent,
+            baseSystemPrompt: memoryInfo.systemPrompt,
+            topic: topic,
             tools: toolsToAttach,
-            groupSanitizer: sanitizer,
-            bookTurn: (groupPersona?.bookFriend ?? conversation.activeBookFriend).map {
-                BookTurn(
-                    friend: SendTargetPlanner.restrictedFriend($0, in: conversation),
-                    question: topic,
-                    memberID: groupPersona?.id
-                )
-            }
-        )
-
-        slotRunner.launchStreamingTasks(
-            slots: [slot],
+            kind: .regeneration,
+            appendToExisting: false,
+            requiresVision: requiresVision,
             historySnapshot: historySnapshot,
-            searchQuery: nil,
             conversation: conversation,
             providers: providers,
             context: context,
@@ -392,6 +346,61 @@ final class TurnExecutionCoordinator {
         assistantMessage.isStreaming = true
         try? context.save()
 
+        launchReplySlot(
+            message: assistantMessage,
+            resolvedTarget: resolvedTarget,
+            groupPersona: groupPersona,
+            isJudge: isJudge,
+            preferEnglishGroup: preferEnglishGroup,
+            speechIntent: prevMeta.groupSpeechIntent,
+            baseSystemPrompt: memoryInfo.systemPrompt,
+            topic: topic,
+            tools: [],
+            kind: .continuation,
+            appendToExisting: true,
+            requiresVision: false,
+            historySnapshot: historySnapshot,
+            conversation: conversation,
+            providers: providers,
+            context: context,
+            automaticAIPlan: automaticAIPlan
+        )
+    }
+
+    private func agentTools(
+        for conversation: Conversation,
+        isArena: Bool,
+        omitKnowledge: Bool,
+        enabled: Bool
+    ) -> [LLMToolDefinition] {
+        guard !isArena && enabled else { return [] }
+        let hasKB = !omitKnowledge && !conversation.assistanceSettings.knowledgeVolumeIDs.isEmpty
+        return AgentToolRunner.definitions(
+            hasTavilyKey: WebSearchClient.isConfigured,
+            hasKnowledgeBase: hasKB,
+            mcpTools: MCPServerStore.shared.activeToolDefinitions()
+        )
+    }
+
+    private func launchReplySlot(
+        message: ChatMessage,
+        resolvedTarget: ResolvedModelTarget,
+        groupPersona: GroupMember?,
+        isJudge: Bool,
+        preferEnglishGroup: Bool,
+        speechIntent: GroupSpeechIntent?,
+        baseSystemPrompt: String,
+        topic: String,
+        tools: [LLMToolDefinition],
+        kind: RequestKind,
+        appendToExisting: Bool,
+        requiresVision: Bool,
+        historySnapshot: [LLMPromptMessage],
+        conversation: Conversation,
+        providers: [ProviderConfig],
+        context: ModelContext,
+        automaticAIPlan: AutomaticAIRecipientPlan?
+    ) {
         let effectiveSystemPrompt: String
         let tempOverride: Double?
         let sanitizer: GroupStreamSanitizer?
@@ -400,8 +409,8 @@ final class TurnExecutionCoordinator {
                 for: groupPersona,
                 activeMembers: conversation.activeGroupMembers.isEmpty ? [groupPersona] : conversation.activeGroupMembers,
                 speechStyle: conversation.assistanceSettings.groupSpeechStyle,
-                intent: prevMeta.groupSpeechIntent ?? .openPerspective,
-                baseSystemPrompt: memoryInfo.systemPrompt,
+                intent: speechIntent ?? .openPerspective,
+                baseSystemPrompt: baseSystemPrompt,
                 allowPass: false,
                 preferEnglish: preferEnglishGroup
             )
@@ -409,28 +418,29 @@ final class TurnExecutionCoordinator {
             sanitizer = GroupStreamSanitizer(
                 speakerName: groupPersona.name,
                 speakerDisplayLabel: groupPersona.displayLabel,
-                isContinuation: true
+                isContinuation: appendToExisting
             )
         } else {
-            effectiveSystemPrompt = isJudge ? ArenaSynthesis.systemPrompt : memoryInfo.systemPrompt
+            effectiveSystemPrompt = isJudge ? ArenaSynthesis.systemPrompt : baseSystemPrompt
             tempOverride = nil
             sanitizer = nil
         }
 
-        let continuationBackups = SendTargetPlanner.replyFallbacks(
-            for: assistantMessage,
+        let backups = SendTargetPlanner.replyFallbacks(
+            for: message,
             after: resolvedTarget,
             in: conversation,
-            providers: providers
+            providers: providers,
+            requiresVision: requiresVision
         )
-
         let slot = StreamSlot(
-            message: assistantMessage,
-            candidates: [resolvedTarget] + continuationBackups,
-            kind: .continuation,
+            message: message,
+            candidates: [resolvedTarget] + backups,
+            kind: kind,
             systemPromptOverride: effectiveSystemPrompt,
             temperatureOverride: tempOverride,
-            appendToExisting: true,
+            appendToExisting: appendToExisting,
+            tools: tools,
             groupSanitizer: sanitizer,
             bookTurn: isJudge ? nil : (groupPersona?.bookFriend ?? conversation.activeBookFriend).map {
                 BookTurn(
@@ -440,7 +450,6 @@ final class TurnExecutionCoordinator {
                 )
             }
         )
-
         slotRunner.launchStreamingTasks(
             slots: [slot],
             historySnapshot: historySnapshot,
@@ -546,19 +555,12 @@ final class TurnExecutionCoordinator {
             context: context
         )
 
-        let toolsToAttach: [LLMToolDefinition]
-        if !isArena && kind == .answer && conversation.assistanceSettings.enableAgentTools {
-            let omitKnowledge = options.omitKnowledge
-            let hasSearchEngine = WebSearchClient.isConfigured
-            let hasKB = !omitKnowledge && !conversation.assistanceSettings.knowledgeVolumeIDs.isEmpty
-            toolsToAttach = AgentToolRunner.definitions(
-                hasTavilyKey: hasSearchEngine,
-                hasKnowledgeBase: hasKB,
-                mcpTools: MCPServerStore.shared.activeToolDefinitions()
-            )
-        } else {
-            toolsToAttach = []
-        }
+        let toolsToAttach = agentTools(
+            for: conversation,
+            isArena: isArena,
+            omitKnowledge: options.omitKnowledge,
+            enabled: kind == .answer && conversation.assistanceSettings.enableAgentTools
+        )
 
         let groupID: UUID? = slotsTargets.count > 1 ? UUID() : nil
         var slots: [StreamSlot] = []

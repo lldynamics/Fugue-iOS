@@ -68,8 +68,21 @@ enum SingleTurnRunner {
         )
         sessionStore.registerSlot(slotState)
 
-        func applyMetricsSnapshot(_ m: PendingRequestMetrics, to msg: ChatMessage, elapsedMs: Int) {
-            msg.latencyMs = LLMUsage.combined(appendToExisting ? msg.latencyMs : nil, elapsedMs)
+        let allowedToolNames = Set(request.tools.map(\.name))
+
+        func elapsedMs(since start: ContinuousClock.Instant = attemptStart) -> Int {
+            ChatExecutionUtilities.milliseconds(start.duration(to: .now))
+        }
+
+        func consumeTextBudget(_ delta: String) throws -> Bool {
+            guard !delta.isEmpty else { return false }
+            remainingText -= delta.utf8.count
+            guard remainingText >= 0 else { throw LLMError.interruptedStream }
+            return true
+        }
+
+        func applyMetricsSnapshot(_ m: PendingRequestMetrics, to msg: ChatMessage, ms: Int) {
+            msg.latencyMs = LLMUsage.combined(appendToExisting ? msg.latencyMs : nil, ms)
             if let prompt = LLMUsage.valid(m.promptTokens) {
                 msg.promptTokens = LLMUsage.combined(initialPromptTokens, prompt)
             }
@@ -83,9 +96,25 @@ enum SingleTurnRunner {
                 }
                 msg.cachedTokens = totalCached
             }
-            if let reason = m.finishReason {
-                msg.finishReason = reason.rawValue
+            if let reason = m.finishReason { msg.finishReason = reason.rawValue }
+        }
+
+        @discardableResult
+        func syncStagedToMessage(ms: Int, includeThinkingDuration: Bool) -> Bool {
+            record.applyBufferedMetrics(metrics)
+            guard ChatExecutionUtilities.isAlive(message) else { return false }
+            message.content = slotState.currentStagedContent
+            message.reasoningContent = slotState.currentStagedReasoning
+            if includeThinkingDuration {
+                let fallbackThinkingMs = thinkingStartTime.map { elapsedMs(since: $0) }
+                if !recordedThinkingDuration, let fallbackThinkingMs {
+                    message.thinkingDurationMs = fallbackThinkingMs
+                } else if let thinkingMs = slotState.thinkingDurationMs {
+                    message.thinkingDurationMs = thinkingMs
+                }
             }
+            applyMetricsSnapshot(metrics, to: message, ms: ms)
+            return true
         }
 
         slotState.configureHandlers(
@@ -93,9 +122,7 @@ enum SingleTurnRunner {
                 guard let message, ChatExecutionUtilities.isAlive(message) else { return }
                 message.content = content
                 message.reasoningContent = reasoning
-                if let thinkingMs, message.thinkingDurationMs == nil {
-                    message.thinkingDurationMs = thinkingMs
-                }
+                if let thinkingMs, message.thinkingDurationMs == nil { message.thinkingDurationMs = thinkingMs }
                 try? message.modelContext?.save()
             },
             liveActivityHandler: { stagedContent, isReasoning in
@@ -111,7 +138,7 @@ enum SingleTurnRunner {
             try Task.checkCancellation()
             for try await event in stream(request) {
                 try Task.checkCancellation()
-                let elapsed = ChatExecutionUtilities.milliseconds(attemptStart.duration(to: .now))
+                let elapsed = elapsedMs()
                 metrics.observe(event, elapsedMs: elapsed)
 
                 switch event {
@@ -119,9 +146,7 @@ enum SingleTurnRunner {
                     record.applyBufferedMetrics(metrics)
                     record = record.startRetry(after: httpStatus, elapsedMs: elapsed, target: target, spec: spec, in: context)
                     attemptNumber = record.attempt
-                    if ChatExecutionUtilities.isAlive(message) {
-                        message.latestRequest = record
-                    }
+                    if ChatExecutionUtilities.isAlive(message) { message.latestRequest = record }
                     attemptStart = .now
                     metrics = PendingRequestMetrics()
                     slotState.resetForRetry(
@@ -133,13 +158,9 @@ enum SingleTurnRunner {
                     break
 
                 case .reasoningDelta(let delta):
-                    guard !delta.isEmpty else { break }
-                    remainingText -= delta.utf8.count
-                    guard remainingText >= 0 else { throw LLMError.interruptedStream }
+                    guard try consumeTextBudget(delta) else { break }
                     roundReasoning.append(delta)
-                    if thinkingStartTime == nil {
-                        thinkingStartTime = ContinuousClock.now
-                    }
+                    if thinkingStartTime == nil { thinkingStartTime = .now }
                     slotState.appendReasoning(delta)
 
                 case .thinkingBlock(let block):
@@ -153,13 +174,11 @@ enum SingleTurnRunner {
                     collectedToolCalls = orderedIDs.compactMap { byID[$0] }
 
                 case .contentDelta(let delta):
-                    guard !delta.isEmpty else { break }
-                    remainingText -= delta.utf8.count
-                    guard remainingText >= 0 else { throw LLMError.interruptedStream }
+                    guard try consumeTextBudget(delta) else { break }
                     roundContent.append(delta)
                     var thinkingMs: Int?
                     if let tStart = thinkingStartTime, !recordedThinkingDuration {
-                        thinkingMs = ChatExecutionUtilities.milliseconds(tStart.duration(to: ContinuousClock.now))
+                        thinkingMs = elapsedMs(since: tStart)
                         recordedThinkingDuration = true
                     }
                     let visibleDelta = sanitizer != nil ? sanitizer!.ingest(delta) : delta
@@ -172,46 +191,22 @@ enum SingleTurnRunner {
                 case .attachmentDelta(let attachment):
                     remainingMedia -= attachment.dataBase64?.utf8.count ?? 0
                     guard remainingMedia >= 0, message.attachments.count < 8 else { throw LLMError.interruptedStream }
-                    if ChatExecutionUtilities.isAlive(message) {
-                        var current = message.attachments
-                        current.append(attachment)
-                        message.attachments = current
-                    }
+                    if ChatExecutionUtilities.isAlive(message) { message.attachments.append(attachment) }
 
                 case .toolCall(let call):
                     auxiliaryBytes += call.argumentsJSON.utf8.count
                     guard auxiliaryBytes <= 512 * 1024,
-                          collectedToolCalls.count < AgentToolRunner.maxCallsPerTurn else { throw LLMError.unavailableTool }
-                    guard request.tools.contains(where: { $0.name == call.name }) else {
-                        throw LLMError.unavailableTool
-                    }
+                          collectedToolCalls.count < AgentToolRunner.maxCallsPerTurn,
+                          allowedToolNames.contains(call.name) else { throw LLMError.unavailableTool }
                     collectedToolCalls.append(call)
 
                 case .groundingSource(let title, let urlString):
-                    guard ChatExecutionUtilities.isAlive(message), urlString.count <= 4096,
-                          let url = URL(string: urlString),
-                          (try? URLReader.validate(url)) != nil else { break }
-                    var meta = message.assistanceMetadata
-                    var evidence = meta.search ?? SearchEvidence(query: String(localized: "服务商原生联网"), searchedAt: Date(), sources: [], credits: nil, tavilyQueries: [])
-                    if evidence.sources.count < 8 && !evidence.sources.contains(where: { $0.url.absoluteString == url.absoluteString }) {
-                        evidence.sources.append(SearchSource(
-                            id: evidence.sources.count + 1,
-                            title: String(title.prefix(300)),
-                            url: url,
-                            snippet: ""
-                        ))
-                        meta.search = evidence
-                        message.assistanceMetadata = meta
-                    }
+                    appendGroundingSource(title: title, urlString: urlString, to: message)
 
                 case .usage(let prompt, let completion):
                     if ChatExecutionUtilities.isAlive(message) {
-                        if let validPrompt = LLMUsage.valid(prompt) {
-                            message.promptTokens = validPrompt
-                        }
-                        if let validCompletion = LLMUsage.valid(completion) {
-                            message.completionTokens = validCompletion
-                        }
+                        if let validPrompt = LLMUsage.valid(prompt) { message.promptTokens = validPrompt }
+                        if let validCompletion = LLMUsage.valid(completion) { message.completionTokens = validCompletion }
                     }
 
                 case .cacheUsage, .providerCost, .finished:
@@ -229,42 +224,22 @@ enum SingleTurnRunner {
             if var activeSanitizer = sanitizer {
                 let finalized = activeSanitizer.finalize()
                 parsedGroupDirective = finalized.directive
-                let finalizedContent = appendToExisting
-                    ? (prefixBeforeContinuation + finalized.visibleText)
-                    : finalized.visibleText
+                let finalizedContent = appendToExisting ? (prefixBeforeContinuation + finalized.visibleText) : finalized.visibleText
                 slotState.updateContentDirectly(finalizedContent)
-                if ChatExecutionUtilities.isAlive(message) {
-                    message.content = finalizedContent
-                }
+                if ChatExecutionUtilities.isAlive(message) { message.content = finalizedContent }
             }
 
-            let totalElapsed = ChatExecutionUtilities.milliseconds(attemptStart.duration(to: .now))
-            record.applyBufferedMetrics(metrics)
-
-            guard ChatExecutionUtilities.isAlive(message) else {
+            let totalElapsed = elapsedMs()
+            guard syncStagedToMessage(ms: totalElapsed, includeThinkingDuration: true) else {
                 record.finish(.cancelled, elapsedMs: totalElapsed)
                 return .completed(toolTurn: nil, groupDirective: parsedGroupDirective)
             }
 
-            let fallbackThinkingMs = thinkingStartTime.map { ChatExecutionUtilities.milliseconds($0.duration(to: ContinuousClock.now)) }
-            message.content = slotState.currentStagedContent
-            message.reasoningContent = slotState.currentStagedReasoning
-            if !recordedThinkingDuration, let fallbackThinkingMs {
-                message.thinkingDurationMs = fallbackThinkingMs
-            } else if let thinkingMs = slotState.thinkingDurationMs {
-                message.thinkingDurationMs = thinkingMs
-            }
-            applyMetricsSnapshot(metrics, to: message, elapsedMs: totalElapsed)
-
             if !collectedToolCalls.isEmpty, metrics.finishReason == nil {
                 record.finish(.succeeded, elapsedMs: totalElapsed)
                 let turn = LLMPromptMessage(
-                    role: .assistant,
-                    content: roundContent,
-                    reasoningContent: roundReasoning,
-                    thinkingBlocks: collectedThinkingBlocks,
-                    responsesToolOutput: responsesToolOutput,
-                    toolCalls: collectedToolCalls
+                    role: .assistant, content: roundContent, reasoningContent: roundReasoning,
+                    thinkingBlocks: collectedThinkingBlocks, responsesToolOutput: responsesToolOutput, toolCalls: collectedToolCalls
                 )
                 return .completed(toolTurn: turn, groupDirective: parsedGroupDirective)
             }
@@ -296,22 +271,22 @@ enum SingleTurnRunner {
             return .completed(toolTurn: nil, groupDirective: parsedGroupDirective)
         } catch {
             slotState.flushFrame(forceCheckpoint: true)
-            let totalElapsed = ChatExecutionUtilities.milliseconds(attemptStart.duration(to: .now))
-            record.applyBufferedMetrics(metrics)
-            if ChatExecutionUtilities.isAlive(message) {
-                message.content = slotState.currentStagedContent
-                message.reasoningContent = slotState.currentStagedReasoning
-                applyMetricsSnapshot(metrics, to: message, elapsedMs: totalElapsed)
-            }
-            if case LLMError.httpError(let status, _) = error {
-                record.httpStatus = status
-            }
+            let totalElapsed = elapsedMs()
+            syncStagedToMessage(ms: totalElapsed, includeThinkingDuration: false)
+            if case LLMError.httpError(let status, _) = error { record.httpStatus = status }
             record.finish(ChatExecutionUtilities.isCancellation(error) ? .cancelled : .failed, elapsedMs: totalElapsed)
-            return .failed(
-                error: error,
-                receivedOutput: metrics.receivedOutput,
-                abnormalFinish: metrics.finishReason != nil
-            )
+            return .failed(error: error, receivedOutput: metrics.receivedOutput, abnormalFinish: metrics.finishReason != nil)
         }
+    }
+
+    private static func appendGroundingSource(title: String, urlString: String, to message: ChatMessage) {
+        guard ChatExecutionUtilities.isAlive(message), urlString.count <= 4096,
+              let url = URL(string: urlString), (try? URLReader.validate(url)) != nil else { return }
+        var meta = message.assistanceMetadata
+        var evidence = meta.search ?? SearchEvidence(query: String(localized: "服务商原生联网"), searchedAt: Date(), sources: [], credits: nil, tavilyQueries: [])
+        guard evidence.sources.count < 8, !evidence.sources.contains(where: { $0.url.absoluteString == url.absoluteString }) else { return }
+        evidence.sources.append(SearchSource(id: evidence.sources.count + 1, title: String(title.prefix(300)), url: url, snippet: ""))
+        meta.search = evidence
+        message.assistanceMetadata = meta
     }
 }

@@ -71,6 +71,11 @@ final class ConversationSessionStore {
         onStop: (@MainActor () -> Void)? = nil,
         operation: @escaping @MainActor (_ token: UUID) async -> Void
     ) -> UUID {
+        if let previous = activeGenerations.removeValue(forKey: conversationID) {
+            previous.onStop?()
+            previous.task.cancel()
+            backgroundLease.release(previous.leaseID)
+        }
         let token = UUID()
         activeConversationIDs.insert(conversationID)
         session(for: conversationID).phase = .running(token: token)

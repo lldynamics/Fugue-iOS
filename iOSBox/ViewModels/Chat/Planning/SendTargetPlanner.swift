@@ -38,6 +38,11 @@ enum SendTargetPlanner {
         return meta
     }
 
+    private static func deduplicatedTargets(_ targets: [ResolvedModelTarget]) -> [ResolvedModelTarget] {
+        var seen = Set<String>()
+        return targets.filter { seen.insert($0.id).inserted }
+    }
+
     /// Used by both disclosure previews and the send path, including routing and fallback.
     static func sendTargets(
         text: String,
@@ -70,47 +75,38 @@ enum SendTargetPlanner {
                 mentionOnly = conversation.assistanceSettings.groupSpeakingMode == .mentionOnly
                 if mentionOnly { members = groupMentions?.members ?? [] }
             }
-            let groupResolved = members.compactMap { AssistancePolicy.resolve($0.target, providers: providers) }
+            let groupResolved = deduplicatedTargets(members.compactMap { AssistancePolicy.resolve($0.target, providers: providers) })
             guard !groupResolved.isEmpty else { return nil }
-            var unique: [ResolvedModelTarget] = []
-            var seen = Set<String>()
-            for t in groupResolved where seen.insert(t.id).inserted {
-                unique.append(t)
-            }
-            slotsTargets = unique.map { [$0] }
+            slotsTargets = groupResolved.map { [$0] }
         } else if conversation.isArenaMode {
-            var seen = Set<String>()
-            let arenaResolved = conversation.arenaTargets.compactMap { target -> ResolvedModelTarget? in
-                guard seen.insert(target.id).inserted else { return nil }
-                return AssistancePolicy.resolve(target, providers: providers)
-            }
+            let arenaResolved = deduplicatedTargets(conversation.arenaTargets.compactMap { AssistancePolicy.resolve($0, providers: providers) })
             guard arenaResolved.count >= 2 else { return nil }
             slotsTargets = arenaResolved.prefix(4).map { [$0] }
         } else {
+            func fallbacks(after target: ResolvedModelTarget) -> [ResolvedModelTarget] {
+                kind == .shortcut ? [] : AssistancePolicy.fallbacks(
+                    after: target, settings: conversation.assistanceSettings, providers: providers, requiresVision: requiresVision
+                )
+            }
             let chosenPrimary: ResolvedModelTarget
+            let backups: [ResolvedModelTarget]
             if let override {
-                guard let resolved = AssistancePolicy.resolve(override, providers: providers, requiresVision: requiresVision) else {
-                    return nil
-                }
+                guard let resolved = AssistancePolicy.resolve(override, providers: providers, requiresVision: requiresVision) else { return nil }
                 chosenPrimary = resolved
+                backups = fallbacks(after: resolved)
                 if resolved.id != conversation.primaryTarget?.id {
                     routeNotice = String(localized: "本次指定：\(resolved.providerName) · \(resolved.modelDisplayName)")
                 }
             } else {
                 guard let basePrimary = conversation.primaryTarget else { return nil }
-
                 if kind != .shortcut && conversation.assistanceSettings.automaticRouting {
-                    if let routed = AssistancePolicy.route(
-                        primary: basePrimary,
-                        settings: conversation.assistanceSettings,
-                        text: text,
-                        attachments: attachments,
-                        providers: providers
-                    ) {
+                    if let routed = AssistancePolicy.route(primary: basePrimary, settings: conversation.assistanceSettings,
+                                                           text: text, attachments: attachments, providers: providers) {
                         if routed.id != basePrimary.id {
                             routeNotice = String(localized: "已按输入类型选择：\(routed.providerName) · \(routed.modelDisplayName)")
                         }
                         chosenPrimary = routed
+                        backups = fallbacks(after: routed)
                     } else {
                         let intendedTarget: ResolvedModelTarget
                         if requiresVision {
@@ -121,52 +117,29 @@ enum SendTargetPlanner {
                         } else {
                             intendedTarget = basePrimary
                         }
-                        let earlyBackups = AssistancePolicy.fallbacks(
-                            after: intendedTarget,
-                            settings: conversation.assistanceSettings,
-                            providers: providers,
-                            requiresVision: requiresVision
-                        )
-                        guard !earlyBackups.isEmpty else { return nil }
+                        backups = fallbacks(after: intendedTarget)
+                        guard !backups.isEmpty else { return nil }
                         chosenPrimary = intendedTarget
                     }
                 } else if let live = AssistancePolicy.resolve(basePrimary, providers: providers) {
                     chosenPrimary = live
+                    backups = fallbacks(after: live)
                 } else {
-                    let earlyBackups = kind == .shortcut ? [] : AssistancePolicy.fallbacks(
-                        after: basePrimary,
-                        settings: conversation.assistanceSettings,
-                        providers: providers,
-                        requiresVision: requiresVision
-                    )
-                    guard !earlyBackups.isEmpty else { return nil }
+                    backups = fallbacks(after: basePrimary)
+                    guard !backups.isEmpty else { return nil }
                     chosenPrimary = basePrimary
                 }
             }
-
-            let backups = kind == .shortcut ? [] : AssistancePolicy.fallbacks(
-                after: chosenPrimary,
-                settings: conversation.assistanceSettings,
-                providers: providers,
-                requiresVision: requiresVision
-            )
             slotsTargets = [[chosenPrimary] + backups]
         }
-        return SendTargets(
-            candidates: slotsTargets,
-            routeNotice: routeNotice,
-            groupMentions: groupMentions,
-            mentionOnly: mentionOnly
-        )
+        return SendTargets(candidates: slotsTargets, routeNotice: routeNotice, groupMentions: groupMentions, mentionOnly: mentionOnly)
     }
 
     static func replyTarget(_ message: ChatMessage, in conversation: Conversation, providers: [ProviderConfig]) -> ResolvedModelTarget? {
         guard let id = message.providerID else {
             return conversation.primaryTarget.flatMap { AssistancePolicy.resolve($0, providers: providers) }
         }
-        guard let provider = providers.first(where: { $0.id == id && $0.isEnabled && !$0.isDeleted }),
-              let model = provider.enabledModels.first(where: { $0.id == message.modelID }) else { return nil }
-        return provider.makeTarget(for: model)
+        return AssistancePolicy.resolve(providerID: id, modelID: message.modelID, providers: providers)
     }
 
     static func replyPersona(for message: ChatMessage, in conversation: Conversation, target: ResolvedModelTarget) -> GroupMember? {
@@ -216,28 +189,14 @@ enum SendTargetPlanner {
         in conversation: Conversation,
         providers: [ProviderConfig]
     ) -> ResolvedModelTarget? {
-        if let utility = AppPreferences.shared.resolvedUtilityTarget(in: providers) {
-            return utility
-        }
-        if conversation.isGroupMode {
-            if let matchingMember = conversation.activeGroupMembers.first(where: {
-                FriendMemoryStore.SubjectMatch.matches(member: $0, subject: subject)
-            }) ?? conversation.groupMembers.first(where: {
-                FriendMemoryStore.SubjectMatch.matches(member: $0, subject: subject)
-            }), let resolved = AssistancePolicy.resolve(matchingMember.target, providers: providers) {
-                return resolved
-            }
-            return nil
+        if let utility = AppPreferences.shared.resolvedUtilityTarget(in: providers) { return utility }
+        let candidate: ResolvedModelTarget? = if conversation.isGroupMode {
+            (conversation.activeGroupMembers.first(where: { FriendMemoryStore.SubjectMatch.matches(member: $0, subject: subject) })
+                ?? conversation.groupMembers.first(where: { FriendMemoryStore.SubjectMatch.matches(member: $0, subject: subject) }))?.target
         } else {
-            if let privatePersona = conversation.assistanceSettings.privatePersona {
-                return AssistancePolicy.resolve(privatePersona.target, providers: providers)
-            }
-            if let primary = conversation.primaryTarget,
-               let resolved = AssistancePolicy.resolve(primary, providers: providers) {
-                return resolved
-            }
-            return nil
+            conversation.assistanceSettings.privatePersona?.target ?? conversation.primaryTarget
         }
+        return candidate.flatMap { AssistancePolicy.resolve($0, providers: providers) }
     }
 
     static func replyFallbacks(

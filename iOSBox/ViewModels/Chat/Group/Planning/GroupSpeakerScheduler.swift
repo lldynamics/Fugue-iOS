@@ -23,9 +23,7 @@ enum GroupSpeakerScheduler {
             let mentions = requested.map { selection in
                 GroupMentionParseResult(
                     mentionsAll: selection.mentionsAll,
-                    members: selection.members.compactMap { selected in
-                        roster.first { $0.id == selected.id && $0.target.id == selected.target.id }
-                    }
+                    members: selection.members.compactMap { selected in roster.first { matches($0, selected) } }
                 )
             }
             if speakingMode == .mentionOnly, let mentions {
@@ -61,33 +59,15 @@ enum GroupSpeakerScheduler {
             guard !roster.isEmpty else { return nil }
             switch action {
             case .continueDiscussion:
-                let last = prior.last(where: { $0.role == .assistant })?.assistanceMetadata.groupMemberID
-                let index = roster.firstIndex { $0.id == last }.map { ($0 + 1) % roster.count } ?? 0
+                let index = nextRotationIndex(after: lastAssistantMemberID(in: prior), in: roster)
                 let dynamic = speakingMode != .mentionOnly
                 let maximum = dynamic ? min(max(limit, 2), max(roster.count, 2)) : 1
-                return GroupOpening(
-                    roster: roster,
-                    steps: [(roster[index], .rebuttal, false)],
-                    maxTurns: maximum,
-                    dynamic: dynamic
-                )
+                return GroupOpening(roster: roster, steps: [(roster[index], .rebuttal, false)], maxTurns: maximum, dynamic: dynamic)
             case .vote:
-                return GroupOpening(
-                    roster: roster,
-                    steps: roster.map { ($0, .vote, false) },
-                    maxTurns: roster.count,
-                    dynamic: false
-                )
+                return GroupOpening(roster: roster, steps: roster.map { ($0, .vote, false) }, maxTurns: roster.count, dynamic: false)
             case .summary(let preferred):
-                guard let chosen = roster.first(where: { $0.id == preferred.id && $0.target.id == preferred.target.id }) else {
-                    return nil
-                }
-                return GroupOpening(
-                    roster: roster,
-                    steps: [(chosen, .summarize, false)],
-                    maxTurns: 1,
-                    dynamic: false
-                )
+                guard let chosen = roster.first(where: { matches($0, preferred) }) else { return nil }
+                return GroupOpening(roster: roster, steps: [(chosen, .summarize, false)], maxTurns: 1, dynamic: false)
             }
         }
     }
@@ -97,9 +77,8 @@ enum GroupSpeakerScheduler {
         in conversation: Conversation,
         providers: [ProviderConfig]
     ) -> (member: GroupMember, target: ResolvedModelTarget)? {
-        let candidates = conversation.activeGroupMembers.reversed()
-        for member in candidates {
-            if let preferred, preferred.id != member.id || preferred.target.id != member.target.id { continue }
+        for member in conversation.activeGroupMembers.reversed() {
+            if let preferred, !matches(member, preferred) { continue }
             if let target = AssistancePolicy.resolve(member.target, providers: providers),
                providers.contains(where: { $0.id == target.providerID && $0.hasConfiguredChatAPI }) {
                 return (member, target)
@@ -160,37 +139,26 @@ enum GroupSpeakerScheduler {
             return []
 
         case .roundRobin:
-            let lastSpeakerID = priorMessages.last(where: { $0.role == .assistant })?.assistanceMetadata.groupMemberID
-            let startOffset: Int
-            if let lastSpeakerID, let lastIdx = activeMembers.firstIndex(where: { $0.id == lastSpeakerID }) {
-                startOffset = (lastIdx + 1) % activeMembers.count
-            } else {
-                startOffset = 0
-            }
+            let startOffset = nextRotationIndex(after: lastAssistantMemberID(in: priorMessages), in: activeMembers)
             return (0..<activeMembers.count).map { step in
                 let member = activeMembers[(startOffset + step) % activeMembers.count]
-                let intent: GroupSpeechIntent
-                switch step {
-                case 0: intent = .openPerspective
-                case 1: intent = .rebuttal
-                case activeMembers.count - 1 where activeMembers.count >= 3: intent = .mediate
-                default: intent = .alternative
+                let intent: GroupSpeechIntent = switch step {
+                case 0: .openPerspective
+                case 1: .rebuttal
+                case activeMembers.count - 1 where activeMembers.count >= 3: .mediate
+                default: .alternative
                 }
                 return (member, intent, false)
             }
 
         case .smartRelay:
-            let lastSpeakerID = priorMessages.last(where: { $0.role == .assistant })?.assistanceMetadata.groupMemberID
             let ranked = rankMembersByRelevance(
-                query: userText,
-                members: activeMembers,
-                penalizingMemberID: lastSpeakerID
+                query: userText, members: activeMembers, penalizingMemberID: lastAssistantMemberID(in: priorMessages)
             )
             guard !ranked.isEmpty else { return [] }
             let count = min(max(maxRelayTurns, 1), activeMembers.count)
-            return Array(ranked.prefix(count)).enumerated().map { idx, m in
-                let intent: GroupSpeechIntent = idx == 0 ? .openPerspective : (idx == 1 ? .rebuttal : .alternative)
-                return (m, intent, false)
+            return ranked.prefix(count).enumerated().map { idx, m in
+                (m, idx == 0 ? .openPerspective : (idx == 1 ? .rebuttal : .alternative), false)
             }
         }
     }
@@ -205,27 +173,19 @@ enum GroupSpeakerScheduler {
         maxRelayTurns: Int,
         speakingMode: GroupSpeakingMode
     ) -> (member: GroupMember, intent: GroupSpeechIntent)? {
-        guard turnsCompleted < maxRelayTurns else { return nil }
-        if directive.asksHost || directive.nextTargetRaw?.uppercased() == "HOST" {
-            return nil
-        }
+        guard turnsCompleted < maxRelayTurns,
+              !directive.asksHost, directive.nextTargetRaw?.uppercased() != "HOST" else { return nil }
 
         // 1. Explicit inline @mention from the AI speaker takes highest priority!
         let inlineMentions = GroupMentionParser.extractMentions(in: visibleReply, activeMembers: activeMembers)
         if let calledPeer = inlineMentions.members.first(where: { $0.id != speaker.id }) {
-            let intent = directive.suggestedIntent ?? .rebuttal
-            return (calledPeer, intent)
+            return (calledPeer, directive.suggestedIntent ?? .rebuttal)
         }
-
-        if speakingMode == .mentionOnly {
-            return nil
-        }
+        if speakingMode == .mentionOnly { return nil }
 
         // 2. Tail-tag `next` directive
         if let rawNext = directive.nextTargetRaw {
-            if rawNext.uppercased() == "NONE" && turnsCompleted >= 2 {
-                return nil
-            }
+            if rawNext.uppercased() == "NONE" && turnsCompleted >= 2 { return nil }
             let cleaned = rawNext.hasPrefix("@") ? rawNext : "@\(rawNext)"
             let tagMentions = GroupMentionParser.extractMentions(in: cleaned, activeMembers: activeMembers)
             if let nextPeer = tagMentions.members.first(where: { $0.id != speaker.id && !spokenMemberIDs.contains($0.id) }) {
@@ -240,57 +200,38 @@ enum GroupSpeakerScheduler {
             return nil
         }
 
-        let defaultIntent: GroupSpeechIntent
-        if turnsCompleted == 1 {
-            defaultIntent = .rebuttal
-        } else if turnsCompleted + 1 >= maxRelayTurns {
-            defaultIntent = .mediate
-        } else {
-            defaultIntent = .alternative
-        }
+        let defaultIntent: GroupSpeechIntent = turnsCompleted == 1 ? .rebuttal
+            : (turnsCompleted + 1 >= maxRelayTurns ? .mediate : .alternative)
         return (nextMember, directive.suggestedIntent ?? defaultIntent)
     }
 
-    static func rankMembersByRelevance(
-        query: String,
-        members: [GroupMember],
-        penalizingMemberID: UUID?
-    ) -> [GroupMember] {
+    static func rankMembersByRelevance(query: String, members: [GroupMember], penalizingMemberID: UUID?) -> [GroupMember] {
         let q = query.lowercased()
+        let cjkScalars = Array(q.unicodeScalars.filter { $0.value >= 0x4E00 && $0.value <= 0x9FFF })
+        let cjkBigrams: [String] = cjkScalars.count >= 2
+            ? (0..<min(cjkScalars.count - 1, 60)).map { String(String.UnicodeScalarView([cjkScalars[$0], cjkScalars[$0 + 1]])) }
+            : []
+
         let scored = members.enumerated().map { index, member -> (index: Int, score: Int, member: GroupMember) in
-            var score = 0
             let profile = "\(member.name) \(member.title) \(member.rolePrompt)".lowercased()
-
-            let asciiWords = profile
-                .components(separatedBy: CharacterSet.alphanumerics.inverted)
-                .filter { $0.count >= 3 }
-            for word in Set(asciiWords) where q.contains(word) {
-                score += 6
-            }
-
-            let cjkScalars = Array(q.unicodeScalars.filter { $0.value >= 0x4E00 && $0.value <= 0x9FFF })
-            if cjkScalars.count >= 2 {
-                for i in 0..<(min(cjkScalars.count - 1, 60)) {
-                    let bigram = String(String.UnicodeScalarView([cjkScalars[i], cjkScalars[i + 1]]))
-                    if profile.contains(bigram) {
-                        score += 4
-                    }
-                }
-            }
-
-            if member.id == penalizingMemberID {
-                score -= 5
-            }
+            let asciiWords = Set(profile.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { $0.count >= 3 })
+            var score = asciiWords.reduce(into: 0) { if q.contains($1) { $0 += 6 } }
+            for bigram in cjkBigrams where profile.contains(bigram) { score += 4 }
+            if member.id == penalizingMemberID { score -= 5 }
             return (index, score, member)
         }
+        return scored.sorted { $0.score != $1.score ? $0.score > $1.score : $0.index < $1.index }.map(\.member)
+    }
 
-        return scored
-            .sorted { lhs, rhs in
-                if lhs.score != rhs.score {
-                    return lhs.score > rhs.score
-                }
-                return lhs.index < rhs.index
-            }
-            .map(\.member)
+    private static func matches(_ lhs: GroupMember, _ rhs: GroupMember) -> Bool {
+        lhs.id == rhs.id && lhs.target.id == rhs.target.id
+    }
+
+    private static func lastAssistantMemberID(in messages: [ChatMessage]) -> UUID? {
+        messages.last(where: { $0.role == .assistant })?.assistanceMetadata.groupMemberID
+    }
+
+    private static func nextRotationIndex(after lastID: UUID?, in members: [GroupMember]) -> Int {
+        lastID.flatMap { id in members.firstIndex { $0.id == id } }.map { ($0 + 1) % members.count } ?? 0
     }
 }

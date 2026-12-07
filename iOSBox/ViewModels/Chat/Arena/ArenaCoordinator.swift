@@ -59,10 +59,7 @@ final class ArenaCoordinator {
             sortIndex: assistantMessage.sortIndex + 1,
             createdAt: assistantMessage.createdAt.addingTimeInterval(0.001)
         )
-        secondReply.parentMessageID = assistantMessage.parentMessageID
-        secondReply.conversation = conversation
-        conversation.messages.append(secondReply)
-        context.insert(secondReply)
+        appendReply(secondReply, parentID: assistantMessage.parentMessageID, to: conversation, context: context)
 
         let meta = SendTargetPlanner.replyMetadata(for: assistantMessage, prior: priorMessages)
         secondReply.assistanceMetadata.selectedMemoryIDs = meta.selectedMemoryIDs
@@ -70,33 +67,17 @@ final class ArenaCoordinator {
         if meta.omittedKnowledge { secondReply.assistanceMetadata.omittedKnowledge = true }
         let topic = PromptAssembler.bookQuestion(in: priorMessages)
         let memoryInfo = PromptAssembler.prepareMemory(
-            conversation: conversation,
-            omitMemory: meta.omittedMemory,
-            selectedIDs: meta.selectedMemoryIDs,
-            topic: topic,
-            context: context
+            conversation: conversation, omitMemory: meta.omittedMemory,
+            selectedIDs: meta.selectedMemoryIDs, topic: topic, context: context
         )
         secondReply.assistanceMetadata.memoryCount = memoryInfo.count
-        try? context.save()
 
         let slot = StreamSlot(
-            message: secondReply,
-            candidates: [resolvedSecond],
-            kind: .answer,
+            message: secondReply, candidates: [resolvedSecond], kind: .answer,
             systemPromptOverride: memoryInfo.systemPrompt,
-            bookTurn: conversation.activeBookFriend.map {
-                BookTurn(friend: $0, question: topic)
-            }
+            bookTurn: conversation.activeBookFriend.map { BookTurn(friend: $0, question: topic) }
         )
-
-        slotRunner.launchStreamingTasks(
-            slots: [slot],
-            historySnapshot: historySnapshot,
-            searchQuery: nil,
-            conversation: conversation,
-            providers: providers,
-            context: context
-        )
+        launchSlot(slot, history: historySnapshot, in: conversation, providers: providers, context: context)
     }
 
     func synthesize(
@@ -158,41 +139,21 @@ final class ArenaCoordinator {
             summaryMessage.isStreaming = true
         } else {
             conversation.normalizeMessageOrderIfNeeded()
-            let groupMaxSort = conversation.sortedMessages.filter { $0.comparisonGroupID == groupID }.map(\.sortIndex).max()
-                ?? (conversation.sortedMessages.last?.sortIndex ?? 0)
+            let groupMaxSort = conversation.messages.filter { $0.comparisonGroupID == groupID }.map(\.sortIndex).max()
+                ?? (conversation.messages.map(\.sortIndex).max() ?? 0)
             let created = ChatMessage(
-                role: .assistant,
-                target: resolvedJudge,
-                comparisonGroupID: groupID,
-                isSelectedInGroup: false,
-                isStreaming: true,
-                sortIndex: groupMaxSort + 1
+                role: .assistant, target: resolvedJudge, comparisonGroupID: groupID,
+                isSelectedInGroup: false, isStreaming: true, sortIndex: groupMaxSort + 1
             )
-            created.parentMessageID = allOriginals.first?.parentMessageID
             created.synthesisSourceDigest = digest
-            created.conversation = conversation
-            conversation.messages.append(created)
-            context.insert(created)
+            appendReply(created, parentID: allOriginals.first?.parentMessageID, to: conversation, context: context)
             summaryMessage = created
         }
 
-        try? context.save()
-
         let slot = StreamSlot(
-            message: summaryMessage,
-            candidates: [resolvedJudge],
-            kind: .synthesis,
-            systemPromptOverride: ArenaSynthesis.systemPrompt
+            message: summaryMessage, candidates: [resolvedJudge], kind: .synthesis, systemPromptOverride: ArenaSynthesis.systemPrompt
         )
-
-        slotRunner.launchStreamingTasks(
-            slots: [slot],
-            historySnapshot: historySnapshot,
-            searchQuery: nil,
-            conversation: conversation,
-            providers: providers,
-            context: context
-        )
+        launchSlot(slot, history: historySnapshot, in: conversation, providers: providers, context: context)
         return .started
     }
 
@@ -208,29 +169,21 @@ final class ArenaCoordinator {
         let previousSelection = group.map { ($0, $0.isSelectedInGroup) }
         let previousReplyParent = reply.parentMessageID
         let siblingIDs = Set(group.filter { $0.id != reply.id }.map(\.id))
-        let reparentedChildren: [(ChatMessage, UUID?)]
-        if ConversationTree.usesTree(conversation), !siblingIDs.isEmpty {
-            let directChildren = conversation.messages.filter { msg in
-                guard msg.comparisonGroupID != groupID, let pid = msg.parentMessageID else { return false }
-                return siblingIDs.contains(pid)
-            }
-            reparentedChildren = directChildren.map { ($0, $0.parentMessageID) }
-        } else {
-            reparentedChildren = []
-        }
+        let usesTree = ConversationTree.usesTree(conversation)
+        let reparentedChildren: [(ChatMessage, UUID?)] = usesTree && !siblingIDs.isEmpty
+            ? conversation.messages
+                .filter { msg in msg.comparisonGroupID != groupID && msg.parentMessageID.map(siblingIDs.contains) == true }
+                .map { ($0, $0.parentMessageID) }
+            : []
         let previousActiveLeaf = conversation.activeLeafMessageID
 
-        for message in group {
-            message.isSelectedInGroup = message.id == reply.id
-        }
-        if ConversationTree.usesTree(conversation) {
+        for message in group { message.isSelectedInGroup = message.id == reply.id }
+        if usesTree {
             if reply.parentMessageID == nil,
                let sharedParent = group.compactMap(\.parentMessageID).first(where: { !siblingIDs.contains($0) }) {
                 reply.parentMessageID = sharedParent
             }
-            for (child, _) in reparentedChildren {
-                child.parentMessageID = reply.id
-            }
+            for (child, _) in reparentedChildren { child.parentMessageID = reply.id }
             if let activeLeaf = conversation.activeLeafMessageID,
                siblingIDs.contains(activeLeaf) || activeLeaf == reply.id {
                 ConversationTree.switchBranch(to: reply, in: conversation)
@@ -241,18 +194,35 @@ final class ArenaCoordinator {
         do {
             try context.save()
         } catch {
-            for (message, selected) in previousSelection {
-                message.isSelectedInGroup = selected
-            }
+            for (message, selected) in previousSelection { message.isSelectedInGroup = selected }
             reply.parentMessageID = previousReplyParent
-            for (child, oldParent) in reparentedChildren {
-                child.parentMessageID = oldParent
-            }
+            for (child, oldParent) in reparentedChildren { child.parentMessageID = oldParent }
             conversation.activeLeafMessageID = previousActiveLeaf
             conversation.recomputeSummary()
             throw error
         }
         sessionStore.existingSession(for: conversation.id)?.invalidateTimelineSnapshot()
         mutator.searchIndexer.markConversationDirty(conversation.id, in: context.container)
+    }
+
+    private func appendReply(_ reply: ChatMessage, parentID: UUID?, to conversation: Conversation, context: ModelContext) {
+        reply.parentMessageID = parentID
+        reply.conversation = conversation
+        conversation.messages.append(reply)
+        context.insert(reply)
+    }
+
+    private func launchSlot(
+        _ slot: StreamSlot,
+        history: [LLMPromptMessage],
+        in conversation: Conversation,
+        providers: [ProviderConfig],
+        context: ModelContext
+    ) {
+        try? context.save()
+        slotRunner.launchStreamingTasks(
+            slots: [slot], historySnapshot: history, searchQuery: nil,
+            conversation: conversation, providers: providers, context: context
+        )
     }
 }

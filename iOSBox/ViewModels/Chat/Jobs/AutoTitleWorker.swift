@@ -203,59 +203,24 @@ enum AutoTitleWorker {
                 throw AppCompliance.RequestChanged()
             }
         }
-        var record = RequestRecord(
+        let titleTrimSet = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'「」《》。.!"))
+        guard let cleaned = (try? await ChatExecutionUtilities.collectLedgeredStream(
+            request: request,
             target: target,
             spec: spec,
             conversationID: conversation.id,
             messageID: firstUser.id,
-            kind: .titleGeneration
-        )
-        context.insert(record)
-        do { try context.save() } catch { context.delete(record); return nil }
-        var started = ContinuousClock.now
-        var rawTitle = ""
-        var abnormalFinish = false
-        defer { if context.hasChanges { try? context.save() } }
-        do {
-            try Task.checkCancellation()
-            try request.validateBeforeSending?()
-            for try await event in stream(request) {
-                try Task.checkCancellation()
-                let elapsed = ChatExecutionUtilities.milliseconds(started.duration(to: .now))
-                record.observe(event, elapsedMs: elapsed)
-                switch event {
-                case .retrying(let status):
-                    record = record.startRetry(after: status, elapsedMs: elapsed, target: target, spec: spec, in: context)
-                    started = .now
-                    rawTitle = ""
-                    abnormalFinish = false
-                    try context.save()
-                case .contentDelta(let delta):
-                    rawTitle.append(delta)
-                case .finished:
-                    abnormalFinish = true
-                case .toolCall:
-                    throw LLMError.unavailableTool
-                default:
-                    break
-                }
-            }
-            try Task.checkCancellation()
-        } catch {
-            if case LLMError.httpError(let status, _) = error { record.httpStatus = status }
-            record.finish(
-                ChatExecutionUtilities.isCancellation(error) ? .cancelled : .failed,
-                elapsedMs: ChatExecutionUtilities.milliseconds(started.duration(to: .now))
-            )
+            kind: .titleGeneration,
+            ledgerContext: context,
+            requireLedgerPersistence: true,
+            stream: stream
+        ) { raw in
+            let sanitized = raw.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: titleTrimSet)
+            return sanitized.isEmpty ? nil : sanitized
+        }) ?? nil,
+              ChatExecutionUtilities.isAlive(conversation) else {
             return nil
         }
-
-        let cleaned = rawTitle
-            .replacingOccurrences(of: "\n", with: " ")
-            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'「」《》。.!")))
-        let status: RequestStatus = abnormalFinish ? .incomplete : (cleaned.isEmpty ? .failed : .succeeded)
-        record.finish(status, elapsedMs: ChatExecutionUtilities.milliseconds(started.duration(to: .now)))
-        guard status == .succeeded, ChatExecutionUtilities.isAlive(conversation) else { return nil }
         if let expectedUnchangedTitle, conversation.title != expectedUnchangedTitle {
             return nil
         }

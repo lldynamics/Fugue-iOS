@@ -52,8 +52,9 @@ final class GroupRelaySessionRunner {
         let limits = conversation.readingChapterLimits
         let originalTargets = conversation.activeGroupMembers.compactMap { AssistancePolicy.resolve($0.target, providers: providers) }
         let connections = approvedConnections ?? GroupConnectionSnapshot.snapshot(for: originalTargets, providers: providers)
+        let providersByID = Dictionary(providers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let recipientChecks = Dictionary(originalTargets.compactMap { target -> (String, @MainActor @Sendable () throws -> Void)? in
-            guard let provider = providers.first(where: { $0.id == target.providerID }),
+            guard let provider = providersByID[target.providerID],
                   let original = connections[target.id],
                   original == AutomaticAIRecipientPlan.Entry.connectionIdentity(for: provider) else { return nil }
             return (target.id, provider.transmissionCheck(for: target.modelID))
@@ -100,22 +101,21 @@ final class GroupRelaySessionRunner {
         var speakingMode = settings.groupSpeakingMode
         let openingAction: GroupOpeningAction
         let prior: [ChatMessage]
+        var followUpActive: [ChatMessage]?
         switch mode {
         case .afterUserMessage(let msg, let history, _, _, _, _, let mentions, let only):
             if only { speakingMode = .mentionOnly }
             openingAction = .question(msg.content, mentions)
             prior = history
         case .followUp(let action):
+            let active = ConversationTree.activeMessages(in: conversation)
             openingAction = .followUp(action)
-            prior = ConversationTree.activeMessages(in: conversation)
+            prior = active
+            followUpActive = active
         }
 
         guard let opening = GroupSpeakerScheduler.groupOpening(
-            openingAction,
-            in: conversation,
-            providers: providers,
-            prior: prior,
-            speakingMode: speakingMode
+            openingAction, in: conversation, providers: providers, prior: prior, speakingMode: speakingMode
         ) else {
             sessionStore.finishGeneration(conversationID: convID, token: token, statuses: [.blocked], liveActivity: liveActivity)
             return
@@ -128,7 +128,7 @@ final class GroupRelaySessionRunner {
         case .afterUserMessage(let question, _, _, _, _, _, _, _):
             sourceOptions = question.assistanceMetadata
         default:
-            var options = GroupSpeakerScheduler.groupTurnOptions(in: ConversationTree.activeMessages(in: conversation))
+            var options = GroupSpeakerScheduler.groupTurnOptions(in: followUpActive ?? [])
             if let selectedMemoryIDs {
                 options.selectedMemoryIDs = selectedMemoryIDs
                 options.omittedMemory = options.omittedMemory || selectedMemoryIDs.isEmpty
@@ -202,17 +202,17 @@ final class GroupRelaySessionRunner {
                 conversation: conversation,
                 omitMemory: omitMemory,
                 selectedIDs: sourceOptions?.selectedMemoryIDs,
-                topic: PromptAssembler.bookQuestion(in: ConversationTree.activeMessages(in: conversation)),
+                topic: PromptAssembler.bookQuestion(in: followUpActive ?? []),
                 context: context
             )
         }
 
-        if Task.isCancelled || !ChatExecutionUtilities.isAlive(conversation) {
+        guard isSessionActive(conversation) else {
             sessionStore.finishGeneration(conversationID: convID, token: token, statuses: [.cancelled], liveActivity: liveActivity)
             return
         }
 
-        let englishPreferred = PromptLanguageDetector.prefersEnglish(in: ConversationTree.activeMessages(in: conversation))
+        let englishPreferred = PromptLanguageDetector.prefersEnglish(in: followUpActive ?? ConversationTree.activeMessages(in: conversation))
         let turnContext = GroupTurnRunner.TurnContext(
             settings: settings,
             activeMembers: activeMembers,
@@ -237,13 +237,13 @@ final class GroupRelaySessionRunner {
         var turnOutcomes: [RequestStatus] = []
         var spokenMemberIDs = Set<UUID>()
         var roundMessages: [ChatMessage] = []
-        var nextStep: GroupOpening.Step? = explicitQueue.isEmpty ? nil : explicitQueue.removeFirst()
+        var nextStep = dequeueNextStep(from: &explicitQueue)
 
         while var step = nextStep, turnsCompleted < maxRelayTurns {
-            if Task.isCancelled || !ChatExecutionUtilities.isAlive(conversation) { break }
+            guard isSessionActive(conversation) else { break }
             guard let target = targetByMemberID[step.member.id], conversation.isGroupMode,
                   let current = conversation.activeGroupMembers.first(where: { $0.id == step.member.id && $0.target.id == target.id }) else {
-                nextStep = explicitQueue.isEmpty ? nil : explicitQueue.removeFirst()
+                nextStep = dequeueNextStep(from: &explicitQueue)
                 continue
             }
             step.member = current
@@ -260,15 +260,10 @@ final class GroupRelaySessionRunner {
             )
 
             let executed = await turnRunner.executeStep(
-                step,
-                target: target,
-                turnsCompleted: turnsCompleted,
-                turnContext: turnContext,
-                conversation: conversation,
-                providers: providers,
-                context: context
+                step, target: target, turnsCompleted: turnsCompleted, turnContext: turnContext,
+                conversation: conversation, providers: providers, context: context
             )
-            if Task.isCancelled || !ChatExecutionUtilities.isAlive(conversation) { break }
+            guard isSessionActive(conversation) else { break }
 
             let passResult = turnRunner.retractPassedReplyIfAllowed(
                 replyMsg: executed.replyMessage,
@@ -357,14 +352,9 @@ final class GroupRelaySessionRunner {
         dynamicSmartRelay: Bool,
         explicitQueue: inout [GroupOpening.Step]
     ) -> GroupOpening.Step? {
-        if !explicitQueue.isEmpty {
-            return explicitQueue.removeFirst()
-        }
-        if dynamicSmartRelay {
-            let remaining = activeMembers.filter { !spokenMemberIDs.contains($0.id) }
-            return remaining.first.map { ($0, failedStep.intent, true) }
-        }
-        return nil
+        if let queued = dequeueNextStep(from: &explicitQueue) { return queued }
+        guard dynamicSmartRelay else { return nil }
+        return activeMembers.first { !spokenMemberIDs.contains($0.id) }.map { ($0, failedStep.intent, true) }
     }
 
     private func nextStepAfterSuccess(
@@ -379,26 +369,23 @@ final class GroupRelaySessionRunner {
         speakingMode: GroupSpeakingMode,
         explicitQueue: inout [GroupOpening.Step]
     ) -> GroupOpening.Step? {
-        if directive.asksHost {
-            return nil
-        }
-        if !explicitQueue.isEmpty {
-            return explicitQueue.removeFirst()
-        }
-        if dynamicSmartRelay,
-           let selected = GroupSpeakerScheduler.selectNextRelaySpeaker(
-               after: completedStep.member,
-               visibleReply: visibleReply,
-               directive: directive,
-               activeMembers: activeMembers,
-               spokenMemberIDs: spokenMemberIDs,
-               turnsCompleted: turnsCompleted,
-               maxRelayTurns: maxRelayTurns,
-               speakingMode: speakingMode
-           ) {
-            return (selected.member, selected.intent, true)
-        }
-        return nil
+        if directive.asksHost { return nil }
+        if let queued = dequeueNextStep(from: &explicitQueue) { return queued }
+        guard dynamicSmartRelay,
+              let selected = GroupSpeakerScheduler.selectNextRelaySpeaker(
+                  after: completedStep.member, visibleReply: visibleReply, directive: directive,
+                  activeMembers: activeMembers, spokenMemberIDs: spokenMemberIDs,
+                  turnsCompleted: turnsCompleted, maxRelayTurns: maxRelayTurns, speakingMode: speakingMode
+              ) else { return nil }
+        return (selected.member, selected.intent, true)
+    }
+
+    private func isSessionActive(_ conversation: Conversation) -> Bool {
+        !Task.isCancelled && ChatExecutionUtilities.isAlive(conversation)
+    }
+
+    private func dequeueNextStep(from queue: inout [GroupOpening.Step]) -> GroupOpening.Step? {
+        queue.isEmpty ? nil : queue.removeFirst()
     }
 
     private func finishSession(
@@ -417,31 +404,23 @@ final class GroupRelaySessionRunner {
         }
         sessionStore.finishGeneration(conversationID: convID, token: token, statuses: turnOutcomes, liveActivity: liveActivity)
 
-        guard !Task.isCancelled else { return }
-        if let expectedTitle = expectedTitleForAutoGenerate, ChatExecutionUtilities.isAlive(conversation) {
+        guard isSessionActive(conversation) else { return }
+        if let expectedTitle = expectedTitleForAutoGenerate {
             jobs.scheduleAutoTitleGeneration(
-                for: conversation,
-                providers: providers,
-                context: context,
-                expectedUnchangedTitle: expectedTitle
+                for: conversation, providers: providers, context: context, expectedUnchangedTitle: expectedTitle
             )
         }
-        if ChatExecutionUtilities.isAlive(conversation) {
-            let spokenIDs = Set(roundMessages.compactMap { $0.assistanceMetadata.groupMemberID })
-            let spokenKeys = Set(
-                conversation.groupMembers
-                    .filter { spokenIDs.contains($0.id) }
-                    .compactMap { FriendMemorySubject.from(member: $0)?.friendKey }
+        let spokenIDs = Set(roundMessages.compactMap { $0.assistanceMetadata.groupMemberID })
+        let spokenKeys = Set(
+            conversation.groupMembers
+                .filter { spokenIDs.contains($0.id) }
+                .compactMap { FriendMemorySubject.from(member: $0)?.friendKey }
+        )
+        if !spokenKeys.isEmpty {
+            jobs.scheduleFriendMemoryExtractionIfNeeded(
+                for: conversation, speakerKeysFilter: spokenKeys, providers: providers,
+                context: context, automaticAIPlan: backgroundRecipients
             )
-            if !spokenKeys.isEmpty {
-                jobs.scheduleFriendMemoryExtractionIfNeeded(
-                    for: conversation,
-                    speakerKeysFilter: spokenKeys,
-                    providers: providers,
-                    context: context,
-                    automaticAIPlan: backgroundRecipients
-                )
-            }
         }
     }
 }

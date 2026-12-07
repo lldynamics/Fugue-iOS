@@ -184,56 +184,36 @@ final class WorkspaceNavigation {
         activeModal = nil
     }
 
+    private func navigate(pad: PadSpace, phone: ModalDestination) {
+        isDrawerPresented = false
+        if usesPadSpaces {
+            activeModal = nil
+            padSpace = pad
+        } else {
+            activeModal = phone
+        }
+    }
+
     func openWorkshop(_ section: AssistantListView.WorkshopSection? = nil) {
         if let section {
             assistantSection = section
         }
-        isDrawerPresented = false
-        if usesPadSpaces {
-            activeModal = nil
-            switch section {
-            case .books:
-                padSpace = .bookshelf
-            case .friends:
-                padSpace = AppPreferences.shared.showsBookFriends ? .friends : .workshop
-            default:
-                padSpace = .workshop
-            }
-        } else {
-            activeModal = .workshop
+        let targetPad: PadSpace = switch section {
+        case .books: .bookshelf
+        case .friends: AppPreferences.shared.showsBookFriends ? .friends : .workshop
+        default: .workshop
         }
+        navigate(pad: targetPad, phone: .workshop)
     }
 
     func openFriends() {
-        isDrawerPresented = false
-        if usesPadSpaces {
-            activeModal = nil
-            padSpace = AppPreferences.shared.showsBookFriends ? .friends : .workshop
-        } else {
-            assistantSection = .friends
-            activeModal = .workshop
-        }
+        if !usesPadSpaces { assistantSection = .friends }
+        navigate(pad: AppPreferences.shared.showsBookFriends ? .friends : .workshop, phone: .workshop)
     }
 
-    func openSettings() {
-        isDrawerPresented = false
-        if usesPadSpaces {
-            activeModal = nil
-            padSpace = .settings
-        } else {
-            activeModal = .settings
-        }
-    }
+    func openSettings() { navigate(pad: .settings, phone: .settings) }
 
-    func openUsage() {
-        isDrawerPresented = false
-        if usesPadSpaces {
-            activeModal = nil
-            padSpace = .usage
-        } else {
-            activeModal = .usage
-        }
-    }
+    func openUsage() { navigate(pad: .usage, phone: .usage) }
 
     func closeModal() {
         activeModal = nil
@@ -287,8 +267,16 @@ struct MainTabView: View {
     @State private var didApplySceneActivity = false
     @State private var deferredSceneActivity: PendingSceneActivity?
 
+    private var isPad: Bool {
+        UIDevice.current.userInterfaceIdiom != .phone
+    }
+
+    private var canHandlePadCommand: Bool {
+        !AppLockController.shared.effectiveIsLocked() && isPad && navigation.isActiveCommandTarget(fallbackScenePhase: scenePhase)
+    }
+
     private var detachedBookID: UUID? {
-        guard UIDevice.current.userInterfaceIdiom != .phone else { return nil }
+        guard isPad else { return nil }
         return UUID(uuidString: sceneDetachedBookIDRaw)
     }
 
@@ -316,28 +304,23 @@ struct MainTabView: View {
         }
         .background(DS.Surface.canvas.ignoresSafeArea())
         .sheet(item: $navigation.activeModal) { destination in
-            switch destination {
-            case .workshop:
-                AssistantListView(
-                    activeSection: $navigation.assistantSection,
-                    onClose: { navigation.closeModal() }
-                ) { preset in
-                    startChat(with: preset)
+            Group {
+                switch destination {
+                case .workshop:
+                    AssistantListView(
+                        activeSection: $navigation.assistantSection,
+                        onClose: { navigation.closeModal() }
+                    ) { preset in
+                        startChat(with: preset)
+                    }
+                case .settings:
+                    ProviderListView(onClose: { navigation.closeModal() })
+                case .usage:
+                    RequestLedgerView(onClose: { navigation.closeModal() })
                 }
-                .environment(navigation)
-                .tint(preferences.accentTheme.tintColor)
-
-            case .settings:
-                ProviderListView(onClose: { navigation.closeModal() })
-                    .environment(navigation)
-                    .tint(preferences.accentTheme.tintColor)
-
-            case .usage:
-                RequestLedgerView(onClose: { navigation.closeModal() })
-                    .environment(navigation)
-                    .tint(preferences.accentTheme.tintColor)
-
             }
+            .environment(navigation)
+            .tint(preferences.accentTheme.tintColor)
         }
         .onContinueUserActivity(WorkspaceNavigation.openConversationActivityType) { activity in
             handleSceneUserActivity(activity)
@@ -366,14 +349,10 @@ struct MainTabView: View {
     var body: some View {
         rootStageView
         .onChange(of: navigation.padSpace) { _, newSpace in
-            if UIDevice.current.userInterfaceIdiom != .phone {
-                scenePadSpaceRaw = newSpace.rawValue
-            }
+            if isPad { scenePadSpaceRaw = newSpace.rawValue }
         }
         .onChange(of: navigation.assistantSection) { _, newSection in
-            if UIDevice.current.userInterfaceIdiom != .phone {
-                sceneAssistantSectionRaw = newSection.rawValue
-            }
+            if isPad { sceneAssistantSectionRaw = newSection.rawValue }
         }
         .onChange(of: navigation.requestedConversationID) { _, _ in
             openLocalRequestedConversation()
@@ -387,30 +366,20 @@ struct MainTabView: View {
             windowCoordinator.unregister(sceneKey: navigation.sceneKey)
         }
         .onChange(of: preferences.showsUsageTab) { _, shows in
-            if !shows && navigation.activeModal == .usage {
-                navigation.activeModal = .settings
-            }
-            if !shows && navigation.padSpace == .usage {
-                navigation.padSpace = .settings
-            }
+            if !shows && navigation.activeModal == .usage { navigation.activeModal = .settings }
+            if !shows && navigation.padSpace == .usage { navigation.padSpace = .settings }
         }
         .onChange(of: preferences.showsBookFriends) { _, shows in
-            if !shows && navigation.padSpace == .friends {
-                navigation.padSpace = .chat
-            }
+            if !shows && navigation.padSpace == .friends { navigation.padSpace = .chat }
         }
         .onReceive(NotificationCenter.default.publisher(for: .fugueSwitchPadSpace)) { notification in
-            guard !AppLockController.shared.effectiveIsLocked(),
-                  UIDevice.current.userInterfaceIdiom != .phone,
-                  navigation.isActiveCommandTarget(fallbackScenePhase: scenePhase),
+            guard canHandlePadCommand,
                   let raw = notification.object as? String,
                   let space = WorkspaceNavigation.PadSpace(rawValue: raw) else { return }
             applyPadSpace(space)
         }
         .onReceive(NotificationCenter.default.publisher(for: .fugueOpenCommandPalette)) { _ in
-            guard !AppLockController.shared.effectiveIsLocked(),
-                  UIDevice.current.userInterfaceIdiom != .phone,
-                  navigation.isActiveCommandTarget(fallbackScenePhase: scenePhase) else { return }
+            guard canHandlePadCommand else { return }
             navigation.isCommandPalettePresented.toggle()
         }
         .onAppear {
@@ -438,14 +407,10 @@ struct MainTabView: View {
             }
         }
         .onChange(of: SystemIntegration.fingerprint(providers)) { _, _ in
-            if hasPersistentStore && !AppLockController.shared.effectiveIsLocked() {
-                integration.refresh(context: modelContext)
-            }
+            refreshIntegrationIfUnlocked()
         }
         .onReceive(NotificationCenter.default.publisher(for: .iosBoxCredentialsChanged).receive(on: DispatchQueue.main)) { _ in
-            if hasPersistentStore && !AppLockController.shared.effectiveIsLocked() {
-                integration.refresh(context: modelContext)
-            }
+            refreshIntegrationIfUnlocked()
         }
         .onChange(of: entryRouter.conversationID) { _, _ in openRoutedConversation() }
         .onChange(of: entryRouter.pendingQuickAction, initial: true) { _, action in
@@ -494,10 +459,36 @@ struct MainTabView: View {
         }
     }
 
+    private func refreshIntegrationIfUnlocked() {
+        if hasPersistentStore && !AppLockController.shared.effectiveIsLocked() {
+            integration.refresh(context: modelContext)
+        }
+    }
+
+    private func fetchConversation(id: UUID) -> Conversation? {
+        var descriptor = FetchDescriptor<Conversation>(predicate: #Predicate { $0.id == id })
+        descriptor.fetchLimit = 1
+        return try? modelContext.fetch(descriptor).first
+    }
+
+    private func presentConversation(_ conversation: Conversation, messageID: UUID? = nil, syncPadSpaceStorage: Bool = false) {
+        sceneDetachedBookIDRaw = ""
+        navigation.openChat()
+        if syncPadSpaceStorage {
+            scenePadSpaceRaw = navigation.padSpace.rawValue
+        }
+        if let messageID {
+            pendingMessageRouteToOpen = ConversationMessageRoute(conversation: conversation, messageID: messageID)
+        } else {
+            if syncPadSpaceStorage { pendingMessageRouteToOpen = nil }
+            pendingConversationToOpen = conversation
+        }
+    }
+
     private func restoreScenePadSpaceIfNeeded() {
         guard !didRestoreScenePadSpace else { return }
         didRestoreScenePadSpace = true
-        guard UIDevice.current.userInterfaceIdiom != .phone else { return }
+        guard isPad else { return }
         if !hasPersistentStore {
             if !didApplySceneActivity {
                 scenePadSpaceRaw = navigation.padSpace.rawValue
@@ -524,7 +515,7 @@ struct MainTabView: View {
         }
         deferredSceneActivity = nil
         if let bookID = payload.bookVolumeID {
-            if UIDevice.current.userInterfaceIdiom != .phone {
+            if isPad {
                 sceneDetachedBookIDRaw = bookID.uuidString
                 return
             }
@@ -533,22 +524,15 @@ struct MainTabView: View {
                 let target = preferences.initialTarget(from: ProviderConfig.readyTargets(in: providers))
                 if let chat = try? BookLibrary.companion(for: book, newDiscussion: false, target: target, in: modelContext) {
                     navigation.openOriginalForChatID = chat.id
-                    navigation.openChat()
-                    scenePadSpaceRaw = navigation.padSpace.rawValue
-                    pendingMessageRouteToOpen = nil
-                    pendingConversationToOpen = chat
+                    presentConversation(chat, syncPadSpaceStorage: true)
                     return
                 }
             }
         }
         if let convID = payload.conversationID {
             sceneDetachedBookIDRaw = ""
-            let descriptor = FetchDescriptor<Conversation>(predicate: #Predicate { $0.id == convID })
-            if let conversation = try? modelContext.fetch(descriptor).first {
-                navigation.openChat()
-                scenePadSpaceRaw = navigation.padSpace.rawValue
-                pendingMessageRouteToOpen = nil
-                pendingConversationToOpen = conversation
+            if let conversation = fetchConversation(id: convID) {
+                presentConversation(conversation, syncPadSpaceStorage: true)
                 return
             }
         }
@@ -564,15 +548,8 @@ struct MainTabView: View {
         let targetMsgID = navigation.requestedMessageID
         navigation.requestedConversationID = nil
         navigation.requestedMessageID = nil
-        let descriptor = FetchDescriptor<Conversation>(predicate: #Predicate { $0.id == id })
-        if let conversation = try? modelContext.fetch(descriptor).first {
-            sceneDetachedBookIDRaw = ""
-            navigation.openChat()
-            if let targetMsgID {
-                pendingMessageRouteToOpen = ConversationMessageRoute(conversation: conversation, messageID: targetMsgID)
-            } else {
-                pendingConversationToOpen = conversation
-            }
+        if let conversation = fetchConversation(id: id) {
+            presentConversation(conversation, messageID: targetMsgID)
         }
     }
 
@@ -603,15 +580,8 @@ struct MainTabView: View {
               navigation.isActiveCommandTarget(fallbackScenePhase: scenePhase),
               let id = entryRouter.conversationID else { return }
         let targetMsgID = entryRouter.messageID
-        let descriptor = FetchDescriptor<Conversation>(predicate: #Predicate { $0.id == id })
-        if let conversation = try? modelContext.fetch(descriptor).first {
-            sceneDetachedBookIDRaw = ""
-            navigation.openChat()
-            if let targetMsgID {
-                pendingMessageRouteToOpen = ConversationMessageRoute(conversation: conversation, messageID: targetMsgID)
-            } else {
-                pendingConversationToOpen = conversation
-            }
+        if let conversation = fetchConversation(id: id) {
+            presentConversation(conversation, messageID: targetMsgID)
             entryRouter.conversationID = nil
             entryRouter.messageID = nil
         } else if hasPersistentStore {

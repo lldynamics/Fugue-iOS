@@ -2,7 +2,7 @@ import Foundation
 import UIKit
 
 /// Reference-counted iOS background task lease shared by foreground chat generations
-/// and post-turn background jobs (title, rolling summary, friend memory).
+/// and post-turn background jobs. Cloud sync uses a separate lease per transfer.
 @MainActor
 final class BackgroundExecutionLease {
     typealias BeginTaskHandler = (_ name: String, _ expirationHandler: @escaping @Sendable () -> Void) -> UIBackgroundTaskIdentifier
@@ -16,6 +16,7 @@ final class BackgroundExecutionLease {
     private let beginSystemTask: BeginTaskHandler
     private let endSystemTask: EndTaskHandler
     private var leases: [UUID: LeaseEntry] = [:]
+    private var generation: UUID?
     private(set) var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
 
     init(
@@ -43,11 +44,20 @@ final class BackgroundExecutionLease {
     @discardableResult
     func acquire(id: UUID = UUID(), onExpire: @escaping @MainActor () -> Void) -> UUID {
         leases[id] = LeaseEntry(onExpire: onExpire)
-        if backgroundTaskID == .invalid {
-            backgroundTaskID = beginSystemTask(taskName) { [weak self] in
+        if generation == nil {
+            let token = UUID()
+            generation = token
+            let taskID = beginSystemTask(taskName) { [weak self] in
                 MainActor.assumeIsolated {
-                    self?.handleExpiration()
+                    guard let self, self.generation == token else { return }
+                    self.handleExpiration()
                 }
+            }
+            if generation == token {
+                backgroundTaskID = taskID
+                if taskID == .invalid { generation = nil }
+            } else if taskID != .invalid {
+                endSystemTask(taskID)
             }
         }
         return id
@@ -60,16 +70,17 @@ final class BackgroundExecutionLease {
         }
     }
 
-    func handleExpiration() {
+    private func handleExpiration() {
         let handlers = Array(leases.values.map(\.onExpire))
         leases.removeAll()
+        endBackgroundTaskIfNeeded()
         for handler in handlers {
             handler()
         }
-        endBackgroundTaskIfNeeded()
     }
 
     private func endBackgroundTaskIfNeeded() {
+        generation = nil
         guard backgroundTaskID != .invalid else { return }
         let current = backgroundTaskID
         backgroundTaskID = .invalid

@@ -154,40 +154,42 @@ enum FriendMemoryWorker {
         let convID = conversation.id
         let relevantSnapshot = RollingContextSummaryStore.prefixDigest(for: relevantMessages)
 
+        func isStateUnchanged() -> Bool {
+            ChatExecutionUtilities.isAlive(conversation)
+                && store.records[subject.friendKey] == originalRecord
+                && RollingContextSummaryStore.prefixDigest(for: Self.relevantMessages(subject: subject, in: conversation)) == relevantSnapshot
+        }
+
+        func commitExtraction(_ payload: FriendMemoryStore.ExtractionPayload) -> Bool {
+            let checkpoint = FriendConversationCheckpoint(
+                lastProcessedMessageID: lastMessageID,
+                processedRelevantCount: relevantMessages.count,
+                updatedAt: Date()
+            )
+            let changed = store.applyExtraction(
+                payload,
+                for: subject,
+                conversationID: convID,
+                checkpoint: checkpoint
+            )
+            if !changed {
+                store.updateCheckpoint(checkpoint, conversationID: convID, for: subject)
+            }
+            return changed
+        }
+
         if useOnDevice {
             do {
                 try Task.checkCancellation()
-                guard ChatExecutionUtilities.isAlive(conversation),
-                      store.records[subject.friendKey] == originalRecord,
-                      RollingContextSummaryStore.prefixDigest(for: Self.relevantMessages(subject: subject, in: conversation)) == relevantSnapshot else {
-                    return false
-                }
+                guard isStateUnchanged() else { return false }
                 let raw = try await OnDeviceAssistantService.extractFriendMemory(
                     systemPrompt: systemPrompt,
                     userPayload: userPayload
                 )
                 try Task.checkCancellation()
-                guard ChatExecutionUtilities.isAlive(conversation),
-                      store.records[subject.friendKey] == originalRecord,
-                      RollingContextSummaryStore.prefixDigest(for: Self.relevantMessages(subject: subject, in: conversation)) == relevantSnapshot else {
-                    return false
-                }
+                guard isStateUnchanged() else { return false }
                 if let payload = FriendMemoryStore.parseExtractionPayload(from: raw) {
-                    let checkpoint = FriendConversationCheckpoint(
-                        lastProcessedMessageID: lastMessageID,
-                        processedRelevantCount: relevantMessages.count,
-                        updatedAt: Date()
-                    )
-                    let changed = store.applyExtraction(
-                        payload,
-                        for: subject,
-                        conversationID: convID,
-                        checkpoint: checkpoint
-                    )
-                    if !changed {
-                        store.updateCheckpoint(checkpoint, conversationID: convID, for: subject)
-                    }
-                    return changed
+                    return commitExtraction(payload)
                 }
             } catch {
                 if ChatExecutionUtilities.isCancellation(error) {
@@ -249,108 +251,28 @@ enum FriendMemoryWorker {
                 throw AppCompliance.RequestChanged()
             }
         }
-        var record: RequestRecord?
-        var started = ContinuousClock.now
-        var collected = ""
-        var abnormalFinish = false
 
-        defer {
-            if let ledgerContext, ledgerContext.hasChanges {
-                try? ledgerContext.save()
-            }
-        }
-
+        let payload: FriendMemoryStore.ExtractionPayload?
         do {
-            try Task.checkCancellation()
-            try request.validateBeforeSending?()
-            if let ledgerContext {
-                let created = RequestRecord(
-                    target: resolvedTarget,
-                    spec: spec,
-                    conversationID: convID,
-                    messageID: lastMessageID,
-                    kind: .friendMemoryExtraction
-                )
-                ledgerContext.insert(created)
-                do {
-                    try ledgerContext.save()
-                    record = created
-                } catch {
-                    ledgerContext.delete(created)
-                }
-            }
-            started = ContinuousClock.now
-            for try await event in stream(request) {
-                try Task.checkCancellation()
-                let elapsed = ChatExecutionUtilities.milliseconds(started.duration(to: .now))
-                record?.observe(event, elapsedMs: elapsed)
-                switch event {
-                case .retrying(let status):
-                    if let ledgerContext, let current = record {
-                        record = current.startRetry(
-                            after: status,
-                            elapsedMs: elapsed,
-                            target: resolvedTarget,
-                            spec: spec,
-                            in: ledgerContext
-                        )
-                        try? ledgerContext.save()
-                    }
-                    started = .now
-                    collected = ""
-                    abnormalFinish = false
-                case .contentDelta(let delta):
-                    guard collected.utf8.count + delta.utf8.count <= 65_536 else {
-                        throw LLMError.interruptedStream
-                    }
-                    collected += delta
-                case .finished:
-                    abnormalFinish = true
-                case .toolCall:
-                    throw LLMError.unavailableTool
-                default:
-                    break
-                }
-            }
-            try Task.checkCancellation()
-            try request.validateBeforeSending?()
+            payload = try await ChatExecutionUtilities.collectLedgeredStream(
+                request: request,
+                target: resolvedTarget,
+                spec: spec,
+                conversationID: convID,
+                messageID: lastMessageID,
+                kind: .friendMemoryExtraction,
+                ledgerContext: ledgerContext,
+                maxBytes: 65_536,
+                revalidateAfterStream: true,
+                stream: stream
+            ) { FriendMemoryStore.parseExtractionPayload(from: $0) }
         } catch {
-            if let record {
-                if case LLMError.httpError(let status, _) = error {
-                    record.httpStatus = status
-                }
-                record.finish(
-                    ChatExecutionUtilities.isCancellation(error) ? .cancelled : .failed,
-                    elapsedMs: ChatExecutionUtilities.milliseconds(started.duration(to: .now))
-                )
-            }
             if force { throw error }
             return false
         }
 
-        let cleaned = collected.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !abnormalFinish, let payload = FriendMemoryStore.parseExtractionPayload(from: cleaned) else {
-            record?.finish(abnormalFinish ? .incomplete : .failed, elapsedMs: ChatExecutionUtilities.milliseconds(started.duration(to: .now)))
-            return false
-        }
-        record?.finish(.succeeded, elapsedMs: ChatExecutionUtilities.milliseconds(started.duration(to: .now)))
-
-        guard (try? request.validateBeforeSending?()) != nil else { return false }
-        let checkpoint = FriendConversationCheckpoint(
-            lastProcessedMessageID: lastMessageID,
-            processedRelevantCount: relevantMessages.count,
-            updatedAt: Date()
-        )
-        let changed = store.applyExtraction(
-            payload,
-            for: subject,
-            conversationID: convID,
-            checkpoint: checkpoint
-        )
-        if !changed {
-            store.updateCheckpoint(checkpoint, conversationID: convID, for: subject)
-        }
-        return changed
+        guard let payload, (try? request.validateBeforeSending?()) != nil else { return false }
+        return commitExtraction(payload)
     }
 }
 

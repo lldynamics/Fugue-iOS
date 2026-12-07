@@ -165,14 +165,7 @@ final class ConversationMutator {
         }
 
         let shouldUseTree = explicitParentID != nil || ConversationTree.usesTree(conversation)
-        let resolvedParentID: UUID?
-        if let explicitParentID {
-            resolvedParentID = explicitParentID
-        } else if shouldUseTree {
-            resolvedParentID = ConversationTree.currentAnchorID(in: conversation) ?? ConversationTree.virtualRootID
-        } else {
-            resolvedParentID = nil
-        }
+        let resolvedParentID = explicitParentID ?? nextTreeParent(in: conversation).parentID
 
         // Snapshot prior branch messages before appending when branching at an earlier parent.
         let priorBranchMessages: [ChatMessage]
@@ -204,10 +197,7 @@ final class ConversationMutator {
         userMsg.assistanceMetadata.selectedMemoryIDs = options.selectedMemoryIDs
         userMsg.assistanceMetadata.omittedMemory = options.omitMemory
         if options.omitKnowledge { userMsg.assistanceMetadata.omittedKnowledge = true }
-        userMsg.parentMessageID = resolvedParentID
-        userMsg.conversation = conversation
-        conversation.messages.append(userMsg)
-        context.insert(userMsg)
+        attachMessage(userMsg, to: conversation, parentID: resolvedParentID, updateActiveLeaf: false, context: context)
 
         let isFirstUserTurnOnBranch = !priorBranchMessages.contains(where: { $0.role == .user })
         if isFirstUserTurnOnBranch && Conversation.isDefaultTitle(conversation.title) {
@@ -239,24 +229,60 @@ final class ConversationMutator {
         inheritedMeta.selectedMemoryIDs = previousOptions.selectedMemoryIDs
         inheritedMeta.omittedMemory = previousOptions.omittedMemory
         inheritedMeta.omittedKnowledge = previousOptions.omittedKnowledge
-        let shouldUseTree = ConversationTree.usesTree(conversation)
-        let parentID = shouldUseTree
-            ? (ConversationTree.currentAnchorID(in: conversation) ?? ConversationTree.virtualRootID)
-            : nil
-        let nextSort = conversation.nextMessageSortIndex()
-        let msg = ChatMessage(role: .user, content: content, sortIndex: nextSort)
+        let tree = nextTreeParent(in: conversation)
+        let msg = ChatMessage(role: .user, content: content, sortIndex: conversation.nextMessageSortIndex())
         if inheritedMeta.hasPersistedContent {
             msg.assistanceMetadata = inheritedMeta
         }
-        msg.parentMessageID = parentID
-        msg.conversation = conversation
-        conversation.messages.append(msg)
-        context.insert(msg)
-        if shouldUseTree {
-            conversation.activeLeafMessageID = msg.id
-        }
+        attachMessage(msg, to: conversation, parentID: tree.parentID, updateActiveLeaf: tree.usesTree, context: context)
         conversation.updatedAt = Date()
         return saveNewTurn(in: context)
+    }
+
+    private func nextTreeParent(in conversation: Conversation) -> (usesTree: Bool, parentID: UUID?) {
+        let usesTree = ConversationTree.usesTree(conversation)
+        let parentID = usesTree
+            ? (ConversationTree.currentAnchorID(in: conversation) ?? ConversationTree.virtualRootID)
+            : nil
+        return (usesTree, parentID)
+    }
+
+    private func attachMessage(
+        _ message: ChatMessage,
+        to conversation: Conversation,
+        parentID: UUID?,
+        updateActiveLeaf: Bool,
+        context: ModelContext
+    ) {
+        message.parentMessageID = parentID
+        message.conversation = conversation
+        conversation.messages.append(message)
+        context.insert(message)
+        if updateActiveLeaf {
+            conversation.activeLeafMessageID = message.id
+        }
+    }
+
+    private func persistMetadata(_ meta: AssistanceMetadata, on message: ChatMessage) {
+        if meta.hasPersistedContent {
+            message.assistanceMetadata = meta
+        } else {
+            message.assistanceMetadataData = nil
+        }
+    }
+
+    private func commitMetadataMutation(
+        in conversation: Conversation?,
+        context: ModelContext,
+        updateTimestamp: Bool = false
+    ) {
+        if updateTimestamp { conversation?.updatedAt = Date() }
+        conversation?.recomputeSummary()
+        try? context.save()
+        if let convID = conversation?.id {
+            sessionStore.existingSession(for: convID)?.invalidateTimelineSnapshot()
+            searchIndexer.markConversationDirty(convID, in: context.container)
+        }
     }
 
     func cleanupInterruptedGroupTail(in conversation: Conversation, context: ModelContext) {
@@ -298,47 +324,24 @@ final class ConversationMutator {
         guard !sessionStore.isGenerating(in: conversation.id),
               PersistenceController.canCommitUserData(in: context) else { return }
         clearRollingSummary(for: conversation.id)
-        let useTree = ConversationTree.usesTree(conversation)
-        let parentID = useTree
-            ? (ConversationTree.currentAnchorID(in: conversation) ?? ConversationTree.virtualRootID)
-            : nil
-        let nextSort = conversation.nextMessageSortIndex()
+        let tree = nextTreeParent(in: conversation)
         let divider = ChatMessage(
             role: .system,
             content: String(localized: "已清除上文，以下开启新话题"),
-            sortIndex: nextSort
+            sortIndex: conversation.nextMessageSortIndex()
         )
         var meta = AssistanceMetadata()
         meta.isContextDivider = true
         divider.assistanceMetadata = meta
-        divider.parentMessageID = parentID
-        divider.conversation = conversation
-        conversation.messages.append(divider)
-        context.insert(divider)
-        if useTree {
-            conversation.activeLeafMessageID = divider.id
-        }
-        conversation.updatedAt = Date()
-        conversation.recomputeSummary()
-        try? context.save()
-        sessionStore.existingSession(for: conversation.id)?.invalidateTimelineSnapshot()
-        searchIndexer.markConversationDirty(conversation.id, in: context.container)
+        attachMessage(divider, to: conversation, parentID: tree.parentID, updateActiveLeaf: tree.usesTree, context: context)
+        commitMetadataMutation(in: conversation, context: context, updateTimestamp: true)
     }
 
     func toggleContextExclusion(for message: ChatMessage, context: ModelContext) {
         var meta = message.assistanceMetadata
         meta.isExcludedFromContext.toggle()
-        if meta.hasPersistedContent {
-            message.assistanceMetadata = meta
-        } else {
-            message.assistanceMetadataData = nil
-        }
-        message.conversation?.recomputeSummary()
-        try? context.save()
-        if let convID = message.conversation?.id {
-            sessionStore.existingSession(for: convID)?.invalidateTimelineSnapshot()
-            searchIndexer.markConversationDirty(convID, in: context.container)
-        }
+        persistMetadata(meta, on: message)
+        commitMetadataMutation(in: message.conversation, context: context)
     }
 
     func toggleBookmark(for message: ChatMessage, context: ModelContext) {
@@ -347,18 +350,9 @@ final class ConversationMutator {
         meta.bookmarkUpdatedTimestamp = Date().timeIntervalSince1970
         let isBookmarkedNow = meta.isBookmarked
         message.isBookmarked = isBookmarkedNow
-        if meta.hasPersistedContent {
-            message.assistanceMetadata = meta
-        } else {
-            message.assistanceMetadataData = nil
-        }
+        persistMetadata(meta, on: message)
+        commitMetadataMutation(in: message.conversation, context: context)
         if let conv = message.conversation {
-            conv.recomputeSummary()
-        }
-        try? context.save()
-        if let conv = message.conversation {
-            sessionStore.existingSession(for: conv.id)?.invalidateTimelineSnapshot()
-            searchIndexer.markConversationDirty(conv.id, in: context.container)
             if !isBookmarkedNow {
                 spotlightIndexer.removeMessage(conversationID: conv.id, messageID: message.id)
             }
@@ -420,12 +414,7 @@ final class ConversationMutator {
             meta.activeRevisionIndex = targetIndex
         }
         assistantMessage.assistanceMetadata = meta
-        assistantMessage.conversation?.recomputeSummary()
-        try? context.save()
-        if let convID = assistantMessage.conversation?.id {
-            sessionStore.existingSession(for: convID)?.invalidateTimelineSnapshot()
-            searchIndexer.markConversationDirty(convID, in: context.container)
-        }
+        commitMetadataMutation(in: assistantMessage.conversation, context: context)
     }
 
     @discardableResult
@@ -512,6 +501,7 @@ final class ConversationMutator {
             forked.messages.append(copy)
             context.insert(copy)
         }
+        forked.recomputeSummary()
         try? context.save()
         return forked
     }
@@ -538,11 +528,7 @@ final class ConversationMutator {
         if !meta.handledMemories.contains(fact) {
             meta.handledMemories.append(fact)
         }
-        if meta.hasPersistedContent {
-            message.assistanceMetadata = meta
-        } else {
-            message.assistanceMetadataData = nil
-        }
+        persistMetadata(meta, on: message)
         try? context.save()
     }
 }

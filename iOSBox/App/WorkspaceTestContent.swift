@@ -139,13 +139,23 @@ enum WorkspaceTestContent {
         context.insert(reading)
         let question = ChatMessage(role: .user, content: "作者怎样写出雨后的变化？")
         let answer = ChatMessage(role: .assistant, content: "他用倒伏的草写出昨夜的水势，也用重新晒起的茶写出生活的恢复。\n\n[山路手记 · 溪边的旧路]", sortIndex: 1)
+        if ProcessInfo.processInfo.arguments.contains("-ui-test-reading-code-preview") {
+            answer.content += "\n\n```html\n<p>溪边的旧路</p>\n```"
+        }
         answer.assistanceMetadata.knowledgeEvidence = KnowledgeEvidence(query: question.content, passages: [
             .init(id: 1, volumeID: book.id, documentTitle: book.title, sectionTitle: "溪边的旧路", excerpt: "路边的草倒向同一侧", chapterIndex: 1)
         ])
         for msg in [question, answer] { context.insert(msg); msg.conversation = reading }
 
-        if ProcessInfo.processInfo.arguments.contains("-ui-test-long-timeline") {
-            for index in 1...16 {
+        if ProcessInfo.processInfo.arguments.contains("-ui-test-compact-timeline") {
+            for index in 1...80 {
+                let message = ChatMessage(role: .system, content: "短记录 \(index)", sortIndex: index + 1)
+                context.insert(message)
+                message.conversation = reading
+            }
+        } else if ProcessInfo.processInfo.arguments.contains("-ui-test-long-timeline") {
+            let rounds = ProcessInfo.processInfo.arguments.contains("-ui-test-large-timeline") ? 500 : 16
+            for index in 1...rounds {
                 let prompt = ChatMessage(role: .user, content: "第\(index)次现场记录", sortIndex: 2 * index)
                 let reply = ChatMessage(role: .assistant, content: "第\(index)轮回复：已记录溪水与石阶的变化。", sortIndex: 2 * index + 1)
                 for message in [prompt, reply] { context.insert(message); message.conversation = reading }

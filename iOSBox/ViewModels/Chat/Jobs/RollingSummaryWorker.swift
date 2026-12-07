@@ -174,10 +174,19 @@ enum RollingSummaryWorker {
         stream: @escaping @Sendable (LLMChatRequest) -> AsyncThrowingStream<LLMStreamEvent, Error>,
         rollingSummaryStore: RollingContextSummaryStore
     ) async -> Bool {
-        defer {
-            if let ledgerContext = work.ledgerContext, ledgerContext.hasChanges {
-                try? ledgerContext.save()
-            }
+        func saveSummary(_ text: String) {
+            rollingSummaryStore.save(
+                RollingContextSummary(
+                    conversationID: work.conversationID,
+                    summaryText: text,
+                    coveredMessageCount: work.coveredCount,
+                    lastCoveredMessageID: work.lastID,
+                    updatedAt: Date(),
+                    contextDividerMessageID: work.latestDividerID,
+                    coveredMessageIDs: work.coveredIDs,
+                    coveredPrefixDigest: work.expectedDigest
+                )
+            )
         }
 
         if work.useOnDevice {
@@ -190,18 +199,7 @@ enum RollingSummaryWorker {
                 guard rollingSummaryStore.summary(for: work.conversationID) == work.expectedExisting else {
                     return false
                 }
-                rollingSummaryStore.save(
-                    RollingContextSummary(
-                        conversationID: work.conversationID,
-                        summaryText: localSummary,
-                        coveredMessageCount: work.coveredCount,
-                        lastCoveredMessageID: work.lastID,
-                        updatedAt: Date(),
-                        contextDividerMessageID: work.latestDividerID,
-                        coveredMessageIDs: work.coveredIDs,
-                        coveredPrefixDigest: work.expectedDigest
-                    )
-                )
+                saveSummary(localSummary)
                 return true
             } catch {
                 if ChatExecutionUtilities.isCancellation(error) || error is AppCompliance.RequestChanged {
@@ -212,97 +210,21 @@ enum RollingSummaryWorker {
         }
 
         guard let cloud = work.cloudRequestAndMeta else { return false }
-        let request = cloud.request
-        let resolvedTarget = cloud.resolvedTarget
-        let spec = cloud.spec
-        var record: RequestRecord?
-        var started = ContinuousClock.now
-        var collected = ""
-        var abnormalFinish = false
-
-        do {
-            try Task.checkCancellation()
-            try request.validateBeforeSending?()
-            if let ledgerContext = work.ledgerContext {
-                let created = RequestRecord(
-                    target: resolvedTarget,
-                    spec: spec,
-                    conversationID: work.conversationID,
-                    messageID: work.lastID,
-                    kind: .rollingSummary
-                )
-                ledgerContext.insert(created)
-                do {
-                    try ledgerContext.save()
-                    record = created
-                } catch {
-                    ledgerContext.delete(created)
-                }
-            }
-            started = ContinuousClock.now
-            for try await event in stream(request) {
-                try Task.checkCancellation()
-                let elapsed = ChatExecutionUtilities.milliseconds(started.duration(to: .now))
-                record?.observe(event, elapsedMs: elapsed)
-                switch event {
-                case .retrying(let status):
-                    if let ledgerContext = work.ledgerContext, let current = record {
-                        record = current.startRetry(
-                            after: status,
-                            elapsedMs: elapsed,
-                            target: resolvedTarget,
-                            spec: spec,
-                            in: ledgerContext
-                        )
-                        try? ledgerContext.save()
-                    }
-                    started = .now
-                    collected = ""
-                    abnormalFinish = false
-                case .contentDelta(let chunk):
-                    collected += chunk
-                case .finished:
-                    abnormalFinish = true
-                case .toolCall:
-                    throw LLMError.unavailableTool
-                default:
-                    break
-                }
-            }
-            try Task.checkCancellation()
-            try request.validateBeforeSending?()
-        } catch {
-            if let record {
-                if case LLMError.httpError(let status, _) = error {
-                    record.httpStatus = status
-                }
-                record.finish(
-                    ChatExecutionUtilities.isCancellation(error) ? .cancelled : .failed,
-                    elapsedMs: ChatExecutionUtilities.milliseconds(started.duration(to: .now))
-                )
-            }
-            return false
-        }
-
-        let clean = collected.trimmingCharacters(in: .whitespacesAndNewlines)
-        let status: RequestStatus = abnormalFinish ? .incomplete : (clean.isEmpty ? .failed : .succeeded)
-        record?.finish(status, elapsedMs: ChatExecutionUtilities.milliseconds(started.duration(to: .now)))
-        guard status == .succeeded,
+        guard let clean = (try? await ChatExecutionUtilities.collectLedgeredStream(
+            request: cloud.request,
+            target: cloud.resolvedTarget,
+            spec: cloud.spec,
+            conversationID: work.conversationID,
+            messageID: work.lastID,
+            kind: .rollingSummary,
+            ledgerContext: work.ledgerContext,
+            revalidateAfterStream: true,
+            stream: stream
+        ) { $0.isEmpty ? nil : $0 }) ?? nil,
               rollingSummaryStore.summary(for: work.conversationID) == work.expectedExisting else {
             return false
         }
-        rollingSummaryStore.save(
-            RollingContextSummary(
-                conversationID: work.conversationID,
-                summaryText: clean,
-                coveredMessageCount: work.coveredCount,
-                lastCoveredMessageID: work.lastID,
-                updatedAt: Date(),
-                contextDividerMessageID: work.latestDividerID,
-                coveredMessageIDs: work.coveredIDs,
-                coveredPrefixDigest: work.expectedDigest
-            )
-        )
+        saveSummary(clean)
         return true
     }
 }

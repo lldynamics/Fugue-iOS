@@ -61,7 +61,7 @@ struct QuickLaunchTimelineProvider: AppIntentTimelineProvider {
         QuickLaunchTimelineEntry(date: .now, action: .newChat, snapshot: .empty)
     }
 
-    func snapshot(for configuration: QuickActionWidgetIntent, in context: Context) async -> QuickLaunchTimelineEntry {
+    private func makeEntry(for configuration: QuickActionWidgetIntent) -> QuickLaunchTimelineEntry {
         QuickLaunchTimelineEntry(
             date: .now,
             action: configuration.action.action,
@@ -69,14 +69,13 @@ struct QuickLaunchTimelineProvider: AppIntentTimelineProvider {
         )
     }
 
+    func snapshot(for configuration: QuickActionWidgetIntent, in context: Context) async -> QuickLaunchTimelineEntry {
+        makeEntry(for: configuration)
+    }
+
     func timeline(for configuration: QuickActionWidgetIntent, in context: Context) async -> Timeline<QuickLaunchTimelineEntry> {
-        let entry = QuickLaunchTimelineEntry(
-            date: .now,
-            action: configuration.action.action,
-            snapshot: WidgetSnapshotStore().load()
-        )
         let nextRefresh = Calendar.current.date(byAdding: .hour, value: 1, to: .now) ?? .now.addingTimeInterval(3600)
-        return Timeline(entries: [entry], policy: .after(nextRefresh))
+        return Timeline(entries: [makeEntry(for: configuration)], policy: .after(nextRefresh))
     }
 }
 
@@ -104,6 +103,13 @@ struct IOSBoxQuickLaunchWidget: Widget {
 }
 
 private struct QuickLaunchWidgetEntryView: View {
+    private static let topRow: [QuickEntryAction] = [.newChat, .voiceNote]
+    private static let bottomRow: [QuickEntryAction] = [.scanDocument, .bookmarks]
+
+    private enum ConversationRowStyle {
+        case inline, compactCard, prominentCard
+    }
+
     @Environment(\.widgetFamily) private var family
     @AppStorage(WidgetSnapshotStore.sharedLockKey, store: UserDefaults(suiteName: WidgetSnapshotStore.groupID)) private var appLockEnabled = true
     @AppStorage(WidgetSnapshotStore.recentTitlesKey, store: UserDefaults(suiteName: WidgetSnapshotStore.groupID)) private var allowsRecentTitles = false
@@ -256,22 +262,12 @@ private struct QuickLaunchWidgetEntryView: View {
 
     private var mediumHomeView: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Image(systemName: "sparkles")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.cyan)
-                Text("夜奔快捷入口")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                Spacer(minLength: 8)
-                statusBadge
-            }
+            widgetHeader()
 
             if showRecentTitles && !entry.snapshot.recentConversations.isEmpty {
                 HStack(spacing: 8) {
                     ForEach(QuickEntryAction.allCases) { item in
-                        let isHighlighted = item == entry.action
-                        quickActionButton(for: item) {
+                        actionCard(for: item, cornerRadius: 10, highlightOpacity: 0.20, strokeOpacity: 0.45) {
                             VStack(spacing: 4) {
                                 Image(systemName: item.systemImage)
                                     .font(.subheadline.weight(.semibold))
@@ -284,43 +280,19 @@ private struct QuickLaunchWidgetEntryView: View {
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 8)
-                            .background(
-                                isHighlighted ? .cyan.opacity(0.20) : .white.opacity(0.1),
-                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .strokeBorder(isHighlighted ? .cyan.opacity(0.45) : .clear, lineWidth: 1)
-                            )
                         }
                     }
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(Array(entry.snapshot.recentConversations.prefix(2))) { item in
-                        if let url = URL(string: "iosbox://conversation/\(item.id.uuidString)") {
-                            Link(destination: url) {
-                                HStack(spacing: 6) {
-                                    Image(systemName: item.isPinned ? "pin.fill" : "bubble.left")
-                                        .font(.caption2)
-                                        .foregroundStyle(.cyan.opacity(0.85))
-                                    Text(item.title)
-                                        .font(.caption)
-                                        .foregroundStyle(.white.opacity(0.9))
-                                        .lineLimit(1)
-                                        .privacySensitive()
-                                    Spacer(minLength: 0)
-                                }
-                            }
-                        }
+                        conversationRowLink(item, style: .inline)
                     }
                 }
             } else {
-                let topRow = [QuickEntryAction.newChat, QuickEntryAction.voiceNote]
-                let bottomRow = [QuickEntryAction.scanDocument, QuickEntryAction.bookmarks]
                 VStack(spacing: 8) {
-                    actionGridRow(topRow)
-                    actionGridRow(bottomRow)
+                    actionGridRow(Self.topRow)
+                    actionGridRow(Self.bottomRow)
                 }
             }
         }
@@ -328,24 +300,12 @@ private struct QuickLaunchWidgetEntryView: View {
     }
 
     private var largeHomeView: some View {
-        let topRow = [QuickEntryAction.newChat, QuickEntryAction.voiceNote]
-        let bottomRow = [QuickEntryAction.scanDocument, QuickEntryAction.bookmarks]
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Image(systemName: "sparkles")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.cyan)
-                Text("夜奔快捷入口")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                Spacer(minLength: 8)
-                statusBadge
-            }
+        VStack(alignment: .leading, spacing: 10) {
+            widgetHeader()
 
             VStack(spacing: 8) {
-                actionGridRow(topRow, expandVertically: false)
-                actionGridRow(bottomRow, expandVertically: false)
+                actionGridRow(Self.topRow, expandVertically: false)
+                actionGridRow(Self.bottomRow, expandVertically: false)
             }
 
             Rectangle()
@@ -366,7 +326,7 @@ private struct QuickLaunchWidgetEntryView: View {
                 if showRecentTitles && !entry.snapshot.recentConversations.isEmpty {
                     VStack(alignment: .leading, spacing: 5) {
                         ForEach(Array(entry.snapshot.recentConversations.prefix(4))) { item in
-                            conversationLinkRow(item, prominent: false)
+                            conversationRowLink(item, style: .compactCard)
                         }
                     }
                     Spacer(minLength: 0)
@@ -380,25 +340,13 @@ private struct QuickLaunchWidgetEntryView: View {
     }
 
     private var extraLargeHomeView: some View {
-        let topRow = [QuickEntryAction.newChat, QuickEntryAction.voiceNote]
-        let bottomRow = [QuickEntryAction.scanDocument, QuickEntryAction.bookmarks]
-        return HStack(alignment: .top, spacing: 16) {
+        HStack(alignment: .top, spacing: 16) {
             VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 6) {
-                    Image(systemName: "sparkles")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(.cyan)
-                    Text("夜奔快捷入口")
-                        .font(.headline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                    Spacer(minLength: 8)
-                    statusBadge
-                }
+                widgetHeader(iconFont: .subheadline.weight(.bold), titleFont: .headline.weight(.semibold))
 
                 VStack(spacing: 10) {
-                    extraLargeActionRow(topRow)
-                    extraLargeActionRow(bottomRow)
+                    extraLargeActionRow(Self.topRow)
+                    extraLargeActionRow(Self.bottomRow)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -436,7 +384,7 @@ private struct QuickLaunchWidgetEntryView: View {
                 if showRecentTitles && !entry.snapshot.recentConversations.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(Array(entry.snapshot.recentConversations.prefix(5))) { item in
-                            conversationLinkRow(item, prominent: true)
+                            conversationRowLink(item, style: .prominentCard)
                         }
                     }
                     Spacer(minLength: 0)
@@ -449,37 +397,75 @@ private struct QuickLaunchWidgetEntryView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
+    private func widgetHeader(iconFont: Font = .caption.weight(.bold), titleFont: Font = .subheadline.weight(.semibold)) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "sparkles")
+                .font(iconFont)
+                .foregroundStyle(.cyan)
+            Text("夜奔快捷入口")
+                .font(titleFont)
+                .foregroundStyle(.white)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            statusBadge
+        }
+    }
+
     @ViewBuilder
     private var statusBadge: some View {
         if entry.snapshot.bookmarkedCount > 0 {
-            Text("已就绪 \(entry.snapshot.readyModelCount) 模型 · 收藏 \(entry.snapshot.bookmarkedCount)")
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(.white.opacity(0.8))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(.white.opacity(0.12), in: Capsule())
+            statusBadgePill(Text("已就绪 \(entry.snapshot.readyModelCount) 模型 · 收藏 \(entry.snapshot.bookmarkedCount)"))
         } else if entry.snapshot.readyModelCount > 0 {
-            Text("已就绪 \(entry.snapshot.readyModelCount) 模型")
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(.white.opacity(0.8))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(.white.opacity(0.12), in: Capsule())
+            statusBadgePill(Text("已就绪 \(entry.snapshot.readyModelCount) 模型"))
         }
+    }
+
+    private func statusBadgePill(_ text: Text) -> some View {
+        text
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(.white.opacity(0.8))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(.white.opacity(0.12), in: Capsule())
+    }
+
+    private func actionCard<Content: View>(
+        for item: QuickEntryAction,
+        cornerRadius: CGFloat,
+        highlightOpacity: Double = 0.18,
+        strokeOpacity: Double = 0.4,
+        inactiveStroke: Color = .clear,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        let isHighlighted = item == entry.action
+        return quickActionButton(for: item) {
+            content()
+                .background(
+                    isHighlighted ? .cyan.opacity(highlightOpacity) : .white.opacity(0.09),
+                    in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(isHighlighted ? .cyan.opacity(strokeOpacity) : inactiveStroke, lineWidth: 1)
+                )
+        }
+    }
+
+    private func actionIconBadge(_ systemImage: String, iconFont: Font, size: CGFloat, cornerRadius: CGFloat) -> some View {
+        Image(systemName: systemImage)
+            .font(iconFont)
+            .foregroundStyle(.cyan)
+            .widgetAccentable()
+            .frame(width: size, height: size)
+            .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 
     private func actionGridRow(_ actions: [QuickEntryAction], expandVertically: Bool = true) -> some View {
         HStack(spacing: 8) {
             ForEach(actions) { item in
-                let isHighlighted = item == entry.action
-                quickActionButton(for: item) {
+                actionCard(for: item, cornerRadius: 12) {
                     HStack(spacing: 8) {
-                        Image(systemName: item.systemImage)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.cyan)
-                            .widgetAccentable()
-                            .frame(width: 28, height: 28)
-                            .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        actionIconBadge(item.systemImage, iconFont: .subheadline.weight(.semibold), size: 28, cornerRadius: 8)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(item.title)
                                 .font(.caption.weight(.semibold))
@@ -495,14 +481,6 @@ private struct QuickLaunchWidgetEntryView: View {
                     .padding(.horizontal, 9)
                     .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, maxHeight: expandVertically ? .infinity : nil, alignment: .leading)
-                    .background(
-                        isHighlighted ? .cyan.opacity(0.18) : .white.opacity(0.09),
-                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(isHighlighted ? .cyan.opacity(0.4) : .clear, lineWidth: 1)
-                    )
                 }
             }
         }
@@ -511,18 +489,10 @@ private struct QuickLaunchWidgetEntryView: View {
     private func extraLargeActionRow(_ actions: [QuickEntryAction]) -> some View {
         HStack(spacing: 10) {
             ForEach(actions) { item in
-                let isHighlighted = item == entry.action
-                quickActionButton(for: item) {
+                actionCard(for: item, cornerRadius: 14, strokeOpacity: 0.45, inactiveStroke: .white.opacity(0.08)) {
                     VStack(alignment: .leading, spacing: 8) {
-                        Image(systemName: item.systemImage)
-                            .font(.title3.weight(.semibold))
-                            .foregroundStyle(.cyan)
-                            .widgetAccentable()
-                            .frame(width: 34, height: 34)
-                            .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-
+                        actionIconBadge(item.systemImage, iconFont: .title3.weight(.semibold), size: 34, cornerRadius: 10)
                         Spacer(minLength: 0)
-
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.title)
                                 .font(.subheadline.weight(.semibold))
@@ -536,39 +506,33 @@ private struct QuickLaunchWidgetEntryView: View {
                     }
                     .padding(12)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .background(
-                        isHighlighted ? .cyan.opacity(0.18) : .white.opacity(0.09),
-                        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(isHighlighted ? .cyan.opacity(0.45) : .white.opacity(0.08), lineWidth: 1)
-                    )
                 }
             }
         }
     }
 
     @ViewBuilder
-    private func conversationLinkRow(_ item: WidgetRecentConversation, prominent: Bool) -> some View {
+    private func conversationRowLink(_ item: WidgetRecentConversation, style: ConversationRowStyle) -> some View {
         if let url = URL(string: "iosbox://conversation/\(item.id.uuidString)") {
-            let stamp = relativeTimeText(for: item.updatedAt)
+            let prominent = style == .prominentCard
+            let isInline = style == .inline
+            let stamp = isInline ? "" : relativeTimeText(for: item.updatedAt)
             Link(destination: url) {
-                HStack(spacing: 8) {
+                HStack(spacing: isInline ? 6 : 8) {
                     Image(systemName: item.isPinned ? "pin.fill" : "bubble.left")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(item.isPinned ? .cyan : .cyan.opacity(0.82))
-                        .frame(width: 16)
+                        .font(isInline ? .caption2 : .caption2.weight(.semibold))
+                        .foregroundStyle(isInline || !item.isPinned ? .cyan.opacity(isInline ? 0.85 : 0.82) : .cyan)
+                        .frame(width: isInline ? nil : 16)
 
                     Text(item.title)
-                        .font(prominent ? .caption.weight(.semibold) : .caption.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.92))
+                        .font(isInline ? .caption : (prominent ? .caption.weight(.semibold) : .caption.weight(.medium)))
+                        .foregroundStyle(.white.opacity(isInline ? 0.9 : 0.92))
                         .lineLimit(1)
                         .privacySensitive()
 
-                    Spacer(minLength: 6)
+                    Spacer(minLength: isInline ? 0 : 6)
 
-                    if item.isPinned {
+                    if !isInline && item.isPinned {
                         Text("置顶")
                             .font(.system(size: 9, weight: .semibold))
                             .foregroundStyle(.cyan)
@@ -591,9 +555,12 @@ private struct QuickLaunchWidgetEntryView: View {
                             .foregroundStyle(.white.opacity(0.36))
                     }
                 }
-                .padding(.horizontal, prominent ? 10 : 9)
-                .padding(.vertical, prominent ? 8 : 6)
-                .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: prominent ? 10 : 8, style: .continuous))
+                .padding(.horizontal, isInline ? 0 : (prominent ? 10 : 9))
+                .padding(.vertical, isInline ? 0 : (prominent ? 8 : 6))
+                .background(
+                    isInline ? .clear : .white.opacity(0.07),
+                    in: RoundedRectangle(cornerRadius: prominent ? 10 : 8, style: .continuous)
+                )
             }
         }
     }

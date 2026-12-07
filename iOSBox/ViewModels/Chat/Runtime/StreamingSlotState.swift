@@ -21,27 +21,24 @@ struct PendingRequestMetrics: Sendable {
     var httpStatus: Int?
     var finishReason: LLMFinishReason?
 
+    private mutating func recordOutput(reasoning: Bool, elapsedMs: Int) {
+        receivedOutput = true
+        if reasoning {
+            if firstReasoningMs == nil { firstReasoningMs = elapsedMs }
+        } else if firstContentMs == nil {
+            firstContentMs = elapsedMs
+        }
+        lastOutputMs = elapsedMs
+        outputChunkCount += 1
+    }
+
     mutating func observe(_ event: LLMStreamEvent, elapsedMs: Int) {
         switch event {
-        case .nonStreamingResponse:
-            isStreamed = false
-        case .reasoningDelta(let s) where !s.isEmpty:
-            receivedOutput = true
-            if firstReasoningMs == nil { firstReasoningMs = elapsedMs }
-            lastOutputMs = elapsedMs
-            outputChunkCount += 1
-        case .contentDelta(let s) where !s.isEmpty:
-            receivedOutput = true
-            if firstContentMs == nil { firstContentMs = elapsedMs }
-            lastOutputMs = elapsedMs
-            outputChunkCount += 1
-        case .attachmentDelta:
-            receivedOutput = true
-            if firstContentMs == nil { firstContentMs = elapsedMs }
-            lastOutputMs = elapsedMs
-            outputChunkCount += 1
-        case .toolCall:
-            receivedOutput = true
+        case .nonStreamingResponse: isStreamed = false
+        case .reasoningDelta(let s) where !s.isEmpty: recordOutput(reasoning: true, elapsedMs: elapsedMs)
+        case .contentDelta(let s) where !s.isEmpty: recordOutput(reasoning: false, elapsedMs: elapsedMs)
+        case .attachmentDelta: recordOutput(reasoning: false, elapsedMs: elapsedMs)
+        case .toolCall: receivedOutput = true
         case .usage(let prompt, let completion):
             if let prompt = LLMUsage.valid(prompt) { promptTokens = prompt }
             if let completion = LLMUsage.valid(completion) { completionTokens = completion }
@@ -49,13 +46,9 @@ struct PendingRequestMetrics: Sendable {
             if let read = LLMUsage.valid(read) { cachedTokens = read }
             if let write = LLMUsage.valid(write) { cacheWriteTokens = write }
         case .providerCost(let usd):
-            if let validUSD = PricingValidation.validPrice(usd) {
-                reportedCostUSD = validUSD
-            }
-        case .finished(let reason):
-            finishReason = reason
-        default:
-            break
+            if let validUSD = PricingValidation.validPrice(usd) { reportedCostUSD = validUSD }
+        case .finished(let reason): finishReason = reason
+        default: break
         }
     }
 }
@@ -159,6 +152,18 @@ final class StreamingSlotState {
 
     var currentStagedContent: String { stagedContent }
     var currentStagedReasoning: String { stagedReasoning }
+    private var isCurrentlyReasoning: Bool { stagedContent.isEmpty && !stagedReasoning.isEmpty }
+
+    private func cancelCoalesceTask() {
+        coalesceTask?.cancel()
+        coalesceTask = nil
+    }
+
+    private func finishStreamingObserver() {
+        isStreaming = false
+        backgroundObserver?.invalidate()
+        backgroundObserver = nil
+    }
 
     func configureHandlers(
         checkpointHandler: (@MainActor (String, String, Int?) -> Void)?,
@@ -184,15 +189,13 @@ final class StreamingSlotState {
         }
         stagedContent.append(delta)
         dirtyForCheckpoint = true
-        let baseSize = UIFont.preferredFont(forTextStyle: .body).pointSize * AppPreferences.shared.fontScale
-        let blockSize = max(15, baseSize * 1.12)
-        let activeScheme: ColorScheme = UITraitCollection.current.userInterfaceStyle == .dark ? .dark : .light
-        mathParagraphs.append(delta) {
+        mathParagraphs.append(delta) { paragraph in
+            let baseSize = UIFont.preferredFont(forTextStyle: .body).pointSize * AppPreferences.shared.fontScale
             MathRenderer.prewarmAsync(
-                in: $0,
+                in: paragraph,
                 fontSize: baseSize,
-                displayFontSize: blockSize,
-                colorScheme: activeScheme
+                displayFontSize: max(15, baseSize * 1.12),
+                colorScheme: UITraitCollection.current.userInterfaceStyle == .dark ? .dark : .light
             )
         }
         scheduleFramePublish(isReasoning: false)
@@ -207,8 +210,7 @@ final class StreamingSlotState {
     }
 
     func resetForRetry(initialContent: String = "", initialReasoning: String = "") {
-        coalesceTask?.cancel()
-        coalesceTask = nil
+        cancelCoalesceTask()
         stagedContent = initialContent
         stagedReasoning = initialReasoning
         stagedThinkingDurationMs = nil
@@ -230,41 +232,26 @@ final class StreamingSlotState {
     /// Publishes staged strings immediately to SwiftUI and writes a SwiftData checkpoint only when
     /// the 4-second checkpoint window or `force == true` is reached.
     func flushFrame(forceCheckpoint: Bool = false) {
-        coalesceTask?.cancel()
-        coalesceTask = nil
-        publishStagedToUI(isReasoning: stagedContent.isEmpty && !stagedReasoning.isEmpty)
+        cancelCoalesceTask()
+        publishStagedToUI(isReasoning: isCurrentlyReasoning)
         persistCheckpointIfDirty(force: forceCheckpoint)
     }
 
     func complete(finalContent: String? = nil, finalReasoning: String? = nil, thinkingDurationMs: Int? = nil) {
-        coalesceTask?.cancel()
-        coalesceTask = nil
-        if let finalContent {
-            stagedContent = finalContent
-        }
-        if let finalReasoning {
-            stagedReasoning = finalReasoning
-        }
-        if let thinkingDurationMs {
-            stagedThinkingDurationMs = thinkingDurationMs
-        }
+        cancelCoalesceTask()
+        if let finalContent { stagedContent = finalContent }
+        if let finalReasoning { stagedReasoning = finalReasoning }
+        if let thinkingDurationMs { stagedThinkingDurationMs = thinkingDurationMs }
         liveContent = stagedContent
         liveReasoning = stagedReasoning
-        if let stagedThinkingDurationMs {
-            self.thinkingDurationMs = stagedThinkingDurationMs
-        }
-        isStreaming = false
+        if let stagedThinkingDurationMs { self.thinkingDurationMs = stagedThinkingDurationMs }
+        finishStreamingObserver()
         persistCheckpointIfDirty(force: true)
-        backgroundObserver?.invalidate()
-        backgroundObserver = nil
     }
 
     func cancelAndDetach() {
-        coalesceTask?.cancel()
-        coalesceTask = nil
-        isStreaming = false
-        backgroundObserver?.invalidate()
-        backgroundObserver = nil
+        cancelCoalesceTask()
+        finishStreamingObserver()
     }
 
     private func scheduleFramePublish(isReasoning: Bool) {
@@ -281,7 +268,7 @@ final class StreamingSlotState {
             do { try await Task.sleep(for: remaining) } catch { return }
             guard let self, !Task.isCancelled else { return }
             self.coalesceTask = nil
-            self.publishStagedToUI(isReasoning: self.stagedContent.isEmpty && !self.stagedReasoning.isEmpty)
+            self.publishStagedToUI(isReasoning: self.isCurrentlyReasoning)
             self.persistCheckpointIfDirty(force: false)
         }
     }

@@ -15,47 +15,26 @@ final class MultiSceneLockShieldCoordinator {
     @ObservationIgnored private weak var activeController: AppLockController?
 
     private init() {
-        NotificationCenter.default.addObserver(
-            forName: UIScene.willConnectNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] notification in
-            guard let windowScene = notification.object as? UIWindowScene else { return }
-            MainActor.assumeIsolated {
-                self?.syncWindow(for: windowScene)
-            }
+        observeScene(UIScene.willConnectNotification) { [weak self] scene in
+            self?.syncWindow(for: scene)
         }
-        NotificationCenter.default.addObserver(
-            forName: UIScene.willDeactivateNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] notification in
-            guard let windowScene = notification.object as? UIWindowScene else { return }
-            MainActor.assumeIsolated {
-                self?.resigningScenes.insert(ObjectIdentifier(windowScene))
-                self?.syncWindow(for: windowScene)
-            }
+        observeScene(UIScene.willDeactivateNotification) { [weak self] scene in
+            self?.resigningScenes.insert(ObjectIdentifier(scene))
+            self?.syncWindow(for: scene)
         }
-        NotificationCenter.default.addObserver(
-            forName: UIScene.didActivateNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] notification in
-            guard let windowScene = notification.object as? UIWindowScene else { return }
-            MainActor.assumeIsolated {
-                self?.resigningScenes.remove(ObjectIdentifier(windowScene))
-                self?.syncWindow(for: windowScene)
-            }
+        observeScene(UIScene.didActivateNotification) { [weak self] scene in
+            self?.resigningScenes.remove(ObjectIdentifier(scene))
+            self?.syncWindow(for: scene)
         }
-        NotificationCenter.default.addObserver(
-            forName: UIScene.didDisconnectNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] notification in
+        observeScene(UIScene.didDisconnectNotification) { [weak self] scene in
+            self?.removeWindow(for: scene)
+        }
+    }
+
+    private func observeScene(_ name: Notification.Name, action: @escaping @MainActor (UIWindowScene) -> Void) {
+        NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { notification in
             guard let windowScene = notification.object as? UIWindowScene else { return }
-            MainActor.assumeIsolated {
-                self?.removeWindow(for: windowScene)
-            }
+            MainActor.assumeIsolated { action(windowScene) }
         }
     }
 
@@ -109,17 +88,13 @@ final class MultiSceneLockShieldCoordinator {
                 overlay = created
             }
             overlay.accessibilityViewIsModal = true
-            for win in scene.windows where win !== overlay {
-                win.accessibilityElementsHidden = true
-            }
+            setSiblingWindowsHidden(true, excluding: overlay, in: scene)
             overlay.isHidden = false
             if !sceneIsInactive {
                 overlay.makeKeyAndVisible()
             }
         } else if let existing = sceneWindows[key] {
-            for win in scene.windows where win !== existing {
-                win.accessibilityElementsHidden = false
-            }
+            setSiblingWindowsHidden(false, excluding: existing, in: scene)
             let wasKey = existing.isKeyWindow
             existing.isHidden = true
             if wasKey {
@@ -130,13 +105,17 @@ final class MultiSceneLockShieldCoordinator {
         refreshMountedCount()
     }
 
+    private func setSiblingWindowsHidden(_ hidden: Bool, excluding overlay: UIWindow, in scene: UIWindowScene) {
+        for win in scene.windows where win !== overlay {
+            win.accessibilityElementsHidden = hidden
+        }
+    }
+
     private func removeWindow(for scene: UIWindowScene) {
         let key = ObjectIdentifier(scene)
         resigningScenes.remove(key)
         if let existing = sceneWindows.removeValue(forKey: key) {
-            for win in scene.windows where win !== existing {
-                win.accessibilityElementsHidden = false
-            }
+            setSiblingWindowsHidden(false, excluding: existing, in: scene)
             existing.isHidden = true
             existing.rootViewController = nil
         }
@@ -204,16 +183,8 @@ struct iOSBoxApp: App {
         now: Date = Date()
     ) {
         let managedPrefixes = [
-            "Fugue_Backup_",
-            "Fugue-EncryptedBackup-",
-            "Fugue-Artifact-",
-            "Fugue-Diagram-",
-            "Fugue-",
-            "Fugue_",
-            "iOSBox_Backup_",
-            "iOSBox-EncryptedBackup-",
-            "iOSBox-Artifact-",
-            "iOSBox_"
+            "Fugue_Backup_", "Fugue-EncryptedBackup-", "Fugue-Artifact-", "Fugue-Diagram-", "Fugue-", "Fugue_",
+            "iOSBox_Backup_", "iOSBox-EncryptedBackup-", "iOSBox-Artifact-", "iOSBox_"
         ]
         guard let urls = try? FileManager.default.contentsOfDirectory(
             at: directory,
@@ -287,145 +258,39 @@ struct iOSBoxApp: App {
             }
         }
         .commands {
-            let shortcutsBlocked = lockController.isLocked || lockController.isPrivacyShieldVisible
             CommandGroup(replacing: .newItem) {
-                Button("新对话") {
-                    guard !lockController.effectiveIsLocked() && !lockController.isPrivacyShieldVisible else { return }
-                    NotificationCenter.default.post(name: .fugueCreateNewChat, object: nil)
-                }
-                .keyboardShortcut("n", modifiers: .command)
-                .disabled(shortcutsBlocked)
-
+                commandButton("新对话", key: "n", post: .fugueCreateNewChat)
                 if UIApplication.shared.supportsMultipleScenes {
-                    Button("新窗口") {
-                        guard !lockController.effectiveIsLocked() && !lockController.isPrivacyShieldVisible else { return }
+                    commandButton("新窗口", key: "n", modifiers: [.command, .shift]) {
                         WorkspaceNavigation.requestNewWindow(padSpace: .chat)
                     }
-                    .keyboardShortcut("n", modifiers: [.command, .shift])
-                    .disabled(shortcutsBlocked)
                 }
             }
             CommandGroup(after: .toolbar) {
-                Button("快速跳转") {
-                    guard !lockController.effectiveIsLocked() && !lockController.isPrivacyShieldVisible else { return }
-                    NotificationCenter.default.post(name: .fugueOpenCommandPalette, object: nil)
-                }
-                .keyboardShortcut("k", modifiers: .command)
-                .disabled(shortcutsBlocked)
-
-                Button("切换边栏") {
-                    guard !lockController.effectiveIsLocked() && !lockController.isPrivacyShieldVisible else { return }
-                    NotificationCenter.default.post(name: .fugueToggleSidebar, object: nil)
-                }
-                .keyboardShortcut("\\", modifiers: .command)
-                .disabled(shortcutsBlocked)
-
-                Button("会话检视器") {
-                    guard !lockController.effectiveIsLocked() && !lockController.isPrivacyShieldVisible else { return }
-                    NotificationCenter.default.post(name: .fugueToggleInspector, object: nil)
-                }
-                .keyboardShortcut("i", modifiers: [.command, .option])
-                .disabled(shortcutsBlocked)
-
-                Button("聚焦输入栏") {
-                    guard !lockController.effectiveIsLocked() && !lockController.isPrivacyShieldVisible else { return }
-                    NotificationCenter.default.post(name: .fugueFocusComposer, object: nil)
-                }
-                .keyboardShortcut("l", modifiers: .command)
-                .disabled(shortcutsBlocked)
-
-                Button("会话内查找") {
-                    guard !lockController.effectiveIsLocked() && !lockController.isPrivacyShieldVisible else { return }
-                    NotificationCenter.default.post(name: .fugueFindInConversation, object: nil)
-                }
-                .keyboardShortcut("f", modifiers: .command)
-                .disabled(shortcutsBlocked)
-
-                Button("搜索对话与书架") {
-                    guard !lockController.effectiveIsLocked() && !lockController.isPrivacyShieldVisible else { return }
-                    NotificationCenter.default.post(name: .fugueFocusGlobalSearch, object: nil)
-                }
-                .keyboardShortcut("f", modifiers: [.command, .shift])
-                .disabled(shortcutsBlocked)
-
-                Button("系统提示词与参数") {
-                    guard !lockController.effectiveIsLocked() && !lockController.isPrivacyShieldVisible else { return }
-                    NotificationCenter.default.post(name: .fugueOpenChatSettings, object: nil)
-                }
-                .keyboardShortcut(",", modifiers: [.command, .shift])
-                .disabled(shortcutsBlocked)
-
-                Button("停止生成") {
-                    guard !lockController.effectiveIsLocked() && !lockController.isPrivacyShieldVisible else { return }
-                    NotificationCenter.default.post(name: .fugueStopGeneration, object: nil)
-                }
-                .keyboardShortcut(".", modifiers: .command)
-                .disabled(shortcutsBlocked)
-
+                commandButton("快速跳转", key: "k", post: .fugueOpenCommandPalette)
+                commandButton("切换边栏", key: "\\", post: .fugueToggleSidebar)
+                commandButton("会话检视器", key: "i", modifiers: [.command, .option], post: .fugueToggleInspector)
+                commandButton("聚焦输入栏", key: "l", post: .fugueFocusComposer)
+                commandButton("会话内查找", key: "f", post: .fugueFindInConversation)
+                commandButton("搜索对话与书架", key: "f", modifiers: [.command, .shift], post: .fugueFocusGlobalSearch)
+                commandButton("系统提示词与参数", key: ",", modifiers: [.command, .shift], post: .fugueOpenChatSettings)
+                commandButton("停止生成", key: ".", post: .fugueStopGeneration)
                 Divider()
-
-                Button("上一段对话") {
-                    guard !lockController.effectiveIsLocked() && !lockController.isPrivacyShieldVisible else { return }
-                    NotificationCenter.default.post(name: .fugueSelectAdjacentConversation, object: -1)
-                }
-                .keyboardShortcut(.upArrow, modifiers: [.command, .option])
-                .disabled(shortcutsBlocked)
-
-                Button("下一段对话") {
-                    guard !lockController.effectiveIsLocked() && !lockController.isPrivacyShieldVisible else { return }
-                    NotificationCenter.default.post(name: .fugueSelectAdjacentConversation, object: 1)
-                }
-                .keyboardShortcut(.downArrow, modifiers: [.command, .option])
-                .disabled(shortcutsBlocked)
-
+                commandButton("上一段对话", key: .upArrow, modifiers: [.command, .option], post: .fugueSelectAdjacentConversation, object: -1)
+                commandButton("下一段对话", key: .downArrow, modifiers: [.command, .option], post: .fugueSelectAdjacentConversation, object: 1)
                 Divider()
-
-                Button("对话") {
-                    guard !lockController.effectiveIsLocked() && !lockController.isPrivacyShieldVisible else { return }
-                    NotificationCenter.default.post(name: .fugueSwitchPadSpace, object: WorkspaceNavigation.PadSpace.chat.rawValue)
-                }
-                .keyboardShortcut("1", modifiers: .command)
-                .disabled(shortcutsBlocked)
-
-                Button("书架") {
-                    guard !lockController.effectiveIsLocked() && !lockController.isPrivacyShieldVisible else { return }
-                    NotificationCenter.default.post(name: .fugueSwitchPadSpace, object: WorkspaceNavigation.PadSpace.bookshelf.rawValue)
-                }
-                .keyboardShortcut("2", modifiers: .command)
-                .disabled(shortcutsBlocked)
-
+                commandButton("对话", key: "1", post: .fugueSwitchPadSpace, object: WorkspaceNavigation.PadSpace.chat.rawValue)
+                commandButton("书架", key: "2", post: .fugueSwitchPadSpace, object: WorkspaceNavigation.PadSpace.bookshelf.rawValue)
                 if AppPreferences.shared.showsBookFriends {
-                    Button("好友") {
-                        guard !lockController.effectiveIsLocked() && !lockController.isPrivacyShieldVisible else { return }
-                        NotificationCenter.default.post(name: .fugueSwitchPadSpace, object: WorkspaceNavigation.PadSpace.friends.rawValue)
-                    }
-                    .keyboardShortcut("3", modifiers: .command)
-                    .disabled(shortcutsBlocked)
+                    commandButton("好友", key: "3", post: .fugueSwitchPadSpace, object: WorkspaceNavigation.PadSpace.friends.rawValue)
                 }
-
-                Button("工作台") {
-                    guard !lockController.effectiveIsLocked() && !lockController.isPrivacyShieldVisible else { return }
-                    NotificationCenter.default.post(name: .fugueSwitchPadSpace, object: WorkspaceNavigation.PadSpace.workshop.rawValue)
-                }
-                .keyboardShortcut("4", modifiers: .command)
-                .disabled(shortcutsBlocked)
-
+                commandButton("工作台", key: "4", post: .fugueSwitchPadSpace, object: WorkspaceNavigation.PadSpace.workshop.rawValue)
                 if AppPreferences.shared.showsUsageTab {
-                    Button("用量") {
-                        guard !lockController.effectiveIsLocked() && !lockController.isPrivacyShieldVisible else { return }
-                        NotificationCenter.default.post(name: .fugueSwitchPadSpace, object: WorkspaceNavigation.PadSpace.usage.rawValue)
-                    }
-                    .keyboardShortcut("5", modifiers: .command)
-                    .disabled(shortcutsBlocked)
+                    commandButton("用量", key: "5", post: .fugueSwitchPadSpace, object: WorkspaceNavigation.PadSpace.usage.rawValue)
                 }
             }
             CommandGroup(replacing: .appSettings) {
-                Button("设置") {
-                    guard !lockController.effectiveIsLocked() && !lockController.isPrivacyShieldVisible else { return }
-                    NotificationCenter.default.post(name: .fugueSwitchPadSpace, object: WorkspaceNavigation.PadSpace.settings.rawValue)
-                }
-                .keyboardShortcut(",", modifiers: .command)
-                .disabled(shortcutsBlocked)
+                commandButton("设置", key: ",", post: .fugueSwitchPadSpace, object: WorkspaceNavigation.PadSpace.settings.rawValue)
             }
         }
         .onChange(of: scenePhase, initial: true) { _, newPhase in
@@ -509,6 +374,42 @@ struct iOSBoxApp: App {
     }
 
     @State private var shieldCoordinator = MultiSceneLockShieldCoordinator.shared
+
+    @MainActor
+    private var shortcutsBlocked: Bool {
+        lockController.isLocked || lockController.isPrivacyShieldVisible
+    }
+
+    @MainActor
+    private func runIfUnlocked(_ action: () -> Void) {
+        guard !lockController.effectiveIsLocked() && !lockController.isPrivacyShieldVisible else { return }
+        action()
+    }
+
+    @MainActor
+    private func commandButton(
+        _ title: LocalizedStringKey,
+        key: KeyEquivalent,
+        modifiers: EventModifiers = .command,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(title) { runIfUnlocked(action) }
+            .keyboardShortcut(key, modifiers: modifiers)
+            .disabled(shortcutsBlocked)
+    }
+
+    @MainActor
+    private func commandButton(
+        _ title: LocalizedStringKey,
+        key: KeyEquivalent,
+        modifiers: EventModifiers = .command,
+        post name: Notification.Name,
+        object: Any? = nil
+    ) -> some View {
+        commandButton(title, key: key, modifiers: modifiers) {
+            NotificationCenter.default.post(name: name, object: object)
+        }
+    }
 
     @ViewBuilder
     private var appContent: some View {
