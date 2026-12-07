@@ -11,41 +11,42 @@ enum CloudSpeechTextChunker {
         firstChunkMax: Int = 520,
         subsequentMax: Int = 3200
     ) -> [String] {
-        var remaining = cleanedSpeechText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !remaining.isEmpty else { return [] }
+        var remaining = cleanedSpeechText.trimmingCharacters(in: .whitespacesAndNewlines)[...]
         let capFirst = min(maxInputCharacters, max(120, firstChunkMax))
         let capNext = min(maxInputCharacters, max(400, subsequentMax))
-        if remaining.count <= capFirst { return [remaining] }
 
         var chunks: [String] = []
         let sentenceBoundary = CharacterSet(charactersIn: "。！？.!?\n")
         let clauseBoundary = CharacterSet(charactersIn: "，,;；:： ")
         while !remaining.isEmpty {
             let limit = chunks.isEmpty ? capFirst : capNext
-            if remaining.count <= limit {
-                chunks.append(remaining)
+            let window = remaining.prefix(limit)
+            if window.endIndex == remaining.endIndex {
+                chunks.append(String(remaining))
                 break
             }
-            let prefix = String(remaining.prefix(limit))
-            let minAccept = max(60, limit / 3)
-            var splitEnd: String.Index?
-            if let range = prefix.rangeOfCharacter(from: sentenceBoundary, options: .backwards),
-               prefix.distance(from: prefix.startIndex, to: range.upperBound) >= minAccept {
-                splitEnd = range.upperBound
-            } else if let range = prefix.rangeOfCharacter(from: clauseBoundary, options: .backwards),
-                      prefix.distance(from: prefix.startIndex, to: range.upperBound) >= minAccept {
-                splitEnd = range.upperBound
+
+            // Work only inside the next request window. Keep indices on grapheme boundaries.
+            let earliest = window.index(window.startIndex, offsetBy: max(60, limit / 3) - 1)
+            let candidates = window[earliest...]
+            func cutAfterBoundary(in set: CharacterSet) -> String.Index? {
+                guard let stop = candidates.lastIndex(where: { $0.unicodeScalars.contains(where: set.contains) }) else { return nil }
+                // A combining mark after punctuation keeps the whole grapheme in the next chunk.
+                let endsAtBoundary = candidates[stop].unicodeScalars.last.map(set.contains) == true
+                let cut = endsAtBoundary ? candidates.index(after: stop) : stop
+                return cut > earliest ? cut : nil
             }
-            let cutCount = splitEnd.map { prefix.distance(from: prefix.startIndex, to: $0) } ?? limit
-            let cutIndex = remaining.index(remaining.startIndex, offsetBy: cutCount)
-            let piece = String(remaining[..<cutIndex]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let cut = cutAfterBoundary(in: sentenceBoundary) ?? cutAfterBoundary(in: clauseBoundary) ?? window.endIndex
+            let piece = remaining[..<cut].trimmingCharacters(in: .whitespacesAndNewlines)
             if !piece.isEmpty { chunks.append(piece) }
-            remaining = String(remaining[cutIndex...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let tail = remaining[cut...].unicodeScalars.drop(while: CharacterSet.whitespacesAndNewlines.contains)
+            remaining = remaining[tail.startIndex...]
         }
         return chunks
     }
 
     static func prepareInputText(_ cleanedSpeechText: String, maxCharacters: Int = maxInputCharacters) -> String {
+        guard maxCharacters > 0 else { return "" }
         let trimmed = cleanedSpeechText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count > maxCharacters else { return trimmed }
         let prefix = String(trimmed.prefix(maxCharacters))

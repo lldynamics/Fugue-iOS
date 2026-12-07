@@ -44,14 +44,11 @@ enum FugueV2S3SyncEngine {
     }
 
     private static func validateKDF(_ kdf: FugueV2KDFDocument) throws -> Data {
-        guard kdf.isEncrypted,
-              kdf.algorithm == FugueV2Constants.kdfAlgorithm,
-              (FugueV2Constants.formatVersion...FugueV2Constants.revisionedFormatVersion).contains(kdf.formatVersion),
-              let salt = Data(base64Encoded: kdf.saltBase64),
-              salt.count >= 16 else {
-            throw EncryptedBackupError.invalidEnvelope
-        }
-        return salt
+        try FugueV2SyncSupport.validateKDF(
+            kdf,
+            allowedFormatVersions: FugueV2Constants.formatVersion...FugueV2Constants.revisionedFormatVersion,
+            invalidFormatError: EncryptedBackupError.invalidEnvelope
+        )
     }
 
     private static func resolveKey(
@@ -79,11 +76,8 @@ enum FugueV2S3SyncEngine {
             throw EncryptedBackupError.emptyPassword
         }
 
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
+        let encoder = FugueV2SyncSupport.makeEncoder()
+        let decoder = FugueV2SyncSupport.makeDecoder()
 
         // 1. Load or initialize kdf.json (reusing existing remote salt so all devices share key derivation).
         let kdf: FugueV2KDFDocument
@@ -92,6 +86,9 @@ enum FugueV2S3SyncEngine {
             let (kdfData, _) = try await transport.getObject(relativePath: FugueV2Constants.kdfFileName, maxBytes: 16 * 1024)
             kdf = try decoder.decode(FugueV2KDFDocument.self, from: kdfData)
             _ = try validateKDF(kdf)
+            guard kdf.iterations >= FugueV2Constants.pbkdf2Iterations else {
+                throw FugueV2CryptoError.invalidKDF
+            }
         } else {
             let salt = try FugueV2Crypto.randomSalt()
             let fresh = FugueV2KDFDocument(
@@ -145,11 +142,13 @@ enum FugueV2S3SyncEngine {
 
         // 4. Deduplicate existing blobs using paginated ListObjectsV2, then upload missing blobs with bounded concurrency.
         var knownRemoteBlobPaths = Set<String>()
+        var listedSuccessfully = false
         if let listed = try? await transport.listObjects(
             prefix: FugueV2Constants.blobsDirectoryName + "/",
             maxKeys: maxListedBlobKeys
         ) {
             knownRemoteBlobPaths.formUnion(listed)
+            listedSuccessfully = true
         }
 
         var uploadedBlobs = 0
@@ -173,17 +172,17 @@ enum FugueV2S3SyncEngine {
             }
         }
 
+        let skipHeadBeforePut = listedSuccessfully && knownRemoteBlobPaths.count < maxListedBlobKeys
+
         @Sendable func uploadSingleBlob(digest: String, relPath: String) async throws -> Bool {
             try Task.checkCancellation()
-            let head = try await transport.headObject(relativePath: relPath)
-            if head.exists {
-                return false
+            if !skipHeadBeforePut {
+                let head = try await transport.headObject(relativePath: relPath)
+                if head.exists {
+                    return false
+                }
             }
-            guard let raw = casStore.loadData(forDigest: digest),
-                  FugueV2Crypto.sha256Hex(of: raw) == digest else {
-                throw BackupError.unrecognizedFormat
-            }
-            let sealed = try FugueV2Crypto.sealBlob(raw, digest: digest, using: key)
+            let sealed = try FugueV2SyncSupport.loadAndSealBlob(digest: digest, casStore: casStore, key: key)
             do {
                 _ = try await transport.putObject(
                     relativePath: relPath,
@@ -192,30 +191,23 @@ enum FugueV2S3SyncEngine {
                     ifMatch: nil,
                     ifNoneMatch: "*"
                 )
+                return true
             } catch S3SyncError.preconditionFailed {
                 // Immutable content-addressed object already uploaded concurrently.
+                return false
             }
-            return true
         }
 
         // Bounded concurrency for small blobs keeps memory fixed while dramatically speeding up multi-blob pushes.
         if !smallCandidates.isEmpty {
-            var nextIndex = 0
-            try await withThrowingTaskGroup(of: Bool.self) { group in
-                let initialBatch = min(maxBlobConcurrency, smallCandidates.count)
-                for _ in 0..<initialBatch {
-                    let item = smallCandidates[nextIndex]
-                    nextIndex += 1
-                    group.addTask { try await uploadSingleBlob(digest: item.digest, relPath: item.relPath) }
-                }
-                while let wasUploaded = try await group.next() {
-                    if wasUploaded { uploadedBlobs += 1 } else { skippedBlobs += 1 }
-                    if nextIndex < smallCandidates.count {
-                        let item = smallCandidates[nextIndex]
-                        nextIndex += 1
-                        group.addTask { try await uploadSingleBlob(digest: item.digest, relPath: item.relPath) }
-                    }
-                }
+            let results = try await FugueV2SyncSupport.runBoundedConcurrency(
+                smallCandidates,
+                maxConcurrency: maxBlobConcurrency
+            ) { item in
+                try await uploadSingleBlob(digest: item.digest, relPath: item.relPath)
+            }
+            for wasUploaded in results {
+                if wasUploaded { uploadedBlobs += 1 } else { skippedBlobs += 1 }
             }
         }
 
@@ -231,35 +223,22 @@ enum FugueV2S3SyncEngine {
         // 5. Upload revisioned cold & hot state objects.
         var uploadedCold = false
         if let coldData = partitioned.coldData, let coldDigest = partitioned.manifest.coldRevisionDigest {
-            let coldPath = "cold-\(coldDigest).enc"
-            let coldHead = try await transport.headObject(relativePath: coldPath)
-            if !coldHead.exists {
-                let sealedCold = try FugueV2Crypto.compressAndSeal(coldData, using: key, aadContext: "cold-archive")
-                _ = try await transport.putObject(
-                    relativePath: coldPath,
-                    data: sealedCold,
-                    contentType: "application/octet-stream",
-                    ifMatch: nil,
-                    ifNoneMatch: nil
-                )
-                uploadedCold = true
-            }
+            uploadedCold = try await uploadRevisionIfMissing(
+                relativePath: "cold-\(coldDigest).enc",
+                data: coldData,
+                aadContext: "cold-archive",
+                key: key,
+                transport: transport
+            )
         }
 
-        var uploadedHot = false
-        let hotPath = "hot-\(partitioned.manifest.hotRevisionDigest).enc"
-        let hotHead = try await transport.headObject(relativePath: hotPath)
-        if !hotHead.exists {
-            let sealedHot = try FugueV2Crypto.compressAndSeal(partitioned.hotData, using: key, aadContext: "hot-state")
-            _ = try await transport.putObject(
-                relativePath: hotPath,
-                data: sealedHot,
-                contentType: "application/octet-stream",
-                ifMatch: nil,
-                ifNoneMatch: nil
-            )
-            uploadedHot = true
-        }
+        let uploadedHot = try await uploadRevisionIfMissing(
+            relativePath: "hot-\(partitioned.manifest.hotRevisionDigest).enc",
+            data: partitioned.hotData,
+            aadContext: "hot-state",
+            key: key,
+            transport: transport
+        )
 
         // 6. Publish manifest atomically with conditional ETag guard (If-Match / If-None-Match).
         var manifest = partitioned.manifest
@@ -295,6 +274,26 @@ enum FugueV2S3SyncEngine {
             manifestETag: putMeta.etag,
             prunedRevisions: prunedRevisions
         )
+    }
+
+    private static func uploadRevisionIfMissing(
+        relativePath: String,
+        data: Data,
+        aadContext: String,
+        key: SymmetricKey,
+        transport: any SyncObjectTransport
+    ) async throws -> Bool {
+        let head = try await transport.headObject(relativePath: relativePath)
+        guard !head.exists else { return false }
+        let sealed = try FugueV2Crypto.compressAndSeal(data, using: key, aadContext: aadContext)
+        _ = try await transport.putObject(
+            relativePath: relativePath,
+            data: sealed,
+            contentType: "application/octet-stream",
+            ifMatch: nil,
+            ifNoneMatch: nil
+        )
+        return true
     }
 
     private static func pruneSupersededRevisions(
@@ -348,8 +347,7 @@ enum FugueV2S3SyncEngine {
         guard FugueV2Crypto.isValidExportPassword(password) else {
             throw EncryptedBackupError.emptyPassword
         }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
+        let decoder = FugueV2SyncSupport.makeDecoder()
 
         let (kdfData, _) = try await transport.getObject(relativePath: FugueV2Constants.kdfFileName, maxBytes: 16 * 1024)
         let kdf = try decoder.decode(FugueV2KDFDocument.self, from: kdfData)
@@ -379,35 +377,18 @@ enum FugueV2S3SyncEngine {
 
         var downloadedBlobs = 0
         if !missingDigests.isEmpty {
-            let concurrency = min(maxBlobConcurrency, missingDigests.count)
-            var nextIndex = 0
-            try await withThrowingTaskGroup(of: Void.self) { group in
-                @Sendable func fetchAndRestore(digest: String) async throws {
-                    try Task.checkCancellation()
-                    let blobName = FugueV2Crypto.blobFileName(digest, key: key, keyed: keyedNames)
-                    let relPath = "\(FugueV2Constants.blobsDirectoryName)/\(blobName)"
-                    let (encBlob, _) = try await transport.getObject(relativePath: relPath, maxBytes: BackupService.maximumFileBytes)
-                    let plain = try FugueV2Crypto.openBlob(encBlob, digest: digest, using: key)
-                    guard FugueV2Crypto.sha256Hex(of: plain) == digest.lowercased() else {
-                        throw EncryptedBackupError.wrongPasswordOrCorrupted
-                    }
-                    try casStore.restoreData(plain, digest: digest)
-                }
-
-                for _ in 0..<concurrency {
-                    let digest = missingDigests[nextIndex]
-                    nextIndex += 1
-                    group.addTask { try await fetchAndRestore(digest: digest) }
-                }
-                while try await group.next() != nil {
-                    downloadedBlobs += 1
-                    if nextIndex < missingDigests.count {
-                        let digest = missingDigests[nextIndex]
-                        nextIndex += 1
-                        group.addTask { try await fetchAndRestore(digest: digest) }
-                    }
-                }
+            _ = try await FugueV2SyncSupport.runBoundedConcurrency(
+                missingDigests,
+                maxConcurrency: maxBlobConcurrency
+            ) { digest in
+                try Task.checkCancellation()
+                let blobName = FugueV2Crypto.blobFileName(digest, key: key, keyed: keyedNames)
+                let relPath = "\(FugueV2Constants.blobsDirectoryName)/\(blobName)"
+                let (encBlob, _) = try await transport.getObject(relativePath: relPath, maxBytes: BackupService.maximumFileBytes)
+                let plain = try FugueV2SyncSupport.openVerifiedBlob(encBlob, digest: digest, key: key)
+                try casStore.restoreData(plain, digest: digest)
             }
+            downloadedBlobs = missingDigests.count
         }
 
         let hotPath = manifest.usesRevisionPaths == true
@@ -418,27 +399,24 @@ enum FugueV2S3SyncEngine {
 
         let coldData: Data?
         var reusedCachedColdArchive = false
+        let remainingColdBytes = max(0, FugueV2Constants.maximumArchiveBytes - hotData.count)
         if let coldDigest = manifest.coldRevisionDigest {
-            if let cached = coldCache?.read(
-                scope: coldCacheScope,
+            let resolved = try await FugueV2SyncSupport.resolveColdArchive(
                 digest: coldDigest,
                 key: key,
-                limit: FugueV2Constants.maximumArchiveBytes
+                maxBytes: remainingColdBytes,
+                coldCache: coldCache,
+                cacheScope: coldCacheScope,
+                mismatchError: EncryptedBackupError.wrongPasswordOrCorrupted
             ) {
-                coldData = cached
-                reusedCachedColdArchive = true
-            } else {
                 let coldPath = manifest.usesRevisionPaths == true
                     ? "cold-\(coldDigest).enc"
                     : FugueV2Constants.coldArchiveEncryptedFileName
                 let (encCold, _) = try await transport.getObject(relativePath: coldPath, maxBytes: FugueV2Constants.maximumArchiveBytes)
-                let decodedCold = try FugueV2Crypto.openAndDecompress(encCold, using: key, aadContext: "cold-archive")
-                guard FugueV2Crypto.sha256Hex(of: decodedCold) == coldDigest.lowercased() else {
-                    throw EncryptedBackupError.wrongPasswordOrCorrupted
-                }
-                coldCache?.store(encCold, scope: coldCacheScope, digest: coldDigest)
-                coldData = decodedCold
+                return encCold
             }
+            coldData = resolved.data
+            reusedCachedColdArchive = resolved.reusedCache
         } else {
             coldData = nil
         }

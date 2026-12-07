@@ -14,6 +14,26 @@ enum AudioHTTPExecutor {
         return URLSession(configuration: config)
     }()
 
+    static func makeAuthorizedPOSTRequest(
+        url: URL,
+        contentType: String,
+        accept: String,
+        apiKey: String,
+        customHeaders: [CustomHeader],
+        body: Data
+    ) -> URLRequest {
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue(contentType, forHTTPHeaderField: "Content-Type")
+        req.setValue(accept, forHTTPHeaderField: "Accept")
+        if !apiKey.isEmpty {
+            req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        }
+        LLMHTTPPolicy.applyCustomHeaders(customHeaders, to: &req)
+        req.httpBody = body
+        return req
+    }
+
     static func executeWithKeyRotation(
         baseURL: String,
         primaryKey: String,

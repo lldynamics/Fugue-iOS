@@ -250,19 +250,31 @@ final class SyncTombstoneStore: @unchecked Sendable {
             do {
                 let data = try Data(contentsOf: fileURL)
                 let decoded = try Self.makeDecoder().decode([SyncTombstone.StoredFields].self, from: data)
-                inMemory = Dictionary(
+                let diskMap = Dictionary(
                     decoded.compactMap { raw in
                         SyncEntityKind(rawValue: raw.kind).map { (SyncTombstoneKey(kind: $0, id: raw.id), raw.date) }
                     },
                     uniquingKeysWith: max
                 )
+                let hadPendingMemory = !inMemory.isEmpty
+                inMemory.merge(diskMap, uniquingKeysWith: max)
                 hasLoadedFromDisk = true
+                if hadPendingMemory {
+                    _ = pruneLocked(&inMemory, now: now)
+                    try? writeFile(inMemory)
+                }
             } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-                inMemory = [:]
                 hasLoadedFromDisk = true
+                if !inMemory.isEmpty {
+                    _ = pruneLocked(&inMemory, now: now)
+                    try? writeFile(inMemory)
+                }
             } catch let nsError as NSError where nsError.domain == NSCocoaErrorDomain && nsError.code == NSFileReadNoSuchFileError {
-                inMemory = [:]
                 hasLoadedFromDisk = true
+                if !inMemory.isEmpty {
+                    _ = pruneLocked(&inMemory, now: now)
+                    try? writeFile(inMemory)
+                }
             } catch {
                 // Transient IO or file-protection error before first unlock: do NOT mark hasLoadedFromDisk
                 // so a subsequent unlocked access still loads the persisted tombstones rather than wiping them.

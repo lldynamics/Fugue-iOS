@@ -13,6 +13,11 @@ struct BackupJSONImportShape: Decodable {
         case personaProfiles, shelfPositions, memoryCollections, blindCases, capabilityProbes, mcpServers
     }
 
+    private static let topLevelArrayKeys: [Key] = [
+        .providers, .presets, .requests, .memories, .books, .annotations, .tombstones,
+        .personaProfiles, .shelfPositions, .memoryCollections, .blindCases, .capabilityProbes, .mcpServers
+    ]
+
     let recordsUsed: Int
     let revisionsUsed: Int
 
@@ -20,20 +25,12 @@ struct BackupJSONImportShape: Decodable {
         var records = BackupArchiveValidator.maximumJSONImportRecords
         var revisionsLeft = BackupArchiveValidator.maximumArchiveRevisions
         if let root = try? decoder.container(keyedBy: Key.self) {
-            let archive: KeyedDecodingContainer<Key>
-            if root.contains(.versionedArchive) {
-                archive = try root.nestedContainer(keyedBy: Key.self, forKey: .versionedArchive)
-            } else if root.contains(.archive) {
-                archive = try root.nestedContainer(keyedBy: Key.self, forKey: .archive)
-            } else {
-                archive = root
-            }
+            let wrapper = [Key.versionedArchive, .archive].first(where: root.contains)
+            let archive = try wrapper.map { try root.nestedContainer(keyedBy: Key.self, forKey: $0) } ?? root
             let version = try archive.decode(Int.self, forKey: .formatVersion)
             guard version <= BackupArchive.currentFormatVersion else { throw BackupError.newerFormat(version) }
-            for key in [Key.providers, .presets, .requests, .memories, .books, .annotations, .tombstones,
-                        .personaProfiles, .shelfPositions, .memoryCollections, .blindCases, .capabilityProbes, .mcpServers] {
-                if archive.contains(key), try !archive.decodeNil(forKey: key) {
-                    let items = try archive.nestedUnkeyedContainer(forKey: key)
+            for key in Self.topLevelArrayKeys {
+                if let items = try Self.nonNilUnkeyed(in: archive, forKey: key) {
                     try Self.count(items, limit: records, budget: &records)
                 }
             }
@@ -46,6 +43,14 @@ struct BackupJSONImportShape: Decodable {
         }
         recordsUsed = BackupArchiveValidator.maximumJSONImportRecords - records
         revisionsUsed = BackupArchiveValidator.maximumArchiveRevisions - revisionsLeft
+    }
+
+    private static func nonNilUnkeyed(
+        in container: KeyedDecodingContainer<Key>,
+        forKey key: Key
+    ) throws -> (any UnkeyedDecodingContainer)? {
+        guard container.contains(key), try !container.decodeNil(forKey: key) else { return nil }
+        return try container.nestedUnkeyedContainer(forKey: key)
     }
 
     private static func count(_ items: any UnkeyedDecodingContainer, limit: Int, budget: inout Int) throws {
@@ -74,13 +79,11 @@ struct BackupJSONImportShape: Decodable {
                 try count(attachments, limit: AttachmentProcessor.maximumAttachmentCount, budget: &records)
                 if message.contains(.assistanceMetadata), try !message.decodeNil(forKey: .assistanceMetadata) {
                     let meta = try message.nestedContainer(keyedBy: Key.self, forKey: .assistanceMetadata)
-                    if meta.contains(.revisions), try !meta.decodeNil(forKey: .revisions) {
-                        var revisions = try meta.nestedUnkeyedContainer(forKey: .revisions)
+                    if var revisions = try nonNilUnkeyed(in: meta, forKey: .revisions) {
                         try count(revisions, limit: BackupArchiveValidator.maximumRevisionsPerMessage, budget: &revisionsLeft)
                         while !revisions.isAtEnd {
                             let revision = try revisions.nestedContainer(keyedBy: Key.self)
-                            if revision.contains(.attachments), try !revision.decodeNil(forKey: .attachments) {
-                                let items = try revision.nestedUnkeyedContainer(forKey: .attachments)
+                            if let items = try nonNilUnkeyed(in: revision, forKey: .attachments) {
                                 try count(items, limit: AttachmentProcessor.maximumAttachmentCount, budget: &records)
                             }
                         }
@@ -96,24 +99,16 @@ struct BackupContentBudget {
     var remaining: Int
     var remainingRevisions = BackupArchiveValidator.maximumArchiveRevisions
 
-    mutating func count(_ value: String?) throws {
-        let size = value?.utf8.count ?? 0
-        guard size <= remaining else { throw BackupError.fileTooLarge }
-        remaining -= size
-    }
-
-    mutating func countBytes(_ byteCount: Int) throws {
-        guard byteCount <= remaining else { throw BackupError.fileTooLarge }
-        remaining -= byteCount
-    }
+    mutating func count(_ value: String?) throws { try countBytes(value?.utf8.count ?? 0) }
+    mutating func countBytes(_ bytes: Int) throws { guard bytes <= remaining else { throw BackupError.fileTooLarge }; remaining -= bytes }
+    mutating func countAttachments(_ items: [MessageAttachment]) throws { for item in items { try countAttachment(item) } }
 
     mutating func countAttachment(_ attachment: MessageAttachment) throws {
         try count(attachment.dataBase64)
         try count(attachment.extractedText)
         for version in attachment.editedVersions ?? [] {
             try count(version.instruction)
-            let base64Estimate = (version.png.count / 3 + 1) * 4
-            try countBytes(base64Estimate)
+            try countBytes((version.png.count / 3 + 1) * 4)
         }
     }
 
@@ -128,21 +123,15 @@ struct BackupContentBudget {
                 for tag in decision.tags { try count(tag) }
                 for answer in decision.answers {
                     try count(answer.content)
-                    for attachment in answer.attachments {
-                        try countAttachment(attachment)
-                    }
+                    try countAttachments(answer.attachments)
                 }
             }
             for revision in message.assistanceMetadata?.revisions ?? [] {
                 try count(revision.content)
                 try count(revision.reasoningContent)
-                for attachment in revision.attachments {
-                    try countAttachment(attachment)
-                }
+                try countAttachments(revision.attachments)
             }
-            for attachment in message.attachments {
-                try countAttachment(attachment)
-            }
+            try countAttachments(message.attachments)
         }
     }
 
@@ -160,21 +149,14 @@ enum BackupArchiveValidator {
     static let maximumJSONImportRecords = 300_000
 
     static func makeEncoder() -> JSONEncoder {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        return encoder
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]; encoder.dateEncodingStrategy = .iso8601; return encoder
     }
 
     static func makeDecoder() -> JSONDecoder {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return decoder
+        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601; return decoder
     }
 
-    static func validateFileSize(_ bytes: Int) throws {
-        guard bytes <= maximumFileBytes else { throw BackupError.fileTooLarge }
-    }
+    static func validateFileSize(_ bytes: Int) throws { guard bytes <= maximumFileBytes else { throw BackupError.fileTooLarge } }
 
     static func countRevisions(in message: MessageBackup, remaining: inout Int) throws {
         let count = message.assistanceMetadata?.revisions.count ?? 0
@@ -184,36 +166,29 @@ enum BackupArchiveValidator {
 
     static func portableHeader(_ header: CustomHeader) -> CustomHeader {
         var copy = header
-        if copy.isSecret || CustomHeader.looksSensitive(copy.key) {
-            copy.isSecret = true
-            copy.value = ""
-        }
+        if copy.isSecret || CustomHeader.looksSensitive(copy.key) { copy.isSecret = true; copy.value = "" }
         return copy
     }
+
+    private static let portableAPIPaths: Set<String> = [
+        "", "v1", "v2", "v3", "v4", "v1beta", "api/v1", "openai/v1",
+        "anthropic/v1", "chat/completions", "v1/chat/completions", "messages", "v1/messages"
+    ]
+    private static let slashChars = CharacterSet(charactersIn: "/")
 
     /// Only conventional API paths can be carried verbatim. A custom relay can put a
     /// credential anywhere in its path, even without a recognizable key prefix.
     static func portableBaseURL(_ raw: String) -> String {
         let address = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URLComponents(string: address),
-              let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
               let host = url.host, !host.isEmpty,
               url.user == nil, url.password == nil, url.query == nil,
               url.fragment == nil || url.fragment == "" else { return "" }
-        let paths: Set<String> = [
-            "", "v1", "v2", "v3", "v4", "v1beta", "api/v1",
-            "openai/v1", "anthropic/v1", "chat/completions", "v1/chat/completions",
-            "messages", "v1/messages"
-        ]
-        let path = url.percentEncodedPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        return paths.contains(path) ? address : ""
+        return portableAPIPaths.contains(url.percentEncodedPath.trimmingCharacters(in: slashChars)) ? address : ""
     }
 
-    static func validateRestoredAttachments(
-        archive: BackupArchive,
-        drafts: [UUID: ChatDraft]?,
-        store: CASBlobStore
-    ) throws {
+    static func validateRestoredAttachments(archive: BackupArchive, drafts: [UUID: ChatDraft]?, store: CASBlobStore) throws {
         func validate(_ items: [MessageAttachment]) throws {
             guard MessageAttachment.encodedPayloadSize(items, in: store) != nil else { throw AttachmentError.limit }
         }
@@ -235,15 +210,10 @@ enum BackupArchiveValidator {
         for chat in archive.conversations { try budget.count(chat) }
         for book in archive.books ?? [] { try budget.count(book) }
         for item in archive.blindCases ?? [] {
-            try budget.count(item.prompt)
-            try budget.count(item.rubric)
-            for attachment in item.attachments { try budget.countAttachment(attachment) }
+            try budget.count(item.prompt); try budget.count(item.rubric); try budget.countAttachments(item.attachments)
             for round in item.rounds {
                 try budget.count(round.vote)
-                for answer in round.answers {
-                    try budget.count(answer.model)
-                    try budget.count(answer.text)
-                }
+                for answer in round.answers { try budget.count(answer.model); try budget.count(answer.text) }
             }
         }
     }

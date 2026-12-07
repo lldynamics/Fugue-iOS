@@ -70,30 +70,28 @@ enum BackupPostCommitSidecarApplier {
         staging: BackupBlobStaging?
     ) throws {
         // Publish immutable originals only for books whose import committed.
+        let store = staging?.store ?? CASBlobStore.shared
         for (id, digest) in sidecars.originalPDFs {
-            let store = staging?.store ?? CASBlobStore.shared
             guard let data = store.loadData(forDigest: digest, maximumBytes: BookImporter.maximumFileBytes) else {
                 throw BackupError.unrecognizedFormat
             }
             try BookPDFSourceStore.shared.save(pdfData: data, for: id)
         }
 
-        if !sidecars.cachePrices.isEmpty {
-            try? LedgerPriceRecovery.publish(in: context.container, notify: false)
-        }
+        if !sidecars.cachePrices.isEmpty { try? LedgerPriceRecovery.publish(in: context.container, notify: false) }
         if summary.requests > 0 || !sidecars.cachePrices.isEmpty {
             NotificationCenter.default.post(name: .fugueLedgerPricesCommitted, object: context.container)
         }
         if case .full(let archive) = backup {
-            let survivingPresetIDs = archive.presets.map(\.id).filter { !sidecars.deletedPresetIDs.contains($0) }
+            let deletedPresets = Set(sidecars.deletedPresetIDs)
+            let survivingPresetIDs = archive.presets.map(\.id).filter { !deletedPresets.contains($0) }
             do {
                 for (presetID, volumes) in sidecars.updatedPresetKnowledgeBindings {
                     let memories = sidecars.updatedPresetMemoryBindings[presetID] ?? nil
                     try knowledgeStore.setBindings(volumes: volumes, memories: memories, for: presetID) {}
                 }
                 try knowledgeStore.restoreNewBindings(
-                    sidecars.presetKnowledgeBindings,
-                    memories: sidecars.presetMemoryBindings,
+                    sidecars.presetKnowledgeBindings, memories: sidecars.presetMemoryBindings,
                     retrying: Array(Set(survivingPresetIDs).union(sidecars.presetKnowledgeBindings.keys))
                 )
             } catch { summary.knowledgeRestoreFailed = true }
@@ -101,8 +99,7 @@ enum BackupPostCommitSidecarApplier {
                 if !isPersistent { try knowledgeStore.removeFromMemoryCollections(Set(sidecars.deletedMemoryIDs)) }
                 if case .ignore = tombstonePolicy {
                     summary.memoryCollections = try knowledgeStore.restoreMemoryCollections(
-                        archive.memoryCollections ?? [],
-                        survivingIDs: sidecars.survivingMemoryIDs
+                        archive.memoryCollections ?? [], survivingIDs: sidecars.survivingMemoryIDs
                     )
                 }
             } catch { summary.memoryCollectionWriteFailed = true }
@@ -119,9 +116,7 @@ enum BackupPostCommitSidecarApplier {
             BackgroundPDFOCRQueue.shared.cancel(bookID: bookID, in: context.container)
             BookPDFSourceStore.shared.remove(volumeID: bookID)
             try? knowledgeStore.removeVolume(bookID)
-            Task {
-                await KnowledgeRuntime.shared.invalidateBook(bookID, removeFromPersistentIndex: isPersistent)
-            }
+            Task { await KnowledgeRuntime.shared.invalidateBook(bookID, removeFromPersistentIndex: isPersistent) }
         }
         for id in sidecars.clearedHistoryIDs where isPersistent {
             RollingContextSummaryStore.shared.remove(for: id)
@@ -134,50 +129,38 @@ enum BackupPostCommitSidecarApplier {
             if isPersistent {
                 LiveActivityCoordinator.shared.dismissForDeletion(convID)
                 RollingContextSummaryStore.shared.remove(for: convID)
-                Task {
-                    await SearchIndexRuntime.shared.removeConversation(convID)
+                Task { await SearchIndexRuntime.shared.removeConversation(convID) }
+            }
+        }
+        for account in sidecars.deletedKeychainAccounts { KeychainService.shared.deleteSecret(account: account) }
+        if case .full(let archive) = backup {
+            if isPersistent {
+                if let incomingEnglish = archive.englishCoach {
+                    do { try CoachRuntime.shared.mergeImported(incomingEnglish) }
+                    catch { summary.englishCoachWriteFailed = true }
                 }
+                if let incoming = archive.blindCases, !incoming.isEmpty { _ = try? BlindLibrary.mergeImported(incoming) }
+                if let incoming = archive.capabilityProbes, !incoming.isEmpty { CapabilityProbe.mergeImported(incoming) }
+                if let incoming = archive.mcpServers, !incoming.isEmpty { MCPServerStore.shared.mergeImported(incoming) }
             }
-        }
-        for account in sidecars.deletedKeychainAccounts {
-            KeychainService.shared.deleteSecret(account: account)
-        }
-        if case .full(let archive) = backup,
-           let incomingEnglish = archive.englishCoach,
-           !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
-            do { try CoachRuntime.shared.mergeImported(incomingEnglish) }
-            catch { summary.englishCoachWriteFailed = true }
-        }
-        if case .full(let archive) = backup, isPersistent {
-            if let incomingBlind = archive.blindCases, !incomingBlind.isEmpty {
-                _ = try? BlindLibrary.mergeImported(incomingBlind)
-            }
-            if let incomingProbes = archive.capabilityProbes, !incomingProbes.isEmpty {
-                CapabilityProbe.mergeImported(incomingProbes)
-            }
-            if let incomingMCP = archive.mcpServers, !incomingMCP.isEmpty {
-                MCPServerStore.shared.mergeImported(incomingMCP)
-            }
-        }
-        if case .full(let archive) = backup,
-           let targetFriendStore = friendMemoryStore ?? (isPersistent ? FriendMemoryStore.shared : nil) {
-            let enforcing: Bool
-            if case .enforce = tombstonePolicy { enforcing = true } else { enforcing = false }
-            let clearedSet = Set(sidecars.clearedTombstones)
-            let activeTombstoneKeys = sidecars.mergedTombstoneMap.keys.filter { !clearedSet.contains($0) }
-            let deletedPersonaIDs = Set(activeTombstoneKeys.filter { $0.kind == .personaProfile }.map(\.id))
-            let deletedBookIDs = Set(sidecars.deletedBookIDs).union(
-                activeTombstoneKeys.filter { $0.kind == .book }.map(\.id)
-            )
-            if archive.friendMemories != nil || (enforcing && (!deletedPersonaIDs.isEmpty || !deletedBookIDs.isEmpty)) {
-                do {
-                    try targetFriendStore.mergeImported(
-                        archive.friendMemories ?? FriendMemoryStore.PersistedState(),
-                        deletedPersonaIDs: deletedPersonaIDs,
-                        deletedBookIDs: deletedBookIDs,
-                        enforcingTombstones: enforcing
-                    )
-                } catch { summary.friendMemoryWriteFailed = true }
+            if let targetFriendStore = friendMemoryStore ?? (isPersistent ? FriendMemoryStore.shared : nil) {
+                let enforcing: Bool
+                if case .enforce = tombstonePolicy { enforcing = true } else { enforcing = false }
+                let clearedSet = Set(sidecars.clearedTombstones)
+                var deletedPersonaIDs = Set<UUID>()
+                var deletedBookIDs = Set(sidecars.deletedBookIDs)
+                for key in sidecars.mergedTombstoneMap.keys where !clearedSet.contains(key) {
+                    if key.kind == .personaProfile { deletedPersonaIDs.insert(key.id) }
+                    else if key.kind == .book { deletedBookIDs.insert(key.id) }
+                }
+                if archive.friendMemories != nil || (enforcing && (!deletedPersonaIDs.isEmpty || !deletedBookIDs.isEmpty)) {
+                    do {
+                        try targetFriendStore.mergeImported(
+                            archive.friendMemories ?? FriendMemoryStore.PersistedState(),
+                            deletedPersonaIDs: deletedPersonaIDs, deletedBookIDs: deletedBookIDs, enforcingTombstones: enforcing
+                        )
+                    } catch { summary.friendMemoryWriteFailed = true }
+                }
             }
         }
 
@@ -191,7 +174,6 @@ enum BackupPostCommitSidecarApplier {
                 guard !summary.knowledgeRestoreFailed else { throw BackupError.storageUnavailable }
                 try tombstoneStore.profileBaselines.record(incomingProfileBase, scope: profileScope)
             }
-
         case .ignore:
             if isPersistent && !sidecars.manuallyRestoredItems.isEmpty {
                 SyncTombstoneStore.shared.removeTombstones(sidecars.manuallyRestoredItems)

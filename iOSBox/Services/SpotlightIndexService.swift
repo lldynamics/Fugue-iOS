@@ -98,7 +98,7 @@ final class SpotlightIndexService {
         purgeRetry?.cancel()
         purgeRetry = nil
         purging = true
-        Task { @MainActor in
+        Task { @MainActor [self] in
             defer { purging = false }
             do {
                 await indexWrites?.value
@@ -207,9 +207,14 @@ final class SpotlightIndexService {
             defaults.set(true, forKey: Self.pendingPurgeKey)
             return
         }
-        CSSearchableIndex.default().deleteSearchableItems(withDomainIdentifiers: ["\(Self.domainIdentifier).\(id.uuidString)"]) { error in
-            guard error != nil else { return }
-            Task { @MainActor in self.defaults.set(true, forKey: Self.pendingPurgeKey) }
+        let previous = indexWrites
+        indexWrites = Task { @MainActor in
+            await previous?.value
+            do {
+                try await CSSearchableIndex.default().deleteSearchableItems(withDomainIdentifiers: ["\(Self.domainIdentifier).\(id.uuidString)"])
+            } catch {
+                self.defaults.set(true, forKey: Self.pendingPurgeKey)
+            }
         }
     }
 
@@ -245,11 +250,11 @@ final class SpotlightIndexService {
         var list = recentList
 
         // Also include older conversations (#81+) that contain bookmarked messages so bookmarks never disappear from Spotlight.
-        let metadataMessages = (try? context.fetch(
-            FetchDescriptor<ChatMessage>(predicate: #Predicate { $0.assistanceMetadataData != nil })
+        let bookmarkedMessages = (try? context.fetch(
+            FetchDescriptor<ChatMessage>(predicate: #Predicate { $0.isBookmarked })
         )) ?? []
-        for msg in metadataMessages {
-            guard msg.assistanceMetadata.isBookmarked,
+        for msg in bookmarkedMessages {
+            guard msg.isBookmarked,
                   let conv = msg.conversation,
                   !conv.isDeleted,
                   seenConversationIDs.insert(conv.id).inserted else { continue }
@@ -260,10 +265,11 @@ final class SpotlightIndexService {
         var batchItems: [CSSearchableItem] = []
         var staleKeys: [String] = []
         for conv in list {
-            let (items, stale) = buildSearchableItems(for: conv)
+            let (items, stale) = buildSearchableItems(for: conv, deferPersist: true)
             batchItems.append(contentsOf: items)
             staleKeys.append(contentsOf: stale)
         }
+        savePersistedIdentifiers()
         if !staleKeys.isEmpty {
             lastDeletedIdentifiers = staleKeys
         }
@@ -291,7 +297,7 @@ final class SpotlightIndexService {
         }
     }
 
-    private func buildSearchableItems(for conversation: Conversation, changedMessages: [ChatMessage]? = nil) -> (items: [CSSearchableItem], staleMessageKeys: [String]) {
+    private func buildSearchableItems(for conversation: Conversation, changedMessages: [ChatMessage]? = nil, deferPersist: Bool = false) -> (items: [CSSearchableItem], staleMessageKeys: [String]) {
         guard !conversation.isDeleted else { return ([], []) }
         let convID = conversation.id.uuidString
         var keywords: [String] = ["AI", "夜奔", "Fugue"]
@@ -326,7 +332,7 @@ final class SpotlightIndexService {
 
         // 2. Index bookmarked highlight answers inside the conversation for direct deep-linking
         var activeBookmarkKeys = Set<String>()
-        for msg in changedMessages ?? conversation.messages where msg.assistanceMetadataData != nil && !msg.content.isEmpty && msg.assistanceMetadata.isBookmarked {
+        for msg in changedMessages ?? conversation.messages where msg.isBookmarked && !msg.content.isEmpty {
             let msgIdentifier = Self.makeIdentifier(conversationID: conversation.id, messageID: msg.id)
             activeBookmarkKeys.insert(msgIdentifier)
             let speakerLabel = msg.modelDisplayName
@@ -370,7 +376,9 @@ final class SpotlightIndexService {
             let staleSet = Set(staleKeys)
             entryOrder.removeAll { staleSet.contains($0) }
         }
-        savePersistedIdentifiers()
+        if !deferPersist {
+            savePersistedIdentifiers()
+        }
 
         return (searchableItems, staleKeys)
     }

@@ -71,18 +71,13 @@ extension BackupImportCoordinator {
             let missing = c.messages.filter { existingMessages[$0.id] == nil }
             let conversation: Conversation
             let localIDs: Set<UUID>
-            if let local = existingConversations[c.id] {
+            if let local = localChat {
                 if !missing.isEmpty, missing.count > BackupArchiveValidator.maximumImportedMessagesPerConversation - local.messages.count {
                     throw BackupError.conversationMessageLimit
                 }
                 let updatedExisting = try mergeExistingConversation(
-                    c,
-                    into: local,
-                    archiveExportedAt: archive.exportedAt,
-                    enforcingTombstones: enforcingTombstones,
-                    recordsByID: recordsByID,
-                    existingMessages: existingMessages,
-                    sidecars: &sidecars
+                    c, into: local, archiveExportedAt: archive.exportedAt, enforcingTombstones: enforcingTombstones,
+                    recordsByID: recordsByID, existingMessages: existingMessages, sidecars: &sidecars
                 )
                 if missing.isEmpty {
                     if updatedExisting { summary.restoredConversations += 1 } else { summary.skipped += 1 }
@@ -107,17 +102,8 @@ extension BackupImportCoordinator {
                 if !enforcingTombstones { sidecars.manuallyRestoredItems.append((.conversation, c.id)) }
             }
 
-            insertMissingMessages(
-                missing,
-                from: c,
-                into: conversation,
-                localIDs: localIDs,
-                recordsByID: recordsByID,
-                latestByMessage: latestByMessage,
-                existingMessages: existingMessages,
-                txContext: txContext,
-                summary: &summary
-            )
+            insertMissingMessages(missing, from: c, into: conversation, localIDs: localIDs, recordsByID: recordsByID,
+                                  latestByMessage: latestByMessage, existingMessages: existingMessages, txContext: txContext, summary: &summary)
         }
     }
 
@@ -311,13 +297,9 @@ extension BackupImportCoordinator {
             if let originalMeta = m.assistanceMetadata {
                 message.assistanceMetadata = BackupEntityMergers.sanitizedRestoredMetadata(originalMeta)
             }
-            if let reqID = m.latestRequestID, let linked = recordsByID[reqID],
-               linked.conversationID == c.id, linked.messageID == m.id {
-                message.latestRequest = linked
-            } else if let latestID = latestByMessage[m.id], let fallbackLinked = recordsByID[latestID],
-                      fallbackLinked.conversationID == c.id, fallbackLinked.messageID == m.id {
-                message.latestRequest = fallbackLinked
-            }
+            message.latestRequest = [m.latestRequestID, latestByMessage[m.id]]
+                .compactMap { $0.flatMap { recordsByID[$0] } }
+                .first { $0.conversationID == c.id && $0.messageID == m.id }
             if let group = m.comparisonGroupID, groupsWithLocalSelection.contains(group) {
                 message.isSelectedInGroup = false
             }

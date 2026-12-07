@@ -71,39 +71,43 @@ enum FugueV2WebDAVSyncEngine {
         session: URLSession? = nil
     ) async throws -> RemoteManifest? {
         let root = v2DirectoryPath(from: remotePath)
-        let kdfPath = "\(root)/\(FugueV2Constants.kdfFileName)"
-        let manifestPath = "\(root)/\(FugueV2Constants.manifestEncryptedFileName)"
-
-        let kdfData: Data
-        do {
-            let (data, meta) = try await WebDAVSyncService.downloadRawData(
-                serverURL: serverURL, remotePath: kdfPath, username: username, password: password, maxBytes: 4096, session: session
-            )
-            guard !meta.wasRedirected else { throw WebDAVSyncError.unverifiedPublication }
-            kdfData = data
-        } catch WebDAVSyncError.remoteNotFound { return nil }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        let kdf = try decoder.decode(FugueV2KDFDocument.self, from: kdfData)
-        guard kdf.isEncrypted, kdf.algorithm == FugueV2Constants.kdfAlgorithm,
-              kdf.formatVersion == FugueV2Constants.formatVersion,
-              let salt = Data(base64Encoded: kdf.saltBase64) else {
-            throw WebDAVSyncError.notEncryptedBackup
-        }
-        let key = try FugueV2Crypto.deriveKey(password: passphrase, salt: salt, iterations: kdf.iterations)
-
-        let (manifestEnc, manifestMeta) = try await WebDAVSyncService.downloadRawData(
+        let transport = WebDAVObjectTransport(
             serverURL: serverURL,
-            remotePath: manifestPath,
+            root: root,
             username: username,
             password: password,
             session: session
         )
+        return try await fetchManifest(transport: transport, passphrase: passphrase)
+    }
+
+    private static func fetchManifest(
+        transport: WebDAVObjectTransport,
+        passphrase: String
+    ) async throws -> RemoteManifest? {
+        let manifestPath = transport.fullPath(for: FugueV2Constants.manifestEncryptedFileName)
+        let kdfData: Data
+        do {
+            let (data, meta) = try await transport.download(relativePath: FugueV2Constants.kdfFileName, maxBytes: 4096)
+            guard !meta.wasRedirected else { throw WebDAVSyncError.unverifiedPublication }
+            kdfData = data
+        } catch WebDAVSyncError.remoteNotFound { return nil }
+        let decoder = FugueV2SyncSupport.makeDecoder()
+        let kdf = try decoder.decode(FugueV2KDFDocument.self, from: kdfData)
+        let salt = try FugueV2SyncSupport.validateKDF(
+            kdf,
+            allowedFormatVersions: FugueV2Constants.formatVersion...FugueV2Constants.formatVersion,
+            requireMinimumSaltLength: false,
+            invalidFormatError: WebDAVSyncError.notEncryptedBackup
+        )
+        let key = try FugueV2Crypto.deriveKey(password: passphrase, salt: salt, iterations: kdf.iterations)
+
+        let (manifestEnc, manifestMeta) = try await transport.download(relativePath: FugueV2Constants.manifestEncryptedFileName)
         guard !manifestMeta.wasRedirected else { throw WebDAVSyncError.unverifiedPublication }
         let manifestRaw = try FugueV2Crypto.openRemoteManifest(manifestEnc, using: key)
         let document = try decoder.decode(WebDAVManifestDocument.self, from: manifestRaw)
         try FugueV2Packager.validateManifest(document.manifest, encrypted: true)
-        let scope = try retentionScope(serverURL: serverURL, manifestPath: manifestPath, username: username)
+        let scope = try retentionScope(serverURL: transport.serverURL, manifestPath: manifestPath, username: transport.username)
         let retention = !manifestMeta.wasRedirected && document.revisionRetention?.scope == scope
             ? document.revisionRetention : nil
         return RemoteManifest(key: key, manifest: document.manifest, metadata: manifestMeta, retention: retention,
@@ -127,21 +131,21 @@ enum FugueV2WebDAVSyncEngine {
         session: URLSession? = nil
     ) async throws -> (metadata: WebDAVRemoteMetadata, manifest: FugueV2Manifest, stats: FugueV2SyncPushStats, checkpoint: UUID) {
         try await validateConfiguration()
-        let root = v2DirectoryPath(from: remotePath)
-        let kdfPath = "\(root)/\(FugueV2Constants.kdfFileName)"
-        let manifestPath = "\(root)/\(FugueV2Constants.manifestEncryptedFileName)"
+        let directories = WebDAVSyncService.UploadDirectories()
+        let transport = WebDAVObjectTransport(
+            serverURL: serverURL,
+            root: v2DirectoryPath(from: remotePath),
+            username: username,
+            password: password,
+            session: session,
+            directories: directories
+        )
+        let manifestPath = transport.fullPath(for: FugueV2Constants.manifestEncryptedFileName)
         // Reuse remote KDF + manifest if available so already-uploaded immutable blobs and unchanged
         // cold archives remain decryptable under the exact same key and never get re-uploaded.
         let remoteInfo: RemoteManifest?
         do {
-            remoteInfo = try await fetchManifest(
-                serverURL: serverURL,
-                remotePath: remotePath,
-                username: username,
-                password: password,
-                passphrase: passphrase,
-                session: session
-            )
+            remoteInfo = try await fetchManifest(transport: transport, passphrase: passphrase)
         } catch WebDAVSyncError.remoteNotFound {
             remoteInfo = nil
         }
@@ -168,11 +172,8 @@ enum FugueV2WebDAVSyncEngine {
             }
         }
 
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
+        let encoder = FugueV2SyncSupport.makeEncoder()
 
-        let directories = WebDAVSyncService.UploadDirectories()
         let key: SymmetricKey
         let expectedKDF: FugueV2KDFDocument
         if let existing = remoteInfo {
@@ -189,29 +190,31 @@ enum FugueV2WebDAVSyncEngine {
             let kdf: FugueV2KDFDocument
             do {
                 try await validateConfiguration()
-                _ = try await WebDAVSyncService.uploadRawData(
-                    try encoder.encode(proposed), contentType: "application/json; charset=utf-8",
-                    serverURL: serverURL, remotePath: kdfPath, username: username, password: password,
-                    ifNoneMatchStar: true, directories: directories, validateConfiguration: validateConfiguration, session: session
+                _ = try await transport.upload(
+                    try encoder.encode(proposed),
+                    contentType: "application/json; charset=utf-8",
+                    relativePath: FugueV2Constants.kdfFileName,
+                    ifNoneMatchStar: true,
+                    validateConfiguration: validateConfiguration
                 )
-                let (stored, _) = try await readBack(kdfPath, maxBytes: 4096)
+                let (stored, _) = try await readBack(FugueV2Constants.kdfFileName, maxBytes: 4096)
                 guard (try? JSONDecoder().decode(FugueV2KDFDocument.self, from: stored)) == proposed else {
                     throw WebDAVSyncError.unverifiedPublication
                 }
                 kdf = proposed
             } catch WebDAVSyncError.preconditionFailed {
                 // Another writer, or an interrupted first upload, already created this collection.
-                let (data, meta) = try await WebDAVSyncService.downloadRawData(
-                    serverURL: serverURL, remotePath: kdfPath, username: username, password: password,
-                    maxBytes: 4096, session: session
-                )
+                let (data, meta) = try await transport.download(relativePath: FugueV2Constants.kdfFileName, maxBytes: 4096)
                 guard !meta.wasRedirected else { throw WebDAVSyncError.unverifiedPublication }
                 kdf = try JSONDecoder().decode(FugueV2KDFDocument.self, from: data)
             }
-            guard kdf.formatVersion == FugueV2Constants.formatVersion, kdf.isEncrypted,
-                  kdf.algorithm == FugueV2Constants.kdfAlgorithm,
-                  kdf.iterations >= FugueV2Constants.pbkdf2Iterations,
-                  let effectiveSalt = Data(base64Encoded: kdf.saltBase64) else { throw FugueV2CryptoError.invalidKDF }
+            let effectiveSalt = try FugueV2SyncSupport.validateKDF(
+                kdf,
+                allowedFormatVersions: FugueV2Constants.formatVersion...FugueV2Constants.formatVersion,
+                minimumIterations: FugueV2Constants.pbkdf2Iterations,
+                requireMinimumSaltLength: false,
+                invalidFormatError: FugueV2CryptoError.invalidKDF
+            )
             key = try FugueV2Crypto.deriveKey(password: passphrase, salt: effectiveSalt, iterations: kdf.iterations)
             expectedKDF = kdf
         }
@@ -235,7 +238,6 @@ enum FugueV2WebDAVSyncEngine {
         let migrateNames = remoteInfo?.manifest.usesKeyedBlobNames != true
         var pushStats = FugueV2SyncPushStats()
 
-        let directoryPath = "\(root)/\(FugueV2Constants.blobsDirectoryName)"
         let knownHere = migrateNames || overwriteUnconditionally ? [] : knownRemoteBlobs.intersection(partitioned.blobDigests)
         let previousTags = predecessor?.retention?.verifiedBlobTags ?? [:]
         var nextTags: [String: String] = [:]
@@ -246,18 +248,14 @@ enum FugueV2WebDAVSyncEngine {
         if knownHere.count >= 8 {
             try await validateConfiguration()
             let names = Set(knownHere.map { FugueV2Crypto.blobFileName($0, key: key, keyed: true) })
-            listed = try await WebDAVSyncService.listedBlobs(serverURL: serverURL, directoryPath: directoryPath, wanted: names,
-                                                            username: username, password: password, session: session)
+            listed = try await transport.listedBlobs(directory: FugueV2Constants.blobsDirectoryName, wanted: names)
         }
 
-        @Sendable func readBack(_ path: String, maxBytes: Int = BackupService.maximumFileBytes) async throws -> (Data, WebDAVRemoteMetadata) {
+        @Sendable func readBack(_ relPath: String, maxBytes: Int = BackupService.maximumFileBytes) async throws -> (Data, WebDAVRemoteMetadata) {
             try Task.checkCancellation()
             try await validateConfiguration()
             do {
-                let (bytes, metadata) = try await WebDAVSyncService.downloadRawData(
-                    serverURL: serverURL, remotePath: path, username: username, password: password,
-                    maxBytes: maxBytes, session: session
-                )
+                let (bytes, metadata) = try await transport.download(relativePath: relPath, maxBytes: maxBytes)
                 try await validateConfiguration()
                 guard !metadata.wasRedirected else { throw WebDAVSyncError.unverifiedPublication }
                 return (bytes, metadata)
@@ -268,28 +266,17 @@ enum FugueV2WebDAVSyncEngine {
             }
         }
 
-        @Sendable func verifyBlob(_ path: String, digest: String, maxBytes: Int = BackupService.maximumFileBytes) async throws -> String? {
-            let (sealed, metadata) = try await readBack(path, maxBytes: maxBytes)
+        @Sendable func verifyBlob(_ relPath: String, digest: String, maxBytes: Int = BackupService.maximumFileBytes) async throws -> String? {
+            let (sealed, metadata) = try await readBack(relPath, maxBytes: maxBytes)
             guard let bytes = try? FugueV2Crypto.openBlob(sealed, digest: digest, using: key),
                   FugueV2Crypto.sha256Hex(of: bytes) == digest else { throw WebDAVSyncError.unverifiedPublication }
             return metadata.exactStrongETag
         }
 
-        // Small, positively listed objects can be read in batches. Uploads and large object
+        // Small, positively listed objects can be verified in batches. Uploads and large object
         // reads stay serial, so concurrent verification has a fixed response memory budget.
         let parallelBlobLimit = 2 * 1024 * 1024
-        let parallelReads = 4
-        var batch: [(path: String, digest: String)] = []
-        func verifyBatch(_ objects: [(path: String, digest: String)]) async throws {
-            try await withThrowingTaskGroup(of: (String, String?).self) { group in
-                for object in objects {
-                    group.addTask {
-                        (object.digest, try await verifyBlob(object.path, digest: object.digest, maxBytes: parallelBlobLimit + 64))
-                    }
-                }
-                for try await (digest, tag) in group { recordTag(tag, for: digest) }
-            }
-        }
+        var smallVerifyCandidates: [(relPath: String, digest: String)] = []
 
         // 1. Verify reusable immutable blobs and repair confirmed gaps in the remote directory.
         for digest in partitioned.blobDigests {
@@ -297,7 +284,7 @@ enum FugueV2WebDAVSyncEngine {
             try await validateConfiguration()
             let lower = digest.lowercased()
             let name = FugueV2Crypto.blobFileName(lower, key: key, keyed: true)
-            let blobPath = "\(directoryPath)/\(name)"
+            let relPath = "\(FugueV2Constants.blobsDirectoryName)/\(name)"
             if let entry = listed[name] {
                 if let tag = entry.etag, tag == previousTags[lower] {
                     recordTag(tag, for: lower)
@@ -307,68 +294,56 @@ enum FugueV2WebDAVSyncEngine {
                 if let localFile = try? casStore.fileURL(forDigest: lower),
                    let size = try? localFile.resourceValues(forKeys: [.fileSizeKey]).fileSize,
                    size <= parallelBlobLimit {
-                    batch.append((blobPath, lower))
-                    if batch.count == parallelReads {
-                        try await verifyBatch(batch)
-                        pushStats.skippedBlobCount += batch.count
-                        batch.removeAll(keepingCapacity: true)
-                    }
+                    smallVerifyCandidates.append((relPath, lower))
                     continue
                 }
-                recordTag(try await verifyBlob(blobPath, digest: lower), for: lower)
+                recordTag(try await verifyBlob(relPath, digest: lower), for: lower)
                 pushStats.skippedBlobCount += 1
                 continue
             }
             if knownHere.contains(lower) {
-                let found = try await WebDAVSyncService.fetchRemoteMetadata(
-                    serverURL: serverURL, remotePath: blobPath, username: username, password: password, session: session
-                )
+                let found = try await transport.fetchMetadata(relativePath: relPath)
                 if found.exists {
                     if let tag = found.exactStrongETag, tag == previousTags[lower] {
                         recordTag(tag, for: lower)
                     } else {
-                        recordTag(try await verifyBlob(blobPath, digest: lower), for: lower)
+                        recordTag(try await verifyBlob(relPath, digest: lower), for: lower)
                     }
                     pushStats.skippedBlobCount += 1
                     continue
                 }
             }
-            guard let rawBlob = casStore.loadData(forDigest: lower), FugueV2Crypto.sha256Hex(of: rawBlob) == lower else {
-                throw BackupError.unrecognizedFormat
-            }
-            let sealedBlob = try FugueV2Crypto.sealBlob(rawBlob, digest: lower, using: key)
+            let sealedBlob = try FugueV2SyncSupport.loadAndSealBlob(digest: lower, casStore: casStore, key: key)
             try await validateConfiguration()
-            _ = try await WebDAVSyncService.uploadRawData(
+            _ = try await transport.upload(
                 sealedBlob,
                 contentType: "application/octet-stream",
-                serverURL: serverURL,
-                remotePath: blobPath,
-                username: username,
-                password: password,
-                directories: directories,
-                validateConfiguration: validateConfiguration,
-                session: session
+                relativePath: relPath,
+                validateConfiguration: validateConfiguration
             )
-            recordTag(try await verifyBlob(blobPath, digest: lower), for: lower)
+            recordTag(try await verifyBlob(relPath, digest: lower), for: lower)
             pushStats.uploadedBlobCount += 1
         }
-        if !batch.isEmpty {
-            try await verifyBatch(batch)
-            pushStats.skippedBlobCount += batch.count
+        if !smallVerifyCandidates.isEmpty {
+            let verified = try await FugueV2SyncSupport.runBoundedConcurrency(smallVerifyCandidates, maxConcurrency: 4) { item in
+                (item.digest, try await verifyBlob(item.relPath, digest: item.digest, maxBytes: parallelBlobLimit + 64))
+            }
+            for (digest, tag) in verified {
+                recordTag(tag, for: digest)
+            }
+            pushStats.skippedBlobCount += smallVerifyCandidates.count
         }
 
         var activeRevisions: [WebDAVRevisionRetention.Revision] = []
         var publishedBodyTags: [WebDAVRevisionKind: String] = [:]
         func putRevision(_ kind: WebDAVRevisionKind, digest: String, data: Data, aadContext: String) async throws -> Bool {
             try await validateConfiguration()
-            let path = "\(root)/\(kind.fileName(digest: digest))"
+            let relPath = kind.fileName(digest: digest)
             let identity = partitioned.revisionIDs[kind]
             if let predecessor, predecessor.manifest.usesRevisionPaths == true, kind.digest(in: predecessor.manifest) == digest {
-                let existing = try await WebDAVSyncService.fetchRemoteMetadata(
-                    serverURL: serverURL, remotePath: path, username: username, password: password, session: session
-                )
+                let existing = try await transport.fetchMetadata(relativePath: relPath)
                 if existing.exists {
-                    let (sealed, observed) = try await readBack(path)
+                    let (sealed, observed) = try await readBack(relPath)
                     guard let bytes = try? FugueV2Crypto.openAndDecompress(sealed, using: key, aadContext: aadContext, maxBytes: data.count),
                           FugueV2Crypto.sha256Hex(of: bytes) == digest else { throw WebDAVSyncError.unverifiedPublication }
                     let observedTag = observed.exactStrongETag
@@ -385,12 +360,14 @@ enum FugueV2WebDAVSyncEngine {
             }
             try await validateConfiguration()
             let encrypted = try FugueV2Crypto.compressAndSeal(data, using: key, aadContext: aadContext)
-            let uploaded = try await WebDAVSyncService.uploadRawData(
-                encrypted, contentType: "application/octet-stream", serverURL: serverURL, remotePath: path,
-                username: username, password: password, ifNoneMatchStar: identity != nil, directories: directories,
-                validateConfiguration: validateConfiguration, session: session
+            let uploaded = try await transport.upload(
+                encrypted,
+                contentType: "application/octet-stream",
+                relativePath: relPath,
+                ifNoneMatchStar: identity != nil,
+                validateConfiguration: validateConfiguration
             )
-            let (stored, observed) = try await readBack(path, maxBytes: encrypted.count)
+            let (stored, observed) = try await readBack(relPath, maxBytes: encrypted.count)
             guard stored == encrypted else { throw WebDAVSyncError.unverifiedPublication }
             let verifiedTag = observed.exactStrongETag == uploaded.exactStrongETag ? observed.exactStrongETag : nil
             publishedBodyTags[kind] = verifiedTag
@@ -419,40 +396,28 @@ enum FugueV2WebDAVSyncEngine {
         var retention = previousRetention.observingRetirements(on: serverDate)
             .advancing(to: committedManifest, active: activeRevisions, canRetirePrevious: predecessor != nil)
         retention.verifiedBlobTags = nextTags.isEmpty ? nil : nextTags
-        let candidates = await prepareRevisionCleanup(
-            &retention, serverDate: serverDate, serverURL: serverURL, root: root, username: username, password: password,
-            validateConfiguration: validateConfiguration, session: session
-        )
+        let candidates = await prepareRevisionCleanup(&retention, serverDate: serverDate, transport: transport, validateConfiguration: validateConfiguration)
         let lineage = WebDAVSnapshotLineage.successor(of: remoteInfo?.snapshotLineage, localCheckpoint: localCheckpoint)
         let manifestEnc = try FugueV2Crypto.compressAndSeal(
             try encoder.encode(WebDAVManifestDocument(manifest: committedManifest, revisionRetention: retention, snapshotLineage: lineage)),
             using: key,
             aadContext: "revisioned-manifest"
         )
-        let tempManifestURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("fugue-v2-manifest-\(UUID().uuidString).enc")
-        try manifestEnc.write(to: tempManifestURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        defer { try? FileManager.default.removeItem(at: tempManifestURL) }
 
         try await validateConfiguration()
-        _ = try await WebDAVSyncService.uploadRawFile(
-            tempManifestURL,
+        _ = try await transport.upload(
+            manifestEnc,
             contentType: "application/octet-stream",
-            serverURL: serverURL,
-            remotePath: manifestPath,
-            username: username,
-            password: password,
+            relativePath: FugueV2Constants.manifestEncryptedFileName,
             ifMatchETag: (!overwriteUnconditionally && expectedManifestMeta.exists) ? expectedManifestMeta.etag : nil,
             ifUnmodifiedSince: (!overwriteUnconditionally && expectedManifestMeta.exists) ? expectedManifestMeta.lastModified : nil,
             ifNoneMatchStar: !overwriteUnconditionally && !expectedManifestMeta.exists,
             writeLock: writeLock,
-            directories: directories,
-            validateConfiguration: validateConfiguration,
-            session: session
+            validateConfiguration: validateConfiguration
         )
-        let (storedManifest, putMeta) = try await readBack(manifestPath, maxBytes: manifestEnc.count)
+        let (storedManifest, putMeta) = try await readBack(FugueV2Constants.manifestEncryptedFileName, maxBytes: manifestEnc.count)
         guard storedManifest == manifestEnc else { throw WebDAVSyncError.unverifiedPublication }
-        let (storedKDF, _) = try await readBack(kdfPath, maxBytes: 4096)
+        let (storedKDF, _) = try await readBack(FugueV2Constants.kdfFileName, maxBytes: 4096)
         guard (try? JSONDecoder().decode(FugueV2KDFDocument.self, from: storedKDF)) == expectedKDF else {
             throw WebDAVSyncError.unverifiedPublication
         }
@@ -460,8 +425,7 @@ enum FugueV2WebDAVSyncEngine {
         if putMeta.exactStrongETag != predecessor?.metadata.exactStrongETag {
             await reclaimRetiredRevisions(
                 candidates, after: putMeta, manifest: committedManifest, publishedBodyTags: publishedBodyTags,
-                serverURL: serverURL, root: root, username: username, password: password,
-                validateConfiguration: validateConfiguration, session: session
+                transport: transport, validateConfiguration: validateConfiguration
             )
         }
         return (putMeta, committedManifest, pushStats, lineage.id)
@@ -476,18 +440,14 @@ enum FugueV2WebDAVSyncEngine {
     }
 
     private static func prepareRevisionCleanup(
-        _ retention: inout WebDAVRevisionRetention, serverDate: Date?, serverURL: String, root: String,
-        username: String, password: String, validateConfiguration: @MainActor @Sendable () throws -> Void,
-        session: URLSession?
+        _ retention: inout WebDAVRevisionRetention, serverDate: Date?, transport: WebDAVObjectTransport,
+        validateConfiguration: @MainActor @Sendable () throws -> Void
     ) async -> [WebDAVRevisionRetention.Retired] {
         var matching: [WebDAVRevisionRetention.Retired] = []
         for candidate in retention.candidates(on: serverDate) {
             do {
                 try await validateConfiguration()
-                let file = try await WebDAVSyncService.fetchRemoteMetadata(
-                    serverURL: serverURL, remotePath: "\(root)/\(candidate.revision.fileName)", username: username,
-                    password: password, timeout: 5, session: session
-                )
+                let file = try await transport.fetchMetadata(relativePath: candidate.revision.fileName, timeout: 5)
                 guard !file.wasRedirected else { break }
                 if !file.exists || (WebDAVSyncService.isStrongETag(file.etag) && file.etag != candidate.revision.etag) {
                     // Already cleaned up, or replaced with other bytes. Never claim that new object.
@@ -504,9 +464,8 @@ enum FugueV2WebDAVSyncEngine {
 
     private static func reclaimRetiredRevisions(
         _ candidates: [WebDAVRevisionRetention.Retired], after publication: WebDAVRemoteMetadata,
-        manifest: FugueV2Manifest, publishedBodyTags: [WebDAVRevisionKind: String], serverURL: String, root: String,
-        username: String, password: String, validateConfiguration: @MainActor @Sendable () throws -> Void,
-        session: URLSession?
+        manifest: FugueV2Manifest, publishedBodyTags: [WebDAVRevisionKind: String],
+        transport: WebDAVObjectTransport, validateConfiguration: @MainActor @Sendable () throws -> Void
     ) async {
         guard let first = candidates.first, let etag = publication.exactStrongETag else { return }
         do {
@@ -514,34 +473,22 @@ enum FugueV2WebDAVSyncEngine {
                 guard let digest = kind.digest(in: manifest) else { continue }
                 guard let expectedTag = publishedBodyTags[kind] else { return }
                 try await validateConfiguration()
-                let live = try await WebDAVSyncService.fetchRemoteMetadata(
-                    serverURL: serverURL, remotePath: "\(root)/\(kind.fileName(digest: digest))", username: username,
-                    password: password, timeout: 5, session: session
-                )
+                let live = try await transport.fetchMetadata(relativePath: kind.fileName(digest: digest), timeout: 5)
                 guard live.exactStrongETag == expectedTag else { return }
             }
             try await validateConfiguration()
             // Do not read this from the PUT request clock or from the local device. A fresh
             // HEAD verifies both the just-published representation and the server's grace period.
-            let current = try await WebDAVSyncService.fetchRemoteMetadata(
-                serverURL: serverURL, remotePath: "\(root)/\(FugueV2Constants.manifestEncryptedFileName)", username: username,
-                password: password, timeout: 5, session: session
-            )
+            let current = try await transport.fetchMetadata(relativePath: FugueV2Constants.manifestEncryptedFileName, timeout: 5)
             guard current.exactStrongETag == etag, let now = current.serverDate else { return }
             try await validateConfiguration()
-            guard try await WebDAVSyncService.verifiesRetirementPrecondition(
-                first.revision, serverURL: serverURL, root: root, username: username, password: password,
-                manifestETag: etag, session: session
-            ) else { return }
+            guard try await transport.verifiesRetirementPrecondition(first.revision, manifestETag: etag) else { return }
             for candidate in candidates {
                 guard let observed = candidate.observedInactiveAt,
                       now.timeIntervalSince(observed) >= WebDAVRevisionRetention.minimumRetirementAge,
                       candidate.revision.kind.digest(in: manifest) != candidate.revision.digest else { continue }
                 try await validateConfiguration()
-                try await WebDAVSyncService.deleteRetiredRevision(
-                    candidate.revision, serverURL: serverURL, root: root, username: username, password: password,
-                    manifestETag: etag, session: session
-                )
+                try await transport.deleteRetiredRevision(candidate.revision, manifestETag: etag)
             }
         } catch {
             // The published snapshot is independent of cleanup. Retry from the next authenticated manifest.
@@ -561,19 +508,24 @@ enum FugueV2WebDAVSyncEngine {
         validateSnapshot: @MainActor @Sendable (WebDAVSnapshotLineage?) throws -> Void = { _ in },
         session: URLSession? = nil
     ) async throws -> FugueV2SyncPullResult {
+        let transport = WebDAVObjectTransport(
+            serverURL: serverURL,
+            root: v2DirectoryPath(from: remotePath),
+            username: username,
+            password: password,
+            session: session
+        )
         func currentManifest() async throws -> RemoteManifest {
-            guard let fetched = try await fetchManifest(
-                serverURL: serverURL, remotePath: remotePath, username: username, password: password,
-                passphrase: passphrase, session: session
-            ) else { throw WebDAVSyncError.remoteNotFound }
+            guard let fetched = try await fetchManifest(transport: transport, passphrase: passphrase) else {
+                throw WebDAVSyncError.remoteNotFound
+            }
             return fetched
         }
 
         func read(_ fetched: RemoteManifest) async throws -> FugueV2SyncPullResult {
             try await validateSnapshot(fetched.snapshotLineage)
-            return try await readSnapshot(fetched, serverURL: serverURL, root: v2DirectoryPath(from: remotePath),
-                                   username: username, password: password, cachedColdDigest: cachedColdDigest,
-                                   cachedColdPlainData: cachedColdPlainData, coldCache: coldCache, casStore: casStore, session: session)
+            return try await readSnapshot(fetched, transport: transport, cachedColdDigest: cachedColdDigest,
+                                          cachedColdPlainData: cachedColdPlainData, coldCache: coldCache, casStore: casStore)
         }
 
         let fetched = try await currentManifest()
@@ -597,18 +549,15 @@ enum FugueV2WebDAVSyncEngine {
     }
 
     private static func readSnapshot(
-        _ fetched: RemoteManifest, serverURL: String, root: String, username: String, password: String,
+        _ fetched: RemoteManifest, transport: WebDAVObjectTransport,
         cachedColdDigest: String?, cachedColdPlainData: Data?, coldCache: WebDAVColdArchiveCache?,
-        casStore: CASBlobStore, session: URLSession?
+        casStore: CASBlobStore
     ) async throws -> FugueV2SyncPullResult {
         let versioned = fetched.manifest.usesRevisionPaths == true
         func downloadRevision(_ kind: WebDAVRevisionKind, digest: String, legacyName: String) async throws -> Data {
             let name = versioned ? kind.fileName(digest: digest) : legacyName
             do {
-                let (data, _) = try await WebDAVSyncService.downloadRawData(
-                    serverURL: serverURL, remotePath: "\(root)/\(name)", username: username, password: password, session: session
-                )
-                return data
+                return try await transport.download(relativePath: name).0
             } catch WebDAVSyncError.remoteNotFound where versioned {
                 throw MissingRevision(kind: kind)
             }
@@ -621,23 +570,30 @@ enum FugueV2WebDAVSyncEngine {
         let coldRaw: Data?
         var reusedCold = false
         if let remoteColdDigest = fetched.manifest.coldRevisionDigest {
-            let maxBytes = FugueV2Constants.maximumArchiveBytes - hotRaw.count
-            let scope = try retentionScope(serverURL: serverURL, manifestPath: "\(root)/\(FugueV2Constants.manifestEncryptedFileName)", username: username)
-            if let cachedColdDigest, cachedColdDigest == remoteColdDigest, let cachedColdPlainData,
-               cachedColdPlainData.count <= maxBytes, FugueV2Crypto.sha256Hex(of: cachedColdPlainData) == remoteColdDigest {
-                coldRaw = cachedColdPlainData
-                reusedCold = true
-            } else if let cached = coldCache?.read(scope: scope, digest: remoteColdDigest, key: fetched.key, limit: maxBytes) {
-                coldRaw = cached
-                reusedCold = true
-            } else {
-                let coldEnc = try await downloadRevision(.cold, digest: remoteColdDigest,
-                                                         legacyName: FugueV2Constants.coldArchiveEncryptedFileName)
-                let bytes = try FugueV2Crypto.openAndDecompress(coldEnc, using: fetched.key, aadContext: "cold-archive", maxBytes: maxBytes)
-                guard FugueV2Crypto.sha256Hex(of: bytes) == remoteColdDigest else { throw FugueV2CryptoError.invalidManifest }
-                coldCache?.store(coldEnc, scope: scope, digest: remoteColdDigest)
-                coldRaw = bytes
+            let maxBytes = max(0, FugueV2Constants.maximumArchiveBytes - hotRaw.count)
+            let scope = try retentionScope(
+                serverURL: transport.serverURL,
+                manifestPath: transport.fullPath(for: FugueV2Constants.manifestEncryptedFileName),
+                username: transport.username
+            )
+            let resolved = try await FugueV2SyncSupport.resolveColdArchive(
+                digest: remoteColdDigest,
+                key: fetched.key,
+                maxBytes: maxBytes,
+                cachedDigest: cachedColdDigest,
+                cachedPlainData: cachedColdPlainData,
+                coldCache: coldCache,
+                cacheScope: scope,
+                mismatchError: FugueV2CryptoError.invalidManifest
+            ) {
+                try await downloadRevision(
+                    .cold,
+                    digest: remoteColdDigest,
+                    legacyName: FugueV2Constants.coldArchiveEncryptedFileName
+                )
             }
+            coldRaw = resolved.data
+            reusedCold = resolved.reusedCache
         } else {
             coldRaw = nil
         }
@@ -660,18 +616,12 @@ enum FugueV2WebDAVSyncEngine {
                 continue
             }
             let name = FugueV2Crypto.blobFileName(lower, key: fetched.key, keyed: fetched.manifest.usesKeyedBlobNames == true)
-            let (encBlob, metadata) = try await WebDAVSyncService.downloadRawData(
-                serverURL: serverURL,
-                remotePath: "\(root)/\(FugueV2Constants.blobsDirectoryName)/\(name)",
-                username: username,
-                password: password,
-                maxBytes: BackupService.maximumFileBytes, session: session
+            let (encBlob, metadata) = try await transport.download(
+                relativePath: "\(FugueV2Constants.blobsDirectoryName)/\(name)",
+                maxBytes: BackupService.maximumFileBytes
             )
             guard !metadata.wasRedirected else { throw WebDAVSyncError.unverifiedPublication }
-            let raw = try FugueV2Crypto.openBlob(encBlob, digest: lower, using: fetched.key)
-            guard FugueV2Crypto.sha256Hex(of: raw) == lower else {
-                throw EncryptedBackupError.wrongPasswordOrCorrupted
-            }
+            let raw = try FugueV2SyncSupport.openVerifiedBlob(encBlob, digest: lower, key: fetched.key)
             // Each staged object is released after installation. Leave room for the one
             // additional copy required by the CAS atomic write during that pass.
             largestStagedBlob = max(largestStagedBlob, raw.count)

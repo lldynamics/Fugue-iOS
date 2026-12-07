@@ -37,4 +37,142 @@ enum ChatExecutionUtilities {
         guard message.errorMessage == nil else { return .failed }
         return message.latestRequest?.status == .succeeded || !message.content.isEmpty || !message.attachments.isEmpty ? .succeeded : .failed
     }
+
+    /// Streams a background utility LLM request (summary, title, friend memory) while recording a
+    /// `RequestRecord` attempt ledger entry and handling retries, cancellation, and error mapping.
+    @MainActor
+    static func collectLedgeredStream<Result>(
+        request: LLMChatRequest,
+        target: ResolvedModelTarget,
+        spec: ModelSpec?,
+        conversationID: UUID,
+        messageID: UUID,
+        kind: RequestKind,
+        ledgerContext: ModelContext?,
+        requireLedgerPersistence: Bool = false,
+        maxBytes: Int? = nil,
+        revalidateAfterStream: Bool = false,
+        allowAbnormalNonEmpty: Bool = false,
+        preserveRawText: Bool = false,
+        minimumElapsedMs: Int = 0,
+        rejectToolCalls: Bool = true,
+        stream: @escaping @Sendable (LLMChatRequest) -> AsyncThrowingStream<LLMStreamEvent, Error>,
+        parse: (String) -> Result?
+    ) async throws -> Result? {
+        defer {
+            if let ledgerContext, ledgerContext.hasChanges {
+                try? ledgerContext.save()
+            }
+        }
+
+        var record: RequestRecord?
+        var started = ContinuousClock.now
+        var collected = ""
+        var abnormalFinish = false
+
+        do {
+            try Task.checkCancellation()
+            try request.validateBeforeSending?()
+            if let ledgerContext {
+                let created = RequestRecord(
+                    target: target,
+                    spec: spec,
+                    conversationID: conversationID,
+                    messageID: messageID,
+                    kind: kind
+                )
+                ledgerContext.insert(created)
+                if allowAbnormalNonEmpty {
+                    record = created
+                } else {
+                    do {
+                        try ledgerContext.save()
+                        record = created
+                    } catch {
+                        ledgerContext.delete(created)
+                        if requireLedgerPersistence {
+                            return nil
+                        }
+                    }
+                }
+            }
+            started = ContinuousClock.now
+            for try await event in stream(request) {
+                try Task.checkCancellation()
+                let elapsed = max(minimumElapsedMs, milliseconds(started.duration(to: .now)))
+                record?.observe(event, elapsedMs: elapsed)
+                switch event {
+                case .retrying(let status):
+                    if let ledgerContext, let current = record {
+                        let retried = current.startRetry(
+                            after: status,
+                            elapsedMs: elapsed,
+                            target: target,
+                            spec: spec,
+                            in: ledgerContext
+                        )
+                        record = retried
+                        if !allowAbnormalNonEmpty {
+                            if requireLedgerPersistence {
+                                try ledgerContext.save()
+                            } else {
+                                try? ledgerContext.save()
+                            }
+                        }
+                    }
+                    started = .now
+                    collected = ""
+                    abnormalFinish = false
+                case .contentDelta(let delta):
+                    if let maxBytes {
+                        guard collected.utf8.count + delta.utf8.count <= maxBytes else {
+                            throw LLMError.interruptedStream
+                        }
+                    }
+                    collected += delta
+                case .finished:
+                    abnormalFinish = true
+                case .toolCall:
+                    if rejectToolCalls {
+                        throw LLMError.unavailableTool
+                    }
+                default:
+                    break
+                }
+            }
+            try Task.checkCancellation()
+            if revalidateAfterStream {
+                try request.validateBeforeSending?()
+            }
+        } catch {
+            if let record {
+                let elapsed = max(minimumElapsedMs, milliseconds(started.duration(to: .now)))
+                if Task.isCancelled || isCancellation(error) {
+                    record.finish(.cancelled, elapsedMs: elapsed)
+                } else {
+                    if case LLMError.httpError(let status, _) = error {
+                        record.httpStatus = status
+                    }
+                    if record.status == .running || !allowAbnormalNonEmpty {
+                        record.finish(abnormalFinish && allowAbnormalNonEmpty ? .incomplete : .failed, elapsedMs: elapsed)
+                    }
+                }
+            }
+            throw error
+        }
+
+        let totalMs = max(minimumElapsedMs, milliseconds(started.duration(to: .now)))
+        let cleaned = collected.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsed: Result?
+        let status: RequestStatus
+        if allowAbnormalNonEmpty {
+            parsed = cleaned.isEmpty ? nil : parse(preserveRawText ? collected : cleaned)
+            status = parsed == nil ? (abnormalFinish ? .incomplete : .failed) : .succeeded
+        } else {
+            parsed = abnormalFinish ? nil : parse(preserveRawText ? collected : cleaned)
+            status = abnormalFinish ? .incomplete : (parsed == nil ? .failed : .succeeded)
+        }
+        record?.finish(status, elapsedMs: totalMs)
+        return parsed
+    }
 }

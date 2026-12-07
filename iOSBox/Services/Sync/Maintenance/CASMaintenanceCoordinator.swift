@@ -110,7 +110,7 @@ enum CASMaintenanceCoordinator {
             } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
                 files = []
             }
-            for file in files where file.pathExtension == "json" {
+            for file in files where file.pathExtension == "json" && !file.lastPathComponent.contains(".corrupt-") {
                 try Task.checkCancellation()
                 let draft = try JSONDecoder().decode(ChatDraft.self, from: Data(contentsOf: file))
                 for attachment in draft.attachments { referenced.formUnion(attachment.referencedCASDigests()) }

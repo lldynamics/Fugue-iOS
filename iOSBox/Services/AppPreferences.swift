@@ -94,6 +94,7 @@ final class AppPreferences {
         static let webDAVLastRemoteModifiedEpoch = "iosbox.pref.webDAVLastRemoteModifiedEpoch"
         static let webDAVLastAutoSyncSummary = "iosbox.pref.webDAVLastAutoSyncSummary"
         static let webDAVWorkspaceChangeID = "iosbox.pref.webDAVWorkspaceChangeID"
+        static let webDAVUsesBoundCredentials = "iosbox.pref.webDAVUsesBoundCredentials"
         static let appLockEnabled = "iosbox.pref.appLockEnabled"
         static let appLockGraceSeconds = "iosbox.pref.appLockGraceSeconds"
         static let privacyBlurOnBackground = "iosbox.pref.privacyBlurOnBackground"
@@ -109,6 +110,11 @@ final class AppPreferences {
         static let toolRoundLimit = "iosbox.pref.toolRoundLimit"
         static let compactKnowledgeReferences = "iosbox.pref.compactKnowledgeReferences"
         static let mediaMessageLimit = "iosbox.pref.mediaMessageLimit"
+        static let historyTextBudget = "iosbox.pref.historyTextBudget"
+        static let relevantMemoryOnly = "iosbox.pref.relevantMemoryOnly"
+        static let deduplicateToolResults = "iosbox.pref.deduplicateToolResults"
+        static let batchRollingSummaries = "iosbox.pref.batchRollingSummaries"
+        static let excerptHistoricalDocuments = "iosbox.pref.excerptHistoricalDocuments"
         static let imageUploadQuality = ImageUploadQuality.defaultsKey
         static let activeWebSearchEngine = WebSearchClient.activeEngineDefaultsKey
         static let searxngBaseURL = WebSearchClient.searxngBaseURLDefaultsKey
@@ -125,6 +131,24 @@ final class AppPreferences {
             tokenSavingsPreset = .custom
             defaults.set(TokenSavingsPreset.custom.rawValue, forKey: Keys.tokenSavingsPreset)
         }
+    }
+
+    private func persistTrimmed(_ value: String, fallback: String? = nil, key: String) {
+        let clean = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        defaults.set((clean.isEmpty ? fallback : clean) ?? clean, forKey: key)
+    }
+
+    private func persistDate(_ date: Date?, key: String) {
+        if let date {
+            defaults.set(date.timeIntervalSince1970, forKey: key)
+        } else {
+            defaults.removeObject(forKey: key)
+        }
+    }
+
+    private func persistWebDAVField(_ value: String, previous: String, fallback: String? = nil, key: String) {
+        if previous != value { didChangeWebDAVConfiguration() }
+        persistTrimmed(value, fallback: fallback, key: key)
     }
 
     func selectTokenSavingsPreset(_ preset: TokenSavingsPreset) {
@@ -145,63 +169,27 @@ final class AppPreferences {
         defaults.set(preset.rawValue, forKey: Keys.tokenSavingsPreset)
     }
 
-    var friendMemoryInterval: Int {
-        didSet { persistTokenOption(friendMemoryInterval, previous: oldValue, key: Keys.friendMemoryInterval) }
-    }
-    var toolRoundLimit: Int {
-        didSet { persistTokenOption(toolRoundLimit, previous: oldValue, key: Keys.toolRoundLimit) }
-    }
-    var compactKnowledgeReferences: Bool {
-        didSet { persistTokenOption(compactKnowledgeReferences, previous: oldValue, key: Keys.compactKnowledgeReferences) }
-    }
+    var friendMemoryInterval: Int { didSet { persistTokenOption(friendMemoryInterval, previous: oldValue, key: Keys.friendMemoryInterval) } }
+    var toolRoundLimit: Int { didSet { persistTokenOption(toolRoundLimit, previous: oldValue, key: Keys.toolRoundLimit) } }
+    var compactKnowledgeReferences: Bool { didSet { persistTokenOption(compactKnowledgeReferences, previous: oldValue, key: Keys.compactKnowledgeReferences) } }
     var automaticPassageLimit: Int { compactKnowledgeReferences ? 2 : 4 }
     var toolPassageLimit: Int { compactKnowledgeReferences ? 2 : 5 }
-    var mediaMessageLimit: Int {
-        didSet { persistTokenOption(mediaMessageLimit, previous: oldValue, key: Keys.mediaMessageLimit) }
-    }
-    var historyTextBudget: Int {
-        didSet { persistTokenOption(historyTextBudget, previous: oldValue, key: "iosbox.pref.historyTextBudget") }
-    }
-    var relevantMemoryOnly: Bool {
-        didSet { persistTokenOption(relevantMemoryOnly, previous: oldValue, key: "iosbox.pref.relevantMemoryOnly") }
-    }
-    var deduplicateToolResults: Bool {
-        didSet { persistTokenOption(deduplicateToolResults, previous: oldValue, key: "iosbox.pref.deduplicateToolResults") }
-    }
-    var batchRollingSummaries: Bool {
-        didSet { persistTokenOption(batchRollingSummaries, previous: oldValue, key: "iosbox.pref.batchRollingSummaries") }
-    }
-    var excerptHistoricalDocuments: Bool {
-        didSet { persistTokenOption(excerptHistoricalDocuments, previous: oldValue, key: "iosbox.pref.excerptHistoricalDocuments") }
-    }
+    var mediaMessageLimit: Int { didSet { persistTokenOption(mediaMessageLimit, previous: oldValue, key: Keys.mediaMessageLimit) } }
+    var historyTextBudget: Int { didSet { persistTokenOption(historyTextBudget, previous: oldValue, key: Keys.historyTextBudget) } }
+    var relevantMemoryOnly: Bool { didSet { persistTokenOption(relevantMemoryOnly, previous: oldValue, key: Keys.relevantMemoryOnly) } }
+    var deduplicateToolResults: Bool { didSet { persistTokenOption(deduplicateToolResults, previous: oldValue, key: Keys.deduplicateToolResults) } }
+    var batchRollingSummaries: Bool { didSet { persistTokenOption(batchRollingSummaries, previous: oldValue, key: Keys.batchRollingSummaries) } }
+    var excerptHistoricalDocuments: Bool { didSet { persistTokenOption(excerptHistoricalDocuments, previous: oldValue, key: Keys.excerptHistoricalDocuments) } }
 
-    var simpleDailyMode: Bool {
-        didSet { defaults.set(simpleDailyMode, forKey: Keys.simpleDailyMode) }
-    }
-
-    var hardwareKeyboardReturnToSend: Bool {
-        didSet { defaults.set(hardwareKeyboardReturnToSend, forKey: Keys.hardwareKeyboardReturnToSend) }
-    }
+    var simpleDailyMode: Bool { didSet { defaults.set(simpleDailyMode, forKey: Keys.simpleDailyMode) } }
+    var hardwareKeyboardReturnToSend: Bool { didSet { defaults.set(hardwareKeyboardReturnToSend, forKey: Keys.hardwareKeyboardReturnToSend) } }
 
     var monthlyBudgetLimit: Double {
-        didSet {
-            let clean = (monthlyBudgetLimit.isFinite && monthlyBudgetLimit > 0) ? monthlyBudgetLimit : 0
-            defaults.set(clean, forKey: Keys.monthlyBudgetLimit)
-        }
+        didSet { defaults.set((monthlyBudgetLimit.isFinite && monthlyBudgetLimit > 0) ? monthlyBudgetLimit : 0, forKey: Keys.monthlyBudgetLimit) }
     }
-
-    var monthlyBudgetCurrency: String {
-        didSet {
-            let clean = monthlyBudgetCurrency.trimmingCharacters(in: .whitespacesAndNewlines)
-            defaults.set(clean.isEmpty ? "USD" : clean, forKey: Keys.monthlyBudgetCurrency)
-        }
-    }
-
+    var monthlyBudgetCurrency: String { didSet { persistTrimmed(monthlyBudgetCurrency, fallback: "USD", key: Keys.monthlyBudgetCurrency) } }
     var monthlyBudgetAlertRatio: Double {
-        didSet {
-            let clean = min(max(monthlyBudgetAlertRatio.isFinite ? monthlyBudgetAlertRatio : 0.8, 0.5), 0.95)
-            defaults.set(clean, forKey: Keys.monthlyBudgetAlertRatio)
-        }
+        didSet { defaults.set(min(max(monthlyBudgetAlertRatio.isFinite ? monthlyBudgetAlertRatio : 0.8, 0.5), 0.95), forKey: Keys.monthlyBudgetAlertRatio) }
     }
 
     private(set) var webDAVConfigurationGeneration: UInt64 = 0
@@ -209,41 +197,16 @@ final class AppPreferences {
     func didChangeWebDAVConfiguration() { webDAVConfigurationGeneration &+= 1 }
 
     var webDAVUsesBoundCredentials: Bool {
-        get { defaults.bool(forKey: "iosbox.pref.webDAVUsesBoundCredentials") }
-        set { defaults.set(newValue, forKey: "iosbox.pref.webDAVUsesBoundCredentials") }
+        get { defaults.bool(forKey: Keys.webDAVUsesBoundCredentials) }
+        set { defaults.set(newValue, forKey: Keys.webDAVUsesBoundCredentials) }
     }
 
-    var webDAVServerURL: String {
-        didSet {
-            if oldValue != webDAVServerURL { didChangeWebDAVConfiguration() }
-            defaults.set(webDAVServerURL.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Keys.webDAVServerURL)
-        }
-    }
-
-    var webDAVUsername: String {
-        didSet {
-            if oldValue != webDAVUsername { didChangeWebDAVConfiguration() }
-            defaults.set(webDAVUsername.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Keys.webDAVUsername)
-        }
-    }
-
+    var webDAVServerURL: String { didSet { persistWebDAVField(webDAVServerURL, previous: oldValue, key: Keys.webDAVServerURL) } }
+    var webDAVUsername: String { didSet { persistWebDAVField(webDAVUsername, previous: oldValue, key: Keys.webDAVUsername) } }
     var webDAVRemotePath: String {
-        didSet {
-            if oldValue != webDAVRemotePath { didChangeWebDAVConfiguration() }
-            let clean = webDAVRemotePath.trimmingCharacters(in: .whitespacesAndNewlines)
-            defaults.set(clean.isEmpty ? "Fugue/fugue-sync.enc.json" : clean, forKey: Keys.webDAVRemotePath)
-        }
+        didSet { persistWebDAVField(webDAVRemotePath, previous: oldValue, fallback: "Fugue/fugue-sync.enc.json", key: Keys.webDAVRemotePath) }
     }
-
-    var webDAVLastSyncAt: Date? {
-        didSet {
-            if let date = webDAVLastSyncAt {
-                defaults.set(date.timeIntervalSince1970, forKey: Keys.webDAVLastSyncEpoch)
-            } else {
-                defaults.removeObject(forKey: Keys.webDAVLastSyncEpoch)
-            }
-        }
-    }
+    var webDAVLastSyncAt: Date? { didSet { persistDate(webDAVLastSyncAt, key: Keys.webDAVLastSyncEpoch) } }
 
     static let validWebDAVAutoSyncIntervals = [5, 15, 30, 60]
 
@@ -251,109 +214,38 @@ final class AppPreferences {
         validWebDAVAutoSyncIntervals.contains(minutes) ? minutes : 15
     }
 
-    var webDAVAutoSyncEnabled: Bool {
-        didSet { defaults.set(webDAVAutoSyncEnabled, forKey: Keys.webDAVAutoSyncEnabled) }
-    }
+    var webDAVAutoSyncEnabled: Bool { didSet { defaults.set(webDAVAutoSyncEnabled, forKey: Keys.webDAVAutoSyncEnabled) } }
 
     var webDAVAutoSyncIntervalMinutes: Int {
         didSet {
             let clean = Self.sanitizedWebDAVSyncInterval(webDAVAutoSyncIntervalMinutes)
-            if clean != webDAVAutoSyncIntervalMinutes {
-                webDAVAutoSyncIntervalMinutes = clean
-            }
+            if clean != webDAVAutoSyncIntervalMinutes { webDAVAutoSyncIntervalMinutes = clean }
             defaults.set(clean, forKey: Keys.webDAVAutoSyncIntervalMinutes)
         }
     }
 
-    var webDAVLastRemoteETag: String {
-        didSet { defaults.set(webDAVLastRemoteETag, forKey: Keys.webDAVLastRemoteETag) }
-    }
+    var webDAVLastRemoteETag: String { didSet { defaults.set(webDAVLastRemoteETag, forKey: Keys.webDAVLastRemoteETag) } }
+    var webDAVLastRemoteModifiedAt: Date? { didSet { persistDate(webDAVLastRemoteModifiedAt, key: Keys.webDAVLastRemoteModifiedEpoch) } }
+    var webDAVLastAutoSyncSummary: String { didSet { defaults.set(webDAVLastAutoSyncSummary, forKey: Keys.webDAVLastAutoSyncSummary) } }
+    var webDAVWorkspaceChangeID: String { didSet { defaults.set(webDAVWorkspaceChangeID, forKey: Keys.webDAVWorkspaceChangeID) } }
 
-    var webDAVLastRemoteModifiedAt: Date? {
-        didSet {
-            if let date = webDAVLastRemoteModifiedAt {
-                defaults.set(date.timeIntervalSince1970, forKey: Keys.webDAVLastRemoteModifiedEpoch)
-            } else {
-                defaults.removeObject(forKey: Keys.webDAVLastRemoteModifiedEpoch)
-            }
-        }
-    }
-
-    var webDAVLastAutoSyncSummary: String {
-        didSet { defaults.set(webDAVLastAutoSyncSummary, forKey: Keys.webDAVLastAutoSyncSummary) }
-    }
-
-    var webDAVWorkspaceChangeID: String {
-        didSet { defaults.set(webDAVWorkspaceChangeID, forKey: Keys.webDAVWorkspaceChangeID) }
-    }
-
-    var appLockEnabled: Bool {
-        didSet { defaults.set(appLockEnabled, forKey: Keys.appLockEnabled) }
-    }
-
-    var appLockGracePeriod: AppLockGracePeriod {
-        didSet { defaults.set(appLockGracePeriod.rawValue, forKey: Keys.appLockGraceSeconds) }
-    }
-
-    var privacyBlurOnBackground: Bool {
-        didSet { defaults.set(privacyBlurOnBackground, forKey: Keys.privacyBlurOnBackground) }
-    }
-
-    var fontScale: Double {
-        didSet { defaults.set(fontScale, forKey: Keys.fontScale) }
-    }
-
-    var accentTheme: DS.AccentTheme {
-        didSet { defaults.set(accentTheme.rawValue, forKey: Keys.accentTheme) }
-    }
-
-    var chatMessageStyle: ChatMessageStyle {
-        didSet { defaults.set(chatMessageStyle.rawValue, forKey: Keys.chatMessageStyle) }
-    }
-
-    var literarySerifBody: Bool {
-        didSet { defaults.set(literarySerifBody, forKey: Keys.literarySerifBody) }
-    }
-
-    var codeDefaultLineNumbers: Bool {
-        didSet { defaults.set(codeDefaultLineNumbers, forKey: Keys.codeDefaultLineNumbers) }
-    }
-
-    var hapticFeedbackEnabled: Bool {
-        didSet { defaults.set(hapticFeedbackEnabled, forKey: Keys.hapticFeedbackEnabled) }
-    }
-
-    var autoCollapseReasoning: Bool {
-        didSet { defaults.set(autoCollapseReasoning, forKey: Keys.autoCollapseReasoning) }
-    }
-
-    var autoRollingSummaryEnabled: Bool {
-        didSet { persistTokenOption(autoRollingSummaryEnabled, previous: oldValue, key: Keys.autoRollingSummaryEnabled) }
-    }
-
-    var moduleGroupChatEnabled: Bool {
-        didSet { defaults.set(moduleGroupChatEnabled, forKey: Keys.moduleGroupChatEnabled) }
-    }
-
-    var moduleBookFriendsEnabled: Bool {
-        didSet { defaults.set(moduleBookFriendsEnabled, forKey: Keys.moduleBookFriendsEnabled) }
-    }
-
-    var moduleEnglishCoachEnabled: Bool {
-        didSet { defaults.set(moduleEnglishCoachEnabled, forKey: Keys.moduleEnglishCoachEnabled) }
-    }
-
-    var moduleArenaEnabled: Bool {
-        didSet { defaults.set(moduleArenaEnabled, forKey: Keys.moduleArenaEnabled) }
-    }
-
-    var moduleUsageTabEnabled: Bool {
-        didSet { defaults.set(moduleUsageTabEnabled, forKey: Keys.moduleUsageTabEnabled) }
-    }
-
-    var imageUploadQuality: ImageUploadQuality {
-        didSet { defaults.set(imageUploadQuality.rawValue, forKey: Keys.imageUploadQuality) }
-    }
+    var appLockEnabled: Bool { didSet { defaults.set(appLockEnabled, forKey: Keys.appLockEnabled) } }
+    var appLockGracePeriod: AppLockGracePeriod { didSet { defaults.set(appLockGracePeriod.rawValue, forKey: Keys.appLockGraceSeconds) } }
+    var privacyBlurOnBackground: Bool { didSet { defaults.set(privacyBlurOnBackground, forKey: Keys.privacyBlurOnBackground) } }
+    var fontScale: Double { didSet { defaults.set(fontScale, forKey: Keys.fontScale) } }
+    var accentTheme: DS.AccentTheme { didSet { defaults.set(accentTheme.rawValue, forKey: Keys.accentTheme) } }
+    var chatMessageStyle: ChatMessageStyle { didSet { defaults.set(chatMessageStyle.rawValue, forKey: Keys.chatMessageStyle) } }
+    var literarySerifBody: Bool { didSet { defaults.set(literarySerifBody, forKey: Keys.literarySerifBody) } }
+    var codeDefaultLineNumbers: Bool { didSet { defaults.set(codeDefaultLineNumbers, forKey: Keys.codeDefaultLineNumbers) } }
+    var hapticFeedbackEnabled: Bool { didSet { defaults.set(hapticFeedbackEnabled, forKey: Keys.hapticFeedbackEnabled) } }
+    var autoCollapseReasoning: Bool { didSet { defaults.set(autoCollapseReasoning, forKey: Keys.autoCollapseReasoning) } }
+    var autoRollingSummaryEnabled: Bool { didSet { persistTokenOption(autoRollingSummaryEnabled, previous: oldValue, key: Keys.autoRollingSummaryEnabled) } }
+    var moduleGroupChatEnabled: Bool { didSet { defaults.set(moduleGroupChatEnabled, forKey: Keys.moduleGroupChatEnabled) } }
+    var moduleBookFriendsEnabled: Bool { didSet { defaults.set(moduleBookFriendsEnabled, forKey: Keys.moduleBookFriendsEnabled) } }
+    var moduleEnglishCoachEnabled: Bool { didSet { defaults.set(moduleEnglishCoachEnabled, forKey: Keys.moduleEnglishCoachEnabled) } }
+    var moduleArenaEnabled: Bool { didSet { defaults.set(moduleArenaEnabled, forKey: Keys.moduleArenaEnabled) } }
+    var moduleUsageTabEnabled: Bool { didSet { defaults.set(moduleUsageTabEnabled, forKey: Keys.moduleUsageTabEnabled) } }
+    var imageUploadQuality: ImageUploadQuality { didSet { defaults.set(imageUploadQuality.rawValue, forKey: Keys.imageUploadQuality) } }
 
     var showsUsageTab: Bool { !simpleDailyMode && moduleUsageTabEnabled }
     var showsGroupChat: Bool { !simpleDailyMode && moduleGroupChatEnabled }
@@ -361,33 +253,13 @@ final class AppPreferences {
     var showsBookFriends: Bool { moduleBookFriendsEnabled }
     var showsEnglishCoach: Bool { moduleEnglishCoachEnabled }
 
-    var defaultTargetID: String? {
-        didSet { defaults.set(defaultTargetID, forKey: Keys.defaultTarget) }
-    }
-
-    var defaultFallbackTargetID: String? {
-        didSet { defaults.set(defaultFallbackTargetID, forKey: Keys.defaultFallbackTarget) }
-    }
-
-    var defaultUtilityTargetID: String? {
-        didSet { defaults.set(defaultUtilityTargetID, forKey: Keys.defaultUtilityTarget) }
-    }
-
-    var preferOnDeviceUtilityTasks: Bool {
-        didSet { defaults.set(preferOnDeviceUtilityTasks, forKey: Keys.preferOnDeviceUtilityTasks) }
-    }
-
-    var activeWebSearchEngine: WebSearchEngine {
-        didSet { defaults.set(activeWebSearchEngine.rawValue, forKey: Keys.activeWebSearchEngine) }
-    }
-
-    var searxngBaseURL: String {
-        didSet { defaults.set(searxngBaseURL.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Keys.searxngBaseURL) }
-    }
-
-    var defaultAssistantID: UUID? {
-        didSet { defaults.set(defaultAssistantID?.uuidString, forKey: Keys.defaultAssistant) }
-    }
+    var defaultTargetID: String? { didSet { defaults.set(defaultTargetID, forKey: Keys.defaultTarget) } }
+    var defaultFallbackTargetID: String? { didSet { defaults.set(defaultFallbackTargetID, forKey: Keys.defaultFallbackTarget) } }
+    var defaultUtilityTargetID: String? { didSet { defaults.set(defaultUtilityTargetID, forKey: Keys.defaultUtilityTarget) } }
+    var preferOnDeviceUtilityTasks: Bool { didSet { defaults.set(preferOnDeviceUtilityTasks, forKey: Keys.preferOnDeviceUtilityTasks) } }
+    var activeWebSearchEngine: WebSearchEngine { didSet { defaults.set(activeWebSearchEngine.rawValue, forKey: Keys.activeWebSearchEngine) } }
+    var searxngBaseURL: String { didSet { persistTrimmed(searxngBaseURL, key: Keys.searxngBaseURL) } }
+    var defaultAssistantID: UUID? { didSet { defaults.set(defaultAssistantID?.uuidString, forKey: Keys.defaultAssistant) } }
 
     func resolvedUtilityTarget(in providers: [ProviderConfig]) -> ResolvedModelTarget? {
         guard let id = defaultUtilityTargetID else { return nil }
@@ -415,9 +287,7 @@ final class AppPreferences {
         return chat
     }
 
-    var recentModelIDs: [String] {
-        didSet { defaults.set(recentModelIDs, forKey: Keys.recentModelIDs) }
-    }
+    var recentModelIDs: [String] { didSet { defaults.set(recentModelIDs, forKey: Keys.recentModelIDs) } }
 
     var customGroupTemplates: [GroupRoomTemplate] {
         didSet {
@@ -427,92 +297,62 @@ final class AppPreferences {
         }
     }
 
-    var audioTranscriptionProviderID: UUID? {
-        didSet { defaults.set(audioTranscriptionProviderID?.uuidString, forKey: Keys.audioTranscriptionProviderID) }
-    }
-
-    var audioTranscriptionModel: String {
-        didSet {
-            let clean = audioTranscriptionModel.trimmingCharacters(in: .whitespacesAndNewlines)
-            defaults.set(clean.isEmpty ? "whisper-1" : clean, forKey: Keys.audioTranscriptionModel)
-        }
-    }
-
-    var audioTranscriptionLanguage: String {
-        didSet { defaults.set(audioTranscriptionLanguage.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Keys.audioTranscriptionLanguage) }
-    }
-
-    var useCloudTTS: Bool {
-        didSet { defaults.set(useCloudTTS, forKey: Keys.useCloudTTS) }
-    }
-
-    var cloudTTSProviderID: UUID? {
-        didSet { defaults.set(cloudTTSProviderID?.uuidString, forKey: Keys.cloudTTSProviderID) }
-    }
-
-    var cloudTTSModel: String {
-        didSet {
-            let clean = cloudTTSModel.trimmingCharacters(in: .whitespacesAndNewlines)
-            defaults.set(clean.isEmpty ? "tts-1" : clean, forKey: Keys.cloudTTSModel)
-        }
-    }
-
-    var cloudTTSVoice: String {
-        didSet {
-            let clean = cloudTTSVoice.trimmingCharacters(in: .whitespacesAndNewlines)
-            defaults.set(clean.isEmpty ? "alloy" : clean, forKey: Keys.cloudTTSVoice)
-        }
-    }
+    var audioTranscriptionProviderID: UUID? { didSet { defaults.set(audioTranscriptionProviderID?.uuidString, forKey: Keys.audioTranscriptionProviderID) } }
+    var audioTranscriptionModel: String { didSet { persistTrimmed(audioTranscriptionModel, fallback: "whisper-1", key: Keys.audioTranscriptionModel) } }
+    var audioTranscriptionLanguage: String { didSet { persistTrimmed(audioTranscriptionLanguage, key: Keys.audioTranscriptionLanguage) } }
+    var useCloudTTS: Bool { didSet { defaults.set(useCloudTTS, forKey: Keys.useCloudTTS) } }
+    var cloudTTSProviderID: UUID? { didSet { defaults.set(cloudTTSProviderID?.uuidString, forKey: Keys.cloudTTSProviderID) } }
+    var cloudTTSModel: String { didSet { persistTrimmed(cloudTTSModel, fallback: "tts-1", key: Keys.cloudTTSModel) } }
+    var cloudTTSVoice: String { didSet { persistTrimmed(cloudTTSVoice, fallback: "alloy", key: Keys.cloudTTSVoice) } }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+
+        func bool(_ key: String, default fallback: Bool = false) -> Bool {
+            defaults.object(forKey: key) == nil ? fallback : defaults.bool(forKey: key)
+        }
+        func trimmed(_ key: String, default fallback: String = "") -> String {
+            let value = defaults.string(forKey: key)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return value.isEmpty ? fallback : value
+        }
+        func uuid(_ key: String) -> UUID? {
+            defaults.string(forKey: key).flatMap(UUID.init(uuidString:))
+        }
+        func epochDate(_ key: String) -> Date? {
+            let epoch = defaults.double(forKey: key)
+            return epoch > 0 ? Date(timeIntervalSince1970: epoch) : nil
+        }
+        func rawEnum<T: RawRepresentable>(_ key: String, default fallback: T) -> T {
+            (defaults.object(forKey: key) as? T.RawValue).flatMap(T.init(rawValue:)) ?? fallback
+        }
+        func choice(_ key: String, options: [Int], fallback: Int) -> Int {
+            let parsed = (defaults.object(forKey: key) as? Int) ?? defaults.string(forKey: key).flatMap(Int.init)
+            guard let value = parsed, options.contains(value) else { return fallback }
+            return value
+        }
+
         self.defaultTargetID = defaults.string(forKey: Keys.defaultTarget)
         self.defaultFallbackTargetID = defaults.string(forKey: Keys.defaultFallbackTarget)
         self.defaultUtilityTargetID = defaults.string(forKey: Keys.defaultUtilityTarget)
-        self.preferOnDeviceUtilityTasks = defaults.bool(forKey: Keys.preferOnDeviceUtilityTasks)
+        self.preferOnDeviceUtilityTasks = bool(Keys.preferOnDeviceUtilityTasks)
         self.activeWebSearchEngine = WebSearchClient.activeEngine(defaults: defaults)
         self.searxngBaseURL = WebSearchClient.searxngBaseURL(defaults: defaults)
-        self.defaultAssistantID = defaults.string(forKey: Keys.defaultAssistant).flatMap(UUID.init(uuidString:))
-        self.audioTranscriptionProviderID = defaults.string(forKey: Keys.audioTranscriptionProviderID).flatMap(UUID.init(uuidString:))
-        let storedASRModel = defaults.string(forKey: Keys.audioTranscriptionModel)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        self.audioTranscriptionModel = storedASRModel.isEmpty ? "whisper-1" : storedASRModel
-        self.audioTranscriptionLanguage = defaults.string(forKey: Keys.audioTranscriptionLanguage)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        self.useCloudTTS = defaults.bool(forKey: Keys.useCloudTTS)
-        self.cloudTTSProviderID = defaults.string(forKey: Keys.cloudTTSProviderID).flatMap(UUID.init(uuidString:))
-        let storedTTSModel = defaults.string(forKey: Keys.cloudTTSModel)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        self.cloudTTSModel = storedTTSModel.isEmpty ? "tts-1" : storedTTSModel
-        let storedTTSVoice = defaults.string(forKey: Keys.cloudTTSVoice)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        self.cloudTTSVoice = storedTTSVoice.isEmpty ? "alloy" : storedTTSVoice
+        self.defaultAssistantID = uuid(Keys.defaultAssistant)
+        self.audioTranscriptionProviderID = uuid(Keys.audioTranscriptionProviderID)
+        self.audioTranscriptionModel = trimmed(Keys.audioTranscriptionModel, default: "whisper-1")
+        self.audioTranscriptionLanguage = trimmed(Keys.audioTranscriptionLanguage)
+        self.useCloudTTS = bool(Keys.useCloudTTS)
+        self.cloudTTSProviderID = uuid(Keys.cloudTTSProviderID)
+        self.cloudTTSModel = trimmed(Keys.cloudTTSModel, default: "tts-1")
+        self.cloudTTSVoice = trimmed(Keys.cloudTTSVoice, default: "alloy")
         let storedScale = defaults.double(forKey: Keys.fontScale)
         self.fontScale = storedScale > 0.5 ? storedScale : 1.0
-        if let rawTheme = defaults.string(forKey: Keys.accentTheme),
-           let resolvedTheme = DS.AccentTheme(rawValue: rawTheme) {
-            self.accentTheme = resolvedTheme
-        } else {
-            self.accentTheme = .vermilion
-        }
-        if let rawStyle = defaults.string(forKey: Keys.chatMessageStyle),
-           let resolvedStyle = ChatMessageStyle(rawValue: rawStyle) {
-            self.chatMessageStyle = resolvedStyle
-        } else {
-            self.chatMessageStyle = .editorial
-        }
-        if defaults.object(forKey: Keys.literarySerifBody) == nil {
-            self.literarySerifBody = true
-        } else {
-            self.literarySerifBody = defaults.bool(forKey: Keys.literarySerifBody)
-        }
-        self.codeDefaultLineNumbers = defaults.bool(forKey: Keys.codeDefaultLineNumbers)
-        if defaults.object(forKey: Keys.hapticFeedbackEnabled) == nil {
-            self.hapticFeedbackEnabled = true
-        } else {
-            self.hapticFeedbackEnabled = defaults.bool(forKey: Keys.hapticFeedbackEnabled)
-        }
-        if defaults.object(forKey: Keys.autoCollapseReasoning) == nil {
-            self.autoCollapseReasoning = true
-        } else {
-            self.autoCollapseReasoning = defaults.bool(forKey: Keys.autoCollapseReasoning)
-        }
+        self.accentTheme = rawEnum(Keys.accentTheme, default: .vermilion)
+        self.chatMessageStyle = rawEnum(Keys.chatMessageStyle, default: .editorial)
+        self.literarySerifBody = bool(Keys.literarySerifBody, default: true)
+        self.codeDefaultLineNumbers = bool(Keys.codeDefaultLineNumbers)
+        self.hapticFeedbackEnabled = bool(Keys.hapticFeedbackEnabled, default: true)
+        self.autoCollapseReasoning = bool(Keys.autoCollapseReasoning, default: true)
         self.recentModelIDs = defaults.stringArray(forKey: Keys.recentModelIDs) ?? []
         if let data = defaults.data(forKey: Keys.customGroupTemplates),
            let decoded = try? JSONDecoder().decode([GroupRoomTemplate].self, from: data) {
@@ -520,60 +360,45 @@ final class AppPreferences {
         } else {
             self.customGroupTemplates = []
         }
-        self.simpleDailyMode = defaults.bool(forKey: Keys.simpleDailyMode)
-        self.hardwareKeyboardReturnToSend = defaults.bool(forKey: Keys.hardwareKeyboardReturnToSend)
+        self.simpleDailyMode = bool(Keys.simpleDailyMode)
+        self.hardwareKeyboardReturnToSend = bool(Keys.hardwareKeyboardReturnToSend)
         let storedBudget = defaults.double(forKey: Keys.monthlyBudgetLimit)
         self.monthlyBudgetLimit = (storedBudget.isFinite && storedBudget > 0) ? storedBudget : 0
-        let storedCurrency = defaults.string(forKey: Keys.monthlyBudgetCurrency)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        self.monthlyBudgetCurrency = storedCurrency.isEmpty ? "USD" : storedCurrency
+        self.monthlyBudgetCurrency = trimmed(Keys.monthlyBudgetCurrency, default: "USD")
         let storedAlert = defaults.double(forKey: Keys.monthlyBudgetAlertRatio)
         self.monthlyBudgetAlertRatio = (storedAlert.isFinite && storedAlert >= 0.5 && storedAlert <= 0.95) ? storedAlert : 0.8
         self.webDAVServerURL = defaults.string(forKey: Keys.webDAVServerURL) ?? ""
         self.webDAVUsername = defaults.string(forKey: Keys.webDAVUsername) ?? ""
-        let storedRemotePath = defaults.string(forKey: Keys.webDAVRemotePath)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        self.webDAVRemotePath = storedRemotePath.isEmpty ? "Fugue/fugue-sync.enc.json" : storedRemotePath
-        let lastSyncEpoch = defaults.double(forKey: Keys.webDAVLastSyncEpoch)
-        self.webDAVLastSyncAt = lastSyncEpoch > 0 ? Date(timeIntervalSince1970: lastSyncEpoch) : nil
-        self.webDAVAutoSyncEnabled = defaults.bool(forKey: Keys.webDAVAutoSyncEnabled)
-        let storedInterval = defaults.integer(forKey: Keys.webDAVAutoSyncIntervalMinutes)
-        self.webDAVAutoSyncIntervalMinutes = Self.sanitizedWebDAVSyncInterval(storedInterval)
+        self.webDAVRemotePath = trimmed(Keys.webDAVRemotePath, default: "Fugue/fugue-sync.enc.json")
+        self.webDAVLastSyncAt = epochDate(Keys.webDAVLastSyncEpoch)
+        self.webDAVAutoSyncEnabled = bool(Keys.webDAVAutoSyncEnabled)
+        self.webDAVAutoSyncIntervalMinutes = Self.sanitizedWebDAVSyncInterval(defaults.integer(forKey: Keys.webDAVAutoSyncIntervalMinutes))
         self.webDAVLastRemoteETag = defaults.string(forKey: Keys.webDAVLastRemoteETag) ?? ""
-        let remoteModEpoch = defaults.double(forKey: Keys.webDAVLastRemoteModifiedEpoch)
-        self.webDAVLastRemoteModifiedAt = remoteModEpoch > 0 ? Date(timeIntervalSince1970: remoteModEpoch) : nil
+        self.webDAVLastRemoteModifiedAt = epochDate(Keys.webDAVLastRemoteModifiedEpoch)
         self.webDAVLastAutoSyncSummary = defaults.string(forKey: Keys.webDAVLastAutoSyncSummary) ?? ""
         self.webDAVWorkspaceChangeID = defaults.string(forKey: Keys.webDAVWorkspaceChangeID) ?? ""
-        self.appLockEnabled = defaults.bool(forKey: Keys.appLockEnabled)
-        if let rawGrace = defaults.object(forKey: Keys.appLockGraceSeconds) as? Int,
-           let parsedGrace = AppLockGracePeriod(rawValue: rawGrace) {
-            self.appLockGracePeriod = parsedGrace
-        } else {
-            self.appLockGracePeriod = .immediately
-        }
-        self.privacyBlurOnBackground = defaults.bool(forKey: Keys.privacyBlurOnBackground)
-        func choice(_ key: String, options: [Int], fallback: Int) -> Int {
-            guard let value = defaults.object(forKey: key) as? Int, options.contains(value) else { return fallback }
-            return value
-        }
+        self.appLockEnabled = bool(Keys.appLockEnabled)
+        self.appLockGracePeriod = rawEnum(Keys.appLockGraceSeconds, default: .immediately)
+        self.privacyBlurOnBackground = bool(Keys.privacyBlurOnBackground)
         friendMemoryInterval = choice(Keys.friendMemoryInterval, options: [0, 4, 8], fallback: FriendMemoryStore.autoExtractMinNewMessages)
         toolRoundLimit = choice(Keys.toolRoundLimit, options: [1, 3, 6], fallback: AgentToolRunner.maxToolRounds)
-        compactKnowledgeReferences = defaults.bool(forKey: Keys.compactKnowledgeReferences)
+        compactKnowledgeReferences = bool(Keys.compactKnowledgeReferences)
         mediaMessageLimit = choice(Keys.mediaMessageLimit, options: [0, 1, 2], fallback: PromptAssembler.mediaTurnsToKeep)
-        let budget = defaults.integer(forKey: "iosbox.pref.historyTextBudget")
-        historyTextBudget = [2048, 8192, 16384].contains(budget) ? budget : 0
-        relevantMemoryOnly = defaults.bool(forKey: "iosbox.pref.relevantMemoryOnly")
-        deduplicateToolResults = defaults.bool(forKey: "iosbox.pref.deduplicateToolResults")
-        batchRollingSummaries = defaults.bool(forKey: "iosbox.pref.batchRollingSummaries")
-        excerptHistoricalDocuments = defaults.object(forKey: "iosbox.pref.excerptHistoricalDocuments") as? Bool ?? true
-        self.autoRollingSummaryEnabled = defaults.bool(forKey: Keys.autoRollingSummaryEnabled)
+        historyTextBudget = choice(Keys.historyTextBudget, options: [2048, 8192, 16384], fallback: 0)
+        relevantMemoryOnly = bool(Keys.relevantMemoryOnly)
+        deduplicateToolResults = bool(Keys.deduplicateToolResults)
+        batchRollingSummaries = bool(Keys.batchRollingSummaries)
+        excerptHistoricalDocuments = bool(Keys.excerptHistoricalDocuments, default: true)
+        self.autoRollingSummaryEnabled = bool(Keys.autoRollingSummaryEnabled)
         // Persist the initial choice once, before a fresh install gets its first-launch seed flag.
         for key in [Keys.moduleGroupChatEnabled, Keys.moduleEnglishCoachEnabled] where defaults.object(forKey: key) == nil {
             defaults.set(DataSeeder.hasSeededInstallation(defaults), forKey: key)
         }
-        self.moduleGroupChatEnabled = defaults.bool(forKey: Keys.moduleGroupChatEnabled)
-        self.moduleBookFriendsEnabled = defaults.object(forKey: Keys.moduleBookFriendsEnabled) == nil ? true : defaults.bool(forKey: Keys.moduleBookFriendsEnabled)
-        self.moduleEnglishCoachEnabled = defaults.bool(forKey: Keys.moduleEnglishCoachEnabled)
-        self.moduleArenaEnabled = defaults.object(forKey: Keys.moduleArenaEnabled) == nil ? true : defaults.bool(forKey: Keys.moduleArenaEnabled)
-        self.moduleUsageTabEnabled = defaults.object(forKey: Keys.moduleUsageTabEnabled) == nil ? true : defaults.bool(forKey: Keys.moduleUsageTabEnabled)
+        self.moduleGroupChatEnabled = bool(Keys.moduleGroupChatEnabled)
+        self.moduleBookFriendsEnabled = bool(Keys.moduleBookFriendsEnabled, default: true)
+        self.moduleEnglishCoachEnabled = bool(Keys.moduleEnglishCoachEnabled)
+        self.moduleArenaEnabled = bool(Keys.moduleArenaEnabled, default: true)
+        self.moduleUsageTabEnabled = bool(Keys.moduleUsageTabEnabled, default: true)
         self.imageUploadQuality = ImageUploadQuality.current(defaults: defaults)
 
         let savedPreset = defaults.string(forKey: Keys.tokenSavingsPreset).flatMap(TokenSavingsPreset.init(rawValue:)) ?? .standard

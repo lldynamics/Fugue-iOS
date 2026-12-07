@@ -366,18 +366,33 @@ struct AssistanceMetadata: Codable {
 }
 
 enum AssistancePolicy {
+    private static let codeFileExtensions: Set<String> = [
+        "swift", "py", "js", "ts", "tsx", "jsx", "rs", "go", "java", "kt", "c", "cpp", "h", "cs", "sql", "sh"
+    ]
+
     @MainActor
     static func resolve(_ target: ResolvedModelTarget, providers: [ProviderConfig], requiresVision: Bool = false) -> ResolvedModelTarget? {
-        guard let provider = providers.first(where: { $0.id == target.providerID && $0.isEnabled && !$0.isDeleted }),
-              let spec = provider.enabledModels.first(where: { $0.id == target.modelID }),
+        resolve(providerID: target.providerID, modelID: target.modelID, providers: providers, requiresVision: requiresVision)
+    }
+
+    @MainActor
+    static func resolve(providerID: UUID, modelID: String, providers: [ProviderConfig], requiresVision: Bool = false) -> ResolvedModelTarget? {
+        guard let provider = providers.first(where: { $0.id == providerID && $0.isEnabled && !$0.isDeleted }),
+              let spec = provider.enabledModels.first(where: { $0.id == modelID }),
               !requiresVision || spec.supportsVision else { return nil }
         return provider.makeTarget(for: spec)
     }
 
     static func isCode(text: String, attachments: [MessageAttachment]) -> Bool {
-        if text.contains("```") { return true }
-        let extensions = Set(["swift", "py", "js", "ts", "tsx", "jsx", "rs", "go", "java", "kt", "c", "cpp", "h", "cs", "sql", "sh"])
-        return attachments.contains { extensions.contains(($0.fileName as NSString).pathExtension.lowercased()) }
+        text.contains("```") || attachments.contains { codeFileExtensions.contains(($0.fileName as NSString).pathExtension.lowercased()) }
+    }
+
+    @MainActor
+    private static func resolveAlternate(_ candidate: ResolvedModelTarget?, primary: ResolvedModelTarget,
+                                         providers: [ProviderConfig], requiresVision: Bool = false) -> ResolvedModelTarget? {
+        guard let candidate, candidate.id != primary.id,
+              providers.first(where: { $0.id == candidate.providerID })?.isReadyForChat == true else { return nil }
+        return resolve(candidate, providers: providers, requiresVision: requiresVision)
     }
 
     @MainActor
@@ -385,21 +400,11 @@ enum AssistancePolicy {
                       attachments: [MessageAttachment], providers: [ProviderConfig]) -> ResolvedModelTarget? {
         guard settings.automaticRouting else { return resolve(primary, providers: providers) }
         if attachments.contains(where: { $0.kind == .image }) {
-            if let img = settings.imageTarget,
-               img.id != primary.id,
-               providers.first(where: { $0.id == img.providerID })?.isReadyForChat == true,
-               let routed = resolve(img, providers: providers, requiresVision: true) {
-                return routed
-            }
-            return resolve(primary, providers: providers, requiresVision: true)
+            return resolveAlternate(settings.imageTarget, primary: primary, providers: providers, requiresVision: true)
+                ?? resolve(primary, providers: providers, requiresVision: true)
         }
         if isCode(text: text, attachments: attachments),
-           let code = settings.codeTarget,
-           code.id != primary.id,
-           providers.first(where: { $0.id == code.providerID })?.isReadyForChat == true,
-           let routed = resolve(code, providers: providers) {
-            return routed
-        }
+           let routed = resolveAlternate(settings.codeTarget, primary: primary, providers: providers) { return routed }
         return resolve(primary, providers: providers)
     }
 
@@ -429,17 +434,11 @@ enum AssistancePolicy {
                                     requiresVision: requiresVision).compactMap { $0 }
     }
 
-    static func mayFallback(
-        _ error: Error,
-        receivedOutput: Bool,
-        abnormalFinish: Bool,
-        includeExtendedErrors: Bool = false
-    ) -> Bool {
+    static func mayFallback(_ error: Error, receivedOutput: Bool, abnormalFinish: Bool,
+                            includeExtendedErrors: Bool = false) -> Bool {
         guard !receivedOutput, !abnormalFinish, !(error is CancellationError) else { return false }
         if case LLMError.httpError(let status, _) = error {
-            if [429, 502, 503, 504, 529].contains(status) { return true }
-            if includeExtendedErrors && [402, 404, 500].contains(status) { return true }
-            return false
+            return [429, 502, 503, 504, 529].contains(status) || (includeExtendedErrors && [402, 404, 500].contains(status))
         }
         let ns = error as NSError
         return ns.domain == NSURLErrorDomain && ns.code == NSURLErrorTimedOut

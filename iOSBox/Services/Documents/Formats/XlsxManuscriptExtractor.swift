@@ -10,10 +10,7 @@ enum XlsxManuscriptExtractor {
 
     final class CleanedSharedStrings {
         var values: [String?]
-
-        init(count: Int) {
-            values = [String?](repeating: nil, count: count)
-        }
+        init(count: Int) { values = [String?](repeating: nil, count: count) }
     }
 
     static func extract(
@@ -25,26 +22,18 @@ enum XlsxManuscriptExtractor {
             throw BookImportError.invalidBook
         }
 
-        let sharedStrings = try package.readOptional("xl/sharedStrings.xml").map {
-            try parseSharedStrings($0)
-        } ?? []
-
-        let workbookRels: [String: OOXMLRelationshipEntry] = try package.readOptional("xl/_rels/workbook.xml.rels").map { data in
-            var map: [String: OOXMLRelationshipEntry] = [:]
-            for rel in try OOXMLBoundedXMLParser.parseRels(data, basePart: "xl/workbook.xml") {
-                map[rel.id] = rel
-            }
-            return map
+        let sharedStrings = try package.readOptional("xl/sharedStrings.xml").map { try parseSharedStrings($0) } ?? []
+        let workbookRels = try package.readOptional("xl/_rels/workbook.xml.rels").map {
+            Dictionary(
+                try OOXMLBoundedXMLParser.parseRels($0, basePart: "xl/workbook.xml").map { ($0.id, $0) },
+                uniquingKeysWith: { _, latest in latest }
+            )
         } ?? [:]
-
         let workbook = try package.readOptional("xl/workbook.xml")
-        let declaredSheets = try workbook.map {
-            try parseWorkbookSheets($0)
-        } ?? []
+        let declaredSheets = try workbook.map { try parseWorkbookSheets($0) } ?? []
 
         var sheetTargets: [(name: String, path: String)] = declaredSheets.compactMap { sheet in
-            guard let rel = workbookRels[sheet.relId] else { return nil }
-            return (sheet.name, rel.target)
+            workbookRels[sheet.relId].map { (sheet.name, $0.target) }
         }
         if workbook == nil {
             sheetTargets = package.entryPaths.compactMap { path -> (Int, String, String)? in
@@ -220,7 +209,7 @@ enum XlsxManuscriptExtractor {
                                         control.abort(with: .textLimit)
                                         return
                                     }
-                                    let normalized = rawShared.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                                    let normalized = normalizeCellText(rawShared)
                                     cleanedSharedStrings.values[idx] = normalized
                                     clean = normalized
                                 }
@@ -232,7 +221,7 @@ enum XlsxManuscriptExtractor {
                             else if raw.isEmpty { clean = "" }
                             else { clean = "FALSE" }
                         default:
-                            clean = raw.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                            clean = normalizeCellText(raw)
                         }
                         if !clean.isEmpty {
                             let cellUTF8 = clean.utf8.count + (currentRow.isEmpty ? 0 : 3)
@@ -276,26 +265,21 @@ enum XlsxManuscriptExtractor {
         return rows.joined(separator: "\n")
     }
 
+    private static func normalizeCellText(_ text: String) -> String {
+        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
     static func parseColumnIndex(_ ref: String?) -> Int? {
         guard let clean = ref?.trimmingCharacters(in: .whitespacesAndNewlines), !clean.isEmpty else { return nil }
         let maxColsPerRow = OOXMLPackageLimits.maxColsPerRow
-        var acc = 0
-        var hasLetter = false
+        var acc = 0, hasLetter = false
         for scalar in clean.unicodeScalars {
-            let v = scalar.value
-            if v >= 65 && v <= 90 {
-                hasLetter = true
-                if acc <= maxColsPerRow {
-                    acc = acc * 26 + Int(v - 64)
-                }
-            } else if v >= 97 && v <= 122 {
-                hasLetter = true
-                if acc <= maxColsPerRow {
-                    acc = acc * 26 + Int(v - 96)
-                }
-            } else {
-                break
-            }
+            let base: UInt32
+            if (65...90).contains(scalar.value) { base = 64 }
+            else if (97...122).contains(scalar.value) { base = 96 }
+            else { break }
+            hasLetter = true
+            if acc <= maxColsPerRow { acc = acc * 26 + Int(scalar.value - base) }
         }
         return (hasLetter && acc >= 1) ? acc - 1 : nil
     }

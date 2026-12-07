@@ -158,7 +158,7 @@ enum ConversationExporter {
 
     static let exportsSubdirectoryName = "iOSBoxExports"
 
-    private static func exportDirectory() throws -> URL {
+    static func exportDirectory() throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent(exportsSubdirectoryName, isDirectory: true)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -273,13 +273,13 @@ enum ConversationExporter {
         return url
     }
 
-    private static func sanitizedFileName(_ raw: String) -> String {
+    static func sanitizedFileName(_ raw: String, fallback: String = "Fugue-Chat") -> String {
         let invalid = CharacterSet(charactersIn: "/\\:?%*|\"<>")
         let cleaned = raw.components(separatedBy: invalid).joined(separator: "-")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "."))
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return cleaned.isEmpty ? "Fugue-Chat" : String(cleaned.prefix(48))
+        return cleaned.isEmpty ? fallback : String(cleaned.prefix(48))
     }
 }
 

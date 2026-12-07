@@ -134,11 +134,7 @@ enum MessageExportRenderer {
         let topMargin: CGFloat = 44
         let bottomLimit: CGFloat = pageRect.height - 48
         let contentWidth: CGFloat = pageRect.width - marginX * 2
-
-        let dateFormatter = DateFormatter()
-        dateFormatter.dateStyle = .medium
-        dateFormatter.timeStyle = .short
-        let dateText = dateFormatter.string(from: date)
+        let dateText = formatExportDate(date)
 
         return renderer.pdfData { ctx in
             pdfTraitCollection.performAsCurrent {
@@ -147,7 +143,7 @@ enum MessageExportRenderer {
 
                 func beginPageOnly() {
                     if pageNumber > 0 {
-                        drawFooter(pageNumber: pageNumber, in: ctx.cgContext, marginX: marginX, contentWidth: contentWidth)
+                        drawFooter(pageNumber: pageNumber, marginX: marginX, contentWidth: contentWidth)
                     }
                     ctx.beginPage()
                     pageNumber += 1
@@ -167,82 +163,29 @@ enum MessageExportRenderer {
                 let titleText = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     ? String(localized: "夜奔 · 对话记录")
                     : title
-                let titleAttr = NSAttributedString(
-                    string: titleText,
-                    attributes: [
-                        .font: UIFont.systemFont(ofSize: 18, weight: .bold),
-                        .foregroundColor: pdfColor(.label)
-                    ]
-                )
-                let titleRect = titleAttr.boundingRect(
-                    with: CGSize(width: contentWidth, height: .greatestFiniteMagnitude),
-                    options: [.usesLineFragmentOrigin, .usesFontLeading],
-                    context: nil
-                )
-                titleAttr.draw(with: CGRect(x: marginX, y: cursorY, width: contentWidth, height: ceil(titleRect.height)),
-                               options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
-                cursorY += ceil(titleRect.height) + 4
+                let titleAttr = pdfAttributed(titleText, font: .systemFont(ofSize: 18, weight: .bold), color: pdfColor(.label))
+                drawSingleBlock(titleAttr, x: marginX, width: contentWidth, cursorY: &cursorY, bottomSpacing: 4)
 
                 let subtitleParts = [speaker.trimmingCharacters(in: .whitespacesAndNewlines), dateText].filter { !$0.isEmpty }
                 if !subtitleParts.isEmpty {
-                    let subAttr = NSAttributedString(
-                        string: subtitleParts.joined(separator: "  ·  "),
-                        attributes: [
-                            .font: UIFont.systemFont(ofSize: 10.5, weight: .medium),
-                            .foregroundColor: pdfColor(.secondaryLabel)
-                        ]
-                    )
-                    let subRect = subAttr.boundingRect(
-                        with: CGSize(width: contentWidth, height: .greatestFiniteMagnitude),
-                        options: [.usesLineFragmentOrigin, .usesFontLeading],
-                        context: nil
-                    )
-                    subAttr.draw(with: CGRect(x: marginX, y: cursorY, width: contentWidth, height: ceil(subRect.height)),
-                                 options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
-                    cursorY += ceil(subRect.height) + 8
+                    let subAttr = pdfAttributed(subtitleParts.joined(separator: "  ·  "), font: .systemFont(ofSize: 10.5, weight: .medium), color: pdfColor(.secondaryLabel))
+                    drawSingleBlock(subAttr, x: marginX, width: contentWidth, cursorY: &cursorY, bottomSpacing: 8)
                 }
 
-                ctx.cgContext.saveGState()
-                ctx.cgContext.setStrokeColor(pdfColor(.separator).cgColor)
-                ctx.cgContext.setLineWidth(0.75)
-                ctx.cgContext.move(to: CGPoint(x: marginX, y: cursorY))
-                ctx.cgContext.addLine(to: CGPoint(x: marginX + contentWidth, y: cursorY))
-                ctx.cgContext.strokePath()
-                ctx.cgContext.restoreGState()
+                drawRule(in: ctx.cgContext, x: marginX, y: cursorY, width: contentWidth, lineWidth: 0.75)
                 cursorY += 14
 
                 for block in blocks {
                     switch block {
                     case .heading(let level, let text):
                         let size: CGFloat = level == 1 ? 15.5 : (level == 2 ? 13.8 : 12.2)
-                        let para = NSMutableParagraphStyle()
-                        para.lineSpacing = 3
-                        let attr = NSAttributedString(
-                            string: text,
-                            attributes: [
-                                .font: UIFont.systemFont(ofSize: size, weight: .bold),
-                                .foregroundColor: pdfColor(.label),
-                                .paragraphStyle: para
-                            ]
-                        )
-                        let h = measureHeight(attr, width: contentWidth)
-                        ensureSpace(h + 8)
+                        let attr = pdfAttributed(text, font: .systemFont(ofSize: size, weight: .bold), color: pdfColor(.label), lineSpacing: 3)
+                        ensureSpace(measureHeight(attr, width: contentWidth) + 8)
                         cursorY += 4
-                        attr.draw(with: CGRect(x: marginX, y: cursorY, width: contentWidth, height: h),
-                                  options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
-                        cursorY += h + 6
+                        drawSingleBlock(attr, x: marginX, width: contentWidth, cursorY: &cursorY, bottomSpacing: 6)
 
                     case .paragraph(let text):
-                        let para = NSMutableParagraphStyle()
-                        para.lineSpacing = 4
-                        let attr = NSAttributedString(
-                            string: text,
-                            attributes: [
-                                .font: UIFont.systemFont(ofSize: 11.5),
-                                .foregroundColor: pdfColor(.label),
-                                .paragraphStyle: para
-                            ]
-                        )
+                        let attr = pdfAttributed(text, font: .systemFont(ofSize: 11.5), color: pdfColor(.label), lineSpacing: 4)
                         drawPaginatedText(attr, in: ctx.cgContext, startX: marginX, width: contentWidth,
                                           cursorY: &cursorY, topMargin: topMargin,
                                           bottomLimit: bottomLimit, newPage: beginPageOnly)
@@ -250,23 +193,8 @@ enum MessageExportRenderer {
 
                     case .bullet(let marker, let text):
                         let indent: CGFloat = 18
-                        let para = NSMutableParagraphStyle()
-                        para.lineSpacing = 3.5
-                        let markerAttr = NSAttributedString(
-                            string: marker,
-                            attributes: [
-                                .font: UIFont.monospacedDigitSystemFont(ofSize: 11.2, weight: .semibold),
-                                .foregroundColor: pdfColor(.secondaryLabel)
-                            ]
-                        )
-                        let bodyAttr = NSAttributedString(
-                            string: text,
-                            attributes: [
-                                .font: UIFont.systemFont(ofSize: 11.5),
-                                .foregroundColor: pdfColor(.label),
-                                .paragraphStyle: para
-                            ]
-                        )
+                        let markerAttr = pdfAttributed(marker, font: .monospacedDigitSystemFont(ofSize: 11.2, weight: .semibold), color: pdfColor(.secondaryLabel))
+                        let bodyAttr = pdfAttributed(text, font: .systemFont(ofSize: 11.5), color: pdfColor(.label), lineSpacing: 3.5)
                         let h = measureHeight(bodyAttr, width: contentWidth - indent)
                         ensureSpace(min(h + 4, 48))
                         markerAttr.draw(at: CGPoint(x: marginX + 2, y: cursorY))
@@ -279,25 +207,15 @@ enum MessageExportRenderer {
                         let padX: CGFloat = 12
                         let padY: CGFloat = 8
                         let innerWidth = contentWidth - padX - 8
-                        let para = NSMutableParagraphStyle()
-                        para.lineSpacing = 3.5
-                        let attr = NSAttributedString(
-                            string: text,
-                            attributes: [
-                                .font: UIFont.systemFont(ofSize: 11),
-                                .foregroundColor: pdfColor(.secondaryLabel),
-                                .paragraphStyle: para
-                            ]
-                        )
+                        let attr = pdfAttributed(text, font: .systemFont(ofSize: 11), color: pdfColor(.secondaryLabel), lineSpacing: 3.5)
                         let textHeight = measureHeight(attr, width: innerWidth)
                         let totalHeight = textHeight + padY * 2
                         if totalHeight <= (bottomLimit - topMargin) {
                             ensureSpace(totalHeight + 6)
                             let box = CGRect(x: marginX, y: cursorY, width: contentWidth, height: totalHeight)
                             ctx.cgContext.saveGState()
-                            let bgPath = UIBezierPath(roundedRect: box, cornerRadius: 6)
                             pdfColor(.secondarySystemFill).setFill()
-                            bgPath.fill()
+                            UIBezierPath(roundedRect: box, cornerRadius: 6).fill()
                             pdfColor(.systemBlue).withAlphaComponent(0.7).setFill()
                             UIBezierPath(roundedRect: CGRect(x: marginX, y: cursorY, width: 3.5, height: totalHeight), cornerRadius: 1.75).fill()
                             ctx.cgContext.restoreGState()
@@ -314,16 +232,7 @@ enum MessageExportRenderer {
                     case .codeBlock(let language, let code):
                         let pad: CGFloat = 10
                         let headerHeight: CGFloat = language.isEmpty ? 0 : 16
-                        let para = NSMutableParagraphStyle()
-                        para.lineSpacing = 2.5
-                        let codeAttr = NSAttributedString(
-                            string: code,
-                            attributes: [
-                                .font: UIFont.monospacedSystemFont(ofSize: 9.8, weight: .regular),
-                                .foregroundColor: pdfColor(.label),
-                                .paragraphStyle: para
-                            ]
-                        )
+                        let codeAttr = pdfAttributed(code, font: .monospacedSystemFont(ofSize: 9.8, weight: .regular), color: pdfColor(.label), lineSpacing: 2.5)
                         let codeHeight = measureHeight(codeAttr, width: contentWidth - pad * 2)
                         let boxHeight = headerHeight + codeHeight + pad * 2
                         if boxHeight <= (bottomLimit - topMargin) {
@@ -335,14 +244,8 @@ enum MessageExportRenderer {
                             ctx.cgContext.restoreGState()
                             var textY = cursorY + pad
                             if !language.isEmpty {
-                                let langAttr = NSAttributedString(
-                                    string: language.uppercased(),
-                                    attributes: [
-                                        .font: UIFont.monospacedSystemFont(ofSize: 8.5, weight: .semibold),
-                                        .foregroundColor: pdfColor(.secondaryLabel)
-                                    ]
-                                )
-                                langAttr.draw(at: CGPoint(x: marginX + pad, y: textY - 2))
+                                pdfAttributed(language.uppercased(), font: .monospacedSystemFont(ofSize: 8.5, weight: .semibold), color: pdfColor(.secondaryLabel))
+                                    .draw(at: CGPoint(x: marginX + pad, y: textY - 2))
                                 textY += headerHeight
                             }
                             codeAttr.draw(with: CGRect(x: marginX + pad, y: textY, width: contentWidth - pad * 2, height: codeHeight),
@@ -358,19 +261,13 @@ enum MessageExportRenderer {
                     case .divider:
                         ensureSpace(14)
                         cursorY += 4
-                        ctx.cgContext.saveGState()
-                        ctx.cgContext.setStrokeColor(pdfColor(.separator).cgColor)
-                        ctx.cgContext.setLineWidth(0.5)
-                        ctx.cgContext.move(to: CGPoint(x: marginX, y: cursorY))
-                        ctx.cgContext.addLine(to: CGPoint(x: marginX + contentWidth, y: cursorY))
-                        ctx.cgContext.strokePath()
-                        ctx.cgContext.restoreGState()
+                        drawRule(in: ctx.cgContext, x: marginX, y: cursorY, width: contentWidth, lineWidth: 0.5)
                         cursorY += 10
                     }
                 }
 
                 if pageNumber > 0 {
-                    drawFooter(pageNumber: pageNumber, in: ctx.cgContext, marginX: marginX, contentWidth: contentWidth)
+                    drawFooter(pageNumber: pageNumber, marginX: marginX, contentWidth: contentWidth)
                 }
             }
         }
@@ -383,11 +280,7 @@ enum MessageExportRenderer {
         markdown: String
     ) throws -> URL {
         let data = makePDFData(title: title, speaker: speaker, date: date, markdown: markdown)
-        let dir = try exportDirectory()
-        let base = sanitizedFileName(title.isEmpty ? speaker : title)
-        let url = dir.appendingPathComponent("\(base).pdf")
-        try data.write(to: url, options: [.atomic, .completeFileProtection])
-        return url
+        return try writeExportFile(data: data, title: title, speaker: speaker, ext: "pdf")
     }
 
     @MainActor
@@ -405,16 +298,12 @@ enum MessageExportRenderer {
         let blocks = parseBlocks(from: capped)
         guard !blocks.isEmpty else { return nil }
 
-        let dateFormatter = DateFormatter()
-        dateFormatter.dateStyle = .medium
-        dateFormatter.timeStyle = .short
-
         let cardView = SingleMessageShareCardView(
             title: title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? String(localized: "夜奔 · 精选回复")
                 : title,
             speaker: speaker,
-            dateText: dateFormatter.string(from: date),
+            dateText: formatExportDate(date),
             accentHex: accentHex,
             blocks: blocks
         )
@@ -425,30 +314,51 @@ enum MessageExportRenderer {
         guard let image = renderer.uiImage, let data = image.pngData() else {
             return nil
         }
-        let dir = try exportDirectory()
-        let base = sanitizedFileName(title.isEmpty ? speaker : title)
-        let url = dir.appendingPathComponent("\(base).png")
-        try data.write(to: url, options: [.atomic, .completeFileProtection])
-        return url
+        return try writeExportFile(data: data, title: title, speaker: speaker, ext: "png")
     }
 
     // MARK: - Helpers
 
-    private static func exportDirectory() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent(ConversationExporter.exportsSubdirectoryName, isDirectory: true)
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
+    private static func formatExportDate(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        return formatter.string(from: date)
     }
 
-    private static func sanitizedFileName(_ raw: String) -> String {
-        let invalid = CharacterSet(charactersIn: "/\\:?%*|\"<>")
-        let cleaned = raw.components(separatedBy: invalid).joined(separator: "-")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return cleaned.isEmpty ? "Fugue-Export" : String(cleaned.prefix(48))
+    private static func writeExportFile(data: Data, title: String, speaker: String, ext: String) throws -> URL {
+        let dir = try ConversationExporter.exportDirectory()
+        let base = ConversationExporter.sanitizedFileName(title.isEmpty ? speaker : title, fallback: "Fugue-Export")
+        let url = dir.appendingPathComponent("\(base).\(ext)")
+        try data.write(to: url, options: [.atomic, .completeFileProtection])
+        return url
+    }
+
+    private static func pdfAttributed(_ text: String, font: UIFont, color: UIColor, lineSpacing: CGFloat? = nil) -> NSAttributedString {
+        var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+        if let lineSpacing {
+            let para = NSMutableParagraphStyle()
+            para.lineSpacing = lineSpacing
+            attributes[.paragraphStyle] = para
+        }
+        return NSAttributedString(string: text, attributes: attributes)
+    }
+
+    private static func drawRule(in cgContext: CGContext, x: CGFloat, y: CGFloat, width: CGFloat, lineWidth: CGFloat) {
+        cgContext.saveGState()
+        cgContext.setStrokeColor(pdfColor(.separator).cgColor)
+        cgContext.setLineWidth(lineWidth)
+        cgContext.move(to: CGPoint(x: x, y: y))
+        cgContext.addLine(to: CGPoint(x: x + width, y: y))
+        cgContext.strokePath()
+        cgContext.restoreGState()
+    }
+
+    private static func drawSingleBlock(_ attr: NSAttributedString, x: CGFloat, width: CGFloat, cursorY: inout CGFloat, bottomSpacing: CGFloat) {
+        let height = measureHeight(attr, width: width)
+        attr.draw(with: CGRect(x: x, y: cursorY, width: width, height: height),
+                  options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+        cursorY += height + bottomSpacing
     }
 
     private static func measureHeight(_ attr: NSAttributedString, width: CGFloat) -> CGFloat {
@@ -535,22 +445,13 @@ enum MessageExportRenderer {
         }
     }
 
-    private static func drawFooter(
-        pageNumber: Int,
-        in cgContext: CGContext,
-        marginX: CGFloat,
-        contentWidth: CGFloat
-    ) {
-        let footer = NSAttributedString(
-            string: String(localized: "夜奔 (Fugue) · 第 \(pageNumber) 页"),
-            attributes: [
-                .font: UIFont.systemFont(ofSize: 9),
-                .foregroundColor: pdfColor(.tertiaryLabel)
-            ]
+    private static func drawFooter(pageNumber: Int, marginX: CGFloat, contentWidth: CGFloat) {
+        let footer = pdfAttributed(
+            String(localized: "夜奔 (Fugue) · 第 \(pageNumber) 页"),
+            font: .systemFont(ofSize: 9),
+            color: pdfColor(.tertiaryLabel)
         )
-        let size = footer.size()
-        footer.draw(at: CGPoint(x: marginX + contentWidth - size.width, y: pageRect.height - 30))
-        _ = cgContext
+        footer.draw(at: CGPoint(x: marginX + contentWidth - footer.size().width, y: pageRect.height - 30))
     }
 
     private static func parseHeading(_ line: String) -> (Int, String)? {
@@ -651,36 +552,30 @@ private struct SingleMessageShareCardView: View {
                                 .lineSpacing(4.5)
                         }
                     case .quote(let text):
-                        HStack(alignment: .top, spacing: 8) {
-                            RoundedRectangle(cornerRadius: 2)
-                                .fill(vermilion.opacity(0.8))
-                                .frame(width: 3)
-                            Text(text)
-                                .font(.system(size: 13.5, design: .serif))
-                                .foregroundStyle(.secondary)
-                                .lineSpacing(4)
-                        }
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(subtleBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    case .codeBlock(let language, let code):
-                        VStack(alignment: .leading, spacing: 4) {
-                            if !language.isEmpty {
-                                Text(language.uppercased())
-                                    .font(.caption2.monospaced().weight(.semibold))
+                        cardBlockBox(subtleBg: subtleBg) {
+                            HStack(alignment: .top, spacing: 8) {
+                                RoundedRectangle(cornerRadius: 2)
+                                    .fill(vermilion.opacity(0.8))
+                                    .frame(width: 3)
+                                Text(text)
+                                    .font(.system(size: 13.5, design: .serif))
                                     .foregroundStyle(.secondary)
+                                    .lineSpacing(4)
                             }
-                            Text(code)
-                                .font(.system(size: 12, design: .monospaced))
-                                .foregroundStyle(.primary)
                         }
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(subtleBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(border, lineWidth: 1)
-                        )
+                    case .codeBlock(let language, let code):
+                        cardBlockBox(subtleBg: subtleBg, border: border) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                if !language.isEmpty {
+                                    Text(language.uppercased())
+                                        .font(.caption2.monospaced().weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Text(code)
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .foregroundStyle(.primary)
+                            }
+                        }
                     case .divider:
                         Divider().overlay(border).padding(.vertical, 2)
                     }
@@ -703,5 +598,18 @@ private struct SingleMessageShareCardView: View {
         .overlay(alignment: .top) {
             Rectangle().fill(vermilion).frame(height: 3.5)
         }
+    }
+
+    private func cardBlockBox<Content: View>(subtleBg: Color, border: Color? = nil, @ViewBuilder content: () -> Content) -> some View {
+        content()
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(subtleBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay {
+                if let border {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(border, lineWidth: 1)
+                }
+            }
     }
 }

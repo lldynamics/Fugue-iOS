@@ -269,71 +269,24 @@ enum CoachTutorClient {
             try AppCompliance.requireConsent()
         }
 
-        var start = ContinuousClock.now
-        var record = RequestRecord(
+        guard let collected = try await ChatExecutionUtilities.collectLedgeredStream(
+            request: request,
             target: target,
             spec: spec,
             conversationID: sessionID ?? UUID(),
             messageID: UUID(),
-            kind: kind
-        )
-        context.insert(record)
-
-        var collected = ""
-        var abnormalFinish = false
-        do {
-            for try await event in LLMTransportRuntime.shared.streamChat(request) {
-                try Task.checkCancellation()
-                let elapsed = LLMResilienceExecutor.elapsedMs(since: start)
-                if case .retrying(let status) = event {
-                    record = record.startRetry(
-                        after: status,
-                        elapsedMs: max(1, elapsed),
-                        target: target,
-                        spec: spec,
-                        in: context
-                    )
-                    collected = ""
-                    abnormalFinish = false
-                    start = .now
-                    continue
-                }
-                record.observe(event, elapsedMs: max(0, elapsed))
-                switch event {
-                case .contentDelta(let delta):
-                    guard collected.utf8.count + delta.utf8.count <= 1_048_576 else {
-                        throw LLMError.interruptedStream
-                    }
-                    collected += delta
-                case .finished:
-                    abnormalFinish = true
-                default:
-                    break
-                }
-            }
-            let totalMs = max(1, LLMResilienceExecutor.elapsedMs(since: start))
-            guard !collected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                record.finish(abnormalFinish ? .incomplete : .failed, elapsedMs: totalMs)
-                try? context.save()
-                throw LLMError.emptyResponse
-            }
-            record.finish(.succeeded, elapsedMs: totalMs)
-            try? context.save()
-            return collected
-        } catch {
-            let totalMs = max(1, LLMResilienceExecutor.elapsedMs(since: start))
-            if Task.isCancelled || error is CancellationError || (error as NSError).code == NSURLErrorCancelled {
-                record.finish(.cancelled, elapsedMs: totalMs)
-            } else {
-                if case LLMError.httpError(let status, _) = error {
-                    record.httpStatus = status
-                }
-                if record.status == .running {
-                    record.finish(abnormalFinish ? .incomplete : .failed, elapsedMs: totalMs)
-                }
-            }
-            try? context.save()
-            throw error
+            kind: kind,
+            ledgerContext: context,
+            maxBytes: 1_048_576,
+            allowAbnormalNonEmpty: true,
+            preserveRawText: true,
+            minimumElapsedMs: 1,
+            rejectToolCalls: false,
+            stream: { LLMTransportRuntime.shared.streamChat($0) },
+            parse: { $0 }
+        ) else {
+            throw LLMError.emptyResponse
         }
+        return collected
     }
 }

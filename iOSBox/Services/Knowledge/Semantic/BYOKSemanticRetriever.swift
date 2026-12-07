@@ -15,7 +15,7 @@ struct BYOKSemanticRetriever: Sendable {
         query: String,
         allChunks: [KnowledgeChunk],
         storage: SearchIndexRuntime
-    ) async -> [(String, Double)]? {
+    ) async throws -> [(String, Double)]? {
         do {
             let queryVectors = try await executeEmbedding([query], target)
             guard let rawQueryVec = queryVectors.first,
@@ -69,6 +69,8 @@ struct BYOKSemanticRetriever: Sendable {
 
             hits.sort { $0.1 > $1.1 }
             return hits
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             // Gracefully fall back to local Apple NLEmbedding when BYOK endpoint is offline/unavailable.
             return nil

@@ -265,15 +265,7 @@ final class VoiceAudioPipeline {
             do {
                 try io.start()
             } catch {
-                isVoiceProcessingEnabled = false
-                refreshRouteFlags(from: .sharedInstance(), voiceProcessing: false)
-                onRouteChanged(RouteState(builtInSpeakerActive: builtInSpeakerActive, echoCancelled: echoCancelledInputEnabled))
-                try buildAudioNodes(
-                    voiceProcessing: false,
-                    onFirstAudioCaptured: onFirstAudioCaptured,
-                    onRouteChanged: onRouteChanged,
-                    onFatalError: onFatalError
-                )
+                try fallbackWithoutVoiceProcessing(onFirstAudioCaptured: onFirstAudioCaptured, onRouteChanged: onRouteChanged, onFatalError: onFatalError)
                 return
             }
             duplex = io
@@ -298,15 +290,7 @@ final class VoiceAudioPipeline {
                 do {
                     try input.setVoiceProcessingEnabled(voiceProcessing)
                 } catch where voiceProcessing {
-                    isVoiceProcessingEnabled = false
-                    refreshRouteFlags(from: .sharedInstance(), voiceProcessing: false)
-                    onRouteChanged(RouteState(builtInSpeakerActive: builtInSpeakerActive, echoCancelled: echoCancelledInputEnabled))
-                    try buildAudioNodes(
-                        voiceProcessing: false,
-                        onFirstAudioCaptured: onFirstAudioCaptured,
-                        onRouteChanged: onRouteChanged,
-                        onFatalError: onFatalError
-                    )
+                    try fallbackWithoutVoiceProcessing(onFirstAudioCaptured: onFirstAudioCaptured, onRouteChanged: onRouteChanged, onFatalError: onFatalError)
                     return
                 }
                 let hwFormat = input.outputFormat(forBus: 0)
@@ -346,6 +330,22 @@ final class VoiceAudioPipeline {
                 onFatalError: onFatalError
             )
         }
+    }
+
+    private func fallbackWithoutVoiceProcessing(
+        onFirstAudioCaptured: @escaping @MainActor () async throws -> Void,
+        onRouteChanged: @escaping @MainActor (RouteState) -> Void,
+        onFatalError: @escaping @MainActor (String) -> Void
+    ) throws {
+        isVoiceProcessingEnabled = false
+        refreshRouteFlags(from: .sharedInstance(), voiceProcessing: false)
+        onRouteChanged(RouteState(builtInSpeakerActive: builtInSpeakerActive, echoCancelled: echoCancelledInputEnabled))
+        try buildAudioNodes(
+            voiceProcessing: false,
+            onFirstAudioCaptured: onFirstAudioCaptured,
+            onRouteChanged: onRouteChanged,
+            onFatalError: onFatalError
+        )
     }
 
     private func startWatchdog(

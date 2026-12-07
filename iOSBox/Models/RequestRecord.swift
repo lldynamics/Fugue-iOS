@@ -97,17 +97,9 @@ final class RequestRecord {
         return Double(tokens) * 1000 / Double(last - first)
     }
 
-    var cacheReadPricePerMillion: Double? {
-        Self.validPrice(CachePriceSnapshotStore.shared.entry(for: id)?.read)
-    }
-
-    var cacheWritePricePerMillion: Double? {
-        Self.validPrice(CachePriceSnapshotStore.shared.entry(for: id)?.write)
-    }
-
-    var reportedCostUSD: Double? {
-        Self.validPrice(CachePriceSnapshotStore.shared.entry(for: id)?.reportedCostUSD)
-    }
+    var cacheReadPricePerMillion: Double? { Self.validPrice(CachePriceSnapshotStore.shared.entry(for: id)?.read) }
+    var cacheWritePricePerMillion: Double? { Self.validPrice(CachePriceSnapshotStore.shared.entry(for: id)?.write) }
+    var reportedCostUSD: Double? { Self.validPrice(CachePriceSnapshotStore.shared.entry(for: id)?.reportedCostUSD) }
 
     var hasModelPricing: Bool {
         if kind.usesAudioPricing { return estimatedCost != nil }
@@ -116,6 +108,21 @@ final class RequestRecord {
             return true
         }
         return reportedCostUSD != nil && (currency == nil || currency == "USD")
+    }
+
+    private func resolvedPricingTier(
+        inputTokens: Int,
+        baseInputPrice: Double,
+        baseOutputPrice: Double? = nil,
+        entry: CachePriceSnapshotStore.Pair?
+    ) -> (inPrice: Double, outPrice: Double?, readPrice: Double?, writePrice: Double?) {
+        let useLongContext = entry?.priceSource == .openAIShortContext && inputTokens > 272_000
+        let inPrice = useLongContext ? (Self.validPrice(entry?.longContextInput) ?? baseInputPrice) : baseInputPrice
+        let outPrice = baseOutputPrice.map { base in useLongContext ? (Self.validPrice(entry?.longContextOutput) ?? base) : base }
+        let readPrice = useLongContext
+            ? (Self.validPrice(entry?.longContextCachedInput) ?? Self.validPrice(entry?.read))
+            : Self.validPrice(entry?.read)
+        return (inPrice, outPrice, readPrice, Self.validPrice(entry?.write))
     }
 
     var estimatedCost: Double? {
@@ -127,24 +134,19 @@ final class RequestRecord {
               let currency, Self.currencies.contains(currency) else {
             return (currency == nil || currency == "USD") ? Self.validPrice(snapshotEntry?.reportedCostUSD) : nil
         }
-        let useLongContext = snapshotEntry?.priceSource == .openAIShortContext && input > 272_000
-        let inPrice = useLongContext ? (Self.validPrice(snapshotEntry?.longContextInput) ?? inPriceRaw) : inPriceRaw
-        let outPrice = useLongContext ? (Self.validPrice(snapshotEntry?.longContextOutput) ?? outPriceRaw) : outPriceRaw
-        let readPrice = useLongContext
-            ? (Self.validPrice(snapshotEntry?.longContextCachedInput) ?? Self.validPrice(snapshotEntry?.read))
-            : Self.validPrice(snapshotEntry?.read)
-        let writePrice = Self.validPrice(snapshotEntry?.write)
+        let tier = resolvedPricingTier(inputTokens: input, baseInputPrice: inPriceRaw, baseOutputPrice: outPriceRaw, entry: snapshotEntry)
+        let outPrice = tier.outPrice ?? outPriceRaw
         let value: Double
-        if readPrice != nil || writePrice != nil {
+        if tier.readPrice != nil || tier.writePrice != nil {
             let cachedRead = min(max(cachedTokens ?? 0, 0), input)
             let cacheWrite = min(max(cacheWriteTokens ?? 0, 0), max(0, input - cachedRead))
             let uncachedInput = max(0, input - cachedRead - cacheWrite)
-            let inCost = Double(uncachedInput) * inPrice
-                + Double(cachedRead) * (readPrice ?? inPrice)
-                + Double(cacheWrite) * (writePrice ?? inPrice)
+            let inCost = Double(uncachedInput) * tier.inPrice
+                + Double(cachedRead) * (tier.readPrice ?? tier.inPrice)
+                + Double(cacheWrite) * (tier.writePrice ?? tier.inPrice)
             value = (inCost + Double(output) * outPrice) / 1_000_000
         } else {
-            value = (Double(input) * inPrice + Double(output) * outPrice) / 1_000_000
+            value = (Double(input) * tier.inPrice + Double(output) * outPrice) / 1_000_000
         }
         return value.isFinite ? value : nil
     }
@@ -155,26 +157,22 @@ final class RequestRecord {
         guard let input = LLMUsage.valid(promptTokens),
               let inPriceRaw = Self.validPrice(inputPricePerMillion),
               let cachedRead = LLMUsage.valid(cachedTokens), cachedRead > 0 else { return nil }
-        let useLongContext = snapshotEntry?.priceSource == .openAIShortContext && input > 272_000
-        let inPrice = useLongContext ? (Self.validPrice(snapshotEntry?.longContextInput) ?? inPriceRaw) : inPriceRaw
-        guard let readPrice = useLongContext
-            ? (Self.validPrice(snapshotEntry?.longContextCachedInput) ?? Self.validPrice(snapshotEntry?.read))
-            : Self.validPrice(snapshotEntry?.read),
-              inPrice > readPrice else { return nil }
-        let effectiveCached = min(cachedRead, input)
-        let grossSaved = Double(effectiveCached) * (inPrice - readPrice)
+        let tier = resolvedPricingTier(inputTokens: input, baseInputPrice: inPriceRaw, entry: snapshotEntry)
+        guard let readPrice = tier.readPrice, tier.inPrice > readPrice else { return nil }
+        let grossSaved = Double(min(cachedRead, input)) * (tier.inPrice - readPrice)
         let cacheWrite = max(LLMUsage.valid(cacheWriteTokens) ?? 0, 0)
-        let writePrice = Self.validPrice(snapshotEntry?.write)
-        let writeSurchargeRate = max(0, (writePrice ?? inPrice) - inPrice)
-        let writeSurcharge = Double(cacheWrite) * writeSurchargeRate
+        let writeSurcharge = Double(cacheWrite) * max(0, (tier.writePrice ?? tier.inPrice) - tier.inPrice)
         let saved = (grossSaved - writeSurcharge) / 1_000_000
         return saved > 0 && saved.isFinite ? saved : nil
     }
 
     static let currencies = PricingValidation.currencies
 
-    static func validPrice(_ value: Double?) -> Double? {
-        PricingValidation.validPrice(value)
+    static func validPrice(_ value: Double?) -> Double? { PricingValidation.validPrice(value) }
+
+    private func recordReportedCostUSD(_ usd: Double) {
+        CachePriceSnapshotStore.shared.setReportedCost(usd, for: id)
+        if currency == nil { currency = "USD" }
     }
 
     func observeOutput(reasoning: Bool, elapsedMs: Int) {
@@ -211,10 +209,7 @@ final class RequestRecord {
         if let c = metrics.completionTokens { completionTokens = c }
         if let cached = metrics.cachedTokens { cachedTokens = cached }
         if let write = metrics.cacheWriteTokens { cacheWriteTokens = write }
-        if let validUSD = metrics.reportedCostUSD {
-            CachePriceSnapshotStore.shared.setReportedCost(validUSD, for: id)
-            if currency == nil { currency = "USD" }
-        }
+        if let validUSD = metrics.reportedCostUSD { recordReportedCostUSD(validUSD) }
         if let status = metrics.httpStatus { httpStatus = status }
     }
 
@@ -235,12 +230,7 @@ final class RequestRecord {
             if let read = LLMUsage.valid(read) { cachedTokens = read }
             if let write = LLMUsage.valid(write) { cacheWriteTokens = write }
         case .providerCost(let usd):
-            if let validUSD = Self.validPrice(usd) {
-                CachePriceSnapshotStore.shared.setReportedCost(validUSD, for: id)
-                if currency == nil {
-                    currency = "USD"
-                }
-            }
+            if let validUSD = Self.validPrice(usd) { recordReportedCostUSD(validUSD) }
         default:
             break
         }
@@ -255,16 +245,12 @@ final class RequestRecord {
         next.inputPricePerMillion = inputPricePerMillion
         next.outputPricePerMillion = outputPricePerMillion
         next.currency = currency
-        let existingEntry = CachePriceSnapshotStore.shared.entry(for: id)
-        if let existingEntry {
+        if let existingEntry = CachePriceSnapshotStore.shared.entry(for: id) {
             CachePriceSnapshotStore.shared.set(
-                read: Self.validPrice(existingEntry.read),
-                write: Self.validPrice(existingEntry.write),
-                priceSource: existingEntry.priceSource,
-                longContextInput: Self.validPrice(existingEntry.longContextInput),
+                read: Self.validPrice(existingEntry.read), write: Self.validPrice(existingEntry.write),
+                priceSource: existingEntry.priceSource, longContextInput: Self.validPrice(existingEntry.longContextInput),
                 longContextOutput: Self.validPrice(existingEntry.longContextOutput),
-                longContextCachedInput: Self.validPrice(existingEntry.longContextCachedInput),
-                for: next.id
+                longContextCachedInput: Self.validPrice(existingEntry.longContextCachedInput), for: next.id
             )
         }
         context.insert(next)

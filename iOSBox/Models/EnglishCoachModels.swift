@@ -3,77 +3,68 @@ import Foundation
 // MARK: - Learner Profile & Preferences
 
 enum EnglishProficiencyLevel: String, Codable, CaseIterable, Identifiable, Sendable {
-    case a2
-    case b1
-    case b2
-    case c1
-
+    case a2, b1, b2, c1
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .a2: return String(localized: "A2 · 基础开口")
-        case .b1: return String(localized: "B1 · 日常交流")
-        case .b2: return String(localized: "B2 · 职场进阶")
-        case .c1: return String(localized: "C1 · 母语地道")
+        case .a2: String(localized: "A2 · 基础开口")
+        case .b1: String(localized: "B1 · 日常交流")
+        case .b2: String(localized: "B2 · 职场进阶")
+        case .c1: String(localized: "C1 · 母语地道")
         }
     }
 
     var subtitle: String {
         switch self {
-        case .a2: return String(localized: "能说简单短句，希望克服开口紧张、积累高频生活表达")
-        case .b1: return String(localized: "能应付日常话题，但连贯度不足、时态与介词容易出错")
-        case .b2: return String(localized: "能阅读英文资料与开会，希望告别中式英语、表达更自然得体")
-        case .c1: return String(localized: "追求母语级词汇张力、微妙语气拿捏与高阶演讲思辨")
+        case .a2: String(localized: "能说简单短句，希望克服开口紧张、积累高频生活表达")
+        case .b1: String(localized: "能应付日常话题，但连贯度不足、时态与介词容易出错")
+        case .b2: String(localized: "能阅读英文资料与开会，希望告别中式英语、表达更自然得体")
+        case .c1: String(localized: "追求母语级词汇张力、微妙语气拿捏与高阶演讲思辨")
         }
     }
 
     var promptDescriptor: String {
         switch self {
-        case .a2: return "CEFR A2 (Elementary: use clear, high-frequency everyday vocabulary and short natural sentences)"
-        case .b1: return "CEFR B1 (Intermediate: everyday & workplace fluency, phrasal verbs, natural linking)"
-        case .b2: return "CEFR B2 (Upper-Intermediate: nuanced professional & social idioms, eliminating Chinglish)"
-        case .c1: return "CEFR C1 (Advanced: idiomatic precision, subtle register control, executive/native articulation)"
+        case .a2: "CEFR A2 (Elementary: use clear, high-frequency everyday vocabulary and short natural sentences)"
+        case .b1: "CEFR B1 (Intermediate: everyday & workplace fluency, phrasal verbs, natural linking)"
+        case .b2: "CEFR B2 (Upper-Intermediate: nuanced professional & social idioms, eliminating Chinglish)"
+        case .c1: "CEFR C1 (Advanced: idiomatic precision, subtle register control, executive/native articulation)"
         }
     }
 }
 
 enum EnglishLearningGoal: String, Codable, CaseIterable, Identifiable, Sendable {
-    case dailyLife
-    case techAndWork
-    case jobInterview
-    case travelAbroad
-    case speakingExam
-
+    case dailyLife, techAndWork, jobInterview, travelAbroad, speakingExam
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .dailyLife: return String(localized: "日常闲聊与社交")
-        case .techAndWork: return String(localized: "外企协作与技术沟通")
-        case .jobInterview: return String(localized: "英文面试与职业发展")
-        case .travelAbroad: return String(localized: "海外差旅与生活实景")
-        case .speakingExam: return String(localized: "雅思 / 托福口语思辨")
+        case .dailyLife: String(localized: "日常闲聊与社交")
+        case .techAndWork: String(localized: "外企协作与技术沟通")
+        case .jobInterview: String(localized: "英文面试与职业发展")
+        case .travelAbroad: String(localized: "海外差旅与生活实景")
+        case .speakingExam: String(localized: "雅思 / 托福口语思辨")
         }
     }
 
     var icon: String {
         switch self {
-        case .dailyLife: return "cup.and.saucer.fill"
-        case .techAndWork: return "laptopcomputer"
-        case .jobInterview: return "person.text.rectangle.fill"
-        case .travelAbroad: return "airplane"
-        case .speakingExam: return "graduationcap.fill"
+        case .dailyLife: "cup.and.saucer.fill"
+        case .techAndWork: "laptopcomputer"
+        case .jobInterview: "person.text.rectangle.fill"
+        case .travelAbroad: "airplane"
+        case .speakingExam: "graduationcap.fill"
         }
     }
 
     var promptDescriptor: String {
         switch self {
-        case .dailyLife: return "Casual social conversation, small talk, expressing opinions and feelings naturally"
-        case .techAndWork: return "Global software/product team collaboration, standups, code/design reviews, async updates"
-        case .jobInterview: return "Behavioral (STAR) and technical interviews, salary negotiation, career storytelling"
-        case .travelAbroad: return "Airports, hotels, dining, medical/emergency situations, local cultural chatting"
-        case .speakingExam: return "IELTS/TOEFL speaking parts 1-3, structured impromptu reasoning, rich lexical resource"
+        case .dailyLife: "Casual social conversation, small talk, expressing opinions and feelings naturally"
+        case .techAndWork: "Global software/product team collaboration, standups, code/design reviews, async updates"
+        case .jobInterview: "Behavioral (STAR) and technical interviews, salary negotiation, career storytelling"
+        case .travelAbroad: "Airports, hotels, dining, medical/emergency situations, local cultural chatting"
+        case .speakingExam: "IELTS/TOEFL speaking parts 1-3, structured impromptu reasoning, rich lexical resource"
         }
     }
 }
@@ -87,8 +78,8 @@ enum EnglishAccentPreference: String, Codable, CaseIterable, Identifiable, Senda
 
     var title: String {
         switch self {
-        case .us: return String(localized: "美式发音 (US)")
-        case .uk: return String(localized: "英式发音 (UK)")
+        case .us: String(localized: "美式发音 (US)")
+        case .uk: String(localized: "英式发音 (UK)")
         }
     }
 }
@@ -164,14 +155,17 @@ struct EnglishLearnerMemory: Codable, Equatable, Sendable {
                 .map { "\($0.pattern) (e.g. \"\($0.userExample)\" -> \"\($0.nativeFix)\")" }
             sections.append("Recurring grammar/Chinglish blindspots: " + topSpots.joined(separator: "; "))
         }
-        let used = seenChunks.filter { $0.usedIndependently == true }.prefix(10).map(\.phrase)
-        let seenOnly = seenChunks.filter { $0.usedIndependently != true }.prefix(10).map(\.phrase)
-        if !seenOnly.isEmpty {
-            sections.append("Previously presented expressions to practice in roleplay: " + seenOnly.joined(separator: ", "))
+        var used: [String] = [], seenOnly: [String] = []
+        for chunk in seenChunks {
+            if chunk.usedIndependently == true {
+                if used.count < 10 { used.append(chunk.phrase) }
+            } else if seenOnly.count < 10 {
+                seenOnly.append(chunk.phrase)
+            }
+            if used.count == 10 && seenOnly.count == 10 { break }
         }
-        if !used.isEmpty {
-            sections.append("Expressions the learner independently used in roleplay: " + used.joined(separator: ", "))
-        }
+        if !seenOnly.isEmpty { sections.append("Previously presented expressions to practice in roleplay: " + seenOnly.joined(separator: ", ")) }
+        if !used.isEmpty { sections.append("Expressions the learner independently used in roleplay: " + used.joined(separator: ", ")) }
         if !tutorNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             sections.append("Long-term tutor observations: " + tutorNotes)
         }
@@ -208,9 +202,7 @@ struct EnglishShadowingDrill: Codable, Identifiable, Equatable, Sendable {
 }
 
 enum ShadowingWordState: String, Codable, Equatable, Sendable {
-    case accurate
-    case fuzzy
-    case missed
+    case accurate, fuzzy, missed
 }
 
 struct ShadowingWordResult: Codable, Identifiable, Equatable, Sendable {
@@ -222,8 +214,7 @@ struct ShadowingWordResult: Codable, Identifiable, Equatable, Sendable {
 
 struct EnglishRoleplayTurn: Codable, Identifiable, Equatable, Sendable {
     enum Speaker: String, Codable, Sendable {
-        case tutor
-        case learner
+        case tutor, learner
     }
 
     var id: UUID = UUID()
@@ -268,8 +259,12 @@ struct EnglishDailyLesson: Codable, Identifiable, Equatable, Sendable {
                 result.record(score: score, for: drill.id)
             }
         }
-        let turns = roleplayTurns.filter { $0.speaker == .learner }
-        result.addTurns(turns.map(\.id), phrases: turns.flatMap(\.usedTargetPhrases))
+        var turnIDs: [UUID] = [], phrases: [String] = []
+        for turn in roleplayTurns where turn.speaker == .learner {
+            turnIDs.append(turn.id)
+            phrases.append(contentsOf: turn.usedTargetPhrases)
+        }
+        result.addTurns(turnIDs, phrases: phrases)
         return result
     }
 
@@ -316,15 +311,13 @@ struct EnglishStudyLogEntry: Codable, Identifiable, Equatable, Sendable {
 // MARK: - Unified Multi-Language Free Practice & Cross-Provider SRS Review Pool
 
 enum CoachPracticeMode: String, Codable, CaseIterable, Identifiable, Sendable {
-    case realtime
-    case turnBased
-
+    case realtime, turnBased
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .realtime: return String(localized: "实时通话")
-        case .turnBased: return String(localized: "回合精练")
+        case .realtime: String(localized: "实时通话")
+        case .turnBased: String(localized: "回合精练")
         }
     }
 }

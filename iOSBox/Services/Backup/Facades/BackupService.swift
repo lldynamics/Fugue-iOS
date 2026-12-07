@@ -5,15 +5,9 @@ import SwiftData
 /// Slim public entrypoint facade for plain & V2 backup export, validation, decoding, and transactional import.
 enum BackupService {
     typealias DecodedBackup = BackupDecodedArchive
-    typealias ContentBudget = BackupContentBudget
-    typealias InlineContent = BackupInlineContentResolver
-    typealias FormatProbe = BackupFormatProbe
     typealias JSONImportShape = BackupJSONImportShape
-    typealias PostCommitSidecarUpdates = BackupPostCommitSidecarUpdates
 
     static var maximumFileBytes: Int { BackupArchiveValidator.maximumFileBytes }
-    static var maximumImportedMessagesPerConversation: Int { BackupArchiveValidator.maximumImportedMessagesPerConversation }
-    static var maximumRevisionsPerMessage: Int { BackupArchiveValidator.maximumRevisionsPerMessage }
     static var maximumArchiveRevisions: Int { BackupArchiveValidator.maximumArchiveRevisions }
     static var maximumJSONImportRecords: Int { BackupArchiveValidator.maximumJSONImportRecords }
 
@@ -23,34 +17,14 @@ enum BackupService {
         try BackupArchiveValidator.validateRestoredAttachments(archive: archive, drafts: drafts, store: store)
     }
 
-    static func countRevisions(in message: MessageBackup, remaining: inout Int) throws {
-        try BackupArchiveValidator.countRevisions(in: message, remaining: &remaining)
-    }
-
-    static func portableHeader(_ header: CustomHeader) -> CustomHeader {
-        BackupArchiveValidator.portableHeader(header)
-    }
-
-    static func portableBaseURL(_ raw: String) -> String {
-        BackupArchiveValidator.portableBaseURL(raw)
-    }
-
     static func validateFileSize(_ bytes: Int) throws {
         try BackupArchiveValidator.validateFileSize(bytes)
-    }
-
-    static func checkContentSize(_ archive: BackupArchive, limit: Int) throws {
-        try BackupArchiveValidator.checkContentSize(archive, limit: limit)
     }
 
     static func makeEncoder() -> JSONEncoder { BackupArchiveValidator.makeEncoder() }
     static func makeDecoder() -> JSONDecoder { BackupArchiveValidator.makeDecoder() }
 
     // MARK: - Export
-
-    static func presetSnapshot(_ p: AssistantPreset, bindings: [String: [UUID]]) -> PresetBackup {
-        BackupExportBuilder.presetSnapshot(p, bindings: bindings)
-    }
 
     @MainActor
     static func makeArchive(

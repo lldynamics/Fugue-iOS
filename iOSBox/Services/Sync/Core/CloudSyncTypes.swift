@@ -1,11 +1,26 @@
+import CryptoKit
 import Foundation
+import FugueCore
+import FuguePersistence
 import Observation
-import UIKit
+import SwiftData
 
 enum CloudSyncTrigger: Equatable, Sendable {
     case foreground
     case background
     case manualSmart
+
+    @MainActor
+    func waitForSync<Result: Sendable>(_ task: Task<Result, Never>, backgroundName: String) async -> Result {
+        let lease = self == .background ? BackgroundExecutionLease(taskName: backgroundName) : nil
+        let id = lease?.acquire { task.cancel() }
+        defer { if let id { lease?.release(id) } }
+        return await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
 }
 
 enum CloudSyncDecision: Equatable, Sendable {
@@ -24,7 +39,7 @@ final class CloudSyncChangeTracker {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let localGenerationKey: String
     @ObservationIgnored private let syncedGenerationKey: String
-    @ObservationIgnored var isApplyingRemoteMerge = false
+    @ObservationIgnored private(set) var isApplyingRemoteMerge = false
 
     private(set) var localGeneration: UInt64 {
         didSet { defaults.set(NSNumber(value: localGeneration), forKey: localGenerationKey) }
@@ -69,74 +84,206 @@ final class CloudSyncChangeTracker {
     }
 
     func withRemoteMergeSuppressed<T>(_ body: () throws -> T) rethrows -> T {
+        let previous = isApplyingRemoteMerge
         isApplyingRemoteMerge = true
-        defer { isApplyingRemoteMerge = false }
+        defer { isApplyingRemoteMerge = previous }
         return try body()
+    }
+
+    func applyRemotePayload(
+        _ payload: EncryptedBackupService.FullPayload,
+        to context: ModelContext,
+        staging: BackupBlobStaging? = nil,
+        profileScope: String = "default",
+        restoreSecret: (String, String) -> Bool = KeychainService.shared.restoreSecretIfMissing,
+        refreshOnlyWhenChanged: Bool = false,
+        forceWidgetReload: Bool = false
+    ) throws -> ImportSummary {
+        let summary = try withRemoteMergeSuppressed {
+            try EncryptedBackupService.applyDecryptedPayload(
+                payload,
+                to: context,
+                tombstonePolicy: .enforce(.shared),
+                profileScope: profileScope,
+                staging: staging,
+                restoreSecret: restoreSecret
+            )
+        }
+        let changedCount = summary.conversations + summary.restoredConversations + summary.books
+        if !refreshOnlyWhenChanged || changedCount > 0 {
+            if !refreshOnlyWhenChanged || !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
+                SearchIndexer.shared.scheduleRebuild(in: context.container)
+            }
+            WidgetSnapshotService.shared.sync(context: context, forceReload: forceWidgetReload)
+        }
+        return summary
     }
 }
 
-/// Shared background-execution guard linking `UIApplication.beginBackgroundTask` expiration
-/// with Swift `Task` cancellation for both WebDAV and S3 background syncs.
-final class CloudSyncBackgroundGuard: @unchecked Sendable {
-    private let lock = NSLock()
-    private var cancelAction: (@Sendable () -> Void)?
-    private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
-    private var expired = false
-
-    func beginSystemTask(named name: String) {
-        let taskID = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
-            self?.expire()
+enum CloudSyncDecisionPolicy {
+    static func decide(
+        trigger: CloudSyncTrigger,
+        remoteExists: Bool,
+        remoteChanged: Bool,
+        hasStrongValidators: Bool,
+        requireStrongValidators: Bool,
+        manualForcesPushOnRemoteChange: Bool,
+        localDirty: Bool,
+        lastSyncAt: Date?,
+        cooldownSeconds: TimeInterval,
+        now: Date
+    ) -> CloudSyncDecision {
+        if trigger != .manualSmart,
+           let lastSyncAt,
+           now.timeIntervalSince(lastSyncAt) < max(0, cooldownSeconds) {
+            return .skipCooldown
         }
-        setBackgroundTaskID(taskID)
+        if !remoteExists {
+            return (localDirty || trigger == .manualSmart || lastSyncAt == nil) ? .pushOnly : .upToDate
+        }
+        if requireStrongValidators && !hasStrongValidators {
+            return (localDirty || trigger == .manualSmart) ? .pullMergeThenPush : .pullThenMerge
+        }
+        if remoteChanged && (localDirty || (manualForcesPushOnRemoteChange && trigger == .manualSmart)) {
+            return .pullMergeThenPush
+        }
+        if remoteChanged {
+            return .pullThenMerge
+        }
+        if localDirty || trigger == .manualSmart {
+            return .pushOnly
+        }
+        return .upToDate
+    }
+}
+
+enum FugueV2SyncSupport {
+    static func makeEncoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
     }
 
-    func attachTask<Success, Failure: Error>(_ task: Task<Success, Failure>) {
-        let shouldCancel = lock.withLock { () -> Bool in
-            self.cancelAction = { task.cancel() }
-            return expired
-        }
-        if shouldCancel {
-            task.cancel()
-        }
+    static func makeDecoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
     }
 
-    func setBackgroundTaskID(_ id: UIBackgroundTaskIdentifier) {
-        lock.withLock {
-            backgroundTaskID = id
+    @discardableResult
+    static func validateKDF(
+        _ kdf: FugueV2KDFDocument,
+        allowedFormatVersions: ClosedRange<Int>,
+        minimumIterations: UInt32? = nil,
+        requireMinimumSaltLength: Bool = true,
+        invalidFormatError: any Error
+    ) throws -> Data {
+        guard kdf.isEncrypted,
+              kdf.algorithm == FugueV2Constants.kdfAlgorithm,
+              allowedFormatVersions.contains(kdf.formatVersion),
+              let salt = Data(base64Encoded: kdf.saltBase64),
+              !requireMinimumSaltLength || salt.count >= 16 else {
+            throw invalidFormatError
         }
+        if let minimumIterations, kdf.iterations < minimumIterations {
+            throw FugueV2CryptoError.invalidKDF
+        }
+        return salt
     }
 
-    func expire() {
-        let (cancelToRun, idToEnd) = lock.withLock { () -> ((@Sendable () -> Void)?, UIBackgroundTaskIdentifier) in
-            expired = true
-            let currentID = backgroundTaskID
-            backgroundTaskID = .invalid
-            return (cancelAction, currentID)
+    static func resolveColdArchive(
+        digest: String,
+        key: SymmetricKey,
+        maxBytes: Int,
+        cachedDigest: String? = nil,
+        cachedPlainData: Data? = nil,
+        coldCache: ColdArchiveCache?,
+        cacheScope: String,
+        mismatchError: any Error,
+        download: () async throws -> Data
+    ) async throws -> (data: Data, reusedCache: Bool) {
+        let normalizedDigest = digest.lowercased()
+        if let cachedDigest, cachedDigest.lowercased() == normalizedDigest,
+           let cachedPlainData,
+           cachedPlainData.count <= maxBytes,
+           FugueV2Crypto.sha256Hex(of: cachedPlainData) == normalizedDigest {
+            return (cachedPlainData, true)
         }
-        cancelToRun?()
-        Self.endBackgroundTaskOnMain(idToEnd)
+        if let cached = coldCache?.read(
+            scope: cacheScope,
+            digest: normalizedDigest,
+            key: key,
+            limit: maxBytes
+        ) {
+            return (cached, true)
+        }
+        let ciphertext = try await download()
+        let decoded = try FugueV2Crypto.openAndDecompress(
+            ciphertext,
+            using: key,
+            aadContext: "cold-archive",
+            maxBytes: maxBytes
+        )
+        guard FugueV2Crypto.sha256Hex(of: decoded) == normalizedDigest else {
+            throw mismatchError
+        }
+        coldCache?.store(ciphertext, scope: cacheScope, digest: normalizedDigest)
+        return (decoded, false)
     }
 
-    func finish() {
-        let idToEnd = lock.withLock { () -> UIBackgroundTaskIdentifier in
-            cancelAction = nil
-            let currentID = backgroundTaskID
-            backgroundTaskID = .invalid
-            return currentID
-        }
-        Self.endBackgroundTaskOnMain(idToEnd)
-    }
-
-    private static func endBackgroundTaskOnMain(_ id: UIBackgroundTaskIdentifier) {
-        guard id != .invalid else { return }
-        if Thread.isMainThread {
-            MainActor.assumeIsolated {
-                UIApplication.shared.endBackgroundTask(id)
+    @discardableResult
+    static func runBoundedConcurrency<Item: Sendable, Output: Sendable>(
+        _ items: [Item],
+        maxConcurrency: Int,
+        operation: @escaping @Sendable (Item) async throws -> Output
+    ) async throws -> [Output] {
+        guard !items.isEmpty else { return [] }
+        let limit = min(max(1, maxConcurrency), items.count)
+        var nextIndex = 0
+        var results: [Output] = []
+        results.reserveCapacity(items.count)
+        try await withThrowingTaskGroup(of: Output.self) { group in
+            for _ in 0..<limit {
+                let item = items[nextIndex]
+                nextIndex += 1
+                group.addTask { try await operation(item) }
             }
-        } else {
-            Task { @MainActor in
-                UIApplication.shared.endBackgroundTask(id)
+            while let result = try await group.next() {
+                results.append(result)
+                if nextIndex < items.count {
+                    let item = items[nextIndex]
+                    nextIndex += 1
+                    group.addTask { try await operation(item) }
+                }
             }
         }
+        return results
+    }
+
+    static func loadAndSealBlob(
+        digest: String,
+        casStore: CASBlobStore,
+        key: SymmetricKey
+    ) throws -> Data {
+        let lower = digest.lowercased()
+        guard let raw = casStore.loadData(forDigest: lower),
+              FugueV2Crypto.sha256Hex(of: raw) == lower else {
+            throw BackupError.unrecognizedFormat
+        }
+        return try FugueV2Crypto.sealBlob(raw, digest: lower, using: key)
+    }
+
+    static func openVerifiedBlob(
+        _ encrypted: Data,
+        digest: String,
+        key: SymmetricKey
+    ) throws -> Data {
+        let lower = digest.lowercased()
+        let plain = try FugueV2Crypto.openBlob(encrypted, digest: lower, using: key)
+        guard FugueV2Crypto.sha256Hex(of: plain) == lower else {
+            throw EncryptedBackupError.wrongPasswordOrCorrupted
+        }
+        return plain
     }
 }

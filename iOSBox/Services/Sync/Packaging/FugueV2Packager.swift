@@ -375,6 +375,7 @@ enum FugueV2Packager {
         to outputURL: URL,
         casStore: CASBlobStore = .shared
     ) throws {
+        try Task.checkCancellation()
         let isEncrypted = password != nil
         if let password, !FugueV2Crypto.isValidExportPassword(password) {
             throw EncryptedBackupError.emptyPassword
@@ -410,12 +411,7 @@ enum FugueV2Packager {
 
             for digest in partitioned.blobDigests {
                 try autoreleasepool {
-                    guard let raw = casStore.loadData(forDigest: digest), FugueV2Crypto.sha256Hex(of: raw) == digest else {
-                        throw BackupError.unrecognizedFormat
-                    }
-                    let name = FugueV2Crypto.blobFileName(digest, key: key, keyed: true)
-                    let enc = try FugueV2Crypto.sealBlob(raw, digest: digest, using: key)
-                    try writer.writeEntry(path: "\(FugueV2Constants.blobsDirectoryName)/\(name)", data: enc, compressed: false)
+                    try FugueV2LocalBackupBlob.write(digest, from: casStore, to: writer, using: key)
                 }
             }
 
@@ -445,6 +441,7 @@ enum FugueV2Packager {
         let size = try stagingURL.resourceValues(forKeys: [.fileSizeKey]).fileSize
         guard let size else { throw BackupError.unrecognizedFormat }
         try BackupService.validateFileSize(size)
+        try Task.checkCancellation()
         if FileManager.default.fileExists(atPath: outputURL.path) {
             _ = try FileManager.default.replaceItemAt(outputURL, withItemAt: stagingURL)
         } else {
@@ -500,13 +497,8 @@ enum FugueV2Packager {
             try validateManifest(manifest, encrypted: kdf.isEncrypted)
             for digest in manifest.knownBlobDigests {
                 try autoreleasepool {
-                    let name = FugueV2Crypto.blobFileName(digest, key: key, keyed: manifest.usesKeyedBlobNames == true)
-                    guard let blobEnc = try reader.readEntry(path: "\(FugueV2Constants.blobsDirectoryName)/\(name)") else { throw BackupError.unrecognizedFormat }
-                    let raw = try FugueV2Crypto.openBlob(blobEnc, digest: digest, using: key)
-                    guard FugueV2Crypto.sha256Hex(of: raw) == digest.lowercased() else {
-                        throw EncryptedBackupError.wrongPasswordOrCorrupted
-                    }
-                    try casStore.restoreData(raw, digest: digest.lowercased())
+                    try FugueV2LocalBackupBlob.restore(digest, keyedName: manifest.usesKeyedBlobNames == true,
+                                                       from: reader, to: casStore, using: key)
                 }
             }
 

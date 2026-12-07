@@ -30,21 +30,9 @@ enum SceneContentTarget {
 
 struct ReaderWindowPayload: Codable, Hashable, Sendable {
     let volumeID: UUID
-    var initialChapter: Int?
-    var sourceConversationID: UUID?
-    var throughChapter: Int?
-
-    init(
-        volumeID: UUID,
-        initialChapter: Int? = nil,
-        sourceConversationID: UUID? = nil,
-        throughChapter: Int? = nil
-    ) {
-        self.volumeID = volumeID
-        self.initialChapter = initialChapter
-        self.sourceConversationID = sourceConversationID
-        self.throughChapter = throughChapter
-    }
+    var initialChapter: Int? = nil
+    var sourceConversationID: UUID? = nil
+    var throughChapter: Int? = nil
 
     var targetContentIdentifier: String {
         SceneContentTarget.book(volumeID)
@@ -215,25 +203,28 @@ final class SceneWindowCoordinator {
     }
 
     @discardableResult
-    func activateExistingWorkspaceWindow(forConversationID conversationID: UUID) -> Bool {
-        pruneDeadScenes()
-        guard let match = Self.matchingWorkspaceSceneKey(forConversationID: conversationID, in: Array(records.values)),
-              let uiScene = scenes[match]?.scene else {
-            return false
-        }
+    private func activateScene(_ sceneKey: UUID) -> Bool {
+        guard let uiScene = scenes[sceneKey]?.scene else { return false }
         UIApplication.shared.requestSceneSessionActivation(uiScene.session, userActivity: nil, options: nil, errorHandler: nil)
         return true
     }
 
     @discardableResult
-    func activateExistingReaderWindow(forBookVolumeID volumeID: UUID) -> Bool {
+    func activateExistingWorkspaceWindow(forConversationID conversationID: UUID) -> Bool {
         pruneDeadScenes()
-        guard let match = activeReaderSceneKey(for: volumeID),
-              let uiScene = scenes[match]?.scene else {
+        guard let match = Self.matchingWorkspaceSceneKey(forConversationID: conversationID, in: Array(records.values)) else {
             return false
         }
-        UIApplication.shared.requestSceneSessionActivation(uiScene.session, userActivity: nil, options: nil, errorHandler: nil)
-        return true
+        return activateScene(match)
+    }
+
+    @discardableResult
+    func activateExistingReaderWindow(forBookVolumeID volumeID: UUID) -> Bool {
+        pruneDeadScenes()
+        guard let match = activeReaderSceneKey(for: volumeID) else {
+            return false
+        }
+        return activateScene(match)
     }
 
     /// Routes a citation tap from a chat window to an already-open Detached Reader window for that book.
@@ -242,7 +233,7 @@ final class SceneWindowCoordinator {
     func routeCitationToDetachedReaderIfOpen(_ citation: ReadingCitation) -> Bool {
         pruneDeadScenes()
         guard let readerKey = activeReaderSceneKey(for: citation.volumeID),
-              let uiScene = scenes[readerKey]?.scene else {
+              scenes[readerKey]?.scene != nil else {
             return false
         }
         pendingReaderCommands[citation.volumeID] = DetachedReaderNavigationCommand(
@@ -250,8 +241,7 @@ final class SceneWindowCoordinator {
             volumeID: citation.volumeID,
             request: ReadingRequest(citation: citation)
         )
-        UIApplication.shared.requestSceneSessionActivation(uiScene.session, userActivity: nil, options: nil, errorHandler: nil)
-        return true
+        return activateScene(readerKey)
     }
 
     func consumeReaderCommand(for volumeID: UUID, matching id: UUID) {
@@ -339,9 +329,7 @@ final class SceneWindowCoordinator {
                 conversationID: convID,
                 citation: citation
             )
-            if let uiScene = scenes[sceneKey]?.scene {
-                UIApplication.shared.requestSceneSessionActivation(uiScene.session, userActivity: nil, options: nil, errorHandler: nil)
-            }
+            activateScene(sceneKey)
         }
         return resolution
     }
@@ -404,16 +392,17 @@ final class SceneWindowCoordinator {
                 conditions.prefersToActivateForTargetContentIdentifierPredicate = NSPredicate(value: false)
             }
         case .reader(let volumeID):
-            let bookPredicate = NSPredicate(format: "SELF == %@", SceneContentTarget.book(volumeID))
-            conditions.canActivateForTargetContentIdentifierPredicate = bookPredicate
-            conditions.prefersToActivateForTargetContentIdentifierPredicate = bookPredicate
-            windowScene.sizeRestrictions?.minimumSize = CGSize(width: 390, height: 480)
+            configureSingleTarget(conditions, windowScene: windowScene, targetID: SceneContentTarget.book(volumeID), minSize: CGSize(width: 390, height: 480))
         case .artifact(let instanceID, _):
-            let artifactPredicate = NSPredicate(format: "SELF == %@", SceneContentTarget.artifact(instanceID))
-            conditions.canActivateForTargetContentIdentifierPredicate = artifactPredicate
-            conditions.prefersToActivateForTargetContentIdentifierPredicate = artifactPredicate
-            windowScene.sizeRestrictions?.minimumSize = CGSize(width: 420, height: 360)
+            configureSingleTarget(conditions, windowScene: windowScene, targetID: SceneContentTarget.artifact(instanceID), minSize: CGSize(width: 420, height: 360))
         }
+    }
+
+    private func configureSingleTarget(_ conditions: UISceneActivationConditions, windowScene: UIWindowScene, targetID: String, minSize: CGSize) {
+        let predicate = NSPredicate(format: "SELF == %@", targetID)
+        conditions.canActivateForTargetContentIdentifierPredicate = predicate
+        conditions.prefersToActivateForTargetContentIdentifierPredicate = predicate
+        windowScene.sizeRestrictions?.minimumSize = minSize
     }
 }
 
@@ -509,11 +498,7 @@ enum CrossWindowDragPayload: Codable, Equatable, Sendable {
         guard provider.hasItemConformingToTypeIdentifier(UTType.json.identifier) else { return nil }
         return await withCheckedContinuation { continuation in
             provider.loadDataRepresentation(forTypeIdentifier: UTType.json.identifier) { data, _ in
-                if let data, let payload = Self.decodeEnvelope(from: data) {
-                    continuation.resume(returning: payload)
-                } else {
-                    continuation.resume(returning: nil)
-                }
+                continuation.resume(returning: data.flatMap(Self.decodeEnvelope))
             }
         }
     }

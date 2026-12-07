@@ -3,7 +3,7 @@ import Foundation
 /// Only positive file entries can replace an individual HEAD. Unlisted names still go through HEAD.
 final class WebDAVBlobListing: NSObject, XMLParserDelegate {
     private let directory: URL
-    private let wanted: Set<String>
+    private let wanted: Set<String>?
     struct File {
         let etag: String?
     }
@@ -20,12 +20,12 @@ final class WebDAVBlobListing: NSObject, XMLParserDelegate {
     private var confirmedFile = false
     private var ambiguousResponse = false
 
-    private init(directory: URL, wanted: Set<String>) {
+    private init(directory: URL, wanted: Set<String>?) {
         self.directory = directory
         self.wanted = wanted
     }
 
-    static func files(in data: Data, directory: URL, wanted: Set<String>) -> [String: File] {
+    static func files(in data: Data, directory: URL, wanted: Set<String>? = nil) -> [String: File] {
         let reader = WebDAVBlobListing(directory: directory, wanted: wanted)
         let parser = XMLParser(data: data)
         parser.shouldProcessNamespaces = true
@@ -101,7 +101,7 @@ final class WebDAVBlobListing: NSObject, XMLParserDelegate {
         } else if path == Self.response, confirmedFile, !ambiguousResponse, let href,
                   let url = URL(string: href, relativeTo: directory)?.absoluteURL {
             let name = url.lastPathComponent
-            if wanted.contains(name), url == directory.appendingPathComponent(name, isDirectory: false) {
+            if wanted.map({ $0.contains(name) }) ?? true, url == directory.appendingPathComponent(name, isDirectory: false) {
                 let usable = files[name] == nil && !ambiguousTag && WebDAVSyncService.isStrongETag(confirmedTag)
                 files[name] = File(etag: usable ? confirmedTag : nil)
             }

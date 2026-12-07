@@ -90,7 +90,7 @@ final class SubscriptionFeedParser: NSObject, XMLParserDelegate {
         if let depth = sourceDepth, stack.count == depth {
             if let url = link ?? publicLink(fields["guid"] ?? fields["id"] ?? "") {
                 let key = fields["guid"] ?? fields["id"] ?? url.absoluteString
-                let id = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+                let id = SHA256.hash(data: Data(key.utf8)).lowercaseHexString()
                 if seen.insert(id).inserted {
                     let title = HTMLTextExtractor.plainText(fields["title"] ?? "")
                     let excerpt = HTMLTextExtractor.plainText(fields["summary"] ?? fields["description"] ?? fields["content"] ?? "")

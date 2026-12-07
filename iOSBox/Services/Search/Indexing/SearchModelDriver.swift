@@ -39,21 +39,28 @@ actor SearchModelDriver {
     func extractConversationDocuments(
         for chat: Conversation,
         changedActiveMessages: [ChatMessage]? = nil,
-        knownTreeState: Bool? = nil,
-        indexedMessageAttachmentNames: [String: IndexedConversationSyncState.AttachmentNames] = [:]
+        knownTreeState: Bool? = nil
     ) -> [FTSIndexedDocument] {
-        var docs: [FTSIndexedDocument] = []
+        let usesTree = knownTreeState ?? ConversationTree.usesTree(chat)
+        let activeIDs = usesTree && changedActiveMessages == nil ? Set(ConversationTree.activeMessages(in: chat).map(\.id)) : nil
+        let tag = chat.folderTag?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return [conversationDocument(for: chat, usesTree: usesTree)] + (changedActiveMessages ?? chat.messages).compactMap { message in
+            messageDocument(for: message, chatID: chat.id, cleanTag: tag, isOther: activeIDs?.contains(message.id) == false,
+                            cached: nil)
+        }
+    }
+
+    private func conversationDocument(for chat: Conversation, usesTree: Bool) -> FTSIndexedDocument {
         let cleanTag = chat.folderTag?.trimmingCharacters(in: .whitespacesAndNewlines)
         let memberLabels = chat.groupMembers.map(\.displayLabel).joined(separator: " ")
         let convAux = [cleanTag ?? "", memberLabels].filter { !$0.isEmpty }.joined(separator: " ")
-        let usesTree = knownTreeState ?? ConversationTree.usesTree(chat)
         let convFP = deterministicFingerprint(
             "\(chat.updatedAt.timeIntervalSince1970)",
             chat.title,
             convAux,
             "\(chat.messageCount)"
         )
-        docs.append(FTSIndexedDocument(
+        return FTSIndexedDocument(
             docKey: "chat:\(chat.id.uuidString)",
             entityType: .conversation,
             parentID: chat.id.uuidString,
@@ -72,59 +79,58 @@ actor SearchModelDriver {
             createdAt: chat.createdAt,
             updatedAt: chat.updatedAt,
             fingerprint: (usesTree ? "tree:" : "linear:") + convFP
-        ))
+        )
+    }
 
-        let activeIDs = usesTree && changedActiveMessages == nil ? Set(ConversationTree.activeMessages(in: chat).map(\.id)) : nil
-
-        for msg in changedActiveMessages ?? chat.messages {
-            let meta = msg.assistanceMetadataData != nil ? msg.assistanceMetadata : nil
-            if msg.isContextDivider || meta?.isContextDivider == true { continue }
-            let isBookmarked = msg.isBookmarked || (meta?.isBookmarked == true)
-            let msgDocKey = "msg:\(msg.id.uuidString)"
-            let raw = msg.attachmentsData
-            let digest = raw.isEmpty ? nil : SHA256.hash(data: raw)
-            let digestText = digest.map { Data($0).base64EncodedString() } ?? "-"
-            let attachmentNames: String
-            if let cached = indexedMessageAttachmentNames[msgDocKey], cached.sourceDigest == digestText {
-                attachmentNames = cached.names
-            } else {
-                attachmentNames = AttachmentSearchMetadataCache.shared.joinedFileNames(for: msg.id, data: raw, digest: digest)
-            }
-            let speaker = msg.role == .user
-                ? String(localized: "提问")
-                : ArenaSynthesis.visibleSpeakerName(for: msg)
-            let aux = "\(msg.reasoningContent)\u{001F}\(attachmentNames)"
-            let isOther = activeIDs?.contains(msg.id) == false
-            let msgFP = deterministicFingerprint(
-                msg.content,
-                aux,
-                "\(isBookmarked):\(isOther)",
-                speaker,
-                cleanTag ?? ""
-            )
-
-            docs.append(FTSIndexedDocument(
-                docKey: msgDocKey,
-                entityType: .message,
-                parentID: chat.id.uuidString,
-                itemID: msg.id.uuidString,
-                title: attachmentNames,
-                subtitle: speaker,
-                rawBody: msg.content,
-                rawAux: aux,
-                folderTag: cleanTag?.isEmpty == false ? cleanTag : nil,
-                isBookmarked: isBookmarked,
-                isOtherBranch: isOther,
-                role: msg.roleRaw,
-                speaker: speaker,
-                chapterIndex: nil,
-                utf16Offset: nil,
-                createdAt: msg.createdAt,
-                updatedAt: msg.createdAt,
-                fingerprint: "\(digestText):\(msgFP)"
-            ))
+    private func messageDocument(
+        for msg: ChatMessage, chatID: UUID, cleanTag: String?, isOther: Bool,
+        cached: IndexedConversationSyncState.AttachmentNames?
+    ) -> FTSIndexedDocument? {
+        let meta = msg.assistanceMetadataData != nil ? msg.assistanceMetadata : nil
+        if msg.isContextDivider || meta?.isContextDivider == true { return nil }
+        let isBookmarked = msg.isBookmarked || (meta?.isBookmarked == true)
+        let msgDocKey = "msg:\(msg.id.uuidString)"
+        let raw = msg.attachmentsData
+        let digest = raw.isEmpty ? nil : SHA256.hash(data: raw)
+        let digestText = digest.map { Data($0).base64EncodedString() } ?? "-"
+        let attachmentNames: String
+        if let cached, cached.sourceDigest == digestText {
+            attachmentNames = cached.names
+        } else {
+            attachmentNames = AttachmentSearchMetadataCache.shared.joinedFileNames(for: msg.id, data: raw, digest: digest)
         }
-        return docs
+        let speaker = msg.role == .user
+            ? String(localized: "提问")
+            : ArenaSynthesis.visibleSpeakerName(for: msg)
+        let aux = "\(msg.reasoningContent)\u{001F}\(attachmentNames)"
+        let msgFP = deterministicFingerprint(
+            msg.content,
+            aux,
+            "\(isBookmarked):\(isOther)",
+            speaker,
+            cleanTag ?? ""
+        )
+
+        return FTSIndexedDocument(
+            docKey: msgDocKey,
+            entityType: .message,
+            parentID: chatID.uuidString,
+            itemID: msg.id.uuidString,
+            title: attachmentNames,
+            subtitle: speaker,
+            rawBody: msg.content,
+            rawAux: aux,
+            folderTag: cleanTag?.isEmpty == false ? cleanTag : nil,
+            isBookmarked: isBookmarked,
+            isOtherBranch: isOther,
+            role: msg.roleRaw,
+            speaker: speaker,
+            chapterIndex: nil,
+            utf16Offset: nil,
+            createdAt: msg.createdAt,
+            updatedAt: msg.createdAt,
+            fingerprint: "\(digestText):\(msgFP)"
+        )
     }
 
     func extractAndIndexConversation(id: UUID, into index: SearchIndexRuntime) async throws {
@@ -184,53 +190,77 @@ actor SearchModelDriver {
         into index: SearchIndexRuntime,
         includeConversations: Bool,
         includeBooks: Bool,
-        bookStore: CASBlobStore = .shared
+        bookStore: CASBlobStore = .shared,
+        force: Bool = false,
+        readyKey: String? = nil
     ) async throws {
-        try Task.checkCancellation()
-        if includeConversations && modelContainer.schema.entities.contains(where: { $0.name == "Conversation" }) {
-            let syncState = try await index.indexedConversationSyncState()
-            let chats = try modelContext.fetch(
-                FetchDescriptor<Conversation>(sortBy: [SortDescriptor(\.updatedAt, order: .reverse)])
-            )
-            var convDocs: [FTSIndexedDocument] = []
-            var msgDocs: [FTSIndexedDocument] = []
-            for chat in chats {
-                try Task.checkCancellation()
-                let docs = extractConversationDocuments(
-                    for: chat,
-                    indexedMessageAttachmentNames: syncState.verifiedAttachmentNames
-                )
-                for doc in docs {
-                    if doc.entityType == .conversation {
-                        convDocs.append(doc)
-                    } else {
-                        msgDocs.append(doc)
-                    }
-                }
-            }
-            try await index.syncDocuments(entityType: .conversation, documents: convDocs)
-            try await index.syncDocuments(entityType: .message, documents: msgDocs)
+        let entities = modelContainer.schema.entities.map(\.name)
+        let chats = includeConversations && entities.contains("Conversation")
+        let books = includeBooks && entities.contains("BookVolume")
+        try await index.rebuildGlobalIndex(conversations: chats, books: books, force: force, readyKey: readyKey) { generation in
+            // A retried pass must see SwiftData changes committed since the first one.
+            let reader = SearchModelDriver(modelContainer: self.modelContainer)
+            if chats { try await reader.stageConversations(into: index, generation: generation) }
+            if books { try await reader.stageBooks(into: index, generation: generation, store: bookStore) }
         }
+    }
 
-        if includeBooks && modelContainer.schema.entities.contains(where: { $0.name == "BookVolume" }) {
-            let indexedBooks = try await index.indexedBookVolumeSummaries()
-            let volumes = try modelContext.fetch(
-                FetchDescriptor<BookVolume>(sortBy: [SortDescriptor(\.importedAt, order: .reverse)])
-            )
-            let currentIDs = Set(volumes.map { $0.id.uuidString })
-            for vol in volumes {
+    private func stageConversations(into index: SearchIndexRuntime, generation: UUID) async throws {
+        var chats = FetchDescriptor<Conversation>()
+        chats.includePendingChanges = false
+        for chat in try modelContext.fetch(chats, batchSize: 16) {
+            try Task.checkCancellation()
+            let id = chat.id
+            var hasParent = FetchDescriptor<ChatMessage>(predicate: #Predicate { $0.conversation?.id == id && $0.parentMessageID != nil })
+            hasParent.fetchLimit = 1
+            hasParent.includePendingChanges = false
+            let usesTree = try chat.activeLeafMessageID != nil || !modelContext.fetchIdentifiers(hasParent).isEmpty
+            var messages = FetchDescriptor<ChatMessage>(predicate: #Predicate { $0.conversation?.id == id })
+            messages.includePendingChanges = false
+            let activeIDs: Set<UUID>?
+            if usesTree {
+                var topology = messages
+                topology.sortBy = [SortDescriptor(\.createdAt), SortDescriptor(\.sortIndex)]
+                topology.propertiesToFetch = [\.id, \.parentMessageID, \.comparisonGroupID, \.createdAt, \.sortIndex]
+                let topologyContext = ModelContext(modelContainer)
+                activeIDs = try withExtendedLifetime(topologyContext) {
+                    let nodes = try topologyContext.fetch(topology)
+                    return Set(ConversationTree.activeMessages(sorted: nodes, usesTree: true, leafID: chat.activeLeafMessageID).map(\.id))
+                }
+            } else {
+                activeIDs = nil
+            }
+            let tag = chat.folderTag?.trimmingCharacters(in: .whitespacesAndNewlines)
+            try await index.stageDocuments([conversationDocument(for: chat, usesTree: usesTree)], in: generation)
+            let batchSize = 64
+            let rows = try modelContext.fetch(messages, batchSize: batchSize)
+            for start in stride(from: 0, to: rows.count, by: batchSize) {
                 try Task.checkCancellation()
-                try await index.indexBookVolume(
-                    volumeID: vol.id,
-                    title: vol.title,
-                    importedAt: vol.importedAt,
-                    manifest: vol.chapterManifest,
-                    store: bookStore
-                )
+                let page = rows[start..<min(start + batchSize, rows.count)]
+                let keys = page.compactMap { $0.attachmentsData.isEmpty ? nil : "msg:\($0.id.uuidString)" }
+                let names = try await index.indexedAttachmentNames(for: keys)
+                let documents = page.compactMap { message in
+                    messageDocument(for: message, chatID: id, cleanTag: tag, isOther: activeIDs?.contains(message.id) == false,
+                                    cached: names["msg:\(message.id.uuidString)"])
+                }
+                try await index.stageDocuments(documents, in: generation)
             }
-            for key in indexedBooks.keys where !currentIDs.contains(key) {
-                if let id = UUID(uuidString: key) { try await index.removeIndexedBook(id) }
+        }
+    }
+
+    private func stageBooks(into index: SearchIndexRuntime, generation: UUID, store: CASBlobStore) async throws {
+        var books = FetchDescriptor<BookVolume>()
+        books.includePendingChanges = false
+        for book in try modelContext.fetch(books, batchSize: 8) {
+            try Task.checkCancellation()
+            let chapters = book.chapterManifest
+            var missing = Set<String>()
+            for start in stride(from: 0, to: chapters.count, by: 8) {
+                let batch = chapters[start..<min(start + 8, chapters.count)]
+                missing.formUnion(try await index.stageBookChapters(volumeID: book.id, title: book.title, importedAt: book.importedAt,
+                                                                 chapters: batch, store: store, in: generation))
             }
+            try await index.finishStagedBook(book.id, missing: missing, in: generation)
         }
     }
 

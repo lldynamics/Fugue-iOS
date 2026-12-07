@@ -54,7 +54,9 @@ final class AppLockController {
                 KeychainService.shared.clearCache()
                 LiveVoiceRegistry.shared.stopAllForPrivacyLock()
                 SpeechService.shared.stopDictationIfActive()
+                SpeechService.shared.stopSpeaking()
                 CoachSpeechRuntime.shared.stopRecording()
+                CoachSpeechRuntime.shared.stopSpeaking()
             }
         }
     }
@@ -135,20 +137,30 @@ final class AppLockController {
         return isLocked
     }
 
+    private func resetUnlockedState(clearBackgroundedAt: Bool = true, clearError: Bool = false) {
+        isLocked = false
+        isPrivacyShieldVisible = false
+        if clearBackgroundedAt { backgroundedAt = nil }
+        didCancelCurrentLock = false
+        if clearError { lastError = nil }
+    }
+
+    private func applyLockedState(didCancel: Bool) {
+        isLocked = true
+        isPrivacyShieldVisible = true
+        didCancelCurrentLock = didCancel
+        lastError = nil
+    }
+
     func handleLaunch(preferences suppliedPreferences: AppPreferences? = nil) {
         let preferences = suppliedPreferences ?? .shared
         Self.syncSharedAppLockState(preferences.appLockEnabled)
         SystemEntryLocation.setAuthorizationDeadline(nil)
         guard preferences.appLockEnabled else {
-            isLocked = false
-            isPrivacyShieldVisible = false
-            didCancelCurrentLock = false
+            resetUnlockedState(clearBackgroundedAt: false)
             return
         }
-        isLocked = true
-        isPrivacyShieldVisible = true
-        didCancelCurrentLock = false
-        lastError = nil
+        applyLockedState(didCancel: false)
     }
 
     func handleScenePhaseChange(
@@ -187,18 +199,7 @@ final class AppLockController {
 
         case .active:
             if preferences.appLockEnabled {
-                if !isLocked,
-                   let backgroundedAt,
-                   Self.shouldLock(
-                       lockEnabled: true,
-                       backgroundedAt: backgroundedAt,
-                       now: now,
-                       graceSeconds: TimeInterval(preferences.appLockGracePeriod.rawValue)
-                   ) {
-                    isLocked = true
-                }
-                if isLocked {
-                    isPrivacyShieldVisible = true
+                if evaluatePendingLockIfNeeded(preferences: preferences, now: now) {
                     if autoAuthenticate && !isAuthenticating && !didCancelCurrentLock {
                         Task { @MainActor [weak self] in
                             _ = await self?.authenticate()
@@ -209,10 +210,7 @@ final class AppLockController {
                     isPrivacyShieldVisible = false
                 }
             } else {
-                isLocked = false
-                backgroundedAt = nil
-                isPrivacyShieldVisible = false
-                didCancelCurrentLock = false
+                resetUnlockedState()
             }
 
         @unknown default:
@@ -222,10 +220,7 @@ final class AppLockController {
     }
 
     func lockNow() {
-        isLocked = true
-        isPrivacyShieldVisible = true
-        didCancelCurrentLock = true
-        lastError = nil
+        applyLockedState(didCancel: true)
     }
 
     @discardableResult
@@ -264,11 +259,7 @@ final class AppLockController {
             }
 
             if success {
-                isLocked = false
-                isPrivacyShieldVisible = false
-                backgroundedAt = nil
-                didCancelCurrentLock = false
-                lastError = nil
+                resetUnlockedState(clearError: true)
                 return true
             } else {
                 didCancelCurrentLock = true
@@ -277,8 +268,10 @@ final class AppLockController {
             }
         } catch let laError as LAError {
             if laError.code == .passcodeNotSet && !usesCustomAuthenticator {
-                isLocked = true
-                isPrivacyShieldVisible = true
+                if AppPreferences.shared.appLockEnabled {
+                    isLocked = true
+                    isPrivacyShieldVisible = true
+                }
                 didCancelCurrentLock = true
                 lastError = String(localized: "当前设备未设置密码或生物识别，请先在系统「设置」中配置锁屏密码。")
                 return false
@@ -305,36 +298,17 @@ final class AppLockController {
         authenticator: ((String) async throws -> Bool)? = nil
     ) async -> Bool {
         let preferences = suppliedPreferences ?? .shared
-        if enabled {
-            let ok = await authenticate(
-                reason: String(localized: "验证身份以开启「夜奔」隐私锁"),
-                authenticator: authenticator
-            )
-            if ok && (authenticator != nil || Self.canAuthenticateDeviceOwner()) {
-                preferences.appLockEnabled = true
-                Self.syncSharedAppLockState(true)
-                isLocked = false
-                isPrivacyShieldVisible = false
-                backgroundedAt = nil
-                return true
-            }
+        let reason = enabled
+            ? String(localized: "验证身份以开启「夜奔」隐私锁")
+            : String(localized: "验证身份以关闭「夜奔」隐私锁")
+        let ok = await authenticate(reason: reason, authenticator: authenticator)
+        guard ok && (!enabled || authenticator != nil || Self.canAuthenticateDeviceOwner()) else {
             return false
-        } else {
-            let ok = await authenticate(
-                reason: String(localized: "验证身份以关闭「夜奔」隐私锁"),
-                authenticator: authenticator
-            )
-            if ok {
-                preferences.appLockEnabled = false
-                Self.syncSharedAppLockState(false)
-                isLocked = false
-                isPrivacyShieldVisible = false
-                backgroundedAt = nil
-                didCancelCurrentLock = false
-                lastError = nil
-            }
-            return ok
         }
+        preferences.appLockEnabled = enabled
+        Self.syncSharedAppLockState(enabled)
+        resetUnlockedState(clearError: true)
+        return true
     }
 
     private static func evaluateDeviceOwner(reason: String) async throws -> Bool {

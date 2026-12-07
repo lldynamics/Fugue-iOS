@@ -86,16 +86,22 @@ struct PassageSemantics: Sendable {
         let model = embedding.map { "sentence.\(language.rawValue).\($0.revision)" }
             ?? contextual.map { "context.\($0.modelIdentifier).\($0.revision).\(language.rawValue)" }
         let q = vector?.map(Float.init)
-        let qNorm = sqrt(q?.reduce(0) { $0 + $1*$1 } ?? 0)
-        return Scorer(model: q == nil ? nil : model) { text, stored in
+        let qUnit: [Float]? = q.flatMap { vec in
+            let qNorm = sqrt(vDSP.dot(vec, vec))
+            guard qNorm.isFinite, qNorm > 0 else { return nil }
+            return vDSP.divide(vec, qNorm)
+        }
+        return Scorer(model: qUnit == nil ? nil : model) { text, stored in
             let floor = groups.contains { group in group.contains { text.localizedCaseInsensitiveContains($0) } } ? 1.0 : 0
-            guard let q, qNorm > 0 else { return (floor, nil) }
-            let cached = stored?.count == q.count ? stored : nil
+            guard let qUnit else { return (floor, nil) }
+            let cached = stored?.count == qUnit.count ? stored : nil
             let computed = cached == nil ? (embedding?.vector(for: text) ?? Self.contextualVector(text, model: contextual, language: language))?.map(Float.init) : nil
-            guard let v = cached ?? computed, v.count == q.count else { return (floor, nil) }
-            let dot = zip(q,v).reduce(Float.zero) { $0 + $1.0 * $1.1 }
-            let norm = qNorm * sqrt(v.reduce(Float.zero) { $0 + $1*$1 })
-            return (max(floor, norm > 0 ? Double(dot/norm) : 0), computed)
+            guard let v = cached ?? computed, v.count == qUnit.count else { return (floor, nil) }
+            let vNorm = sqrt(vDSP.dot(v, v))
+            guard vNorm.isFinite, vNorm > 0 else { return (floor, computed) }
+            let dot = vDSP.dot(qUnit, v)
+            let score = Double(dot / vNorm)
+            return (max(floor, score.isFinite ? score : 0), computed)
         }
     }
 }

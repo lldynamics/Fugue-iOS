@@ -9,6 +9,7 @@ enum ShareInputLoader {
     nonisolated private static let maximumSharedImageFileBytes = 24 * 1024 * 1024
     nonisolated static let maximumSharedPDFBytes = 16 * 1024 * 1024
     nonisolated private static let maximumURLLength = 8_192
+    nonisolated private static let pdfHeaderMagic = Data("%PDF-".utf8)
 
     static func load(_ items: [NSExtensionItem]) async throws -> ReadingInput {
         let providers = items.lazy.flatMap { $0.attachments ?? [] }
@@ -86,37 +87,75 @@ enum ShareInputLoader {
         throw SystemEntryError.invalidInput
     }
 
-    private static func loadSharedPDF(from provider: NSItemProvider) async throws -> MessageAttachment {
-        let suggestedName = provider.suggestedName
-        return try await withCheckedThrowingContinuation { continuation in
-            _ = provider.loadFileRepresentation(forTypeIdentifier: UTType.pdf.identifier) { url, error in
+    private static func loadItem<T: Sendable>(
+        from provider: NSItemProvider,
+        type: String,
+        parse: @escaping @Sendable (Any?) -> T
+    ) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            provider.loadItem(forTypeIdentifier: type, options: nil) { item, error in
+                if let error { continuation.resume(throwing: error) }
+                else { continuation.resume(returning: parse(item)) }
+            }
+        }
+    }
+
+    nonisolated private static func readBoundedRegularFile(
+        at url: URL?,
+        maxBytes: Int,
+        requireExactNonEmpty: Bool = false,
+        limitError: SystemEntryError = .invalidInput
+    ) throws -> (url: URL, data: Data) {
+        guard let url, url.isFileURL else { throw SystemEntryError.invalidInput }
+        let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard info.isRegularFile == true, info.isSymbolicLink == false, let count = info.fileSize,
+              count <= maxBytes, !requireExactNonEmpty || count > 0 else { throw limitError }
+        // This temporary file is valid only inside the provider callback.
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let data = try handle.read(upToCount: maxBytes + 1) ?? Data()
+        guard data.count <= maxBytes, !requireExactNonEmpty || data.count == count else { throw limitError }
+        return (url, data)
+    }
+
+    private static func loadFile<T: Sendable>(
+        from provider: NSItemProvider,
+        type: String,
+        transform: @escaping @Sendable (URL?) throws -> T
+    ) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            _ = provider.loadFileRepresentation(forTypeIdentifier: type) { url, error in
                 do {
                     if let error { throw error }
-                    guard let url, url.isFileURL else { throw SystemEntryError.invalidInput }
-                    let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-                    guard info.isRegularFile == true, info.isSymbolicLink == false, let count = info.fileSize,
-                          count > 0, count <= maximumSharedPDFBytes else { throw SystemEntryError.pdfLimit }
-                    // This temporary file is valid only inside the provider callback.
-                    let handle = try FileHandle(forReadingFrom: url)
-                    defer { try? handle.close() }
-                    let data = try handle.read(upToCount: maximumSharedPDFBytes + 1) ?? Data()
-                    guard data.count == count, data.count <= maximumSharedPDFBytes else { throw SystemEntryError.pdfLimit }
-                    guard data.prefix(1024).range(of: Data("%PDF-".utf8)) != nil else { throw SystemEntryError.invalidInput }
-                    let name = suggestedName.flatMap { $0.isEmpty ? nil : $0 } ?? url.lastPathComponent
-                    let stem = String((((name as NSString).lastPathComponent as NSString).deletingPathExtension).prefix(240))
-                    let filename = (stem.isEmpty ? "Document" : stem) + ".pdf"
-                    continuation.resume(returning: MessageAttachment(kind: .document, fileName: filename, mimeType: "application/pdf",
-                                                               dataBase64: data.base64EncodedString(), byteSize: data.count, sendOriginalPDF: true))
-                } catch { continuation.resume(throwing: error) }
+                    continuation.resume(returning: try transform(url))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
             }
+        }
+    }
+
+    private static func loadSharedPDF(from provider: NSItemProvider) async throws -> MessageAttachment {
+        let suggestedName = provider.suggestedName
+        return try await loadFile(from: provider, type: UTType.pdf.identifier) { url in
+            let (fileURL, data) = try readBoundedRegularFile(at: url, maxBytes: maximumSharedPDFBytes, requireExactNonEmpty: true, limitError: .pdfLimit)
+            guard data.prefix(1024).range(of: pdfHeaderMagic) != nil else { throw SystemEntryError.invalidInput }
+            let name = suggestedName.flatMap { $0.isEmpty ? nil : $0 } ?? fileURL.lastPathComponent
+            let stem = String((((name as NSString).lastPathComponent as NSString).deletingPathExtension).prefix(240))
+            let filename = (stem.isEmpty ? "Document" : stem) + ".pdf"
+            return MessageAttachment(
+                kind: .document, fileName: filename, mimeType: "application/pdf",
+                dataBase64: data.base64EncodedString(), byteSize: data.count, sendOriginalPDF: true
+            )
         }
     }
 
     private static func loadSharedImage(from provider: NSItemProvider) async throws -> MessageAttachment? {
         let maxDimension = 1280
         guard let identifier = provider.registeredTypeIdentifiers.first(where: { UTType($0)?.conforms(to: .image) == true }),
-              let image = await downsampleViaFileRepresentation(provider, identifier: identifier, maxPixelSize: maxDimension)
-        else { return nil }
+              let image = try? await loadFile(from: provider, type: identifier, transform: { url in
+                  url.flatMap { fileURL in autoreleasepool { downsampleImage(at: fileURL, maxPixelSize: maxDimension) } }
+              }) else { return nil }
         try Task.checkCancellation()
         // Keep each shared image compact so 2 attachments + text stay comfortably within receipt bounds.
         var quality: CGFloat = 0.78
@@ -127,26 +166,9 @@ enum ShareInputLoader {
         }
         guard let finalJPEG = jpeg, finalJPEG.count <= 2_000_000 else { return nil }
         return MessageAttachment(
-            kind: .image,
-            fileName: "shared-image.jpg",
-            mimeType: "image/jpeg",
-            dataBase64: finalJPEG.base64EncodedString(),
-            extractedText: nil,
-            byteSize: finalJPEG.count
+            kind: .image, fileName: "shared-image.jpg", mimeType: "image/jpeg",
+            dataBase64: finalJPEG.base64EncodedString(), extractedText: nil, byteSize: finalJPEG.count
         )
-    }
-
-    private static func downsampleViaFileRepresentation(_ provider: NSItemProvider, identifier: String, maxPixelSize: Int) async -> UIImage? {
-        await withCheckedContinuation { continuation in
-            _ = provider.loadFileRepresentation(forTypeIdentifier: identifier) { url, error in
-                guard error == nil, let url else {
-                    continuation.resume(returning: nil)
-                    return
-                }
-                let image = autoreleasepool { downsampleImage(at: url, maxPixelSize: maxPixelSize) }
-                continuation.resume(returning: image)
-            }
-        }
     }
 
     nonisolated static func downsampleImage(at url: URL, maxPixelSize: Int) -> UIImage? {
@@ -162,93 +184,49 @@ enum ShareInputLoader {
               width > 0, height > 0, width <= 64_000_000 / height else { return nil }
 
         let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+            kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
         ]
         guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
               cgImage.width <= maxPixelSize, cgImage.height <= maxPixelSize,
-              cgImage.bytesPerRow <= (16 * 1024 * 1024) / max(1, cgImage.height) else {
-            return nil
-        }
+              cgImage.bytesPerRow <= (16 * 1024 * 1024) / max(1, cgImage.height) else { return nil }
         return UIImage(cgImage: cgImage)
     }
 
     private struct SafariPageResult: Sendable {
-        let text: String
-        let urlString: String?
-        let title: String
-        let isTruncated: Bool
+        let text: String; let urlString: String?; let title: String; let isTruncated: Bool
     }
 
     private static func loadPropertyList(_ provider: NSItemProvider, type: String) async throws -> SafariPageResult? {
-        try await withCheckedThrowingContinuation { continuation in
-            provider.loadItem(forTypeIdentifier: type, options: nil) { item, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                    return
-                }
-                guard let value = item as? NSDictionary, value.count <= 8,
-                      let data = value[NSExtensionJavaScriptPreprocessingResultsKey] as? NSDictionary, data.count <= 8 else {
-                    continuation.resume(returning: nil)
-                    return
-                }
-                let rawText = data["text"] as? NSString
-                let rawURL = data["url"] as? NSString
-                let rawTitle = data["title"] as? NSString
-                guard (rawText?.length ?? 0) <= URLReader.maximumCharacters * 2,
-                      (rawTitle?.length ?? 0) <= 600 else {
-                    continuation.resume(returning: nil)
-                    return
-                }
-                let result = SafariPageResult(
-                    text: rawText.map { $0 as String } ?? "",
-                    urlString: rawURL.flatMap { $0.length <= maximumURLLength ? $0 as String : nil },
-                    title: rawTitle.map { $0 as String } ?? "",
-                    isTruncated: data["truncated"] as? Bool == true
-                )
-                continuation.resume(returning: result)
-            }
+        try await loadItem(from: provider, type: type) { item in
+            guard let value = item as? NSDictionary, value.count <= 8,
+                  let data = value[NSExtensionJavaScriptPreprocessingResultsKey] as? NSDictionary, data.count <= 8 else { return nil }
+            let rawText = data["text"] as? NSString
+            let rawTitle = data["title"] as? NSString
+            guard (rawText?.length ?? 0) <= URLReader.maximumCharacters * 2, (rawTitle?.length ?? 0) <= 600 else { return nil }
+            return SafariPageResult(
+                text: rawText.map { $0 as String } ?? "",
+                urlString: (data["url"] as? NSString).flatMap { $0.length <= maximumURLLength ? $0 as String : nil },
+                title: rawTitle.map { $0 as String } ?? "",
+                isTruncated: data["truncated"] as? Bool == true
+            )
         }
     }
 
     private static func loadURL(_ provider: NSItemProvider, type: String) async throws -> URL? {
-        try await withCheckedThrowingContinuation { continuation in
-            provider.loadItem(forTypeIdentifier: type, options: nil) { item, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else if let url = item as? URL, url.absoluteString.utf8.count <= maximumURLLength {
-                    continuation.resume(returning: url)
-                } else if let text = item as? NSString, text.length <= maximumURLLength {
-                    continuation.resume(returning: URL(string: text as String))
-                } else {
-                    continuation.resume(returning: nil)
-                }
-            }
+        try await loadItem(from: provider, type: type) { item in
+            if let url = item as? URL, url.absoluteString.utf8.count <= maximumURLLength { return url }
+            if let text = item as? NSString, text.length <= maximumURLLength { return URL(string: text as String) }
+            return nil
         }
     }
 
     static func loadPlainText(_ provider: NSItemProvider, type: String) async throws -> String? {
-        try await withCheckedThrowingContinuation { continuation in
-            _ = provider.loadFileRepresentation(forTypeIdentifier: type) { url, error in
-                do {
-                    if let error { throw error }
-                    guard let url, url.isFileURL else { throw SystemEntryError.invalidInput }
-                    let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-                    guard info.isRegularFile == true, info.isSymbolicLink == false,
-                          let size = info.fileSize, size <= URLReader.maximumBytes else { throw SystemEntryError.invalidInput }
-                    let handle = try FileHandle(forReadingFrom: url)
-                    defer { try? handle.close() }
-                    let data = try handle.read(upToCount: URLReader.maximumBytes + 1) ?? Data()
-                    guard data.count <= URLReader.maximumBytes else { throw SystemEntryError.invalidInput }
-                    let encoding: String.Encoding = data.starts(with: [0xff, 0xfe]) || data.starts(with: [0xfe, 0xff])
-                        ? .utf16 : .utf8
-                    continuation.resume(returning: String(data: data, encoding: encoding))
-                } catch {
-                    continuation.resume(throwing: error)
-                }
-            }
+        try await loadFile(from: provider, type: type) { url in
+            let (_, data) = try readBoundedRegularFile(at: url, maxBytes: URLReader.maximumBytes)
+            let encoding: String.Encoding = data.starts(with: [0xff, 0xfe]) || data.starts(with: [0xfe, 0xff])
+                ? .utf16 : .utf8
+            return String(data: data, encoding: encoding)
         }
     }
 }

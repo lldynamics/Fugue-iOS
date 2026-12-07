@@ -6,14 +6,10 @@ import SwiftData
 /// to `EncryptedBackupEnvelopeCrypto`, snapshot extraction to `BackupExportBuilder`, and
 /// credential/draft restoration to `BackupCredentialRestorer`.
 enum EncryptedBackupService {
-    typealias Envelope = EncryptedBackupEnvelope
     typealias ProviderSecretBundle = BackupProviderSecretBundle
     typealias CredentialMatch = BackupCredentialMatch
     typealias DraftRecoveryTarget = BackupDraftRecoveryTarget
     typealias FullPayload = EncryptedBackupFullPayload
-
-    static var envelopeMagic: String { EncryptedBackupEnvelopeCrypto.envelopeMagic }
-    static var minimumPasswordCharacters: Int { EncryptedBackupEnvelopeCrypto.minimumPasswordCharacters }
 
     @MainActor
     static func credentialMatch(
@@ -59,10 +55,6 @@ enum EncryptedBackupService {
             tombstoneStore: tombstoneStore,
             draftStore: draftStore
         )
-    }
-
-    static func payloadWithSecrets(archive: BackupArchive, context: ModelContext) throws -> FullPayload {
-        try BackupExportBuilder.payloadWithSecrets(archive: archive, context: context)
     }
 
     nonisolated static func encryptPayload(_ payload: FullPayload, password: String) throws -> Data {

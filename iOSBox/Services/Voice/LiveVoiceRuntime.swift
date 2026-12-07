@@ -298,14 +298,7 @@ final class LiveVoiceRuntime {
                 turns.automaticUtterance = itemID
                 transcript.markPending(itemID)
             }
-            let truncate = playback.interrupt(
-                pipeline: audioPipeline,
-                adapter: activeAdapter,
-                transcript: transcript,
-                meters: meters,
-                state: state,
-                markTranscriptInterrupted: inChat || coaching || practiceCall != nil
-            )
+            let truncate = interruptPlayback()
             if let truncate, let socket {
                 state.lastBargeInLocalStopMs = Double(DispatchTime.now().uptimeNanoseconds - detectedAt) / 1_000_000
                 try await transport.send(truncate, to: socket)
@@ -330,6 +323,26 @@ final class LiveVoiceRuntime {
         default:
             break
         }
+    }
+
+    private var tracksTranscriptInterruption: Bool {
+        inChat || coaching || practiceCall != nil
+    }
+
+    @discardableResult
+    private func interruptPlayback(
+        markTranscriptInterrupted: Bool? = nil,
+        resumePlayer: Bool = true
+    ) -> [String: Any]? {
+        playback.interrupt(
+            pipeline: audioPipeline,
+            adapter: activeAdapter,
+            transcript: transcript,
+            meters: meters,
+            state: state,
+            markTranscriptInterrupted: markTranscriptInterrupted ?? tracksTranscriptInterruption,
+            resumePlayer: resumePlayer
+        )
     }
 
     /// Single shared synchronous event handler serving both live WebSocket frames and `ingestGeminiServerContent(_:)`.
@@ -445,14 +458,7 @@ final class LiveVoiceRuntime {
         case .interrupted(let itemID):
             meters.outputAudioLevel = 0
             transcript.markInterrupted(item: itemID)
-            _ = playback.interrupt(
-                pipeline: audioPipeline,
-                adapter: activeAdapter,
-                transcript: transcript,
-                meters: meters,
-                state: state,
-                markTranscriptInterrupted: !requireRunning || inChat || coaching || practiceCall != nil
-            )
+            _ = interruptPlayback(markTranscriptInterrupted: !requireRunning || tracksTranscriptInterruption)
             try savePracticeCheckpoint()
             try checkpoint?(transcript.lines)
 
@@ -611,14 +617,7 @@ final class LiveVoiceRuntime {
 
     private func rotateSocketForTurnMode(tapToTalk: Bool, generationID id: UUID) async throws {
         guard let provider = activeProviderRef else { throw LLMError.unavailableModel }
-        _ = playback.interrupt(
-            pipeline: audioPipeline,
-            adapter: activeAdapter,
-            transcript: transcript,
-            meters: meters,
-            state: state,
-            markTranscriptInterrupted: inChat || coaching || practiceCall != nil
-        )
+        _ = interruptPlayback()
         transport.close()
 
         let currentTurns = transcript.lines
@@ -645,15 +644,7 @@ final class LiveVoiceRuntime {
             transport: transport,
             adapter: activeAdapter,
             interruptPlayback: { [weak self] in
-                guard let self else { return nil }
-                return self.playback.interrupt(
-                    pipeline: self.audioPipeline,
-                    adapter: self.activeAdapter,
-                    transcript: self.transcript,
-                    meters: self.meters,
-                    state: self.state,
-                    markTranscriptInterrupted: self.inChat || self.coaching || self.practiceCall != nil
-                )
+                self?.interruptPlayback()
             },
             cancelActiveResponse: { [weak self] in
                 guard let self, let response = self.activeResponse, let socket = self.transport.socket else { return }
@@ -695,16 +686,8 @@ final class LiveVoiceRuntime {
         guard let id = state.phase.generation, state.isRunning, !state.isFinishing else { return }
         let wasReadyForSpeech = state.phase.isReadyForSpeech
         state.phase = .finishing(generation: id)
-        if inChat || coaching || practiceCall != nil {
-            _ = playback.interrupt(
-                pipeline: audioPipeline,
-                adapter: activeAdapter,
-                transcript: transcript,
-                meters: meters,
-                state: state,
-                markTranscriptInterrupted: true,
-                resumePlayer: false
-            )
+        if tracksTranscriptInterruption {
+            _ = interruptPlayback(markTranscriptInterrupted: true, resumePlayer: false)
         }
         audioPipeline?.stopAndDiscardPlayback(resumePlayer: false)
         turns.discardRecordedAudio(state: state)
@@ -716,7 +699,8 @@ final class LiveVoiceRuntime {
             try? await cancelResponse(activeResponse, on: socket)
         }
         for tick in 0..<40 {
-            guard state.phase.generation == id, !Task.isCancelled else { return }
+            if Task.isCancelled { break }
+            guard state.phase.generation == id else { return }
             if !turns.waitingForCommit
                 && !transcript.hasPendingTranscripts
                 && (activeResponse == nil || (practiceCall == nil && !coaching))
@@ -729,7 +713,7 @@ final class LiveVoiceRuntime {
         if turns.waitingForCommit || transcript.hasPendingTranscripts {
             transcript.markIncomplete()
         }
-        state.finishedPracticeNormally = true
+        state.finishedPracticeNormally = !Task.isCancelled
         stop()
     }
 
@@ -764,16 +748,8 @@ final class LiveVoiceRuntime {
     }
 
     func stop() {
-        if inChat || coaching || practiceCall != nil {
-            _ = playback.interrupt(
-                pipeline: audioPipeline,
-                adapter: activeAdapter,
-                transcript: transcript,
-                meters: meters,
-                state: state,
-                markTranscriptInterrupted: true,
-                resumePlayer: false
-            )
+        if tracksTranscriptInterruption {
+            _ = interruptPlayback(markTranscriptInterrupted: true, resumePlayer: false)
         }
         checkpointTimer?.cancel()
         checkpointTimer = nil

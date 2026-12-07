@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import ZIPFoundation
 
 enum OOXMLPackageLimits {
@@ -114,8 +115,16 @@ final class OOXMLPackageReader {
         return components.isEmpty ? nil : components.joined(separator: "/")
     }
 
+    private static let trailingRegexCache = Mutex<[String: NSRegularExpression]>([:])
+
     static func trailingNumber(matching pattern: String, in text: String) -> Int? {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { return nil }
+        let regex: NSRegularExpression? = trailingRegexCache.withLock { cache in
+            if let existing = cache[pattern] { return existing }
+            guard let compiled = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { return nil }
+            cache[pattern] = compiled
+            return compiled
+        }
+        guard let regex else { return nil }
         let range = NSRange(text.startIndex..., in: text)
         guard let match = regex.firstMatch(in: text, range: range),
               match.numberOfRanges > 1,

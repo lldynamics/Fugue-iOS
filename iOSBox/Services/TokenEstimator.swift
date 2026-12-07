@@ -1,6 +1,5 @@
 import Foundation
 import SwiftData
-import Observation
 import os
 
 enum TokenEstimator {
@@ -17,29 +16,17 @@ enum TokenEstimator {
 
     /// Keep only a total. Tracking properties read by the history builder covers branch
     /// changes, Arena selection, attachment edits and context dividers.
-    private final class HistoryEstimate: Observable, @unchecked Sendable {
+    private final class HistoryEstimate: Sendable {
         let hasMedia: Bool
         let hasBody: Bool
         let api: APIProtocolType
         @MainActor var tokens = 0
-        private let valid = OSAllocatedUnfairLock(initialState: true)
-        private let registrar = ObservationRegistrar()
+        let validity = ObservedCacheValidity()
 
         init(hasMedia: Bool, hasBody: Bool, api: APIProtocolType) {
             self.hasMedia = hasMedia
             self.hasBody = hasBody
             self.api = api
-        }
-
-        var isValid: Bool {
-            registrar.access(self, keyPath: \.isValid)
-            return valid.withLock { $0 }
-        }
-
-        func invalidate() {
-            registrar.withMutation(of: self, keyPath: \.isValid) {
-                valid.withLock { $0 = false }
-            }
         }
     }
 
@@ -71,10 +58,10 @@ enum TokenEstimator {
     @MainActor
     private static func historyTokens(in conversation: Conversation, hasMedia: Bool, hasBody: Bool, api: APIProtocolType) -> Int {
         if let cached = histories.object(forKey: conversation), cached.hasMedia == hasMedia,
-           cached.hasBody == hasBody, cached.api == api, cached.isValid { return cached.tokens }
+           cached.hasBody == hasBody, cached.api == api, cached.validity.isValid { return cached.tokens }
 
         let entry = HistoryEstimate(hasMedia: hasMedia, hasBody: hasBody, api: api)
-        entry.tokens = withObservationTracking {
+        entry.tokens = entry.validity.tracking {
             // Reserve the draft's position in both the context limit and the media window.
             // Its actual text and attachments can then change without decoding historical blobs.
             let sampleText = hasBody ? "x" : ""
@@ -93,11 +80,9 @@ enum TokenEstimator {
             }
             return history.reduce(0) { $0 + estimateTokens(for: $1.content, attachments: $1.attachments, api: api, role: $1.role) + 4 }
                 - estimateTokens(for: sampleText, attachments: sampleMedia, api: api)
-        } onChange: { [weak entry] in
-            entry?.invalidate()
         }
         histories.setObject(entry, forKey: conversation)
-        _ = entry.isValid // Register the initial SwiftUI render for invalidations too.
+        _ = entry.validity.isValid // Register the initial SwiftUI render for invalidations too.
         return entry.tokens
     }
 

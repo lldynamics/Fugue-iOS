@@ -301,8 +301,13 @@ enum BookImporter {
         return String(data: data, encoding: String.Encoding(rawValue: gb))
     }
 
+    private static let chapterHeadingRegex = try! NSRegularExpression(
+        pattern: #"^(?:#{1,4}\s+\S|第[〇零一二三四五六七八九十百千万两\d壹贰叁肆伍陆柒捌玖拾佰仟]+[章节回卷部篇]|(?:chapter|part|book)\s+(?:\d+|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten)\b|序章$|楔子$|尾声$|后记$)"#,
+        options: .caseInsensitive
+    )
+
     static func splitChapters(_ text: String) throws -> [BookChapter] {
-        let heading = try NSRegularExpression(pattern: #"^(?:#{1,4}\s+\S|第[〇零一二三四五六七八九十百千万两\d壹贰叁肆伍陆柒捌玖拾佰仟]+[章节回卷部篇]|(?:chapter|part|book)\s+(?:\d+|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten)\b|序章$|楔子$|尾声$|后记$)"#, options: .caseInsensitive)
+        let heading = chapterHeadingRegex
         var result: [BookChapter] = [], title = String(localized: "正文"), body = ""
         func flush() {
             let cleaned = body.trimmingCharacters(in: .whitespacesAndNewlines)

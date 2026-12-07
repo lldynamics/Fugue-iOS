@@ -31,7 +31,7 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
         let personaID: UUID?
         let chunks: [String]
         let synthesizer: @Sendable (String) async throws -> Data
-        var nextIndex: Int = 1
+        var nextIndex = 0
         var prefetchTask: Task<Data, Error>?
 
         init(
@@ -87,55 +87,33 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
 
     // MARK: - Text Cleaning for Speech
 
+    private nonisolated static let speechCodeRegex = try? NSRegularExpression(pattern: #"```[\s\S]*?```"#)
+    private nonisolated static let speechLinkRegex = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\(([^)]+)\)"#)
+    private nonisolated static let speechHeadingRegex = try? NSRegularExpression(pattern: #"(?m)^#{1,6}\s+"#)
+    private nonisolated static let speechQuoteRegex = try? NSRegularExpression(pattern: #"(?m)^>\s*"#)
+    private nonisolated static let speechURLRegex = try? NSRegularExpression(pattern: #"https?://\S+"#)
+
     nonisolated static func cleanForSpeech(_ markdown: String) -> String {
         var cleaned = markdown
-        if let codeRe = try? NSRegularExpression(pattern: #"```[\s\S]*?```"#) {
-            cleaned = codeRe.stringByReplacingMatches(
-                in: cleaned,
-                range: NSRange(cleaned.startIndex..., in: cleaned),
-                withTemplate: " " + String(localized: "代码片段。")
-            )
+        let regexReplacements: [(NSRegularExpression?, String)] = [
+            (speechCodeRegex, " " + String(localized: "代码片段。")),
+            (speechLinkRegex, "$1"),
+            (speechHeadingRegex, ""),
+            (speechQuoteRegex, ""),
+            (speechURLRegex, "")
+        ]
+        for (regex, template) in regexReplacements {
+            if let regex {
+                cleaned = regex.stringByReplacingMatches(
+                    in: cleaned,
+                    range: NSRange(cleaned.startIndex..., in: cleaned),
+                    withTemplate: template
+                )
+            }
         }
-        if let linkRe = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\(([^)]+)\)"#) {
-            cleaned = linkRe.stringByReplacingMatches(
-                in: cleaned,
-                range: NSRange(cleaned.startIndex..., in: cleaned),
-                withTemplate: "$1"
-            )
+        for (token, replacement) in [("$$", " "), ("\\(", " "), ("\\)", " "), ("\\[", " "), ("\\]", " "), ("`", ""), ("**", ""), ("__", ""), ("~~", ""), ("*", ""), ("$", "")] {
+            cleaned = cleaned.replacingOccurrences(of: token, with: replacement)
         }
-        if let headingRe = try? NSRegularExpression(pattern: #"(?m)^#{1,6}\s+"#) {
-            cleaned = headingRe.stringByReplacingMatches(
-                in: cleaned,
-                range: NSRange(cleaned.startIndex..., in: cleaned),
-                withTemplate: ""
-            )
-        }
-        if let quoteRe = try? NSRegularExpression(pattern: #"(?m)^>\s*"#) {
-            cleaned = quoteRe.stringByReplacingMatches(
-                in: cleaned,
-                range: NSRange(cleaned.startIndex..., in: cleaned),
-                withTemplate: ""
-            )
-        }
-        if let urlRe = try? NSRegularExpression(pattern: #"https?://\S+"#) {
-            cleaned = urlRe.stringByReplacingMatches(
-                in: cleaned,
-                range: NSRange(cleaned.startIndex..., in: cleaned),
-                withTemplate: ""
-            )
-        }
-        cleaned = cleaned
-            .replacingOccurrences(of: "$$", with: " ")
-            .replacingOccurrences(of: "\\(", with: " ")
-            .replacingOccurrences(of: "\\)", with: " ")
-            .replacingOccurrences(of: "\\[", with: " ")
-            .replacingOccurrences(of: "\\]", with: " ")
-            .replacingOccurrences(of: "`", with: "")
-            .replacingOccurrences(of: "**", with: "")
-            .replacingOccurrences(of: "__", with: "")
-            .replacingOccurrences(of: "~~", with: "")
-            .replacingOccurrences(of: "*", with: "")
-            .replacingOccurrences(of: "$", with: "")
         return cleaned
             .components(separatedBy: .whitespacesAndNewlines)
             .filter { !$0.isEmpty }
@@ -168,10 +146,9 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
             return
         }
 
-        let chunks = CloudSpeechSynthesizer.splitForStreaming(cleaned)
-        guard let firstChunk = chunks.first else { return }
+        let chunks = CloudSpeechTextChunker.splitForStreaming(cleaned)
+        guard !chunks.isEmpty else { return }
         speakingMessageID = messageID
-        isSynthesizingCloudSpeech = true
         let state = CloudChunkPlaybackState(
             messageID: messageID,
             personaID: personaID,
@@ -179,43 +156,11 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
             synthesizer: cloudSynthesizer
         )
         cloudChunkState = state
-        cloudSpeechTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            do {
-                let mp3Data = try await cloudSynthesizer(firstChunk)
-                guard !Task.isCancelled, self.speakingMessageID == messageID, self.cloudChunkState === state else {
-                    self.cloudSpeechTask = nil
-                    self.isSynthesizingCloudSpeech = false
-                    self.deactivateAudioSessionIfIdle()
-                    return
-                }
-                state.startPrefetchIfNeeded()
-                try self.playCloudChunkAudio(mp3Data, messageID: messageID, fallbackText: cleaned, personaID: personaID)
-            } catch is CancellationError {
-                self.cloudSpeechTask = nil
-                self.isSynthesizingCloudSpeech = false
-                self.deactivateAudioSessionIfIdle()
-            } catch {
-                self.cloudSpeechTask = nil
-                self.isSynthesizingCloudSpeech = false
-                guard !Task.isCancelled, self.speakingMessageID == messageID else {
-                    self.deactivateAudioSessionIfIdle()
-                    return
-                }
-                self.cloudChunkState?.cancel()
-                self.cloudChunkState = nil
-                self.audioPlayer = nil
-                self.activePlayerID = nil
-                self.speakLocally(messageID: messageID, text: cleaned, personaID: personaID)
-            }
-        }
+        _ = advanceCloudChunkIfNeeded(firstFallback: cleaned)
     }
 
     private func playCloudChunkAudio(
-        _ mp3Data: Data,
-        messageID: UUID,
-        fallbackText: String,
-        personaID: UUID?
+        _ mp3Data: Data, state: CloudChunkPlaybackState, fallbackText: @escaping @MainActor () -> String
     ) throws {
         let player = try AVAudioPlayer(data: mp3Data)
         player.delegate = self
@@ -227,21 +172,21 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
         activateAudioSession(forRecording: false) { [weak self] err in
             guard let self,
                   self.activePlayerID == playerID,
-                  self.speakingMessageID == messageID else { return }
+                  self.cloudChunkState === state else { return }
             if err is CancellationError {
                 self.stopSpeaking()
             } else if err != nil || !player.play() {
                 self.audioPlayer?.stop()
                 self.audioPlayer = nil
                 self.activePlayerID = nil
-                self.cloudChunkState?.cancel()
+                state.cancel()
                 self.cloudChunkState = nil
-                self.speakLocally(messageID: messageID, text: fallbackText, personaID: personaID)
+                self.speakLocally(messageID: state.messageID, text: fallbackText(), personaID: state.personaID)
             }
         }
     }
 
-    private func advanceCloudChunkIfNeeded() -> Bool {
+    private func advanceCloudChunkIfNeeded(firstFallback: String? = nil) -> Bool {
         guard let state = cloudChunkState,
               state.messageID == speakingMessageID,
               state.nextIndex < state.chunks.count else {
@@ -252,38 +197,32 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
         state.prefetchTask = nil
         state.nextIndex += 1
         isSynthesizingCloudSpeech = true
-        let remainingFallback = state.chunks[currentIndex...].joined(separator: "\n")
+        let fallbackText: @MainActor () -> String = { firstFallback ?? state.chunks[currentIndex...].joined(separator: "\n") }
         cloudSpeechTask = Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self else {
+                pendingTask.cancel()
+                return
+            }
             do {
-                let mp3Data = try await pendingTask.value
-                guard !Task.isCancelled, self.speakingMessageID == state.messageID, self.cloudChunkState === state else {
-                    self.cloudSpeechTask = nil
-                    self.isSynthesizingCloudSpeech = false
-                    self.deactivateAudioSessionIfIdle()
-                    return
+                let mp3Data = try await withTaskCancellationHandler {
+                    try await pendingTask.value
+                } onCancel: {
+                    pendingTask.cancel()
                 }
+                guard self.cloudChunkState === state, !Task.isCancelled else { return }
                 state.startPrefetchIfNeeded()
-                try self.playCloudChunkAudio(
-                    mp3Data,
-                    messageID: state.messageID,
-                    fallbackText: remainingFallback,
-                    personaID: state.personaID
-                )
-            } catch is CancellationError {
-                self.cloudSpeechTask = nil
-                self.isSynthesizingCloudSpeech = false
-                self.deactivateAudioSessionIfIdle()
+                try self.playCloudChunkAudio(mp3Data, state: state, fallbackText: fallbackText)
             } catch {
-                self.cloudSpeechTask = nil
-                self.isSynthesizingCloudSpeech = false
-                guard !Task.isCancelled, self.speakingMessageID == state.messageID else {
-                    self.deactivateAudioSessionIfIdle()
+                guard self.cloudChunkState === state else { return }
+                if error is CancellationError || Task.isCancelled {
+                    self.stopSpeaking()
                     return
                 }
-                self.cloudChunkState?.cancel()
+                state.cancel()
                 self.cloudChunkState = nil
-                self.speakLocally(messageID: state.messageID, text: remainingFallback, personaID: state.personaID)
+                self.cloudSpeechTask = nil
+                self.isSynthesizingCloudSpeech = false
+                self.speakLocally(messageID: state.messageID, text: fallbackText(), personaID: state.personaID)
             }
         }
         return true
@@ -378,11 +317,7 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
         let erroredID = ObjectIdentifier(player)
         Task { @MainActor [weak self] in
             guard let self, self.activePlayerID == erroredID else { return }
-            self.activePlayerID = nil
-            self.audioPlayer = nil
-            self.speakingMessageID = nil
-            self.onSpeechFinished = nil
-            self.deactivateAudioSessionIfIdle()
+            self.stopSpeaking()
         }
     }
 

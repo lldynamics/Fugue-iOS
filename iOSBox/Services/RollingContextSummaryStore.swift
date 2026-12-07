@@ -185,7 +185,7 @@ final class RollingContextSummaryStore {
             hasher.update(data: Data(msg.content.utf8))
             hasher.update(data: Data([0xFF]))
         }
-        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        return hasher.finalize().lowercaseHexString()
     }
 
     static func isSummaryValid(
@@ -246,7 +246,9 @@ final class RollingContextSummaryStore {
               let decoded = try? JSONDecoder().decode([RollingContextSummary].self, from: data) else {
             return
         }
-        summaries = Dictionary(uniqueKeysWithValues: decoded.map { ($0.conversationID, $0) })
+        summaries = Dictionary(decoded.map { ($0.conversationID, $0) }, uniquingKeysWith: {
+            $0.updatedAt >= $1.updatedAt ? $0 : $1
+        })
     }
 
     func flushPendingWrites() {

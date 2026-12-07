@@ -6,11 +6,9 @@ enum AudioMeteringNormalizer {
     static let maxSamples = 36
 
     static func normalize(decibels: Float) -> Float {
-        guard decibels.isFinite else { return 0.08 }
-        if decibels <= -55 { return 0.08 }
-        if decibels >= 0 { return 1.0 }
-        let ratio = (decibels + 55) / 55
-        return 0.08 + ratio * 0.92
+        guard decibels.isFinite, decibels > -55 else { return 0.08 }
+        guard decibels < 0 else { return 1.0 }
+        return 0.08 + ((decibels + 55) / 55) * 0.92
     }
 
     static func appendSample(_ sample: Float, to history: [Float], capacity: Int = maxSamples) -> [Float] {
@@ -164,9 +162,13 @@ final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlay
         }
     }
 
+    private static var recordingDirectory: URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("fugue-audio", isDirectory: true)
+    }
+
     private func beginRecorder() {
         cleanupStaleAudioFiles()
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fugue-audio", isDirectory: true)
+        let dir = Self.recordingDirectory
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try? FileManager.default.setAttributes(
@@ -238,54 +240,43 @@ final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlay
         audioSession.release(owner: token)
     }
 
-    func stopRecording() -> URL? {
+    private func finishRecordingSession(clearMetrics: Bool) -> (hadRecorder: Bool, url: URL?) {
         defer { releaseRecordingSession() }
         timerTask?.cancel()
         timerTask = nil
-        guard let activeRecorder = recorder else {
-            isRecording = false
-            isPaused = false
-            return nil
-        }
+        let activeRecorder = recorder
         let url = currentFileURL
-        activeRecorder.stop()
+        activeRecorder?.stop()
         recorder = nil
         currentFileURL = nil
         isRecording = false
         isPaused = false
         activeSubticks = 0
+        if clearMetrics {
+            elapsedSeconds = 0
+            levelHistory = []
+        }
+        return (activeRecorder != nil, url)
+    }
+
+    func stopRecording() -> URL? {
+        let (hadRecorder, url) = finishRecordingSession(clearMetrics: false)
+        guard hadRecorder else { return nil }
 
         guard let url,
               let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
               size > 0 else {
-            if let url {
-                try? FileManager.default.removeItem(at: url)
-            }
+            if let url { try? FileManager.default.removeItem(at: url) }
             errorMessage = String(localized: "录音时间太短，未录到有效声音。")
             return nil
         }
-        try? FileManager.default.setAttributes(
-            [.protectionKey: FileProtectionType.complete],
-            ofItemAtPath: url.path
-        )
+        try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path)
         return url
     }
 
     func cancelAndDelete() {
-        defer { releaseRecordingSession() }
-        timerTask?.cancel()
-        timerTask = nil
-        recorder?.stop()
-        recorder = nil
-        if let url = currentFileURL {
-            try? FileManager.default.removeItem(at: url)
-        }
-        currentFileURL = nil
-        isRecording = false
-        isPaused = false
-        elapsedSeconds = 0
-        activeSubticks = 0
-        levelHistory = []
+        let (_, url) = finishRecordingSession(clearMetrics: true)
+        if let url { try? FileManager.default.removeItem(at: url) }
         stopPreviewPlayback()
     }
 
@@ -300,27 +291,25 @@ final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlay
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        let id = ObjectIdentifier(player)
-        Task { @MainActor [weak self] in
-            guard let self, self.player.map(ObjectIdentifier.init) == id else { return }
-            self.stopPreviewPlayback()
-        }
+        finishPreview(for: player)
     }
 
     nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        finishPreview(for: player, errorMessage: error?.localizedDescription ?? String(localized: "音频播放失败。"))
+    }
+
+    private nonisolated func finishPreview(for player: AVAudioPlayer, errorMessage: String? = nil) {
         let id = ObjectIdentifier(player)
-        let message = error?.localizedDescription ?? String(localized: "音频播放失败。")
         Task { @MainActor [weak self] in
             guard let self, self.player.map(ObjectIdentifier.init) == id else { return }
-            self.errorMessage = message
+            if let errorMessage { self.errorMessage = errorMessage }
             self.stopPreviewPlayback()
         }
     }
 
     private func cleanupStaleAudioFiles() {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fugue-audio", isDirectory: true)
         guard let entries = try? FileManager.default.contentsOfDirectory(
-            at: dir,
+            at: Self.recordingDirectory,
             includingPropertiesForKeys: [.contentModificationDateKey],
             options: .skipsHiddenFiles
         ) else { return }

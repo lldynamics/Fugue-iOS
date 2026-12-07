@@ -92,13 +92,7 @@ final class BookVolume {
     }
 
     func loadChapters(through limit: Int? = nil, from store: CASBlobStore = .shared) throws -> [BookChapter] {
-        let metas = chapterManifest
-        guard !metas.isEmpty else { throw BookImportError.invalidBook }
-        if let limit {
-            guard metas.indices.contains(limit) else { throw BookImportError.invalidBook }
-            return BookChapterCASHelper.loadChapters(manifest: Array(metas.prefix(limit + 1)), from: store)
-        }
-        return BookChapterCASHelper.loadChapters(manifest: metas, from: store)
+        try BookReadingPage.chapters(from: chapterManifest, through: limit, in: store)
     }
 
     func setChapters(_ chapters: [BookChapter], in store: CASBlobStore = .shared, canonicalByteCount: Int? = nil) throws {
@@ -116,11 +110,11 @@ final class BookVolume {
     /// `chapterText(at:)` to avoid assembling large JSON buffers.
     var manuscript: Data {
         get {
-            let chapters = BookChapterCASHelper.loadChapters(manifest: chapterManifest, from: .shared)
+            guard let chapters = try? loadChapters() else { return Data() }
             return (try? BookChapterCASHelper.encodeCanonicalManuscript(chapters)) ?? Data()
         }
         set {
-            let chapters = (try? JSONDecoder().decode([BookChapter].self, from: newValue)) ?? []
+            guard let chapters = try? JSONDecoder().decode([BookChapter].self, from: newValue), !chapters.isEmpty else { return }
             try? setChapters(chapters, in: .shared, canonicalByteCount: newValue.count)
         }
     }
@@ -151,7 +145,7 @@ final class BookVolume {
                 return chapters
             }
             if let chapterManifest, !chapterManifest.isEmpty {
-                return BookChapterCASHelper.loadChapters(manifest: chapterManifest, from: store)
+                return (try? BookReadingPage.chapters(from: chapterManifest, through: nil, in: store)) ?? []
             }
             return []
         }

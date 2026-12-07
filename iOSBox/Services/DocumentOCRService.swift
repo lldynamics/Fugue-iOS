@@ -6,16 +6,13 @@ enum DocumentOCRFormatter {
     static let maxOCRCharacters = 80_000
 
     static func combinePages(_ pages: [String]) -> String {
-        let nonEmpty = pages
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        guard !nonEmpty.isEmpty else { return "" }
-        if nonEmpty.count == 1 {
-            return truncateIfNeeded(nonEmpty[0])
+        let nonEmpty = pages.compactMap {
+            let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
         }
-        let combined = nonEmpty.enumerated().map { index, pageText in
-            String(localized: "--- 第 \(index + 1) 页 ---\n\(pageText)")
-        }.joined(separator: "\n\n")
+        guard !nonEmpty.isEmpty else { return "" }
+        if nonEmpty.count == 1 { return truncateIfNeeded(nonEmpty[0]) }
+        let combined = nonEmpty.enumerated().map { String(localized: "--- 第 \($0.offset + 1) 页 ---\n\($0.element)") }.joined(separator: "\n\n")
         return truncateIfNeeded(combined)
     }
 
@@ -52,32 +49,32 @@ enum DocumentOCRError: LocalizedError, Equatable, CaseIterable {
 
 enum DocumentOCRService {
     private static let maxDimension: CGFloat = 2400
+    private static let recognitionLanguageIDs = ["zh-Hans", "zh-Hant", "en-US", "ja-JP"]
+    private static let recognitionLanguages = recognitionLanguageIDs.map(Locale.Language.init(identifier:))
 
     static func recognizeRequiredText(in image: UIImage) throws -> String {
-        guard normalizedCGImage(from: image) != nil else {
-            throw DocumentOCRError.invalidImage
-        }
-        let text = recognizeText(in: image)
-        guard !text.isEmpty else {
-            throw DocumentOCRError.noTextRecognized
-        }
+        guard let cgImage = normalizedCGImage(from: image) else { throw DocumentOCRError.invalidImage }
+        let text = recognizeText(in: cgImage)
+        guard !text.isEmpty else { throw DocumentOCRError.noTextRecognized }
         return text
     }
 
     static func recognizeText(in image: UIImage) -> String {
+        normalizedCGImage(from: image).map(recognizeText(in:)) ?? ""
+    }
+
+    private static func recognizeText(in cgImage: CGImage) -> String {
         autoreleasepool {
-            guard let cgImage = normalizedCGImage(from: image) else { return "" }
             let request = VNRecognizeTextRequest()
             request.recognitionLevel = .accurate
             request.usesLanguageCorrection = true
             request.automaticallyDetectsLanguage = true
-            request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US", "ja-JP"]
-
+            request.recognitionLanguages = recognitionLanguageIDs
             let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
             do {
                 try handler.perform([request])
-                let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-                return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+                    .joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
             } catch {
                 return ""
             }
@@ -91,7 +88,7 @@ enum DocumentOCRService {
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = true
         request.automaticallyDetectsLanguage = true
-        request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US", "ja-JP"].map { Locale.Language(identifier: $0) }
+        request.recognitionLanguages = recognitionLanguages
         let observations = try await request.perform(on: image)
         try Task.checkCancellation()
         return observations.compactMap { $0.topCandidates(1).first?.string }

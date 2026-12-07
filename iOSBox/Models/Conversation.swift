@@ -355,12 +355,13 @@ final class Conversation {
     }
 
     var sortedMessages: [ChatMessage] {
-        messages.sorted { lhs, rhs in
-            if lhs.createdAt == rhs.createdAt {
-                return lhs.sortIndex < rhs.sortIndex
-            }
-            return lhs.createdAt < rhs.createdAt
+        // Read SwiftData sort keys once per row, including when the relationship is faulted.
+        var rows = messages.map { (message: $0, date: $0.createdAt, order: $0.sortIndex) }
+        rows.sort { lhs, rhs in
+            if lhs.date == rhs.date { return lhs.order < rhs.order }
+            return lhs.date < rhs.date
         }
+        return rows.map { $0.message }
     }
 
     func normalizeMessageOrderIfNeeded() {

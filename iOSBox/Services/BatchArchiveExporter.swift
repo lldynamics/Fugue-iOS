@@ -79,10 +79,7 @@ enum BatchArchiveExporter {
             groupByTag: groupByTag,
             exportedAt: exportedAt
         )
-        let url = try exportDirectory()
-            .appendingPathComponent("\(sanitizedFileName(resolvedTitle)).md")
-        try Data(markdown.utf8).write(to: url, options: [.atomic, .completeFileProtection])
-        return url
+        return try writeMarkdownFile(markdown, title: resolvedTitle)
     }
 
     static func writeBookmarksPDFFile(
@@ -100,17 +97,12 @@ enum BatchArchiveExporter {
             groupByTag: groupByTag,
             exportedAt: exportedAt
         )
-        let body = strippingLeadingTitleLine(markdown)
-        let pdfData = MessageExportRenderer.makePDFData(
+        return try writePDFFile(
             title: resolvedTitle,
             speaker: String(localized: "共 \(entries.count) 条精选片段"),
             date: exportedAt,
-            markdown: body
+            markdown: markdown
         )
-        let url = try exportDirectory()
-            .appendingPathComponent("\(sanitizedFileName(resolvedTitle)).pdf")
-        try pdfData.write(to: url, options: [.atomic, .completeFileProtection])
-        return url
     }
 
     static func writeBookmarksPDFFileAsync(
@@ -128,20 +120,12 @@ enum BatchArchiveExporter {
             groupByTag: groupByTag,
             exportedAt: exportedAt
         )
-        let body = strippingLeadingTitleLine(markdown)
-        let speaker = String(localized: "共 \(entries.count) 条精选片段")
-        let fileName = "\(sanitizedFileName(resolvedTitle)).pdf"
-        return try await Task.detached(priority: .userInitiated) {
-            let pdfData = MessageExportRenderer.makePDFData(
-                title: resolvedTitle,
-                speaker: speaker,
-                date: exportedAt,
-                markdown: body
-            )
-            let url = try exportDirectory().appendingPathComponent(fileName)
-            try pdfData.write(to: url, options: [.atomic, .completeFileProtection])
-            return url
-        }.value
+        return try await writePDFFileAsync(
+            title: resolvedTitle,
+            speaker: String(localized: "共 \(entries.count) 条精选片段"),
+            date: exportedAt,
+            markdown: markdown
+        )
     }
 
     static func makeConversationsMarkdown(
@@ -213,12 +197,10 @@ enum BatchArchiveExporter {
         let markdown = makeConversationsMarkdown(
             conversations: conversations,
             title: title,
-            exportedAt: exportedAt, options: options
+            exportedAt: exportedAt,
+            options: options
         )
-        let url = try exportDirectory()
-            .appendingPathComponent("\(sanitizedFileName(resolvedTitle)).md")
-        try Data(markdown.utf8).write(to: url, options: [.atomic, .completeFileProtection])
-        return url
+        return try writeMarkdownFile(markdown, title: resolvedTitle)
     }
 
     static func writeConversationsPDFFile(
@@ -233,19 +215,15 @@ enum BatchArchiveExporter {
             conversations: sorted,
             title: resolvedTitle,
             exportedAt: exportedAt,
-            forPDF: true, options: options
+            forPDF: true,
+            options: options
         )
-        let body = strippingLeadingTitleLine(markdown)
-        let pdfData = MessageExportRenderer.makePDFData(
+        return try writePDFFile(
             title: resolvedTitle,
             speaker: String(localized: "共 \(sorted.count) 段对话"),
             date: exportedAt,
-            markdown: body
+            markdown: markdown
         )
-        let url = try exportDirectory()
-            .appendingPathComponent("\(sanitizedFileName(resolvedTitle)).pdf")
-        try pdfData.write(to: url, options: [.atomic, .completeFileProtection])
-        return url
     }
 
     @MainActor
@@ -262,20 +240,12 @@ enum BatchArchiveExporter {
             exportedAt: exportedAt,
             forPDF: true
         )
-        let body = strippingLeadingTitleLine(markdown)
-        let speaker = String(localized: "共 \(sorted.count) 段对话")
-        let fileName = "\(sanitizedFileName(resolvedTitle)).pdf"
-        return try await Task.detached(priority: .userInitiated) {
-            let pdfData = MessageExportRenderer.makePDFData(
-                title: resolvedTitle,
-                speaker: speaker,
-                date: exportedAt,
-                markdown: body
-            )
-            let url = try exportDirectory().appendingPathComponent(fileName)
-            try pdfData.write(to: url, options: [.atomic, .completeFileProtection])
-            return url
-        }.value
+        return try await writePDFFileAsync(
+            title: resolvedTitle,
+            speaker: String(localized: "共 \(sorted.count) 段对话"),
+            date: exportedAt,
+            markdown: markdown
+        )
     }
 
     /// SwiftData objects stay on the executor that fetches them. Only the finished file crosses to the UI.
@@ -385,20 +355,30 @@ enum BatchArchiveExporter {
         return clean.isEmpty ? fallback : clean
     }
 
-    private static func exportDirectory() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent(ConversationExporter.exportsSubdirectoryName, isDirectory: true)
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
+    private static func writeMarkdownFile(_ markdown: String, title: String) throws -> URL {
+        let fileName = "\(ConversationExporter.sanitizedFileName(title, fallback: "Fugue-Archive")).md"
+        let url = try ConversationExporter.exportDirectory().appendingPathComponent(fileName)
+        try Data(markdown.utf8).write(to: url, options: [.atomic, .completeFileProtection])
+        return url
     }
 
-    private static func sanitizedFileName(_ raw: String) -> String {
-        let invalid = CharacterSet(charactersIn: "/\\:?%*|\"<>")
-        let cleaned = raw.components(separatedBy: invalid).joined(separator: "-")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return cleaned.isEmpty ? "Fugue-Archive" : String(cleaned.prefix(48))
+    private static func writePDFFile(title: String, speaker: String, date: Date, markdown: String) throws -> URL {
+        let body = strippingLeadingTitleLine(markdown)
+        let pdfData = MessageExportRenderer.makePDFData(title: title, speaker: speaker, date: date, markdown: body)
+        let fileName = "\(ConversationExporter.sanitizedFileName(title, fallback: "Fugue-Archive")).pdf"
+        let url = try ConversationExporter.exportDirectory().appendingPathComponent(fileName)
+        try pdfData.write(to: url, options: [.atomic, .completeFileProtection])
+        return url
+    }
+
+    private static func writePDFFileAsync(
+        title: String,
+        speaker: String,
+        date: Date,
+        markdown: String
+    ) async throws -> URL {
+        try await Task.detached(priority: .userInitiated) {
+            try writePDFFile(title: title, speaker: speaker, date: date, markdown: markdown)
+        }.value
     }
 }

@@ -12,16 +12,17 @@ actor BookReferenceSearch {
         let tokens: Set<String>
     }
 
-    private var cachedFriend: BookFriend?
-    private var cachedManuscriptDigest: Data?
-    private var cachedScenes: [Scene] = []
+    private struct CachedIndex {
+        let friend: BookFriend
+        let contentDigest: Data
+        let scenes: [Scene]
+    }
+
+    private var cachedEntries: [CachedIndex] = []
+    private static let maxCachedEntries = 4
 
     func invalidate(bookID: UUID) {
-        if cachedFriend?.bookID == bookID {
-            cachedFriend = nil
-            cachedManuscriptDigest = nil
-            cachedScenes.removeAll(keepingCapacity: false)
-        }
+        cachedEntries.removeAll { $0.friend.bookID == bookID }
     }
 
     func reference(
@@ -30,7 +31,8 @@ actor BookReferenceSearch {
         question: String
     ) async throws -> BookReplyEvidence {
         let digest = Data(SHA256.hash(data: manuscript))
-        let chapters: [BookChapter]? = (cachedFriend == friend && cachedManuscriptDigest == digest)
+        let hasCached = cachedEntries.contains { $0.friend == friend && $0.contentDigest == digest }
+        let chapters: [BookChapter]? = hasCached
             ? nil
             : try JSONDecoder().decode([BookChapter].self, from: manuscript)
         return try await reference(
@@ -47,7 +49,7 @@ actor BookReferenceSearch {
         question: String,
         casStore: CASBlobStore = .shared
     ) async throws -> BookReplyEvidence {
-        let digestData = Data(manifest.map { "\($0.index):\($0.blobDigest)" }.joined(separator: "|").utf8)
+        let digestData = Data(manifest.map { "\($0.index):\($0.title.utf8.count):\($0.title):\($0.blobDigest)" }.joined(separator: "|").utf8)
         let digest = Data(SHA256.hash(data: digestData))
         let last = friend.throughChapter ?? max(0, manifest.count - 1)
         guard manifest.indices.contains(last) else { throw BookImportError.invalidBook }
@@ -68,13 +70,20 @@ actor BookReferenceSearch {
         question: String
     ) async throws -> BookReplyEvidence {
         try Task.checkCancellation()
-        if cachedFriend != friend || cachedManuscriptDigest != contentDigest {
+        let activeScenes: [Scene]
+        if let hitIndex = cachedEntries.firstIndex(where: { $0.friend == friend && $0.contentDigest == contentDigest }) {
+            let entry = cachedEntries.remove(at: hitIndex)
+            cachedEntries.append(entry)
+            activeScenes = entry.scenes
+        } else {
             let chapters = try chaptersProvider()
             let scenes = try build(chapters: chapters, friend: friend)
             guard !scenes.isEmpty else { throw BookImportError.noMatches }
-            cachedFriend = friend
-            cachedManuscriptDigest = contentDigest
-            cachedScenes = scenes
+            if cachedEntries.count >= Self.maxCachedEntries {
+                cachedEntries.removeFirst()
+            }
+            cachedEntries.append(CachedIndex(friend: friend, contentDigest: contentDigest, scenes: scenes))
+            activeScenes = scenes
         }
 
         let cleanQuestion = question.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -87,15 +96,15 @@ actor BookReferenceSearch {
         // IDF-weighted lexical scoring over all character scenes.
         var termDocFreq: [String: Int] = [:]
         if !queryTerms.isEmpty {
-            for scene in cachedScenes {
+            for scene in activeScenes {
                 for term in queryTerms where scene.tokens.contains(term) {
                     termDocFreq[term, default: 0] += 1
                 }
             }
         }
-        let totalScenes = Double(max(cachedScenes.count, 1))
+        let totalScenes = Double(max(activeScenes.count, 1))
         var lexicalRanked: [(index: Int, score: Double)] = []
-        for (i, scene) in cachedScenes.enumerated() {
+        for (i, scene) in activeScenes.enumerated() {
             if i.isMultiple(of: 128) { try Task.checkCancellation() }
             var score = 0.0
             for term in queryTerms where scene.tokens.contains(term) {
@@ -110,11 +119,11 @@ actor BookReferenceSearch {
         }
         lexicalRanked.sort { $0.score > $1.score }
 
-        var scores = [Double](repeating: 0, count: cachedScenes.count)
+        var scores = [Double](repeating: 0, count: activeScenes.count)
         for (rank, entry) in lexicalRanked.prefix(60).enumerated() {
             scores[entry.index] = 1.0 / (60.0 + Double(rank + 1))
         }
-        for i in cachedScenes.indices where cachedScenes[i].voiced {
+        for i in activeScenes.indices where activeScenes[i].voiced {
             scores[i] += 0.0025
         }
 
@@ -122,14 +131,14 @@ actor BookReferenceSearch {
         while chosen.count < min(3, scores.count) {
             var best: Int?, bestValue = -1.0
             for i in scores.indices where !used.contains(i) {
-                let diversity = usedChapters.contains(cachedScenes[i].chapterIndex) ? 0.0 : 0.003
+                let diversity = usedChapters.contains(activeScenes[i].chapterIndex) ? 0.0 : 0.003
                 let value = scores[i] + diversity
                 if value > bestValue { best = i; bestValue = value }
             }
             guard let best else { break }
             used.insert(best)
-            usedChapters.insert(cachedScenes[best].chapterIndex)
-            chosen.append(cachedScenes[best].excerpt)
+            usedChapters.insert(activeScenes[best].chapterIndex)
+            chosen.append(activeScenes[best].excerpt)
         }
         return BookReplyEvidence(name: friend.name, title: friend.bookTitle, excerpts: chosen)
     }

@@ -339,7 +339,7 @@ enum WebSearchClient {
 
     // MARK: - Shared Bounded HTTP + Sanitizer
 
-    private static func executeBounded(_ request: URLRequest, session: URLSession?) async throws -> Data {
+    static func executeBounded(_ request: URLRequest, session: URLSession?) async throws -> Data {
         let data: Data
         let http: HTTPURLResponse
         do {
@@ -365,10 +365,12 @@ enum WebSearchClient {
         return data
     }
 
-    private static func buildEvidence(
+    static func buildEvidence(
         from items: [(title: String?, url: String, snippet: String)],
         query: String,
-        now: Date
+        now: Date,
+        credits: Double? = nil,
+        preserveEmptyTitle: Bool = false
     ) throws -> SearchEvidence {
         var seen = Set<String>()
         var sources: [SearchSource] = []
@@ -380,11 +382,16 @@ enum WebSearchClient {
                   seen.insert(url.absoluteString).inserted else { continue }
             let snippet = String(item.snippet.trimmingCharacters(in: .whitespacesAndNewlines).prefix(2000))
             guard !snippet.isEmpty else { continue }
-            let title = String((item.title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? item.title! : (url.host ?? "")).prefix(300))
+            let rawTitle: String = if preserveEmptyTitle {
+                item.title ?? url.host ?? ""
+            } else {
+                item.title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? item.title! : (url.host ?? "")
+            }
+            let title = String(rawTitle.prefix(300))
             sources.append(SearchSource(id: sources.count + 1, title: title, url: url, snippet: snippet))
         }
         guard !sources.isEmpty else { throw SearchError.noResults }
-        return SearchEvidence(query: query, searchedAt: now, sources: sources, credits: nil)
+        return SearchEvidence(query: query, searchedAt: now, sources: sources, credits: credits)
     }
 
     private static func extractErrorMessage(from data: Data) -> String? {
@@ -392,13 +399,13 @@ enum WebSearchClient {
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
         }
-        for key in ["error", "message", "detail"] {
-            if let value = json[key] as? String {
-                let cleaned = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !cleaned.isEmpty { return String(cleaned.prefix(200)) }
-            } else if let nested = json[key] as? [String: Any],
-                      let msg = (nested["message"] as? String) ?? (nested["error"] as? String) {
+        for key in ["detail", "error", "message"] {
+            if let nested = json[key] as? [String: Any],
+               let msg = (nested["error"] as? String) ?? (nested["message"] as? String) {
                 let cleaned = msg.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cleaned.isEmpty { return String(cleaned.prefix(200)) }
+            } else if let value = json[key] as? String {
+                let cleaned = value.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !cleaned.isEmpty { return String(cleaned.prefix(200)) }
             }
         }

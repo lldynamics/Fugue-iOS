@@ -15,9 +15,16 @@ final class CoachLessonStore {
         journalEntries = state.journalEntries
     }
 
-    var nextDayNumber: Int {
-        max(1, journalEntries.count + 1)
-    }
+    private static let streakCalendar = Calendar(identifier: .gregorian)
+    private static let streakFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.calendar = streakCalendar
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
+
+    var nextDayNumber: Int { max(1, journalEntries.count + 1) }
 
     func currentStreakDays(freePracticeSessions: [CoachPracticeSession], now: Date = Date()) -> Int {
         var uniqueDates = Set(journalEntries.map(\.dateKey))
@@ -25,26 +32,21 @@ final class CoachLessonStore {
             uniqueDates.insert(CoachPersistedState.todayDateKey(now: session.createdAt))
         }
         guard !uniqueDates.isEmpty else { return 0 }
-        let cal = Calendar(identifier: .gregorian)
-        let formatter = DateFormatter()
-        formatter.calendar = cal
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
 
         var cursor = now
-        let todayKey = formatter.string(from: cursor)
+        let todayKey = Self.streakFormatter.string(from: cursor)
         if !uniqueDates.contains(todayKey) {
-            guard let yesterday = cal.date(byAdding: .day, value: -1, to: cursor),
-                  uniqueDates.contains(formatter.string(from: yesterday)) else {
+            guard let yesterday = Self.streakCalendar.date(byAdding: .day, value: -1, to: cursor),
+                  uniqueDates.contains(Self.streakFormatter.string(from: yesterday)) else {
                 return 0
             }
             cursor = yesterday
         }
 
         var streak = 0
-        while uniqueDates.contains(formatter.string(from: cursor)) {
+        while uniqueDates.contains(Self.streakFormatter.string(from: cursor)) {
             streak += 1
-            guard let prev = cal.date(byAdding: .day, value: -1, to: cursor) else { break }
+            guard let prev = Self.streakCalendar.date(byAdding: .day, value: -1, to: cursor) else { break }
             cursor = prev
         }
         return streak
@@ -85,13 +87,7 @@ final class CoachLessonStore {
             }
         }
         if seeded.roleplayTurns.isEmpty && !seeded.tutorGreeting.isEmpty {
-            seeded.roleplayTurns = [
-                EnglishRoleplayTurn(
-                    speaker: .tutor,
-                    text: seeded.tutorGreeting,
-                    hintZh: seeded.roleplayMission
-                )
-            ]
+            seeded.roleplayTurns = [EnglishRoleplayTurn(speaker: .tutor, text: seeded.tutorGreeting, hintZh: seeded.roleplayMission)]
         }
         CoachStateMerger.reconcile(&seeded, journal: &state.journalEntries, memory: &state.memory)
         state.activeLesson = seeded
@@ -110,24 +106,14 @@ final class CoachLessonStore {
         guard var lesson = state.activeLesson else { return false }
         let index = state.journalEntries.firstIndex { $0.lessonID == lesson.id }
         var entry = index.map { state.journalEntries[$0] } ?? EnglishStudyLogEntry(
-            lessonID: lesson.id,
-            dateKey: CoachPersistedState.todayDateKey(now: now),
-            createdAt: now,
-            lessonTitle: lesson.title,
-            shadowingCompletedCount: 0,
-            spokenTurnCount: 0,
-            recastPairs: [],
-            newChunks: [],
-            tutorSummary: tutorSummary
+            lessonID: lesson.id, dateKey: CoachPersistedState.todayDateKey(now: now), createdAt: now,
+            lessonTitle: lesson.title, shadowingCompletedCount: 0, spokenTurnCount: 0,
+            recastPairs: [], newChunks: [], tutorSummary: tutorSummary
         )
         entry.tutorSummary = tutorSummary
         entry.summaryUpdatedAt = now
         lesson.update(&entry)
-        if let index {
-            state.journalEntries[index] = entry
-        } else {
-            state.journalEntries.insert(entry, at: 0)
-        }
+        if let index { state.journalEntries[index] = entry } else { state.journalEntries.insert(entry, at: 0) }
         lesson.reconcile(with: entry)
         state.activeLesson = lesson
         state.memory.mergeVocabulary(lesson.vocabulary, preferIncoming: true)
@@ -195,28 +181,37 @@ final class CoachLessonStore {
         )
     }
 
+    private func updateActiveDrill(
+        id drillID: UUID,
+        reconcileWith memoryStore: CoachMemoryStore? = nil,
+        _ mutate: (inout EnglishShadowingDrill) -> Void
+    ) -> Bool {
+        guard var lesson = activeLesson,
+              let idx = lesson.drills.firstIndex(where: { $0.id == drillID }) else { return false }
+        mutate(&lesson.drills[idx])
+        if let memoryStore { CoachStateMerger.reconcile(&lesson, journal: &journalEntries, memory: &memoryStore.memory) }
+        activeLesson = lesson
+        return true
+    }
+
     @discardableResult
     func recordShadowingEvaluation(
         drillID: UUID,
         evaluation: ShadowingEvaluationSummary,
         memoryStore: CoachMemoryStore
     ) -> Bool {
-        guard var lesson = activeLesson,
-              let idx = lesson.drills.firstIndex(where: { $0.id == drillID }) else { return false }
-        let previousBest = lesson.drills[idx].bestScore ?? 0
-        lesson.drills[idx].bestScore = max(previousBest, evaluation.score)
-        lesson.drills[idx].lastScore = evaluation.score
-        lesson.drills[idx].lastAttemptAt = Date()
-        lesson.drills[idx].lastSpokenTranscript = evaluation.spokenTranscript
-        lesson.drills[idx].lastEvaluationTokens = evaluation.tokens
-        CoachStateMerger.reconcile(&lesson, journal: &journalEntries, memory: &memoryStore.memory)
-        activeLesson = lesson
+        guard updateActiveDrill(id: drillID, reconcileWith: memoryStore, { drill in
+            drill.bestScore = max(drill.bestScore ?? 0, evaluation.score)
+            drill.lastScore = evaluation.score
+            drill.lastAttemptAt = Date()
+            drill.lastSpokenTranscript = evaluation.spokenTranscript
+            drill.lastEvaluationTokens = evaluation.tokens
+        }) else { return false }
 
         if !evaluation.spokenTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             for token in evaluation.tokens where token.state == .missed {
                 let cleaned = ShadowingEvaluator.cleanToken(token.expectedWord)
-                guard cleaned.count >= 2 else { continue }
-                memoryStore.recordWeakWord(cleaned, heardAs: token.heardWord)
+                if cleaned.count >= 2 { memoryStore.recordWeakWord(cleaned, heardAs: token.heardWord) }
             }
         }
         return true
@@ -224,11 +219,7 @@ final class CoachLessonStore {
 
     @discardableResult
     func setShadowingCoachFeedback(drillID: UUID, feedback: String) -> Bool {
-        guard var lesson = activeLesson,
-              let idx = lesson.drills.firstIndex(where: { $0.id == drillID }) else { return false }
-        lesson.drills[idx].aiCoachFeedback = feedback
-        activeLesson = lesson
-        return true
+        updateActiveDrill(id: drillID) { $0.aiCoachFeedback = feedback }
     }
 
     /// Synchronizes finalized or interrupted lines from a Realtime call directly into the active English daily lesson.
@@ -254,27 +245,16 @@ final class CoachLessonStore {
                 lesson.roleplayTurns[idx].interrupted = line.interrupted ? true : nil
             } else {
                 byID[line.id] = lesson.roleplayTurns.count
-                lesson.roleplayTurns.append(
-                    EnglishRoleplayTurn(
-                        id: line.id,
-                        speaker: speaker,
-                        text: cleanText,
-                        usedTargetPhrases: detected,
-                        interrupted: line.interrupted ? true : nil,
-                        createdAt: line.startedAt
-                    )
-                )
+                lesson.roleplayTurns.append(EnglishRoleplayTurn(
+                    id: line.id, speaker: speaker, text: cleanText, usedTargetPhrases: detected,
+                    interrupted: line.interrupted ? true : nil, createdAt: line.startedAt
+                ))
             }
         }
         // Keep turns stably ordered chronologically so late-arriving user Whisper transcriptions
         // never appear below the tutor's reply to them.
         lesson.roleplayTurns = lesson.roleplayTurns.enumerated()
-            .sorted { lhs, rhs in
-                if lhs.element.createdAt != rhs.element.createdAt {
-                    return lhs.element.createdAt < rhs.element.createdAt
-                }
-                return lhs.offset < rhs.offset
-            }
+            .sorted { ($0.element.createdAt, $0.offset) < ($1.element.createdAt, $1.offset) }
             .map(\.element)
         guard lesson != activeLesson else { return false }
         CoachStateMerger.reconcile(&lesson, journal: &journalEntries, memory: &memoryStore.memory)
@@ -288,20 +268,12 @@ final class CoachLessonStore {
         let map = Dictionary(annotations.map { ($0.turnID, $0) }, uniquingKeysWith: { first, _ in first })
         for idx in lesson.roleplayTurns.indices where lesson.roleplayTurns[idx].speaker == .learner {
             guard let note = map[lesson.roleplayTurns[idx].id] else { continue }
-            if let corr = note.grammarCorrection, !corr.isEmpty {
-                lesson.roleplayTurns[idx].grammarCorrection = corr
-            }
-            if let recast = note.nativeRecast, !recast.isEmpty {
-                lesson.roleplayTurns[idx].nativeRecast = recast
-            }
+            if let corr = note.grammarCorrection, !corr.isEmpty { lesson.roleplayTurns[idx].grammarCorrection = corr }
+            if let recast = note.nativeRecast, !recast.isEmpty { lesson.roleplayTurns[idx].nativeRecast = recast }
             if let pattern = note.blindspotPattern, !pattern.isEmpty {
                 lesson.roleplayTurns[idx].blindspotPattern = pattern
                 if let recast = note.nativeRecast, !recast.isEmpty {
-                    memoryStore.recordGrammarBlindspot(
-                        pattern: pattern,
-                        userExample: lesson.roleplayTurns[idx].text,
-                        nativeFix: recast
-                    )
+                    memoryStore.recordGrammarBlindspot(pattern: pattern, userExample: lesson.roleplayTurns[idx].text, nativeFix: recast)
                 }
             }
         }

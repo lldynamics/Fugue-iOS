@@ -47,23 +47,32 @@ enum KnowledgeRanker {
         docBonus: Double,
         sectionBonus: Double
     ) -> [KnowledgePassage] {
-        let targetCount = min(maxPassages, chunks.count)
+        struct SectionKey: Hashable {
+            let volumeID: UUID
+            let sectionIndex: Int
+        }
+
+        let candidates = chunks.compactMap { chunk -> (chunk: KnowledgeChunk, base: Double)? in
+            guard let base = scoresByID[chunk.chunkID], base > 0 else { return nil }
+            return (chunk, base)
+        }
+        let targetCount = min(maxPassages, candidates.count)
         var chosen: [KnowledgePassage] = []
+        chosen.reserveCapacity(targetCount)
         var usedChunkIDs = Set<String>()
-        var usedSections = Set<String>()
+        var usedSections = Set<SectionKey>()
         var usedDocuments = Set<UUID>()
 
         while chosen.count < targetCount {
             var bestChunk: KnowledgeChunk?
             var bestVal = -1.0
-            for chunk in chunks {
-                guard let base = scoresByID[chunk.chunkID], base > 0, !usedChunkIDs.contains(chunk.chunkID) else {
-                    continue
-                }
-                let sectionKey = "\(chunk.volumeID.uuidString):\(chunk.sectionIndex)"
+            for candidate in candidates {
+                let chunk = candidate.chunk
+                guard !usedChunkIDs.contains(chunk.chunkID) else { continue }
+                let sectionKey = SectionKey(volumeID: chunk.volumeID, sectionIndex: chunk.sectionIndex)
                 let dBonus = usedDocuments.contains(chunk.volumeID) ? 0.0 : docBonus
                 let sBonus = usedSections.contains(sectionKey) ? 0.0 : sectionBonus
-                let val = base + dBonus + sBonus
+                let val = candidate.base + dBonus + sBonus
                 if val > bestVal {
                     bestVal = val
                     bestChunk = chunk
@@ -72,7 +81,7 @@ enum KnowledgeRanker {
             guard let winner = bestChunk else { break }
             usedChunkIDs.insert(winner.chunkID)
             usedDocuments.insert(winner.volumeID)
-            usedSections.insert("\(winner.volumeID.uuidString):\(winner.sectionIndex)")
+            usedSections.insert(SectionKey(volumeID: winner.volumeID, sectionIndex: winner.sectionIndex))
             chosen.append(KnowledgePassage(
                 id: chosen.count + 1,
                 volumeID: winner.volumeID,

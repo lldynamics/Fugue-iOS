@@ -10,15 +10,15 @@ enum KnowledgeChunker {
 
     static func contentHash(for doc: KnowledgeDocumentSnapshot) -> String {
         var hasher = SHA256()
-        hasher.update(data: Data(doc.title.utf8))
+        hasher.update(data: Data("\(doc.title.utf8.count):\(doc.title)".utf8))
         if let manifest = doc.manifest {
             for meta in manifest {
-                hasher.update(data: Data("\(meta.index):\(meta.blobDigest)".utf8))
+                hasher.update(data: Data("\(meta.index):\(meta.title.utf8.count):\(meta.title):\(meta.blobDigest)".utf8))
             }
         } else if let manuscript = doc.manuscript {
             hasher.update(data: manuscript)
         }
-        return hasher.finalize().prefix(16).map { String(format: "%02x", $0) }.joined()
+        return hasher.finalize().prefix(16).lowercaseHexString()
     }
 
     static func buildChunks(volumeID: UUID, documentTitle: String, chapters: [BookChapter]) -> [KnowledgeChunk] {

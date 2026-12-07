@@ -2,6 +2,7 @@ import CommonCrypto
 import CryptoKit
 import Foundation
 import FugueCore
+import FuguePersistence
 import Security
 
 /// Cryptographic envelope engine for password-protected JSON backups (PBKDF2-HMAC-SHA256 + AES-256-GCM)
@@ -49,13 +50,23 @@ enum EncryptedBackupEnvelopeCrypto {
         if ZIPFoundationContainerReader.isZipFile(at: url) {
             return (try? FugueV2Packager.inspectArchiveFile(at: url)) ?? false
         }
-        guard let handle = try? FileHandle(forReadingFrom: url),
-              let data = try? handle.read(upToCount: 4096) else {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        guard let head = try? handle.read(upToCount: 4096) else { return false }
+        if String(decoding: head, as: UTF8.self).contains(envelopeMagic) {
+            return true
+        }
+        guard let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize), size > 4096 else {
             return false
         }
-        try? handle.close()
-        let text = String(decoding: data, as: UTF8.self)
-        return text.contains(envelopeMagic)
+        let tailOffset = UInt64(max(0, size - 4096))
+        do {
+            try handle.seek(toOffset: tailOffset)
+            guard let tail = try handle.read(upToCount: 4096) else { return false }
+            return String(decoding: tail, as: UTF8.self).contains(envelopeMagic)
+        } catch {
+            return false
+        }
     }
 
     nonisolated static func encryptPayload(
@@ -192,26 +203,12 @@ enum EncryptedBackupEnvelopeCrypto {
     }
 
     static func deriveKey(password: String, salt: Data, iterations: UInt32) throws -> SymmetricKey {
-        let passwordData = Data(password.utf8)
-        var derived = Data(count: 32)
-        let status = derived.withUnsafeMutableBytes { derivedBytes in
-            salt.withUnsafeBytes { saltBytes in
-                passwordData.withUnsafeBytes { passBytes in
-                    CCKeyDerivationPBKDF(
-                        CCPBKDFAlgorithm(kCCPBKDF2),
-                        passBytes.baseAddress?.assumingMemoryBound(to: Int8.self),
-                        passwordData.count,
-                        saltBytes.baseAddress?.assumingMemoryBound(to: UInt8.self),
-                        salt.count,
-                        CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256),
-                        iterations,
-                        derivedBytes.baseAddress?.assumingMemoryBound(to: UInt8.self),
-                        32
-                    )
-                }
-            }
+        do {
+            return try FugueV2Crypto.deriveKey(password: password, salt: salt, iterations: iterations)
+        } catch FugueV2CryptoError.invalidKDF {
+            throw EncryptedBackupError.invalidEnvelope
+        } catch {
+            throw EncryptedBackupError.keyDerivationFailed
         }
-        guard status == kCCSuccess else { throw EncryptedBackupError.keyDerivationFailed }
-        return SymmetricKey(data: derived)
     }
 }

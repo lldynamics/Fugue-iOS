@@ -178,16 +178,19 @@ enum CoachTutorParsers {
         return BatchSessionReviewResult(annotations: annotations, cards: cards, summary: summary)
     }
 
+    private static let thinkBlockRegex = try? NSRegularExpression(pattern: #"(?is)<think>.*?</think>"#)
+    private static let jsonFenceRegex = try? NSRegularExpression(pattern: #"(?is)```(?:json)?\s*(\{.*?\})\s*```"#)
+
     static func extractJSONObject(from raw: String) -> String {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let thinkRegex = try? NSRegularExpression(pattern: #"(?is)<think>.*?</think>"#) {
+        if let thinkRegex = thinkBlockRegex {
             text = thinkRegex.stringByReplacingMatches(
                 in: text,
                 range: NSRange(text.startIndex..., in: text),
                 withTemplate: ""
             ).trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        if let fenceRegex = try? NSRegularExpression(pattern: #"(?is)```(?:json)?\s*(\{.*?\})\s*```"#),
+        if let fenceRegex = jsonFenceRegex,
            let match = fenceRegex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
            let range = Range(match.range(at: 1), in: text) {
             return String(text[range])

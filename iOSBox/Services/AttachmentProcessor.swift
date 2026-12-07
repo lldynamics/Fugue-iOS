@@ -45,27 +45,15 @@ enum ImageUploadQuality: String, CaseIterable, Identifiable, Sendable {
     }
 
     var maxDimension: CGFloat {
-        switch self {
-        case .standard: return 1600
-        case .high: return 2400
-        case .original: return 4096
-        }
+        switch self { case .standard: 1600; case .high: 2400; case .original: 4096 }
     }
 
     var jpegQuality: CGFloat {
-        switch self {
-        case .standard: return 0.82
-        case .high: return 0.90
-        case .original: return 0.95
-        }
+        switch self { case .standard: 0.82; case .high: 0.90; case .original: 0.95 }
     }
 
     static func current(defaults: UserDefaults = .standard) -> ImageUploadQuality {
-        guard let raw = defaults.string(forKey: defaultsKey),
-              let parsed = ImageUploadQuality(rawValue: raw) else {
-            return .standard
-        }
-        return parsed
+        defaults.string(forKey: defaultsKey).flatMap(Self.init(rawValue:)) ?? .standard
     }
 }
 
@@ -99,6 +87,28 @@ enum AttachmentProcessor {
     static let maximumPDFPages = 300
     static let maxInlinePDFBytes = 16 * 1024 * 1024
     private static let maxOriginalPassthroughBytes = 12 * 1024 * 1024
+    private static let imageExtensions: Set<String> = ["jpg", "jpeg", "png", "webp", "heic", "heif", "gif"]
+
+    private static func makeImageAttachment(fileName: String, mimeType: String, data: Data) -> MessageAttachment {
+        MessageAttachment(
+            kind: .image, fileName: fileName, mimeType: mimeType,
+            dataBase64: data.base64EncodedString(), extractedText: nil, byteSize: data.count
+        )
+    }
+
+    private static func makeDocumentAttachment(
+        fileName: String,
+        mimeType: String,
+        dataBase64: String? = nil,
+        extractedText: String,
+        byteSize: Int,
+        coverage: AttachmentTextCoverage? = nil
+    ) -> MessageAttachment {
+        MessageAttachment(
+            kind: .document, fileName: fileName, mimeType: mimeType, dataBase64: dataBase64,
+            extractedText: extractedText, byteSize: byteSize, textCoverage: coverage
+        )
+    }
 
     static func processImage(
         _ image: UIImage,
@@ -106,17 +116,8 @@ enum AttachmentProcessor {
         quality: ImageUploadQuality = ImageUploadQuality.current()
     ) -> MessageAttachment? {
         let resized = downscaleIfNeeded(image, maxDimension: quality.maxDimension)
-        guard let jpegData = resized.jpegData(compressionQuality: quality.jpegQuality) else {
-            return nil
-        }
-        return MessageAttachment(
-            kind: .image,
-            fileName: fileName,
-            mimeType: "image/jpeg",
-            dataBase64: jpegData.base64EncodedString(),
-            extractedText: nil,
-            byteSize: jpegData.count
-        )
+        guard let jpegData = resized.jpegData(compressionQuality: quality.jpegQuality) else { return nil }
+        return makeImageAttachment(fileName: fileName, mimeType: "image/jpeg", data: jpegData)
     }
 
     static func processImageData(
@@ -136,23 +137,10 @@ enum AttachmentProcessor {
             let orientation = (props?[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
             let hasSensitiveLocationMetadata = props?[kCGImagePropertyGPSDictionary] != nil || props?[kCGImagePropertyIPTCDictionary] != nil || CGImageSourceCopyMetadataAtIndex(source, 0, nil) != nil
             if w > 0, h > 0, max(w, h) <= Double(quality.maxDimension), orientation == 1, !hasSensitiveLocationMetadata {
-                let mime: String?
-                if data.starts(with: [0x89, 0x50, 0x4E, 0x47]) {
-                    mime = "image/png"
-                } else if data.starts(with: [0xFF, 0xD8, 0xFF]) {
-                    mime = "image/jpeg"
-                } else {
-                    mime = nil
-                }
+                let mime: String? = data.starts(with: [0x89, 0x50, 0x4E, 0x47]) ? "image/png"
+                    : data.starts(with: [0xFF, 0xD8, 0xFF]) ? "image/jpeg" : nil
                 if let mime {
-                    return MessageAttachment(
-                        kind: .image,
-                        fileName: suggestedName,
-                        mimeType: mime,
-                        dataBase64: data.base64EncodedString(),
-                        extractedText: nil,
-                        byteSize: data.count
-                    )
+                    return makeImageAttachment(fileName: suggestedName, mimeType: mime, data: data)
                 }
             }
         }
@@ -167,11 +155,7 @@ enum AttachmentProcessor {
 
     static func processFileURL(_ url: URL, imageOnly: Bool = false) throws -> MessageAttachment {
         let accessed = url.startAccessingSecurityScopedResource()
-        defer {
-            if accessed {
-                url.stopAccessingSecurityScopedResource()
-            }
-        }
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
 
         let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
         guard values.isRegularFile == true, let size = values.fileSize, size <= maximumFileBytes else { throw AttachmentError.limit }
@@ -183,7 +167,7 @@ enum AttachmentProcessor {
         let ext = url.pathExtension.lowercased()
 
         // Image files selected from Files app
-        if imageOnly || ["jpg", "jpeg", "png", "webp", "heic", "heif", "gif"].contains(ext) {
+        if imageOnly || imageExtensions.contains(ext) {
             guard let imageAttachment = processImageData(data, suggestedName: fileName) else { throw AttachmentError.unreadableImage }
             return imageAttachment
         }
@@ -192,13 +176,9 @@ enum AttachmentProcessor {
         if ext == "pdf" {
             let extracted = extractPDFText(from: data)
             let base64 = data.count <= maxInlinePDFBytes ? data.base64EncodedString() : nil
-            return MessageAttachment(
-                kind: .document,
-                fileName: fileName,
-                mimeType: "application/pdf",
-                dataBase64: base64,
-                extractedText: extracted.text,
-                byteSize: data.count, textCoverage: extracted.coverage
+            return makeDocumentAttachment(
+                fileName: fileName, mimeType: "application/pdf", dataBase64: base64,
+                extractedText: extracted.text, byteSize: data.count, coverage: extracted.coverage
             )
         }
 
@@ -211,10 +191,7 @@ enum AttachmentProcessor {
             let officeText: String
             do {
                 officeText = try OfficeDocumentReader.extractText(
-                    from: data,
-                    ext: ext,
-                    fallbackTitle: baseTitle,
-                    maxCharacters: maxTextCharacters
+                    from: data, ext: ext, fallbackTitle: baseTitle, maxCharacters: maxTextCharacters
                 )
             } catch BookImportError.noText {
                 officeText = String(localized: "[文档中未提取到可读文字内容]")
@@ -224,14 +201,7 @@ enum AttachmentProcessor {
                 throw AttachmentError.unsupportedBinary
             }
             let mimeType = UTType(filenameExtension: ext)?.preferredMIMEType ?? "application/octet-stream"
-            return MessageAttachment(
-                kind: .document,
-                fileName: fileName,
-                mimeType: mimeType,
-                dataBase64: nil,
-                extractedText: truncateIfNeeded(officeText),
-                byteSize: data.count
-            )
+            return makeDocumentAttachment(fileName: fileName, mimeType: mimeType, extractedText: truncateIfNeeded(officeText), byteSize: data.count)
         }
 
         // Plain text / code / structured text files: reject binary files containing NUL bytes
@@ -251,14 +221,7 @@ enum AttachmentProcessor {
         }
 
         let mimeType = UTType(filenameExtension: ext)?.preferredMIMEType ?? "text/plain"
-        return MessageAttachment(
-            kind: .document,
-            fileName: fileName,
-            mimeType: mimeType,
-            dataBase64: nil,
-            extractedText: truncateIfNeeded(decoded),
-            byteSize: data.count
-        )
+        return makeDocumentAttachment(fileName: fileName, mimeType: mimeType, extractedText: truncateIfNeeded(decoded), byteSize: data.count)
     }
 
     static func extractPDFText(from data: Data) -> (text: String, coverage: AttachmentTextCoverage?) {
@@ -285,10 +248,13 @@ enum AttachmentProcessor {
                     let selectable = PDFOCRService.selectableText(on: page, maximumCharacters: remaining)
                     var text = selectable.text
                     truncated = truncated || selectable.truncated
-                    if !selectable.truncated && text.isEmpty && ocrPagesUsed >= maxOCRPages { truncated = true }
-                    if !selectable.truncated && text.isEmpty && ocrPagesUsed < maxOCRPages {
-                        ocrPagesUsed += 1
-                        text = PDFOCRService.recognizeText(on: page)
+                    if !selectable.truncated && text.isEmpty {
+                        if ocrPagesUsed < maxOCRPages {
+                            ocrPagesUsed += 1
+                            text = PDFOCRService.recognizeText(on: page)
+                        } else {
+                            truncated = true
+                        }
                     }
                     if !text.isEmpty {
                         let emptyExcerpt = ""

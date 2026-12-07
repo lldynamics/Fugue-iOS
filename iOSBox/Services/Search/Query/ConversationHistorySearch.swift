@@ -34,12 +34,10 @@ actor ConversationHistorySearch {
 
     func rebuildIndex(in container: ModelContainer) async throws -> FullTextIndexStats {
         let index = resolveIndex(for: container)
-        try await index.resetGlobalSearchTables()
         let driver = SearchModelDriver(modelContainer: container)
-        try await driver.fullSync(into: index, includeConversations: true, includeBooks: true, bookStore: bookStore)
-        if !container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
-            try await index.setStateValue("1", forKey: SearchIndexer.bootstrapStateKey)
-        }
+        let readyKey = container.configurations.allSatisfy(\.isStoredInMemoryOnly) ? nil : SearchIndexer.bootstrapStateKey
+        try await driver.fullSync(into: index, includeConversations: true, includeBooks: true, bookStore: bookStore,
+                                  force: true, readyKey: readyKey)
         return await index.stats()
     }
 
@@ -52,15 +50,18 @@ actor ConversationHistorySearch {
         guard !trimmedQuery.isEmpty else { return GlobalSearchResults() }
 
         let index = resolveIndex(for: container)
-        if suppliedIndex == nil && !container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
-            try await indexer.ensureReadyForSearch(in: container, index: index)
-        } else if container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
-            let driver = SearchModelDriver(modelContainer: container)
-            try await driver.fullSync(into: index, includeConversations: true, includeBooks: true, bookStore: bookStore)
-        } else if await index.stateValue(forKey: SearchIndexer.bootstrapStateKey) != "1" {
-            let driver = SearchModelDriver(modelContainer: container)
-            try await driver.fullSync(into: index, includeConversations: true, includeBooks: true, bookStore: bookStore)
-            try await index.setStateValue("1", forKey: SearchIndexer.bootstrapStateKey)
+        let isInMemory = container.configurations.allSatisfy(\.isStoredInMemoryOnly)
+        if !index.hasPublishedSnapshotDuringRebuild {
+            if suppliedIndex == nil && !isInMemory {
+                try await indexer.ensureReadyForSearch(in: container, index: index)
+            } else {
+                let ready = await index.stateValue(forKey: SearchIndexer.bootstrapStateKey) == "1"
+                if isInMemory || !ready {
+                    let driver = SearchModelDriver(modelContainer: container)
+                    try await driver.fullSync(into: index, includeConversations: true, includeBooks: true, bookStore: bookStore,
+                                              readyKey: isInMemory ? nil : SearchIndexer.bootstrapStateKey)
+                }
+            }
         }
         try Task.checkCancellation()
 
@@ -68,7 +69,7 @@ actor ConversationHistorySearch {
         let hasBooks = container.schema.entities.contains { $0.name == "BookVolume" }
         let wantConversations = hasConversations && (request.scope == .all || request.scope == .conversations)
         let wantBooks = hasBooks && (request.scope == .books || (request.scope == .all && request.tag == nil && !request.bookmarkedChatsOnly))
-        if wantBooks {
+        if wantBooks && !index.hasPublishedSnapshotDuringRebuild {
             let repaired = try await index.booksWithAvailableMissingChapters(in: bookStore)
             if !repaired.isEmpty {
                 let driver = SearchModelDriver(modelContainer: container)
@@ -82,37 +83,10 @@ actor ConversationHistorySearch {
         let cleanTag = request.tag?.trimmingCharacters(in: .whitespacesAndNewlines)
         let activeTag = (cleanTag?.isEmpty == false) ? cleanTag : nil
 
-        let convHits: [FTSHitRecord] = wantConversations
-            ? try await index.search(
-                query: trimmedQuery,
-                entityTypes: [.conversation],
-                folderTag: activeTag,
-                bookmarkedChatsOnly: request.bookmarkedChatsOnly,
-                includeAux: true,
-                limit: 120
-            )
-            : []
-
-        let msgHits: [FTSHitRecord] = wantConversations
-            ? try await index.search(
-                query: trimmedQuery,
-                entityTypes: [.message],
-                folderTag: activeTag,
-                bookmarkedChatsOnly: request.bookmarkedChatsOnly,
-                includeAux: request.includeReasoning,
-                limit: 120
-            )
-            : []
-
-        let rawBookHits: [FTSHitRecord] = wantBooks
-            ? try await index.search(
-                query: trimmedQuery,
-                entityTypes: [.bookChunk],
-                folderTag: nil,
-                includeAux: true,
-                limit: 30
-            )
-            : []
+        let (convHits, msgHits, rawBookHits) = try await index.historyHits(
+            query: trimmedQuery, folderTag: activeTag, bookmarkedChatsOnly: request.bookmarkedChatsOnly,
+            includeReasoning: request.includeReasoning, conversations: wantConversations, books: wantBooks
+        )
 
         try Task.checkCancellation()
 

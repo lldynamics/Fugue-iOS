@@ -109,4 +109,35 @@ enum AudioLedgerRecorder {
         try? context.save()
         return record
     }
+
+    nonisolated static func elapsedMilliseconds(since startInstant: ContinuousClock.Instant) -> Int {
+        let d = startInstant.duration(to: .now)
+        return Int(d.components.seconds * 1000) + Int(d.components.attoseconds / 1_000_000_000_000_000)
+    }
+
+    static func recordFailureIfNeeded(
+        shouldRecord: Bool,
+        error: Error,
+        providerID: UUID?,
+        baseURL: String,
+        modelID: String,
+        isSpeechSynthesis: Bool,
+        startInstant: ContinuousClock.Instant,
+        ledgerContainer: ModelContainer?
+    ) {
+        guard shouldRecord, !(error is AppCompliance.ConsentRequired) else { return }
+        let elapsedMs = elapsedMilliseconds(since: startInstant)
+        let status: RequestStatus = (error is CancellationError) ? .cancelled : .failed
+        let httpCode: Int? = if case let LLMError.httpError(code, _) = error { code } else { nil }
+        _ = recordAudioLedgerEntry(
+            providerID: providerID,
+            baseURL: baseURL,
+            modelID: modelID,
+            isSpeechSynthesis: isSpeechSynthesis,
+            status: status,
+            httpStatus: httpCode,
+            elapsedMs: elapsedMs,
+            context: ledgerContainer?.mainContext
+        )
+    }
 }

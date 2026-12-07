@@ -154,7 +154,7 @@ final class SystemIntegration {
     private static func destinationDigest(protocolType: APIProtocolType, baseURL: String) -> String {
         let identity = [protocolType.rawValue, baseURL.trimmingCharacters(in: .whitespacesAndNewlines)]
         let data = (try? JSONEncoder().encode(identity)) ?? Data()
-        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return SHA256.hash(data: data).lowercaseHexString()
     }
 
     func setEnabled(_ enabled: Bool, provider: ProviderConfig, context: ModelContext) throws {
@@ -344,7 +344,7 @@ final class SystemIntegration {
             }
             hasher.update(data: provider.modelsData)
         }
-        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        return hasher.finalize().lowercaseHexString()
     }
 
     static func connection(_ provider: ProviderConfig) -> SharedConnection {

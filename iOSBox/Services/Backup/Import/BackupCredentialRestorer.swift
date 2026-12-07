@@ -29,10 +29,12 @@ enum BackupCredentialRestorer {
         }
         let localHeaders = local?.customHeaders ?? source.customHeaders
         var match = BackupCredentialMatch(totalCount: count, skippedCount: 0, destinationMatches: true)
+        guard !headers.isEmpty else { return match }
+        let sourceSecrets = Dictionary(source.customHeaders.filter(\.isSecret).map { ($0.id, $0.key) }, uniquingKeysWith: { first, _ in first })
+        let localSecrets = Dictionary(grouping: localHeaders.filter(\.isSecret), by: \.id)
         for key in headers.keys {
-            guard let id = UUID(uuidString: key),
-                  let original = source.customHeaders.first(where: { $0.id == id && $0.isSecret }),
-                  localHeaders.contains(where: { $0.id == id && $0.isSecret && $0.key.caseInsensitiveCompare(original.key) == .orderedSame }) else {
+            guard let id = UUID(uuidString: key), let originalKey = sourceSecrets[id],
+                  localSecrets[id]?.contains(where: { $0.key.caseInsensitiveCompare(originalKey) == .orderedSame }) == true else {
                 match.skippedCount += 1
                 continue
             }
@@ -70,6 +72,7 @@ enum BackupCredentialRestorer {
         profileScope: String,
         restoreSecret: (String, String) -> Bool
     ) throws {
+        let isPersistent = !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly)
         let archived = Dictionary(uniqueKeysWithValues: archive.providers.map { ($0.id, $0) })
         let local = Dictionary(uniqueKeysWithValues: try context.fetch(FetchDescriptor<ProviderConfig>()).map { ($0.id, $0) })
         var mutatedProviders = false
@@ -77,33 +80,29 @@ enum BackupCredentialRestorer {
         @discardableResult
         func restore(_ value: String, account: String) -> Bool {
             guard !value.isEmpty else { return true }
-            if restoreSecret(value, account) {
-                summary.confirmedCredentials += 1
-                return true
-            } else {
-                summary.failedCredentialWrites += 1
-                return false
-            }
+            if restoreSecret(value, account) { summary.confirmedCredentials += 1; return true }
+            summary.failedCredentialWrites += 1
+            return false
         }
 
         for bundle in payload.providerSecrets {
             let id = bundle.providerID
             if case .enforce(let tombstoneStore) = tombstonePolicy,
-               tombstoneStore.latestDeletion(kind: .provider, id: id) != nil {
-                continue
-            }
-            let match = credentialMatch(bundle, source: archived[id], local: local[id])
+               tombstoneStore.latestDeletion(kind: .provider, id: id) != nil { continue }
+            let archivedProvider = archived[id]
+            let localProvider = local[id]
+            let match = credentialMatch(bundle, source: archivedProvider, local: localProvider)
             if match.skippedCount > 0 {
-                summary.credentialConflicts.append(local[id]?.name ?? archived[id]?.name ?? id.uuidString)
+                summary.credentialConflicts.append(localProvider?.name ?? archivedProvider?.name ?? id.uuidString)
             }
-            guard match.destinationMatches, let provider = local[id] else { continue }
+            guard match.destinationMatches, let provider = localProvider else { continue }
 
             let activation: PendingProviderActivation?
             if case .enforce = tombstonePolicy,
                let pending = try PendingProviderActivation.find(id, in: context), pending.profileScope == profileScope {
                 let unchanged = pending.credentialID == provider.credentialID
                     && pending.providerUpdatedAt == (preExistingProviders[id] ?? provider.updatedAt)
-                if unchanged && bundle.isEnabled && archived[id]?.isEnabled == true {
+                if unchanged && bundle.isEnabled && archivedProvider?.isEnabled == true {
                     activation = pending
                     if pending.providerUpdatedAt != provider.updatedAt {
                         pending.providerUpdatedAt = provider.updatedAt
@@ -120,14 +119,10 @@ enum BackupCredentialRestorer {
 
             var bundleSucceeded = match.skippedCount == 0
             let credentialID = provider.credentialID
-            if !restore(bundle.apiKey, account: credentialID.uuidString) {
-                bundleSucceeded = false
-            }
+            if !restore(bundle.apiKey, account: credentialID.uuidString) { bundleSucceeded = false }
             if let keys = bundle.extraAPIKeys, !keys.isEmpty {
                 if let value = KeychainService.encodedExtraAPIKeys(keys) {
-                    if !restore(value, account: KeychainService.extraKeysAccount(providerID: credentialID)) {
-                        bundleSucceeded = false
-                    }
+                    if !restore(value, account: KeychainService.extraKeysAccount(providerID: credentialID)) { bundleSucceeded = false }
                 } else {
                     summary.failedCredentialWrites += 1
                     bundleSucceeded = false
@@ -138,10 +133,9 @@ enum BackupCredentialRestorer {
                 ProviderConnectionSettingsStore.shared.setIdleTimeoutSeconds(timeout, for: id)
             }
             for (key, headerID) in match.headerIDs {
-                if let value = bundle.secretHeaders[key] {
-                    if !restore(value, account: KeychainService.headerAccount(providerID: credentialID, headerID: headerID)) {
-                        bundleSucceeded = false
-                    }
+                if let value = bundle.secretHeaders[key],
+                   !restore(value, account: KeychainService.headerAccount(providerID: credentialID, headerID: headerID)) {
+                    bundleSucceeded = false
                 }
             }
 
@@ -150,7 +144,7 @@ enum BackupCredentialRestorer {
                     provider.isEnabled = false
                     mutatedProviders = true
                 } else if case .enforce = tombstonePolicy {
-                    let incomingUpdated = archived[id]?.updatedAt
+                    let incomingUpdated = archivedProvider?.updatedAt
                     let localPriorUpdated = preExistingProviders[id] ?? .distantPast
                     if (incomingUpdated == nil || incomingUpdated! >= localPriorUpdated) && provider.isEnabled {
                         provider.isEnabled = false
@@ -165,13 +159,8 @@ enum BackupCredentialRestorer {
                 mutatedProviders = true
             }
         }
-        if mutatedProviders {
-            try context.save()
-        }
-        if case .enforce = tombstonePolicy,
-           !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
-            SystemIntegration.shared.refresh(context: context)
-        }
+        if mutatedProviders { try context.save() }
+        if case .enforce = tombstonePolicy, isPersistent { SystemIntegration.shared.refresh(context: context) }
         restore(payload.tavilyAPIKey, account: TavilySearchClient.keychainAccount)
         WebSearchClient.restoreExtraSearchSecrets(payload.extraSearchSecrets)
         if let incomingSearxng = payload.searxngBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -180,15 +169,12 @@ enum BackupCredentialRestorer {
            AppPreferences.shared.searxngBaseURL.isEmpty {
             AppPreferences.shared.searxngBaseURL = incomingSearxng
         }
-        if !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
+        if isPersistent {
             MCPServerStore.shared.restoreBearerTokens(payload.mcpBearerTokens, from: payload.archive.mcpServers ?? [])
-            S3SyncCredentialsStore.restoreFromEncryptedBackup(
-                config: payload.s3SyncConfig,
-                secrets: payload.s3SyncSecrets
-            )
+            S3SyncCredentialsStore.restoreFromEncryptedBackup(config: payload.s3SyncConfig, secrets: payload.s3SyncSecrets)
         }
         if case .ignore = tombstonePolicy, let drafts = payload.drafts, !drafts.isEmpty {
-            let store = draftStore ?? (context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) ? nil : ChatDraftStore.shared)
+            let store = draftStore ?? (isPersistent ? ChatDraftStore.shared : nil)
             if let store {
                 let chatTitles = Dictionary(uniqueKeysWithValues: archive.conversations.map { ($0.id, $0.title) })
                 for (id, draft) in drafts {

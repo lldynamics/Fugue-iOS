@@ -18,12 +18,14 @@ struct FriendMemorySubject: Codable, Hashable, Identifiable, Sendable {
 
     var id: String { friendKey }
 
+    private static let missingSubjectID = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
+
     var friendKey: String {
         switch kind {
         case .persona:
-            return "persona:\((profileID ?? UUID()).uuidString.lowercased())"
+            return "persona:\((profileID ?? Self.missingSubjectID).uuidString.lowercased())"
         case .bookFriend:
-            let bid = (bookID ?? UUID()).uuidString.lowercased()
+            let bid = (bookID ?? Self.missingSubjectID).uuidString.lowercased()
             return "book:\(bid):\(Self.normalizeCharacterName(characterName))"
         }
     }
@@ -321,24 +323,13 @@ final class FriendMemoryStore {
 
         guard summary != nil || !activeItems.isEmpty else { return nil }
 
-        var lines: [String] = []
-        if preferEnglish {
-            lines.append("[Shared Memory with the User — weave naturally into your tone and continuity without parroting verbatim; if anything conflicts with the user's latest message, follow the latest message]")
-            if let summary {
-                lines.append("Relationship & recent context: \(summary)")
-            }
-            for item in activeItems {
-                lines.append("- \(item)")
-            }
-        } else {
-            lines.append("[你与这位用户的专属共同记忆（请在语气与对话延续中自然体现熟悉感，不要生硬逐字复述；若与用户最新表达冲突，以最新表达为准）]")
-            if let summary {
-                lines.append("关系与近期脉络：\(summary)")
-            }
-            for item in activeItems {
-                lines.append("- \(item)")
-            }
+        var lines = [preferEnglish
+            ? "[Shared Memory with the User — weave naturally into your tone and continuity without parroting verbatim; if anything conflicts with the user's latest message, follow the latest message]"
+            : "[你与这位用户的专属共同记忆（请在语气与对话延续中自然体现熟悉感，不要生硬逐字复述；若与用户最新表达冲突，以最新表达为准）]"]
+        if let summary {
+            lines.append((preferEnglish ? "Relationship & recent context: " : "关系与近期脉络：") + summary)
         }
+        lines.append(contentsOf: activeItems.map { "- \($0)" })
         return (lines.joined(separator: "\n"), activeItems.count + (summary != nil ? 1 : 0))
     }
 
@@ -384,28 +375,44 @@ final class FriendMemoryStore {
         guard !cleaned.isEmpty else { return nil }
         var createdEntry: FriendMemoryEntry?
         mutate(for: subject, now: now) { rec in
-            if let idx = rec.entries.firstIndex(where: { $0.content.caseInsensitiveCompare(cleaned) == .orderedSame }) {
-                rec.entries[idx].content = cleaned
-                rec.entries[idx].isEnabled = true
-                rec.entries[idx].updatedAt = now
-                if subject.kind == .bookFriend {
-                    rec.entries[idx].throughChapter = Self.minSpoilerChapter(rec.entries[idx].throughChapter, subject.currentThroughChapter)
+            if let outcome = Self.upsertEntry(cleaned, into: &rec, subject: subject, now: now, enableExisting: true) {
+                if outcome.inserted {
+                    Self.trimEntriesToCap(&rec)
                 }
-                createdEntry = rec.entries[idx]
-            } else {
-                let entry = FriendMemoryEntry(
-                    content: cleaned,
-                    isEnabled: true,
-                    throughChapter: subject.kind == .bookFriend ? subject.currentThroughChapter : nil,
-                    createdAt: now,
-                    updatedAt: now
-                )
-                rec.entries.insert(entry, at: 0)
-                Self.trimEntriesToCap(&rec)
-                createdEntry = entry
+                createdEntry = outcome.entry
             }
         }
         return createdEntry
+    }
+
+    private static func upsertEntry(
+        _ cleaned: String,
+        into rec: inout FriendMemoryRecord,
+        subject: FriendMemorySubject,
+        now: Date,
+        enableExisting: Bool
+    ) -> (entry: FriendMemoryEntry, inserted: Bool)? {
+        if let idx = rec.entries.firstIndex(where: { $0.content.caseInsensitiveCompare(cleaned) == .orderedSame }) {
+            if !enableExisting, !rec.entries[idx].isEnabled { return nil }
+            if enableExisting {
+                rec.entries[idx].content = cleaned
+                rec.entries[idx].isEnabled = true
+            }
+            rec.entries[idx].updatedAt = now
+            if subject.kind == .bookFriend {
+                rec.entries[idx].throughChapter = Self.minSpoilerChapter(rec.entries[idx].throughChapter, subject.currentThroughChapter)
+            }
+            return (rec.entries[idx], false)
+        }
+        let entry = FriendMemoryEntry(
+            content: cleaned,
+            isEnabled: true,
+            throughChapter: subject.kind == .bookFriend ? subject.currentThroughChapter : nil,
+            createdAt: now,
+            updatedAt: now
+        )
+        rec.entries.insert(entry, at: 0)
+        return (entry, true)
     }
 
     func updateEntry(
@@ -437,38 +444,38 @@ final class FriendMemoryStore {
         }
     }
 
-    func clearMemories(for subject: FriendMemorySubject, now: Date = Date()) {
-        mutate(for: subject, now: now) { rec in
+    private static func clearRecord(
+        _ rec: inout FriendMemoryRecord,
+        at now: Date,
+        recordEntryTombstones: Bool = true,
+        resetSummaryMetadata: Bool = true
+    ) {
+        if recordEntryTombstones {
             for entry in rec.entries {
                 rec.deletedEntries[entry.id] = now
             }
-            rec.entries.removeAll()
-            rec.relationshipSummary = ""
+        }
+        rec.entries.removeAll()
+        rec.relationshipSummary = ""
+        rec.deletedAllAt = now
+        if resetSummaryMetadata {
             rec.summaryThroughChapter = nil
             rec.summaryUpdatedAt = now
             rec.conversationCheckpoints.removeAll()
-            rec.deletedAllAt = now
+        }
+    }
+
+    func clearMemories(for subject: FriendMemorySubject, now: Date = Date()) {
+        mutate(for: subject, now: now) { rec in
+            Self.clearRecord(&rec, at: now)
         }
     }
 
     func removeMemoriesForPersona(profileID: UUID, at now: Date = Date()) {
         guard (try? requireReadable()) != nil else { return }
         let key = "persona:\(profileID.uuidString.lowercased())"
-        var rec = records[key] ?? FriendMemoryRecord(
-            friendKey: key,
-            kind: .persona,
-            profileID: profileID,
-            displayName: ""
-        )
-        for entry in rec.entries {
-            rec.deletedEntries[entry.id] = now
-        }
-        rec.entries.removeAll()
-        rec.relationshipSummary = ""
-        rec.summaryThroughChapter = nil
-        rec.summaryUpdatedAt = now
-        rec.conversationCheckpoints.removeAll()
-        rec.deletedAllAt = now
+        var rec = records[key] ?? FriendMemoryRecord(friendKey: key, kind: .persona, profileID: profileID, displayName: "")
+        Self.clearRecord(&rec, at: now)
         rec.updatedAt = now
         records[key] = rec
         save()
@@ -480,15 +487,7 @@ final class FriendMemoryStore {
         var changed = false
         for key in Array(records.keys) where key.hasPrefix(prefix) || records[key]?.bookID == bookID {
             guard var rec = records[key] else { continue }
-            for entry in rec.entries {
-                rec.deletedEntries[entry.id] = now
-            }
-            rec.entries.removeAll()
-            rec.relationshipSummary = ""
-            rec.summaryThroughChapter = nil
-            rec.summaryUpdatedAt = now
-            rec.conversationCheckpoints.removeAll()
-            rec.deletedAllAt = now
+            Self.clearRecord(&rec, at: now)
             rec.updatedAt = now
             records[key] = rec
             changed = true
@@ -530,7 +529,6 @@ final class FriendMemoryStore {
         checkpoint: FriendConversationCheckpoint? = nil,
         now: Date = Date()
     ) -> Bool {
-        guard (payload.upsertMemories?.count ?? 0) <= 5, (payload.obsoleteMemories?.count ?? 0) <= 5 else { return false }
         guard (payload.upsertMemories?.count ?? 0) <= 5, (payload.obsoleteMemories?.count ?? 0) <= 5 else { return false }
         var didChangeContent = false
         mutate(for: subject, now: now) { rec in
@@ -582,27 +580,10 @@ final class FriendMemoryStore {
             if let upserts = payload.upsertMemories {
                 for rawFact in upserts.reversed() {
                     let cleaned = String(rawFact.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.maximumEntryCharacters))
-                    guard !cleaned.isEmpty else { continue }
-                    if let existingIdx = rec.entries.firstIndex(where: { $0.content.caseInsensitiveCompare(cleaned) == .orderedSame }) {
-                        guard rec.entries[existingIdx].isEnabled else { continue }
-                        rec.entries[existingIdx].updatedAt = now
-                        if subject.kind == .bookFriend {
-                            rec.entries[existingIdx].throughChapter = Self.minSpoilerChapter(
-                                rec.entries[existingIdx].throughChapter,
-                                subject.currentThroughChapter
-                            )
-                        }
-                    } else {
-                        let entry = FriendMemoryEntry(
-                            content: cleaned,
-                            isEnabled: true,
-                            throughChapter: subject.kind == .bookFriend ? subject.currentThroughChapter : nil,
-                            createdAt: now,
-                            updatedAt: now
-                        )
-                        rec.entries.insert(entry, at: 0)
-                        didChangeContent = true
-                    }
+                    guard !cleaned.isEmpty,
+                          let outcome = Self.upsertEntry(cleaned, into: &rec, subject: subject, now: now, enableExisting: false),
+                          outcome.inserted else { continue }
+                    didChangeContent = true
                 }
             }
 
@@ -764,30 +745,18 @@ final class FriendMemoryStore {
         }
 
         if enforcingTombstones {
-            for pid in deletedPersonaIDs {
-                let key = "persona:\(pid.uuidString.lowercased())"
-                if let existing = records[key], existing.hasAnyStoredContent {
-                    var cleared = existing
-                    cleared.entries.removeAll()
-                    cleared.relationshipSummary = ""
-                    cleared.deletedAllAt = now
+            let tombstonedKeys = Set(deletedPersonaIDs.map { "persona:\($0.uuidString.lowercased())" })
+                .union(records.keys.filter { key in
+                    deletedBookIDs.contains { bid in
+                        key.hasPrefix("book:\(bid.uuidString.lowercased()):") || records[key]?.bookID == bid
+                    }
+                })
+            for key in tombstonedKeys {
+                if var cleared = records[key], cleared.hasAnyStoredContent {
+                    Self.clearRecord(&cleared, at: now, recordEntryTombstones: false, resetSummaryMetadata: false)
                     cleared.updatedAt = now
                     records[key] = cleared
                     mutated = true
-                }
-            }
-            for bid in deletedBookIDs {
-                let prefix = "book:\(bid.uuidString.lowercased()):"
-                for key in Array(records.keys) where key.hasPrefix(prefix) || records[key]?.bookID == bid {
-                    if let existing = records[key], existing.hasAnyStoredContent {
-                        var cleared = existing
-                        cleared.entries.removeAll()
-                        cleared.relationshipSummary = ""
-                        cleared.deletedAllAt = now
-                        cleared.updatedAt = now
-                        records[key] = cleared
-                        mutated = true
-                    }
                 }
             }
         }

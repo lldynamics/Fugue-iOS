@@ -78,7 +78,7 @@ final class CoachSpeechRecognizer {
         recognitionRequest?.endAudio()
         isRecording = false
         let deadline = ContinuousClock.now + .milliseconds(max(100, graceMilliseconds))
-        while captureToken == token && recognitionTask != nil && ContinuousClock.now < deadline {
+        while captureToken == token && recognitionTask != nil && ContinuousClock.now < deadline && !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(50))
         }
         if captureToken == token {

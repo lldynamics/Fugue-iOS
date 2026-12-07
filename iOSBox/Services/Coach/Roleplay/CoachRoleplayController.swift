@@ -17,6 +17,10 @@ enum CoachStudioTarget: Identifiable, Equatable {
             return "free-\(id.uuidString)"
         }
     }
+
+    var initialMode: CoachPracticeMode {
+        switch self { case .dailyEnglishLesson(let m), .freePractice(_, let m): m }
+    }
 }
 
 @MainActor
@@ -80,12 +84,7 @@ final class CoachRoleplayController {
         self.voice = voice
         self.consent = consent
         self.onFinishAndArchive = onFinishAndArchive
-        switch target {
-        case .dailyEnglishLesson(let initial):
-            self.mode = initial
-        case .freePractice(_, let initial):
-            self.mode = initial
-        }
+        self.mode = target.initialMode
     }
 
     // MARK: - Derived State
@@ -100,51 +99,23 @@ final class CoachRoleplayController {
         realtimeProviders.first { $0.id == realtimeProviderID } ?? realtimeProviders.first
     }
 
-    var isDailyLesson: Bool {
-        if case .dailyEnglishLesson = target { return true }
-        return false
-    }
-
+    var isDailyLesson: Bool { if case .dailyEnglishLesson = target { return true }; return false }
     var freeSession: CoachPracticeSession? {
-        if case .freePractice(let id, _) = target {
-            return coach.freeSession(id: id)
-        }
+        if case .freePractice(let id, _) = target { return coach.freeSession(id: id) }
         return nil
     }
-
-    var reviewDestination: CoachReviewDestination? {
-        CoachReviewDestination { [weak self] in
-            guard let self else { return nil }
-            return CoachTutorClient.resolveTutorTarget(
-                preferredID: self.coach.profile.preferredTargetID,
-                providers: self.providers
-            )
-        }
+    var reviewDestination: CoachReviewDestination? { CoachReviewDestination { [weak self] in self?.resolvedTutorTarget() } }
+    private func resolvedTutorTarget() -> CoachTutorTarget? {
+        CoachTutorClient.resolveTutorTarget(preferredID: coach.profile.preferredTargetID, providers: providers)
     }
-
-    var activeLanguage: String {
-        if let freeSession { return freeSession.profile.language }
-        return "en"
-    }
-
+    var activeLanguage: String { freeSession?.profile.language ?? "en" }
     var activeSpeechLocale: String {
-        if isDailyLesson { return coach.profile.accent.localeIdentifier }
-        return CoachSpeechRuntime.speechLocaleIdentifier(for: activeLanguage)
+        isDailyLesson ? coach.profile.accent.localeIdentifier : CoachSpeechRuntime.speechLocaleIdentifier(for: activeLanguage)
     }
-
     var sharedTurns: [EnglishRoleplayTurn] {
-        if isDailyLesson {
-            return coach.activeLesson?.roleplayTurns ?? []
-        }
-        return freeSession?.turns ?? []
+        (isDailyLesson ? coach.activeLesson?.roleplayTurns : freeSession?.turns) ?? []
     }
-
-    var ledgerSessionID: UUID {
-        if isDailyLesson {
-            return coach.activeLesson?.id ?? UUID()
-        }
-        return freeSession?.id ?? UUID()
-    }
+    var ledgerSessionID: UUID { (isDailyLesson ? coach.activeLesson?.id : freeSession?.id) ?? UUID() }
 
     var pendingTurn: EnglishRoleplayTurn? {
         sharedTurns.last.flatMap { $0.awaitingTutorReply == true ? $0 : nil }
@@ -164,9 +135,20 @@ final class CoachRoleplayController {
             realtimeProviderID = freeSession?.preferredProviderID ?? realtimeProviders.first?.id
         }
         ensureTurnBasedOpeningGreetingIfNeeded()
-        if mode == .turnBased, sharedTurns.count == 1, let first = sharedTurns.first, first.speaker == .tutor {
-            speakText(first.text, automatic: true)
+        if mode == .turnBased, sharedTurns.count == 1 {
+            speakOpeningTutorTurnIfPresent()
         }
+    }
+
+    private func stopLocalSpeech() { speech.stopSpeaking(); speech.stopRecording() }
+    private func speakOpeningTutorTurnIfPresent() {
+        if let first = sharedTurns.first, first.speaker == .tutor { speakText(first.text, automatic: true) }
+    }
+
+    private func finishVoiceIfRunning() async {
+        guard voice.state.isRunning else { return }
+        await voice.finishWithTranscript()
+        flushVoiceLines(ending: true)
     }
 
     func switchMode(to nextMode: CoachPracticeMode) {
@@ -174,13 +156,11 @@ final class CoachRoleplayController {
         if voice.state.isRunning {
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                await self.voice.finishWithTranscript()
-                self.flushVoiceLines(ending: true)
+                await self.finishVoiceIfRunning()
                 self.mode = nextMode
             }
         } else {
-            speech.stopSpeaking()
-            speech.stopRecording()
+            stopLocalSpeech()
             mode = nextMode
         }
     }
@@ -189,9 +169,7 @@ final class CoachRoleplayController {
         guard nextMode == .turnBased else { return }
         let wasEmpty = sharedTurns.isEmpty
         ensureTurnBasedOpeningGreetingIfNeeded()
-        if wasEmpty, let first = sharedTurns.first, first.speaker == .tutor {
-            speakText(first.text, automatic: true)
-        }
+        if wasEmpty { speakOpeningTutorTurnIfPresent() }
     }
 
     func handleVoiceRunningChange(_ running: Bool) {
@@ -213,8 +191,7 @@ final class CoachRoleplayController {
     }
 
     func cancelAndDismiss(onDismiss: () -> Void) {
-        replyTask?.cancel()
-        tearDownActiveAudio()
+        handleDisappear()
         onDismiss()
     }
 
@@ -266,10 +243,7 @@ final class CoachRoleplayController {
         let retry = pendingTurn
         let utterance = retry?.text ?? draftInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !utterance.isEmpty else { return }
-        guard let resolved = CoachTutorClient.resolveTutorTarget(
-            preferredID: coach.profile.preferredTargetID,
-            providers: providers
-        ) else {
+        guard let resolved = resolvedTutorTarget() else {
             errorMessage = CoachTutorError.noReadyModel.localizedDescription
             return
         }
@@ -380,8 +354,7 @@ final class CoachRoleplayController {
         ) { [weak self, weak practiceStore] in
             guard let self else { return }
             self.approvedReviewScope = reviewScope
-            self.speech.stopSpeaking()
-            self.speech.stopRecording()
+            self.stopLocalSpeech()
             SpeechService.shared.stopSpeaking()
             SpeechService.shared.stopDictationIfActive()
 
@@ -483,12 +456,8 @@ final class CoachRoleplayController {
         let sessionID = ledgerSessionID
         finishTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            if self.voice.state.isRunning {
-                await self.voice.finishWithTranscript()
-                self.flushVoiceLines(ending: true)
-            }
-            self.speech.stopSpeaking()
-            self.speech.stopRecording()
+            await self.finishVoiceIfRunning()
+            self.stopLocalSpeech()
             self.isReviewingOrArchiving = false
             guard !Task.isCancelled, self.ledgerSessionID == sessionID else { return }
 
@@ -595,7 +564,6 @@ final class CoachRoleplayController {
         }
         flushVoiceLines(ending: true)
         restoreIdleTimer()
-        speech.stopSpeaking()
-        speech.stopRecording()
+        stopLocalSpeech()
     }
 }

@@ -44,30 +44,45 @@ final class MCPServerStore {
         name.hasPrefix("mcp__")
     }
 
-    func bearerToken(for serverID: UUID) -> String {
-        keychain.loadSecret(account: "mcp/\(serverID.uuidString)")
-    }
+    private nonisolated static func tokenAccount(for serverID: UUID) -> String { "mcp/\(serverID.uuidString)" }
+    func bearerToken(for serverID: UUID) -> String { keychain.loadSecret(account: Self.tokenAccount(for: serverID)) }
 
     @discardableResult
     func saveBearerToken(_ token: String, for serverID: UUID) -> Bool {
-        let clean = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        return keychain.saveRevocableSecret(clean, account: "mcp/\(serverID.uuidString)")
+        keychain.saveRevocableSecret(token.trimmingCharacters(in: .whitespacesAndNewlines), account: Self.tokenAccount(for: serverID))
+    }
+
+    private func nonEmptyToken(for serverID: UUID) -> String? {
+        let token = bearerToken(for: serverID)
+        return token.isEmpty ? nil : token
+    }
+
+    private static func normalizedServer(_ server: MCPServerConfig) -> MCPServerConfig {
+        var copy = server
+        copy.discoveredTools = mergingToolPreferences(server.discoveredTools, with: server.discoveredTools)
+        copy.name = server.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        copy.endpointURL = server.endpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        return copy
+    }
+
+    private static func sanitizeHeaders(_ headers: [CustomHeader], dropEmptyKeys: Bool) -> [CustomHeader] {
+        headers.compactMap { header in
+            var copy = header
+            if dropEmptyKeys {
+                let key = header.key.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !key.isEmpty else { return nil }
+                copy.key = key
+            }
+            if copy.isSecret || CustomHeader.looksSensitive(copy.key) { copy.isSecret = true; copy.value = "" }
+            return copy
+        }
     }
 
     func upsert(_ server: MCPServerConfig, bearerToken: String? = nil) throws {
-        var sanitized = server
-        sanitized.name = server.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        sanitized.endpointURL = server.endpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        var sanitized = Self.normalizedServer(server)
         _ = try RemoteMCPClient.validateEndpoint(sanitized.endpointURL)
         // Strip any secret custom header values from disk persistence.
-        sanitized.customHeaders = sanitized.customHeaders.map { header in
-            var copy = header
-            if copy.isSecret || CustomHeader.looksSensitive(copy.key) {
-                copy.isSecret = true
-                copy.value = ""
-            }
-            return copy
-        }
+        sanitized.customHeaders = Self.sanitizeHeaders(sanitized.customHeaders, dropEmptyKeys: false)
 
         let index = servers.firstIndex { $0.id == sanitized.id }
         guard index != nil || servers.count < Self.maximumServers else { return }
@@ -89,7 +104,7 @@ final class MCPServerStore {
 
     func delete(id: UUID) {
         servers.removeAll { $0.id == id }
-        keychain.deleteSecret(account: "mcp/\(id.uuidString)")
+        keychain.deleteSecret(account: Self.tokenAccount(for: id))
         persist()
     }
 
@@ -108,33 +123,30 @@ final class MCPServerStore {
         persist()
     }
 
-    func activeToolDefinitions() -> [LLMToolDefinition] {
-        var defs: [LLMToolDefinition] = []
+    private var activeTools: [(server: MCPServerConfig, tool: MCPDiscoveredTool)] {
+        var active: [(MCPServerConfig, MCPDiscoveredTool)] = []
         for server in servers where server.isEnabled {
             guard (try? RemoteMCPClient.validateEndpoint(server.endpointURL)) != nil else { continue }
             for tool in server.discoveredTools where tool.isEnabled {
-                guard defs.count < Self.maximumActiveTools else { return defs }
-                let namespaced = server.namespacedToolName(for: tool.name)
-                let description = "[\(server.name)] \(tool.description)"
-                defs.append(LLMToolDefinition(
-                    name: namespaced,
-                    description: String(description.prefix(1_024)),
-                    parametersSchemaJSON: tool.inputSchemaJSON
-                ))
+                active.append((server, tool))
+                if active.count == Self.maximumActiveTools { return active }
             }
         }
-        return defs
+        return active
+    }
+
+    func activeToolDefinitions() -> [LLMToolDefinition] {
+        activeTools.map { server, tool in
+            LLMToolDefinition(
+                name: server.namespacedToolName(for: tool.name),
+                description: String("[\(server.name)] \(tool.description)".prefix(1_024)),
+                parametersSchemaJSON: tool.inputSchemaJSON
+            )
+        }
     }
 
     func resolveTool(named namespacedName: String) -> (server: MCPServerConfig, tool: MCPDiscoveredTool)? {
-        for server in servers where server.isEnabled {
-            for tool in server.discoveredTools where tool.isEnabled {
-                if server.namespacedToolName(for: tool.name) == namespacedName {
-                    return (server, tool)
-                }
-            }
-        }
-        return nil
+        activeTools.first { $0.server.namespacedToolName(for: $0.tool.name) == namespacedName }
     }
 
     @discardableResult
@@ -144,31 +156,27 @@ final class MCPServerStore {
         }
         let server = servers[index]
         let endpoint = try RemoteMCPClient.validateEndpoint(server.endpointURL)
-        let token = bearerToken(for: serverID)
+        let token = nonEmptyToken(for: serverID)
         let (sessionID, _) = try await RemoteMCPClient.initialize(
             endpoint: endpoint,
-            bearerToken: token.isEmpty ? nil : token,
+            bearerToken: token,
             customHeaders: server.customHeaders,
             session: session
         )
         let discovered = try await RemoteMCPClient.listTools(
             endpoint: endpoint,
-            bearerToken: token.isEmpty ? nil : token,
+            bearerToken: token,
             customHeaders: server.customHeaders,
             sessionID: sessionID,
             session: session
         )
-        let previousEnabled = Dictionary(uniqueKeysWithValues: server.discoveredTools.map { ($0.name, $0.isEnabled) })
-        let merged = discovered.map { tool -> MCPDiscoveredTool in
-            var copy = tool
-            copy.isEnabled = previousEnabled[tool.name] ?? true
-            return copy
+        guard let latest = servers.firstIndex(where: { $0.id == serverID && $0.endpointURL == server.endpointURL }) else {
+            throw RemoteMCPError.invalidEndpoint
         }
-        if let latestIdx = servers.firstIndex(where: { $0.id == serverID && $0.endpointURL == server.endpointURL }) {
-            servers[latestIdx].discoveredTools = merged
-            servers[latestIdx].lastSyncedAt = Date()
-            persist()
-        }
+        let merged = Self.mergingToolPreferences(discovered, with: servers[latest].discoveredTools)
+        servers[latest].discoveredTools = merged
+        servers[latest].lastSyncedAt = Date()
+        persist()
         return merged
     }
 
@@ -178,16 +186,7 @@ final class MCPServerStore {
         session: URLSession? = nil
     ) async -> AgentToolRunner.ExecutionOutput {
         guard let (server, tool) = resolveTool(named: call.name) else {
-            return AgentToolRunner.ExecutionOutput(
-                toolOutputJSON: #"{"error":"Unknown or disabled MCP tool"}"#,
-                record: ToolCallRecord(
-                    id: call.id,
-                    name: call.name,
-                    argumentsSummary: String(call.argumentsJSON.prefix(80)),
-                    resultSummary: String(localized: "MCP 工具未启用"),
-                    succeeded: false
-                )
-            )
+            return Self.failedOutput(for: call, name: call.name, json: #"{"error":"Unknown or disabled MCP tool"}"#, summary: String(localized: "MCP 工具未启用"))
         }
         do {
             try AppCompliance.requireConsent()
@@ -214,10 +213,10 @@ final class MCPServerStore {
             }
 
             guard resolveTool(named: call.name)?.server == server else { throw RemoteMCPError.userDeclined }
-            let token = bearerToken(for: server.id)
+            let token = nonEmptyToken(for: server.id)
             let (sessionID, _) = try await RemoteMCPClient.initialize(
                 endpoint: endpoint,
-                bearerToken: token.isEmpty ? nil : token,
+                bearerToken: token,
                 customHeaders: server.customHeaders,
                 session: session
             )
@@ -226,7 +225,7 @@ final class MCPServerStore {
             let result = try await RemoteMCPClient.callTool(
                 endpoint: endpoint,
                 serverName: server.name,
-                bearerToken: token.isEmpty ? nil : token,
+                bearerToken: token,
                 customHeaders: server.customHeaders,
                 sessionID: sessionID,
                 toolName: tool.name,
@@ -249,19 +248,23 @@ final class MCPServerStore {
                 )
             )
         } catch {
-            let escaped = error.localizedDescription.replacingOccurrences(of: "\"", with: "\\\"")
-            return AgentToolRunner.ExecutionOutput(
-                toolOutputJSON: "{\"error\":\"\(escaped)\"}",
-                record: ToolCallRecord(
-                    id: call.id,
-                    name: "\(server.name) · \(tool.name)",
-                    argumentsSummary: String(call.argumentsJSON.prefix(80)),
-                    resultSummary: error.localizedDescription,
-                    succeeded: false
-                ),
+            let encoded = try? JSONEncoder().encode(["error": error.localizedDescription])
+            return Self.failedOutput(
+                for: call,
+                name: "\(server.name) · \(tool.name)",
+                json: encoded.map { String(decoding: $0, as: UTF8.self) } ?? #"{"error":"MCP request failed"}"#,
+                summary: error.localizedDescription,
                 error: error
             )
         }
+    }
+
+    private static func failedOutput(for call: LLMToolCall, name: String, json: String, summary: String, error: Error? = nil) -> AgentToolRunner.ExecutionOutput {
+        AgentToolRunner.ExecutionOutput(
+            toolOutputJSON: json,
+            record: ToolCallRecord(id: call.id, name: name, argumentsSummary: String(call.argumentsJSON.prefix(80)), resultSummary: summary, succeeded: false),
+            error: error
+        )
     }
 
     private static func formattedArgumentsPreview(_ dict: [String: Any], raw: String) -> String {
@@ -279,30 +282,22 @@ final class MCPServerStore {
               let decoded = try? JSONDecoder().decode([MCPServerConfig].self, from: data) else {
             return
         }
-        servers = decoded
+        servers = decoded.map { server in
+            var copy = server
+            copy.discoveredTools = Self.mergingToolPreferences(server.discoveredTools, with: server.discoveredTools)
+            return copy
+        }
     }
 
     /// Returns sanitized server configurations safe for backup export (all secret header values stripped, no tokens).
     static func sanitizedForExport(_ list: [MCPServerConfig]) -> [MCPServerConfig] {
         list.compactMap { server in
-            var copy = server
-            copy.name = server.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            copy.endpointURL = server.endpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            var copy = normalizedServer(server)
             guard !copy.endpointURL.isEmpty,
                   (try? RemoteMCPClient.validateEndpoint(copy.endpointURL)) != nil else {
                 return nil
             }
-            copy.customHeaders = server.customHeaders.compactMap { header in
-                let key = header.key.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !key.isEmpty else { return nil }
-                var h = header
-                h.key = key
-                if h.isSecret || CustomHeader.looksSensitive(key) {
-                    h.isSecret = true
-                    h.value = ""
-                }
-                return h
-            }
+            copy.customHeaders = sanitizeHeaders(server.customHeaders, dropEmptyKeys: true)
             return copy
         }
     }
@@ -322,7 +317,7 @@ final class MCPServerStore {
     ) -> [String: String] {
         var result: [String: String] = [:]
         for server in servers {
-            let token = keychain.loadSecret(account: "mcp/\(server.id.uuidString)")
+            let token = keychain.loadSecret(account: tokenAccount(for: server.id))
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if !token.isEmpty {
                 result[server.id.uuidString] = token
@@ -339,7 +334,7 @@ final class MCPServerStore {
                   source.contains(where: { $0.id == id && $0.endpointURL == local.endpointURL }) else { continue }
             let token = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !token.isEmpty else { continue }
-            _ = keychain.restoreSecretIfMissing(token, account: "mcp/\(id.uuidString)")
+            _ = keychain.restoreSecretIfMissing(token, account: Self.tokenAccount(for: id))
         }
     }
 
@@ -356,15 +351,8 @@ final class MCPServerStore {
                 let localSync = local.lastSyncedAt ?? .distantPast
                 let incomingSync = item.lastSyncedAt ?? .distantPast
                 if incomingSync > localSync {
-                    let localToolStates = Dictionary(uniqueKeysWithValues: local.discoveredTools.map { ($0.name, $0.isEnabled) })
                     var merged = item
-                    merged.discoveredTools = item.discoveredTools.map { tool in
-                        var copy = tool
-                        if let existingEnabled = localToolStates[tool.name] {
-                            copy.isEnabled = existingEnabled
-                        }
-                        return copy
-                    }
+                    merged.discoveredTools = Self.mergingToolPreferences(item.discoveredTools, with: local.discoveredTools)
                     servers[existingIdx] = merged
                     addedOrUpdated += 1
                 }
@@ -379,6 +367,18 @@ final class MCPServerStore {
             isApplyingImport = false
         }
         return addedOrUpdated
+    }
+
+    // A disabled preference wins if an older file contains duplicate tool names.
+    private static func mergingToolPreferences(_ incoming: [MCPDiscoveredTool], with local: [MCPDiscoveredTool]) -> [MCPDiscoveredTool] {
+        let settings = Dictionary(local.map { ($0.name, $0.isEnabled) }, uniquingKeysWith: { $0 && $1 })
+        var seen = Set<String>()
+        return incoming.compactMap { tool in
+            guard seen.insert(tool.name).inserted else { return nil }
+            var merged = tool
+            merged.isEnabled = settings[tool.name] ?? tool.isEnabled
+            return merged
+        }
     }
 
     func flushPendingWrites() {

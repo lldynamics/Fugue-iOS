@@ -23,7 +23,7 @@ enum DocumentBatchExtractor {
         let text = passage.excerpt
         guard text.utf8.count > effectiveMax else { return [passage] }
 
-        let baseOffset = passage.utf16Offset ?? 0
+        var utf16Offset = 0
         var slices: [KnowledgePassage] = []
         var startIndex = text.startIndex
         var part = 1
@@ -54,26 +54,29 @@ enum DocumentBatchExtractor {
             }
 
             let sliceText = String(text[startIndex..<endIndex])
-            let sliceUTF16Offset = baseOffset + text.utf16.distance(from: text.startIndex, to: startIndex)
             var piece = passage
             piece.sectionTitle = "\(passage.sectionTitle) (\(part))"
             piece.excerpt = sliceText
-            piece.utf16Offset = sliceUTF16Offset
+            let (sourceOffset, overflow) = (passage.utf16Offset ?? 0).addingReportingOverflow(utf16Offset)
+            piece.utf16Offset = overflow || sourceOffset < 0 ? nil : sourceOffset
             slices.append(piece)
             part += 1
 
             if endIndex >= text.endIndex { break }
 
-            // Rewind by overlapUTF16 UTF-16 units so records near chunk boundaries remain intact.
-            let endUTF16Pos = text.utf16.distance(from: text.startIndex, to: endIndex)
-            let startUTF16Pos = text.utf16.distance(from: text.startIndex, to: startIndex)
-            let targetPos = max(startUTF16Pos + 1, endUTF16Pos - max(0, overlapUTF16))
-            let utf16Idx = text.utf16.index(text.startIndex, offsetBy: targetPos)
-            if let aligned = utf16Idx.samePosition(in: text), aligned > startIndex && aligned < endIndex {
-                startIndex = aligned
-            } else {
-                startIndex = endIndex
+            // Rewind within this slice. Keep whole characters and advance at least half
+            // the slice even if the caller requests more overlap than fits in a batch.
+            var overlap = min(max(0, overlapUTF16), sliceText.utf16.count / 2)
+            var next = endIndex
+            while overlap > 0 {
+                let previous = text.index(before: next)
+                let units = text[previous..<next].utf16.count
+                guard units <= overlap else { break }
+                overlap -= units
+                next = previous
             }
+            utf16Offset += text[startIndex..<next].utf16.count
+            startIndex = next
         }
 
         return slices
@@ -118,7 +121,7 @@ enum DocumentBatchExtractor {
     static func estimatedBatchCount(forTotalBytes totalBytes: Int, batchByteBudget: Int = defaultBatchByteBudget) -> Int {
         guard totalBytes > 0 else { return 0 }
         let budget = max(1_024, batchByteBudget)
-        return max(1, (totalBytes + budget - 1) / budget)
+        return 1 + (totalBytes - 1) / budget
     }
 
     @MainActor
@@ -132,28 +135,27 @@ enum DocumentBatchExtractor {
             var citationCount: Int
         }
 
-        var orderedFingerprints: [String] = []
-        var bucketsByFingerprint: [String: RowBucket] = [:]
+        var orderedFingerprints: [[String]] = []
+        var bucketsByFingerprint: [[String]: RowBucket] = [:]
 
         for batchCells in batchCellGroups {
             let grouped = Dictionary(grouping: batchCells, by: \.row)
             for rowIndex in grouped.keys.sorted() {
                 let rowCells = grouped[rowIndex] ?? []
                 let byColumn = Dictionary(rowCells.map { ($0.column, $0) }, uniquingKeysWith: { first, _ in first })
-                let normalizedValues = columns.map { col in
+                let fingerprint = columns.map { col in
                     (byColumn[col]?.value ?? "")
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                         .lowercased()
                 }
-                guard normalizedValues.contains(where: { !$0.isEmpty }) else { continue }
-                let fingerprint = normalizedValues.joined(separator: "\u{1F}")
-                let citationCount = rowCells.filter { $0.source != nil }.count
+                guard fingerprint.contains(where: { !$0.isEmpty }) else { continue }
+                let citationCount = columns.count { byColumn[$0]?.source != nil }
                 if let existing = bucketsByFingerprint[fingerprint] {
                     if citationCount > existing.citationCount {
                         bucketsByFingerprint[fingerprint] = RowBucket(cellsByColumn: byColumn, citationCount: citationCount)
                     }
                 } else {
-                    guard orderedFingerprints.count < maxRows else { break }
+                    guard orderedFingerprints.count < maxRows else { continue }
                     orderedFingerprints.append(fingerprint)
                     bucketsByFingerprint[fingerprint] = RowBucket(cellsByColumn: byColumn, citationCount: citationCount)
                 }
@@ -166,22 +168,11 @@ enum DocumentBatchExtractor {
             guard let bucket = bucketsByFingerprint[fp] else { continue }
             let newRowNumber = idx + 1
             for col in columns {
-                if let cell = bucket.cellsByColumn[col] {
-                    merged.append(ModelWorkshop.ExtractCell(
-                        id: cell.id,
-                        value: cell.value,
-                        column: col,
-                        row: newRowNumber,
-                        source: cell.source
-                    ))
-                } else {
-                    merged.append(ModelWorkshop.ExtractCell(
-                        value: "",
-                        column: col,
-                        row: newRowNumber,
-                        source: nil
-                    ))
-                }
+                let cell = bucket.cellsByColumn[col]
+                merged.append(ModelWorkshop.ExtractCell(
+                    id: cell?.id ?? UUID(), value: cell?.value ?? "", column: col,
+                    row: newRowNumber, source: cell?.source
+                ))
             }
         }
         return merged

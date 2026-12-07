@@ -89,17 +89,6 @@ enum TavilySearchClient {
         !KeychainService.shared.loadSecret(account: keychainAccount).isEmpty
     }
 
-    private static let session: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.httpCookieStorage = nil
-        config.httpShouldSetCookies = false
-        config.urlCredentialStorage = nil
-        config.urlCache = nil
-        config.timeoutIntervalForRequest = 20
-        config.timeoutIntervalForResource = 30
-        return URLSession(configuration: config)
-    }()
-
     static var ledgerTarget: ResolvedModelTarget {
         ResolvedModelTarget(providerID: providerID, providerName: "Tavily", protocolType: .openAICompatible,
                             modelID: "web-search", modelDisplayName: "Tavily Search", accentHex: "#408060",
@@ -123,28 +112,7 @@ enum TavilySearchClient {
             "include_answer": false, "include_raw_content": false, "include_images": false,
             "auto_parameters": false, "include_usage": true
         ])
-        let data: Data
-        let http: HTTPURLResponse
-        do {
-            (data, http) = try await BoundedHTTPDataReader.data(
-                for: request,
-                session: session ?? Self.session,
-                maxBytes: maximumBytes,
-                errorMaxBytes: 4096,
-                truncateErrorBody: true,
-                redirectPolicy: .disallow
-            )
-        } catch BoundedHTTPDataError.payloadTooLarge {
-            throw SearchError.tooLarge
-        } catch BoundedHTTPDataError.nonHTTPResponse {
-            throw SearchError.invalidResponse
-        }
-        guard (200..<300).contains(http.statusCode) else {
-            if let detail = extractErrorMessage(from: data) {
-                throw SearchError.httpDetail(http.statusCode, detail)
-            }
-            throw SearchError.http(http.statusCode)
-        }
+        let data = try await WebSearchClient.executeBounded(request, session: session)
         return try decode(data, query: query)
     }
 
@@ -157,40 +125,14 @@ enum TavilySearchClient {
         }
         guard data.count <= maximumBytes else { throw SearchError.tooLarge }
         guard let response = try? JSONDecoder().decode(Response.self, from: data) else { throw SearchError.invalidResponse }
-        var seen = Set<String>()
-        var sources: [SearchSource] = []
-        for result in response.results {
-            guard sources.count < 5 else { break }
-            guard result.url.count <= 4096, let url = URL(string: result.url),
-                  (try? URLReader.validate(url)) != nil, seen.insert(url.absoluteString).inserted else { continue }
-            let snippet = String((result.content ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(2000))
-            guard !snippet.isEmpty else { continue }
-            sources.append(SearchSource(id: sources.count + 1, title: String((result.title ?? url.host ?? "").prefix(300)),
-                                        url: url, snippet: snippet))
-        }
-        guard !sources.isEmpty else { throw SearchError.noResults }
+        let items = response.results.map { (title: $0.title, url: $0.url, snippet: $0.content ?? "") }
         let credits = response.usage?.credits.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
-        return SearchEvidence(query: query, searchedAt: now, sources: sources, credits: credits)
-    }
-
-    private static func extractErrorMessage(from data: Data) -> String? {
-        guard !data.isEmpty,
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return nil
-        }
-        if let detailDict = json["detail"] as? [String: Any],
-           let err = (detailDict["error"] as? String) ?? (detailDict["message"] as? String),
-           !err.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return String(err.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
-        }
-        for key in ["detail", "error", "message"] {
-            if let value = json[key] as? String {
-                let cleaned = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !cleaned.isEmpty {
-                    return String(cleaned.prefix(200))
-                }
-            }
-        }
-        return nil
+        return try WebSearchClient.buildEvidence(
+            from: items,
+            query: query,
+            now: now,
+            credits: credits,
+            preserveEmptyTitle: true
+        )
     }
 }

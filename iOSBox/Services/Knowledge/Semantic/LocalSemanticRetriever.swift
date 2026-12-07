@@ -36,7 +36,7 @@ struct LocalSemanticRetriever: Sendable {
                     updates[chunk.chunkID] = RAGStoredVector(textHash: textHash, values: vector)
                 }
             }
-            if let model = scorer.model {
+            if let model = scorer.model, !updates.isEmpty {
                 try await storage.storePassageVectors(updates, model: model)
             }
         }

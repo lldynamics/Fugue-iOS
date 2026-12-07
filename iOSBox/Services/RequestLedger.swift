@@ -146,24 +146,22 @@ enum RequestLedger {
         return values.count.isMultiple(of: 2) ? (values[mid - 1] + values[mid]) / 2 : values[mid]
     }
 
-    static func costs(_ records: [RequestRecord]) -> [String: Double] {
+    private static func sumByCurrency(_ records: [RequestRecord], amount: (RequestRecord) -> Double?) -> [String: Double] {
         var result: [String: Double] = [:]
         for record in records where record.status != .running {
-            if let currency = record.currency, let cost = record.estimatedCost {
-                result[currency, default: 0] += cost
+            if let currency = record.currency, let value = amount(record) {
+                result[currency, default: 0] += value
             }
         }
         return result
     }
 
+    static func costs(_ records: [RequestRecord]) -> [String: Double] {
+        sumByCurrency(records, amount: \.estimatedCost)
+    }
+
     static func cacheSavings(_ records: [RequestRecord]) -> [String: Double] {
-        var result: [String: Double] = [:]
-        for record in records where record.status != .running {
-            if let currency = record.currency, let saved = record.estimatedCacheSavings {
-                result[currency, default: 0] += saved
-            }
-        }
-        return result
+        sumByCurrency(records, amount: \.estimatedCacheSavings)
     }
 
     struct TrendBucket: Identifiable {
@@ -265,6 +263,11 @@ enum RequestLedger {
         let lcIn = RequestRecord.validPrice(spec.longContextInputPricePerMillion)
         let lcOut = RequestRecord.validPrice(spec.longContextOutputPricePerMillion)
         let lcCached = RequestRecord.validPrice(spec.longContextCachedInputPricePerMillion)
+        let supplementalPair: CachePriceSnapshotStore.Pair? =
+            (readPrice != nil || writePrice != nil || spec.priceSource != nil || lcIn != nil || lcOut != nil || lcCached != nil)
+            ? .init(read: readPrice, write: writePrice, priceSource: spec.priceSource,
+                    longContextInput: lcIn, longContextOutput: lcOut, longContextCachedInput: lcCached)
+            : nil
         let decoder = JSONDecoder()
         var updatedCount = 0
 
@@ -280,17 +283,7 @@ enum RequestLedger {
                 record.currency = currency
                 if let inPrice { record.inputPricePerMillion = inPrice }
                 if let outPrice { record.outputPricePerMillion = outPrice }
-                if readPrice != nil || writePrice != nil || spec.priceSource != nil || lcIn != nil || lcOut != nil || lcCached != nil {
-                    let pair = CachePriceSnapshotStore.Pair(
-                        read: readPrice,
-                        write: writePrice,
-                        priceSource: spec.priceSource,
-                        longContextInput: lcIn,
-                        longContextOutput: lcOut,
-                        longContextCachedInput: lcCached
-                    )
-                    cacheBatch[record.id] = pair
-                }
+                if let supplementalPair { cacheBatch[record.id] = supplementalPair }
                 // Only count as backfilled when the record actually becomes priceable now.
                 if meter.cost(currency: currency, inputPricePerMillion: record.inputPricePerMillion,
                               outputPricePerMillion: record.outputPricePerMillion,
@@ -301,16 +294,7 @@ enum RequestLedger {
                 record.inputPricePerMillion = inPrice
                 record.outputPricePerMillion = outPrice
                 record.currency = currency
-                if readPrice != nil || writePrice != nil || spec.priceSource != nil || lcIn != nil || lcOut != nil || lcCached != nil {
-                    cacheBatch[record.id] = .init(
-                        read: readPrice,
-                        write: writePrice,
-                        priceSource: spec.priceSource,
-                        longContextInput: lcIn,
-                        longContextOutput: lcOut,
-                        longContextCachedInput: lcCached
-                    )
-                }
+                if let supplementalPair { cacheBatch[record.id] = supplementalPair }
                 updatedCount += 1
             }
         }

@@ -30,6 +30,26 @@ struct ProviderBalanceSnapshot: Equatable, Sendable {
     let source: SourceKind
     let fetchedAt: Date
 
+    init(
+        currency: String,
+        available: Double?,
+        used: Double? = nil,
+        total: Double? = nil,
+        isUnlimited: Bool = false,
+        detailNote: String? = nil,
+        source: SourceKind,
+        fetchedAt: Date
+    ) {
+        self.currency = currency
+        self.available = available
+        self.used = used
+        self.total = total
+        self.isUnlimited = isUnlimited
+        self.detailNote = detailNote
+        self.source = source
+        self.fetchedAt = fetchedAt
+    }
+
     var formattedAvailable: String {
         if isUnlimited {
             return String(localized: "无限额度")
@@ -161,20 +181,12 @@ enum ProviderBalanceService {
             return try parseDeepSeekBalance(data, now: now)
         }
         if host == "api.siliconflow.cn" || host == "api.siliconflow.com" {
-            var target = components
-            target.path = "/v1/user/info"
-            target.query = nil
-            target.fragment = nil
-            guard let endpoint = target.url else { throw ProviderBalanceError.unsupportedEndpoint }
+            let endpoint = try makeEndpoint(from: components, path: "/v1/user/info")
             let data = try await getJSONData(url: endpoint, apiKey: cleanKey, headers: customHeaders, session: session)
             return try parseSiliconFlowBalance(data, currency: host.hasSuffix(".cn") ? "CNY" : "USD", now: now)
         }
         if host == "api.moonshot.cn" || host == "api.moonshot.ai" {
-            var target = components
-            target.path = "/v1/users/me/balance"
-            target.query = nil
-            target.fragment = nil
-            guard let endpoint = target.url else { throw ProviderBalanceError.unsupportedEndpoint }
+            let endpoint = try makeEndpoint(from: components, path: "/v1/users/me/balance")
             let data = try await getJSONData(url: endpoint, apiKey: cleanKey, headers: customHeaders, session: session)
             return try parseMoonshotBalance(data, currency: host.hasSuffix(".cn") ? "CNY" : "USD", now: now)
         }
@@ -220,9 +232,40 @@ enum ProviderBalanceService {
         }
     }
 
+    private static func makeEndpoint(from base: URLComponents, path: String, queryItems: [URLQueryItem]? = nil) throws -> URL {
+        var comp = base
+        comp.path = path
+        comp.queryItems = queryItems
+        comp.fragment = nil
+        guard let url = comp.url else { throw ProviderBalanceError.unsupportedEndpoint }
+        return url
+    }
+
+    private static func jsonObject(_ data: Data) throws -> [String: Any] {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw ProviderBalanceError.invalidResponse
+        }
+        return obj
+    }
+
+    private static func resolveCurrency(_ raw: Any?, fallback: String) -> String {
+        let trimmed = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() ?? ""
+        return trimmed.isEmpty ? fallback : trimmed
+    }
+
+    private static func bonusNote(_ amount: Double, currency: String) -> String {
+        String(localized: "含赠金 \(ProviderBalanceSnapshot.formatAmount(amount, currency: currency))")
+    }
+
+    private static let utcDateFormat: Date.ISO8601FormatStyle = {
+        var style = Date.ISO8601FormatStyle(timeZone: TimeZone(secondsFromGMT: 0)!)
+        style = style.year().month().day()
+        return style
+    }()
+
     static func parseOpenRouterCredits(_ data: Data, now: Date = Date()) throws -> ProviderBalanceSnapshot {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let payload = (root["data"] as? [String: Any]) ?? root as [String: Any]?,
+        let root = try jsonObject(data)
+        guard let payload = (root["data"] as? [String: Any]) ?? root as [String: Any]?,
               let totalCredits = doubleValue(payload["total_credits"]) else {
             throw ProviderBalanceError.invalidResponse
         }
@@ -232,16 +275,14 @@ enum ProviderBalanceService {
             available: totalCredits - totalUsage,
             used: totalUsage,
             total: totalCredits,
-            isUnlimited: false,
-            detailNote: nil,
             source: .openRouter,
             fetchedAt: now
         )
     }
 
     static func parseOpenRouterKeyInfo(_ data: Data, now: Date = Date()) throws -> ProviderBalanceSnapshot {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let payload = root["data"] as? [String: Any] else {
+        let root = try jsonObject(data)
+        guard let payload = root["data"] as? [String: Any] else {
             throw ProviderBalanceError.invalidResponse
         }
         let usage = doubleValue(payload["usage"])
@@ -264,17 +305,12 @@ enum ProviderBalanceService {
     }
 
     static func parseDeepSeekBalance(_ data: Data, now: Date = Date()) throws -> ProviderBalanceSnapshot {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let infos = root["balance_infos"] as? [[String: Any]],
-              !infos.isEmpty else {
+        let root = try jsonObject(data)
+        guard let infos = root["balance_infos"] as? [[String: Any]], !infos.isEmpty else {
             throw ProviderBalanceError.invalidResponse
         }
-        let nonZeroCNY = infos.first {
-            ($0["currency"] as? String)?.uppercased() == "CNY" && (doubleValue($0["total_balance"]) ?? 0) > 0
-        }
-        let nonZeroAny = infos.first { (doubleValue($0["total_balance"]) ?? 0) > 0 }
-        let preferred = nonZeroCNY
-            ?? nonZeroAny
+        let preferred = infos.first { ($0["currency"] as? String)?.uppercased() == "CNY" && (doubleValue($0["total_balance"]) ?? 0) > 0 }
+            ?? infos.first { (doubleValue($0["total_balance"]) ?? 0) > 0 }
             ?? infos.first { ($0["currency"] as? String)?.uppercased() == "CNY" }
             ?? infos[0]
         let currency = ((preferred["currency"] as? String) ?? "CNY").uppercased()
@@ -282,27 +318,19 @@ enum ProviderBalanceService {
             throw ProviderBalanceError.invalidResponse
         }
         let granted = doubleValue(preferred["granted_balance"])
-        var note: String? = nil
-        if let granted, granted > 0 {
-            note = String(localized: "含赠金 \(ProviderBalanceSnapshot.formatAmount(granted, currency: currency))")
+        let note: String? = if let granted, granted > 0 {
+            bonusNote(granted, currency: currency)
         } else if (root["is_available"] as? Bool) == false {
-            note = String(localized: "余额不足")
+            String(localized: "余额不足")
+        } else {
+            nil
         }
-        return ProviderBalanceSnapshot(
-            currency: currency,
-            available: totalBalance,
-            used: nil,
-            total: nil,
-            isUnlimited: false,
-            detailNote: note,
-            source: .deepSeek,
-            fetchedAt: now
-        )
+        return ProviderBalanceSnapshot(currency: currency, available: totalBalance, detailNote: note, source: .deepSeek, fetchedAt: now)
     }
 
     static func parseSiliconFlowBalance(_ data: Data, currency: String = "CNY", now: Date = Date()) throws -> ProviderBalanceSnapshot {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let payload = root["data"] as? [String: Any] else {
+        let root = try jsonObject(data)
+        guard let payload = root["data"] as? [String: Any] else {
             throw ProviderBalanceError.invalidResponse
         }
         let totalBalance = doubleValue(payload["totalBalance"])
@@ -312,44 +340,21 @@ enum ProviderBalanceService {
         guard totalBalance != nil || giftBalance != nil || chargeBalance != nil else {
             throw ProviderBalanceError.invalidResponse
         }
-        let resolvedCurrency = ((payload["currency"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()).flatMap { $0.isEmpty ? nil : $0 } ?? currency
-        var note: String? = nil
-        if let giftBalance, giftBalance > 0, chargeBalance != nil {
-            note = String(localized: "含赠金 \(ProviderBalanceSnapshot.formatAmount(giftBalance, currency: resolvedCurrency))")
-        }
-        return ProviderBalanceSnapshot(
-            currency: resolvedCurrency,
-            available: resolvedAvailable,
-            used: nil,
-            total: nil,
-            isUnlimited: false,
-            detailNote: note,
-            source: .siliconFlow,
-            fetchedAt: now
-        )
+        let resolvedCurrency = resolveCurrency(payload["currency"], fallback: currency)
+        let note = (giftBalance ?? 0) > 0 && chargeBalance != nil ? bonusNote(giftBalance ?? 0, currency: resolvedCurrency) : nil
+        return ProviderBalanceSnapshot(currency: resolvedCurrency, available: resolvedAvailable, detailNote: note, source: .siliconFlow, fetchedAt: now)
     }
 
     static func parseMoonshotBalance(_ data: Data, currency: String = "CNY", now: Date = Date()) throws -> ProviderBalanceSnapshot {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let payload = root["data"] as? [String: Any],
+        let root = try jsonObject(data)
+        guard let payload = root["data"] as? [String: Any],
               let available = doubleValue(payload["available_balance"]) else {
             throw ProviderBalanceError.invalidResponse
         }
-        let resolvedCurrency = ((payload["currency"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()).flatMap { $0.isEmpty ? nil : $0 } ?? currency
+        let resolvedCurrency = resolveCurrency(payload["currency"], fallback: currency)
         let voucher = doubleValue(payload["voucher_balance"])
-        let note = (voucher ?? 0) > 0
-            ? String(localized: "含赠金 \(ProviderBalanceSnapshot.formatAmount(voucher ?? 0, currency: resolvedCurrency))")
-            : nil
-        return ProviderBalanceSnapshot(
-            currency: resolvedCurrency,
-            available: available,
-            used: nil,
-            total: nil,
-            isUnlimited: false,
-            detailNote: note,
-            source: .moonshot,
-            fetchedAt: now
-        )
+        let note = (voucher ?? 0) > 0 ? bonusNote(voucher ?? 0, currency: resolvedCurrency) : nil
+        return ProviderBalanceSnapshot(currency: resolvedCurrency, available: available, detailNote: note, source: .moonshot, fetchedAt: now)
     }
 
     private static func fetchOpenAICompatibleBilling(
@@ -359,36 +364,28 @@ enum ProviderBalanceService {
         session: URLSession,
         now: Date
     ) async throws -> ProviderBalanceSnapshot {
-        var rootComp = baseComponents
-        rootComp.query = nil
-        rootComp.fragment = nil
-        var basePath = rootComp.path
+        var basePath = baseComponents.path
         while basePath.hasSuffix("/") { basePath.removeLast() }
         if basePath.lowercased().hasSuffix("/v1") {
             basePath = String(basePath.dropLast(3))
         }
 
-        var subComp = rootComp
-        subComp.path = basePath + "/v1/dashboard/billing/subscription"
-        guard let subURL = subComp.url else { throw ProviderBalanceError.unsupportedEndpoint }
-
+        let subURL = try makeEndpoint(from: baseComponents, path: basePath + "/v1/dashboard/billing/subscription")
         let subData = try await getJSONData(url: subURL, apiKey: apiKey, headers: headers, session: session)
 
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "yyyy-MM-dd"
-        let start = Calendar(identifier: .gregorian).date(byAdding: .day, value: -99, to: now) ?? now.addingTimeInterval(-99 * 86400)
-        let end = Calendar(identifier: .gregorian).date(byAdding: .day, value: 1, to: now) ?? now.addingTimeInterval(86400)
+        let gregorian = Calendar(identifier: .gregorian)
+        let start = gregorian.date(byAdding: .day, value: -99, to: now) ?? now.addingTimeInterval(-99 * 86400)
+        let end = gregorian.date(byAdding: .day, value: 1, to: now) ?? now.addingTimeInterval(86400)
 
-        var usageComp = rootComp
-        usageComp.path = basePath + "/v1/dashboard/billing/usage"
-        usageComp.queryItems = [
-            URLQueryItem(name: "start_date", value: formatter.string(from: start)),
-            URLQueryItem(name: "end_date", value: formatter.string(from: end))
-        ]
-        let usageData: Data? = if let usageURL = usageComp.url {
+        let usageURL = try? makeEndpoint(
+            from: baseComponents,
+            path: basePath + "/v1/dashboard/billing/usage",
+            queryItems: [
+                URLQueryItem(name: "start_date", value: start.formatted(utcDateFormat)),
+                URLQueryItem(name: "end_date", value: end.formatted(utcDateFormat))
+            ]
+        )
+        let usageData: Data? = if let usageURL {
             try? await getJSONData(url: usageURL, apiKey: apiKey, headers: headers, session: session)
         } else {
             nil
@@ -402,17 +399,14 @@ enum ProviderBalanceService {
         usageData: Data?,
         now: Date = Date()
     ) throws -> ProviderBalanceSnapshot {
-        guard let sub = try? JSONSerialization.jsonObject(with: subscriptionData) as? [String: Any] else {
-            throw ProviderBalanceError.invalidResponse
-        }
-        let hardLimit = doubleValue(sub["hard_limit_usd"]) ?? doubleValue(sub["system_hard_limit_usd"])
-        guard let hardLimit else {
+        let sub = try jsonObject(subscriptionData)
+        guard let hardLimit = doubleValue(sub["hard_limit_usd"]) ?? doubleValue(sub["system_hard_limit_usd"]) else {
             throw ProviderBalanceError.invalidResponse
         }
         let isUnlimited = hardLimit >= 99_999_999
         var usedUSD: Double? = nil
         if let usageData,
-           let usageObj = try? JSONSerialization.jsonObject(with: usageData) as? [String: Any],
+           let usageObj = try? jsonObject(usageData),
            let totalUsageCents = doubleValue(usageObj["total_usage"]) {
             usedUSD = max(0, totalUsageCents / 100.0)
         }
@@ -429,7 +423,6 @@ enum ProviderBalanceService {
             used: usedUSD,
             total: isUnlimited ? nil : hardLimit,
             isUnlimited: isUnlimited,
-            detailNote: nil,
             source: .openAIBillingCompatible,
             fetchedAt: now
         )
@@ -520,7 +513,7 @@ final class ProviderBalanceStore {
         let headerDigest = (try? JSONEncoder().encode(headers))?.base64EncodedString() ?? ""
         let raw = "\(provider.protocolRaw)|\(provider.baseURL)|\(key)|\(headerDigest)"
         let hash = SHA256.hash(data: Data(raw.utf8))
-        return hash.prefix(12).map { String(format: "%02x", $0) }.joined()
+        return hash.prefix(12).lowercaseHexString()
     }
 
     func snapshot(for provider: ProviderConfig, overrideKey: String? = nil) -> ProviderBalanceSnapshot? {

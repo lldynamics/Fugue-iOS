@@ -104,33 +104,48 @@ final class CoachRuntime {
 
     // MARK: - Persistence & Recovery
 
+    private func withoutAutosave(_ work: () throws -> Void) rethrows {
+        let wasSuppressed = memoryStore.suppressAutosave
+        memoryStore.suppressAutosave = true
+        defer { memoryStore.suppressAutosave = wasSuppressed }
+        try work()
+    }
+
+    private func commit(_ state: CoachPersistedState) throws {
+        try persist(state)
+        install(state)
+    }
+
+    private func saveIfChanged(_ changed: Bool) {
+        if changed { save() }
+    }
+
     func reload() {
         guard let fileURL else { return }
-        memoryStore.suppressAutosave = true
-        defer { memoryStore.suppressAutosave = false }
-        do {
-            var state = try CoachHistoryWriter.readHistory(from: fileURL)
-            CoachStateMerger.reconcileLearningFacts(in: &state)
-            install(state)
-            loadFailure = nil
-            storageError = nil
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            loadFailure = nil
-            storageError = nil
-        } catch {
-            loadFailure = error
-            storageError = error.localizedDescription
+        withoutAutosave {
+            do {
+                var state = try CoachHistoryWriter.readHistory(from: fileURL)
+                CoachStateMerger.reconcileLearningFacts(in: &state)
+                install(state)
+                loadFailure = nil
+                storageError = nil
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                loadFailure = nil
+                storageError = nil
+            } catch {
+                loadFailure = error
+                storageError = error.localizedDescription
+            }
         }
     }
 
     internal func install(_ state: CoachPersistedState) {
-        let wasSuppressed = memoryStore.suppressAutosave
-        memoryStore.suppressAutosave = true
-        defer { memoryStore.suppressAutosave = wasSuppressed }
-        memoryStore.install(from: state)
-        lessons.install(from: state)
-        reviewCardsStore.install(from: state)
-        freeSessions.install(from: state)
+        withoutAutosave {
+            memoryStore.install(from: state)
+            lessons.install(from: state)
+            reviewCardsStore.install(from: state)
+            freeSessions.install(from: state)
+        }
     }
 
     func save() {
@@ -173,18 +188,17 @@ final class CoachRuntime {
 
     func completeOnboarding(with updatedProfile: EnglishLearnerProfile) {
         guard loadFailure == nil else { return }
-        memoryStore.suppressAutosave = true
-        memoryStore.profile = updatedProfile
-        memoryStore.hasCompletedOnboarding = true
-        memoryStore.suppressAutosave = false
+        withoutAutosave {
+            memoryStore.profile = updatedProfile
+            memoryStore.hasCompletedOnboarding = true
+        }
         save()
     }
 
     func setActiveLesson(_ lesson: EnglishDailyLesson) throws {
         var state = snapshotState
         CoachLessonStore.applyActiveLesson(lesson, to: &state)
-        try persist(state)
-        install(state)
+        try commit(state)
     }
 
     @discardableResult
@@ -201,15 +215,11 @@ final class CoachRuntime {
     // MARK: - Shadowing Updates & Weak Word Memory
 
     func recordShadowingEvaluation(drillID: UUID, evaluation: ShadowingEvaluationSummary) {
-        if lessons.recordShadowingEvaluation(drillID: drillID, evaluation: evaluation, memoryStore: memoryStore) {
-            save()
-        }
+        saveIfChanged(lessons.recordShadowingEvaluation(drillID: drillID, evaluation: evaluation, memoryStore: memoryStore))
     }
 
     func setShadowingCoachFeedback(drillID: UUID, feedback: String) {
-        if lessons.setShadowingCoachFeedback(drillID: drillID, feedback: feedback) {
-            save()
-        }
+        saveIfChanged(lessons.setShadowingCoachFeedback(drillID: drillID, feedback: feedback))
     }
 
     func recordWeakWord(_ word: String, heardAs: String? = nil) {
@@ -217,15 +227,11 @@ final class CoachRuntime {
     }
 
     func removeWeakWord(id: UUID) {
-        if memoryStore.removeWeakWord(id: id) {
-            save()
-        }
+        saveIfChanged(memoryStore.removeWeakWord(id: id))
     }
 
     func removeGrammarBlindspot(id: UUID) {
-        if memoryStore.removeGrammarBlindspot(id: id) {
-            save()
-        }
+        saveIfChanged(memoryStore.removeGrammarBlindspot(id: id))
     }
 
     func recordGrammarBlindspot(pattern: String, userExample: String, nativeFix: String) {
@@ -311,8 +317,7 @@ final class CoachRuntime {
                 in: &state.memory
             )
         }
-        try persist(state)
-        install(state)
+        try commit(state)
     }
 
     func appendRoleplayExchange(
@@ -336,15 +341,11 @@ final class CoachRuntime {
     }
 
     func syncRealtimeLinesToActiveLesson(_ lines: [LiveVoiceLine], ending: Bool = false) {
-        if lessons.syncRealtimeLines(lines, ending: ending, memoryStore: memoryStore) {
-            save()
-        }
+        saveIfChanged(lessons.syncRealtimeLines(lines, ending: ending, memoryStore: memoryStore))
     }
 
     func applyTurnAnnotationsToActiveLesson(_ annotations: [RoleplayTurnAnnotation]) {
-        if lessons.applyTurnAnnotations(annotations, memoryStore: memoryStore) {
-            save()
-        }
+        saveIfChanged(lessons.applyTurnAnnotations(annotations, memoryStore: memoryStore))
     }
 
     // MARK: - Multi-Language Free Scenario Practice Sessions
@@ -385,7 +386,7 @@ final class CoachRuntime {
         ending: Bool = false,
         now: Date = Date()
     ) {
-        if freeSessions.syncRealtimeLines(
+        saveIfChanged(freeSessions.syncRealtimeLines(
             sessionID: sessionID,
             lines: lines,
             addedCallSeconds: addedCallSeconds,
@@ -393,15 +394,11 @@ final class CoachRuntime {
             tapToTalk: tapToTalk,
             ending: ending,
             now: now
-        ) {
-            save()
-        }
+        ))
     }
 
     func ensureOpeningGreetingForFreeSession(sessionID: UUID, greeting: String, now: Date = Date()) {
-        if freeSessions.ensureOpeningGreeting(sessionID: sessionID, greeting: greeting, now: now) {
-            save()
-        }
+        saveIfChanged(freeSessions.ensureOpeningGreeting(sessionID: sessionID, greeting: greeting, now: now))
     }
 
     func appendTurnBasedExchangeToFreeSession(
@@ -437,7 +434,7 @@ final class CoachRuntime {
         markCompleted: Bool = true,
         now: Date = Date()
     ) {
-        let changed = freeSessions.applyReview(
+        saveIfChanged(freeSessions.applyReview(
             sessionID: sessionID,
             annotations: annotations,
             newCards: newCards,
@@ -450,16 +447,11 @@ final class CoachRuntime {
             upsertCard: { [reviewCardsStore] card in
                 reviewCardsStore.upsert(card, scheduleImmediately: false)
             }
-        )
-        if changed {
-            save()
-        }
+        ))
     }
 
     func finishPausedFreeSession(sessionID: UUID, now: Date = Date()) {
-        if freeSessions.finishPaused(sessionID: sessionID, now: now) {
-            save()
-        }
+        saveIfChanged(freeSessions.finishPaused(sessionID: sessionID, now: now))
     }
 
     func deleteFreePracticeSession(id: UUID, now: Date = Date()) {
@@ -474,21 +466,15 @@ final class CoachRuntime {
     }
 
     func upsertReviewCard(_ card: CoachReviewCard, scheduleImmediately: Bool = false, now: Date = .now) {
-        if reviewCardsStore.upsert(card, scheduleImmediately: scheduleImmediately, now: now) {
-            save()
-        }
+        saveIfChanged(reviewCardsStore.upsert(card, scheduleImmediately: scheduleImmediately, now: now))
     }
 
     func promoteChunkToReviewCard(_ chunk: EnglishLessonChunk, now: Date = .now) {
-        if reviewCardsStore.promoteChunk(chunk, sourceSessionID: activeLesson?.id, now: now) {
-            save()
-        }
+        saveIfChanged(reviewCardsStore.promoteChunk(chunk, sourceSessionID: activeLesson?.id, now: now))
     }
 
     func setReviewCardScheduled(_ scheduled: Bool, cardID: UUID, now: Date = .now) {
-        if reviewCardsStore.setScheduled(scheduled, cardID: cardID, now: now) {
-            save()
-        }
+        saveIfChanged(reviewCardsStore.setScheduled(scheduled, cardID: cardID, now: now))
     }
 
     func rateReviewCard(
@@ -511,9 +497,7 @@ final class CoachRuntime {
     }
 
     func removeReviewCard(id: UUID, now: Date = .now) {
-        if reviewCardsStore.remove(id: id, now: now) {
-            save()
-        }
+        saveIfChanged(reviewCardsStore.remove(id: id, now: now))
     }
 
     // MARK: - Journal Finalization & Backup Integration
@@ -528,8 +512,7 @@ final class CoachRuntime {
         ) else {
             return
         }
-        try persist(state)
-        install(state)
+        try commit(state)
     }
 
     func updateTutorNotes(_ notes: String) {
@@ -547,7 +530,6 @@ final class CoachRuntime {
         if let loadFailure { throw loadFailure }
         let previous = snapshotState
         let merged = CoachStateMerger.merge(local: previous, incoming: incoming)
-        try persist(merged)
-        install(merged)
+        try commit(merged)
     }
 }

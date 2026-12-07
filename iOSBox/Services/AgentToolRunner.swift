@@ -33,36 +33,48 @@ enum AgentToolRunner {
         URLReader.requestIdentity(url)
     }
 
+    private static func singleStringTool(
+        name: String,
+        description: String,
+        parameter: String,
+        parameterDescription: String
+    ) -> LLMToolDefinition {
+        LLMToolDefinition(
+            name: name,
+            description: description,
+            parametersSchemaJSON: """
+            {"type":"object","properties":{"\(parameter)":{"type":"string","description":"\(parameterDescription)"}},"required":["\(parameter)"]}
+            """
+        )
+    }
+
     static func definitions(
         hasTavilyKey: Bool,
         hasKnowledgeBase: Bool = false,
         mcpTools: [LLMToolDefinition] = []
     ) -> [LLMToolDefinition] {
         var tools: [LLMToolDefinition] = [
-            LLMToolDefinition(
+            singleStringTool(
                 name: "read_webpage",
                 description: "Read the main text content of a public HTTPS webpage URL when the user provides a URL or asks to inspect a specific page.",
-                parametersSchemaJSON: """
-                {"type":"object","properties":{"url":{"type":"string","description":"Public HTTPS webpage URL to read"}},"required":["url"]}
-                """
+                parameter: "url",
+                parameterDescription: "Public HTTPS webpage URL to read"
             ),
-            LLMToolDefinition(
+            singleStringTool(
                 name: "propose_memory",
                 description: "Suggest a concise long-term personal preference or background fact for the user to optionally save (only when the user explicitly states a durable preference or background).",
-                parametersSchemaJSON: """
-                {"type":"object","properties":{"fact":{"type":"string","description":"Concise user preference or background fact (max 200 chars)"}},"required":["fact"]}
-                """
+                parameter: "fact",
+                parameterDescription: "Concise user preference or background fact (max 200 chars)"
             )
         ]
 
         if hasKnowledgeBase {
             tools.insert(
-                LLMToolDefinition(
+                singleStringTool(
                     name: "search_documents",
                     description: "Search across the user's bound local reference documents (PDFs, EPUBs, Markdown, books) by keywords or question to retrieve exact cited passages.",
-                    parametersSchemaJSON: """
-                    {"type":"object","properties":{"query":{"type":"string","description":"Focused search terms or question to look up in bound documents"}},"required":["query"]}
-                    """
+                    parameter: "query",
+                    parameterDescription: "Focused search terms or question to look up in bound documents"
                 ),
                 at: 0
             )
@@ -70,12 +82,11 @@ enum AgentToolRunner {
 
         if hasTavilyKey {
             tools.insert(
-                LLMToolDefinition(
+                singleStringTool(
                     name: "web_search",
                     description: "Search the web for current facts, documentation, news, or verification.",
-                    parametersSchemaJSON: """
-                    {"type":"object","properties":{"query":{"type":"string","description":"Concise search query (1-400 characters)"}},"required":["query"]}
-                    """
+                    parameter: "query",
+                    parameterDescription: "Concise search query (1-400 characters)"
                 ),
                 at: 0
             )
@@ -125,13 +136,9 @@ enum AgentToolRunner {
 
         switch call.name {
         case "web_search":
-            let query = (args["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let query = trimmedArg(args, "query")
             guard !query.isEmpty else {
-                let err = #"{"error":"Missing search query"}"#
-                return ExecutionOutput(
-                    toolOutputJSON: err,
-                    record: ToolCallRecord(id: call.id, name: call.name, argumentsSummary: "", resultSummary: String(localized: "缺少搜索词"), succeeded: false)
-                )
+                return failure(call, message: "Missing search query", argumentsSummary: "", resultSummary: String(localized: "缺少搜索词"))
             }
             do {
                 let evidence = try await searchHandler(String(query.prefix(TavilySearchClient.maximumQueryCharacters)))
@@ -147,27 +154,16 @@ enum AgentToolRunner {
                     searchEvidence: evidence
                 )
             } catch {
-                let err = jsonError(error.localizedDescription)
-                return ExecutionOutput(
-                    toolOutputJSON: err,
-                    record: ToolCallRecord(id: call.id, name: call.name, argumentsSummary: query, resultSummary: error.localizedDescription, succeeded: false),
-                    error: error
-                )
+                return failure(call, message: error.localizedDescription, argumentsSummary: query, error: error)
             }
 
         case "search_documents":
-            let query = (args["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let query = trimmedArg(args, "query")
             guard !query.isEmpty else {
-                return ExecutionOutput(
-                    toolOutputJSON: jsonError("Missing document search query"),
-                    record: ToolCallRecord(id: call.id, name: call.name, argumentsSummary: "", resultSummary: String(localized: "缺少搜索词"), succeeded: false)
-                )
+                return failure(call, message: "Missing document search query", argumentsSummary: "", resultSummary: String(localized: "缺少搜索词"))
             }
             guard let knowledgeHandler else {
-                return ExecutionOutput(
-                    toolOutputJSON: jsonError("No reference documents are bound to this conversation"),
-                    record: ToolCallRecord(id: call.id, name: call.name, argumentsSummary: query, resultSummary: String(localized: "未绑定文档"), succeeded: false)
-                )
+                return failure(call, message: "No reference documents are bound to this conversation", argumentsSummary: query, resultSummary: String(localized: "未绑定文档"))
             }
             do {
                 let evidence = try await knowledgeHandler(String(query.prefix(400)))
@@ -184,36 +180,20 @@ enum AgentToolRunner {
                     knowledgeEvidence: evidence
                 )
             } catch {
-                return ExecutionOutput(
-                    toolOutputJSON: jsonError(error.localizedDescription),
-                    record: ToolCallRecord(id: call.id, name: call.name, argumentsSummary: query, resultSummary: error.localizedDescription, succeeded: false),
-                    error: error
-                )
+                return failure(call, message: error.localizedDescription, argumentsSummary: query, error: error)
             }
 
         case "read_webpage":
-            let rawURL = (args["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawURL = trimmedArg(args, "url")
             guard let url = URL(string: rawURL) else {
-                return ExecutionOutput(
-                    toolOutputJSON: jsonError("Invalid URL"),
-                    record: ToolCallRecord(id: call.id, name: call.name, argumentsSummary: rawURL, resultSummary: String(localized: "无效链接"), succeeded: false)
-                )
+                return failure(call, message: "Invalid URL", argumentsSummary: rawURL, resultSummary: String(localized: "无效链接"))
             }
             do {
                 try URLReader.validate(url)
                 if let webpageApproval {
                     let decision = await webpageApproval(url)
                     if decision == .deny {
-                        return ExecutionOutput(
-                            toolOutputJSON: jsonError("User declined reading external webpage"),
-                            record: ToolCallRecord(
-                                id: call.id,
-                                name: call.name,
-                                argumentsSummary: url.host ?? rawURL,
-                                resultSummary: String(localized: "用户已拒绝访问"),
-                                succeeded: false
-                            )
-                        )
+                        return failure(call, message: "User declined reading external webpage", argumentsSummary: url.host ?? rawURL, resultSummary: String(localized: "用户已拒绝访问"))
                     }
                 }
                 let page: ReadablePage
@@ -221,16 +201,7 @@ enum AgentToolRunner {
                     page = try await webpageHandler(url)
                 } else {
                     guard let webpageApproval else {
-                        return ExecutionOutput(
-                            toolOutputJSON: jsonError("Webpage access requires user approval"),
-                            record: ToolCallRecord(
-                                id: call.id,
-                                name: call.name,
-                                argumentsSummary: url.host ?? rawURL,
-                                resultSummary: String(localized: "用户已拒绝访问"),
-                                succeeded: false
-                            )
-                        )
+                        return failure(call, message: "Webpage access requires user approval", argumentsSummary: url.host ?? rawURL, resultSummary: String(localized: "用户已拒绝访问"))
                     }
                     try AppCompliance.requireConsent()
                     page = try await URLReader.read(url, authorizeRedirect: {
@@ -274,20 +245,13 @@ enum AgentToolRunner {
                     searchEvidence: evidence
                 )
             } catch {
-                return ExecutionOutput(
-                    toolOutputJSON: jsonError(error.localizedDescription),
-                    record: ToolCallRecord(id: call.id, name: call.name, argumentsSummary: rawURL, resultSummary: error.localizedDescription, succeeded: false),
-                    error: error
-                )
+                return failure(call, message: error.localizedDescription, argumentsSummary: rawURL, error: error)
             }
 
         case "propose_memory":
-            let fact = (args["fact"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let fact = trimmedArg(args, "fact")
             guard !fact.isEmpty else {
-                return ExecutionOutput(
-                    toolOutputJSON: jsonError("Empty memory fact"),
-                    record: ToolCallRecord(id: call.id, name: call.name, argumentsSummary: "", resultSummary: String(localized: "内容为空"), succeeded: false)
-                )
+                return failure(call, message: "Empty memory fact", argumentsSummary: "", resultSummary: String(localized: "内容为空"))
             }
             let bounded = String(fact.prefix(PersonalMemory.maximumCharacters))
             return ExecutionOutput(
@@ -303,11 +267,32 @@ enum AgentToolRunner {
             )
 
         default:
-            return ExecutionOutput(
-                toolOutputJSON: jsonError("Unsupported tool: \(call.name)"),
-                record: ToolCallRecord(id: call.id, name: call.name, argumentsSummary: call.argumentsJSON, resultSummary: String(localized: "不支持的工具"), succeeded: false)
-            )
+            return failure(call, message: "Unsupported tool: \(call.name)", argumentsSummary: call.argumentsJSON, resultSummary: String(localized: "不支持的工具"))
         }
+    }
+
+    private static func trimmedArg(_ args: [String: Any], _ key: String) -> String {
+        (args[key] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func failure(
+        _ call: LLMToolCall,
+        message: String,
+        argumentsSummary: String,
+        resultSummary: String? = nil,
+        error: Error? = nil
+    ) -> ExecutionOutput {
+        ExecutionOutput(
+            toolOutputJSON: jsonError(message),
+            record: ToolCallRecord(
+                id: call.id,
+                name: call.name,
+                argumentsSummary: argumentsSummary,
+                resultSummary: resultSummary ?? message,
+                succeeded: false
+            ),
+            error: error
+        )
     }
 
     private static func jsonError(_ message: String) -> String {

@@ -90,8 +90,9 @@ actor KnowledgeRuntime {
         guard !volumeIDs.isEmpty else { return [] }
         let uniqueIDs = Array(NSOrderedSet(array: volumeIDs)) as? [UUID] ?? volumeIDs
         let limitedIDs = Array(uniqueIDs.prefix(12))
-        let allVolumes = (try? context.fetch(FetchDescriptor<BookVolume>())) ?? []
-        let byID = Dictionary(uniqueKeysWithValues: allVolumes.map { ($0.id, $0) })
+        let descriptor = FetchDescriptor<BookVolume>(predicate: #Predicate { limitedIDs.contains($0.id) })
+        let volumes = (try? context.fetch(descriptor)) ?? []
+        let byID = Dictionary(uniqueKeysWithValues: volumes.map { ($0.id, $0) })
         return limitedIDs.compactMap { id in
             guard let vol = byID[id] else { return nil }
             let isCached = runtime?.isCached(id) == true
@@ -186,7 +187,6 @@ actor KnowledgeRuntime {
         }
 
         let allChunks = hydrated.allChunks
-        let chunkByID = Dictionary(allChunks.map { ($0.chunkID, $0) }, uniquingKeysWith: { first, _ in first })
         let searchText = String(cleanQuery.suffix(450))
         let phrase = String(cleanQuery.suffix(120)).trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -215,6 +215,7 @@ actor KnowledgeRuntime {
             chapterLimits: chapterLimits,
             maxPassages: maxPassages
         )
+        let chunkByID = Dictionary(allChunks.map { ($0.chunkID, $0) }, uniquingKeysWith: { first, _ in first })
         var scoresByID = KnowledgeRanker.scoreLexical(
             lexicalIDs: lexicalIDs,
             chunkByID: chunkByID,
@@ -223,7 +224,7 @@ actor KnowledgeRuntime {
 
         // 4. Channel B (optional): Semantic vector retrieval (BYOK with on-device NLEmbedding fallback).
         if semantic {
-            if let embeddingTarget, let byokHits = await byokRetriever.retrieveHits(
+            if let embeddingTarget, let byokHits = try await byokRetriever.retrieveHits(
                 target: embeddingTarget,
                 query: searchText,
                 allChunks: allChunks,
@@ -267,28 +268,11 @@ actor KnowledgeRuntime {
         guard !initialSnapshots.isEmpty else {
             return KnowledgeEvidence(query: query, passages: [])
         }
-        let firstPass = try await runtime.retrieveCheckingCache(
-            from: initialSnapshots,
-            query: query,
-            maxPassages: maxPassages,
-            chapterLimits: chapterLimits
-        )
-        guard !firstPass.missingVolumeIDs.isEmpty else {
-            return firstPass.evidence
+        return try await runtime.retrieveWithCacheRetry(
+            initialSnapshots: initialSnapshots, query: query, maxPassages: maxPassages, chapterLimits: chapterLimits
+        ) { @MainActor missingIDs in
+            snapshots(for: missingIDs, in: context)
         }
-        let missedSet = Set(firstPass.missingVolumeIDs)
-        let reloaded = Dictionary(
-            uniqueKeysWithValues: snapshots(for: firstPass.missingVolumeIDs, in: context, skipCachedIn: nil).map { ($0.id, $0) }
-        )
-        let mergedSnapshots = initialSnapshots.map { doc in
-            missedSet.contains(doc.id) ? (reloaded[doc.id] ?? doc) : doc
-        }
-        return try await runtime.retrieve(
-            from: mergedSnapshots,
-            query: query,
-            maxPassages: maxPassages,
-            chapterLimits: chapterLimits
-        )
     }
 
     // MARK: - Internal Hydration & Lexical Helpers
@@ -313,12 +297,12 @@ actor KnowledgeRuntime {
 
             if let cached = cache.chunks(for: doc.id) {
                 chunks = cached
-            } else if (try? await storage.hasRAGVolume(doc.id)) == true, doc.manuscript == nil, doc.manifest == nil {
+            } else if doc.manuscript == nil, doc.manifest == nil {
                 if let manifest = cache.manifest(for: doc.id),
                    cache.isVolumeEpochCurrent(startEpoch, for: doc.id),
                    let storedMeta = try? await storage.fetchRAGChunkMetadata(volumeIDs: [doc.id]),
                    !storedMeta.isEmpty {
-                    let loadedChapters = BookChapterCASHelper.loadChapters(manifest: manifest, from: casStore)
+                    let loadedChapters = try BookReadingPage.chapters(from: manifest, through: nil, in: casStore)
                     let restored = KnowledgeChunker.restoreChunks(from: storedMeta, chapters: loadedChapters)
                     if !restored.isEmpty {
                         cache.store(restored, for: doc.id, ifCurrent: startEpoch)
@@ -331,13 +315,10 @@ actor KnowledgeRuntime {
                     resolved.missingIDs.append(doc.id)
                     continue
                 }
-            } else if doc.manuscript != nil || doc.manifest != nil {
+            } else {
                 let built = try await ensurePersistedChunks(for: doc)
                 cache.store(built, for: doc.id, ifCurrent: startEpoch)
                 chunks = built
-            } else {
-                resolved.missingIDs.append(doc.id)
-                continue
             }
 
             resolved.activeVolumeIDs.append(doc.id)
@@ -368,7 +349,7 @@ actor KnowledgeRuntime {
         var lexicalIDs = strictLexical.map(\.chunkID)
         var seenLexical = Set(lexicalIDs)
 
-        if lexicalIDs.count < max(maxPassages * 3, 15) {
+        if lexicalIDs.count < 15 || lexicalIDs.count / 3 < maxPassages {
             let relaxedLexical = (try? await storage.searchRAGLexical(
                 volumeIDs: activeVolumeIDs,
                 query: searchText,
@@ -383,11 +364,11 @@ actor KnowledgeRuntime {
         return lexicalIDs
     }
 
-    private func loadChapters(for doc: KnowledgeDocumentSnapshot) -> [BookChapter] {
+    private func loadChapters(for doc: KnowledgeDocumentSnapshot) throws -> [BookChapter] {
         if let manifest = doc.manifest, !manifest.isEmpty {
+            let chapters = try BookReadingPage.chapters(from: manifest, through: nil, in: casStore)
             cache.setManifest(manifest, for: doc.id)
-            let chapters = BookChapterCASHelper.loadChapters(manifest: manifest, from: casStore)
-            return chapters.count == manifest.count ? chapters : []
+            return chapters
         }
         if let manuscript = doc.manuscript, !manuscript.isEmpty {
             let decoded = (try? JSONDecoder().decode([BookChapter].self, from: manuscript)) ?? []
@@ -401,7 +382,7 @@ actor KnowledgeRuntime {
 
     private func ensurePersistedChunks(for doc: KnowledgeDocumentSnapshot) async throws -> [KnowledgeChunk] {
         let contentHash = KnowledgeChunker.contentHash(for: doc)
-        let chapters = loadChapters(for: doc)
+        let chapters = try loadChapters(for: doc)
         if (try? await storage.isRAGVolumeUpToDate(volumeID: doc.id, contentHash: contentHash)) == true {
             let stored = (try? await storage.fetchRAGChunkMetadata(volumeIDs: [doc.id])) ?? []
             if !stored.isEmpty {

@@ -40,8 +40,8 @@ final class ProviderConfig {
         isRestored: Bool = false
     ) {
         let uniqueModels = Self.deduplicated(models)
-        let encodedModels = (try? JSONEncoder().encode(uniqueModels)) ?? Data()
-        let encodedHeaders = (try? JSONEncoder().encode(customHeaders)) ?? Data()
+        let encodedModels = Self.encodeJSON(uniqueModels)
+        let encodedHeaders = Self.encodeJSON(customHeaders)
         let safeAddress = EndpointResolver.isSafeProviderAddress(baseURL) ? baseURL : ""
         self.id = id
         self.name = name
@@ -92,9 +92,7 @@ final class ProviderConfig {
         }
         if changingOrigin {
             store.deleteAPIKey(for: previousID)
-            for header in previousHeaders where header.isSecret {
-                store.deleteSecret(account: KeychainService.headerAccount(providerID: previousID, headerID: header.id))
-            }
+            Self.deleteHeaderSecrets(previousHeaders.filter(\.isSecret).map(\.id), credentialID: previousID, in: store)
         }
     }
 
@@ -104,7 +102,7 @@ final class ProviderConfig {
 
     func apiKey(in store: any CredentialsStore) -> String {
         let key = store.loadAPIKey(for: credentialID)
-        return ProviderTemplate.mismatchedIssuer(apiKey: key, baseURL: baseURL) == nil ? key : ""
+        return matchesIssuer(key) ? key : ""
     }
 
     var protocolType: APIProtocolType {
@@ -123,14 +121,14 @@ final class ProviderConfig {
             if let cached = cachedModelsDecoded, cachedModelsSource == modelsData {
                 return cached
             }
-            let decoded = Self.deduplicated((try? JSONDecoder().decode([ModelSpec].self, from: modelsData)) ?? [])
+            let decoded = Self.deduplicated(Self.decodeJSON(ModelSpec.self, from: modelsData))
             cachedModelsSource = modelsData
             cachedModelsDecoded = decoded
             return decoded
         }
         set {
             let unique = Self.deduplicated(newValue)
-            let encoded = (try? JSONEncoder().encode(unique)) ?? Data()
+            let encoded = Self.encodeJSON(unique)
             modelsData = encoded
             cachedModelsSource = encoded
             cachedModelsDecoded = unique
@@ -144,9 +142,7 @@ final class ProviderConfig {
         return specs.filter { seen.insert($0.id).inserted }
     }
 
-    var hasAuthentication: Bool {
-        hasAuthentication(in: KeychainService.shared)
-    }
+    var hasAuthentication: Bool { hasAuthentication(in: KeychainService.shared) }
 
     func hasAuthentication(in store: any CredentialsStore) -> Bool {
         store.hasAPIKey(for: credentialID) || resolvedCustomHeaders(in: store).contains {
@@ -169,9 +165,7 @@ final class ProviderConfig {
         providers.filter(\.hasConfiguredChatAPI).flatMap { provider in provider.enabledModels.map { provider.makeTarget(for: $0) } }
     }
 
-    var enabledModels: [ModelSpec] {
-        models.filter(\.isSelectable)
-    }
+    var enabledModels: [ModelSpec] { models.filter(\.isSelectable) }
 
     @MainActor
     func transmissionCheck(for modelID: String? = nil) -> @MainActor @Sendable () throws -> Void {
@@ -197,13 +191,13 @@ final class ProviderConfig {
             if let cached = cachedHeadersDecoded, cachedHeadersSource == headersData {
                 return cached
             }
-            let decoded = (try? JSONDecoder().decode([CustomHeader].self, from: headersData)) ?? []
+            let decoded = Self.decodeJSON(CustomHeader.self, from: headersData)
             cachedHeadersSource = headersData
             cachedHeadersDecoded = decoded
             return decoded
         }
         set {
-            let encoded = (try? JSONEncoder().encode(newValue)) ?? Data()
+            let encoded = Self.encodeJSON(newValue)
             headersData = encoded
             cachedHeadersSource = encoded
             cachedHeadersDecoded = newValue
@@ -212,17 +206,13 @@ final class ProviderConfig {
     }
 
     /// Headers ready to send: secret values are loaded from the given credentials store.
-    var resolvedCustomHeaders: [CustomHeader] {
-        resolvedCustomHeaders(in: KeychainService.shared)
-    }
+    var resolvedCustomHeaders: [CustomHeader] { resolvedCustomHeaders(in: KeychainService.shared) }
 
     func resolvedCustomHeaders(in store: any CredentialsStore) -> [CustomHeader] {
         customHeaders.map { header in
             guard header.isSecret else { return header }
             var resolved = header
-            resolved.value = store.loadSecret(
-                account: KeychainService.headerAccount(providerID: credentialID, headerID: header.id)
-            )
+            resolved.value = store.loadSecret(account: headerAccount(for: header.id))
             return resolved
         }
     }
@@ -232,7 +222,7 @@ final class ProviderConfig {
     func addCustomHeader(key: String, value: String, isSecret: Bool, save: (String, String) -> Bool = { KeychainService.shared.saveSecret($0, account: $1) }) -> Bool {
         var header = CustomHeader(key: key, value: value, isSecret: isSecret)
         if isSecret {
-            guard save(value, KeychainService.headerAccount(providerID: credentialID, headerID: header.id)) else { return false }
+            guard save(value, headerAccount(for: header.id)) else { return false }
             header.value = ""
         }
         customHeaders = customHeaders + [header]
@@ -241,11 +231,7 @@ final class ProviderConfig {
 
     func removeCustomHeader(id headerID: UUID) {
         guard let header = customHeaders.first(where: { $0.id == headerID }) else { return }
-        if header.isSecret {
-            KeychainService.shared.deleteSecret(
-                account: KeychainService.headerAccount(providerID: credentialID, headerID: headerID)
-            )
-        }
+        if header.isSecret { KeychainService.shared.deleteSecret(account: headerAccount(for: headerID)) }
         customHeaders = customHeaders.filter { $0.id != headerID }
     }
 
@@ -265,19 +251,13 @@ final class ProviderConfig {
         connectionSettings: ProviderConnectionSettingsStore = .shared
     ) {
         store.deleteAPIKey(for: credentialID)
-        for headerID in secretHeaderIDs {
-            store.deleteSecret(account: KeychainService.headerAccount(providerID: credentialID, headerID: headerID))
-        }
+        deleteHeaderSecrets(secretHeaderIDs, credentialID: credentialID, in: store)
         connectionSettings.remove(for: providerID)
     }
 
-    var extraAPIKeys: [String] {
-        KeychainService.shared.loadExtraAPIKeys(for: credentialID).filter { ProviderTemplate.mismatchedIssuer(apiKey: $0, baseURL: baseURL) == nil }
-    }
+    var extraAPIKeys: [String] { KeychainService.shared.loadExtraAPIKeys(for: credentialID).filter(matchesIssuer) }
 
-    var allAPIKeys: [String] {
-        KeychainService.shared.loadAllAPIKeys(for: credentialID).filter { ProviderTemplate.mismatchedIssuer(apiKey: $0, baseURL: baseURL) == nil }
-    }
+    var allAPIKeys: [String] { KeychainService.shared.loadAllAPIKeys(for: credentialID).filter(matchesIssuer) }
 
     /// 0 means automatic (45s standard / 120s reasoning & LAN); > 0 overrides stream idle timeout in seconds.
     var idleTimeoutSeconds: Int {
@@ -288,10 +268,7 @@ final class ProviderConfig {
         }
     }
 
-    var customIdleTimeout: TimeInterval? {
-        let secs = idleTimeoutSeconds
-        return secs > 0 ? TimeInterval(secs) : nil
-    }
+    var customIdleTimeout: TimeInterval? { idleTimeoutSeconds > 0 ? TimeInterval(idleTimeoutSeconds) : nil }
 
     /// One-time hardening for data saved before secret headers existed: credentials stored
     /// in plaintext headers (e.g. `Authorization`) are moved into the Keychain.
@@ -300,14 +277,10 @@ final class ProviderConfig {
     func moveSensitiveHeadersToKeychain() -> Bool {
         var changed = false
         let updated = customHeaders.map { header -> CustomHeader in
-            guard !header.isSecret, !header.value.isEmpty, CustomHeader.looksSensitive(header.key) else {
-                return header
+            guard !header.isSecret, !header.value.isEmpty, CustomHeader.looksSensitive(header.key),
+                  KeychainService.shared.saveSecret(header.value, account: headerAccount(for: header.id)) else {
+                return header // keep plaintext rather than lose the credential
             }
-            let saved = KeychainService.shared.saveSecret(
-                header.value,
-                account: KeychainService.headerAccount(providerID: credentialID, headerID: header.id)
-            )
-            guard saved else { return header } // keep plaintext rather than lose the credential
             var secured = header
             secured.isSecret = true
             secured.value = ""
@@ -318,6 +291,28 @@ final class ProviderConfig {
             customHeaders = updated
         }
         return changed
+    }
+
+    private func headerAccount(for headerID: UUID) -> String {
+        KeychainService.headerAccount(providerID: credentialID, headerID: headerID)
+    }
+
+    private func matchesIssuer(_ key: String) -> Bool {
+        ProviderTemplate.mismatchedIssuer(apiKey: key, baseURL: baseURL) == nil
+    }
+
+    private static func deleteHeaderSecrets(_ headerIDs: [UUID], credentialID: UUID, in store: any CredentialsStore) {
+        for headerID in headerIDs {
+            store.deleteSecret(account: KeychainService.headerAccount(providerID: credentialID, headerID: headerID))
+        }
+    }
+
+    private static func encodeJSON<T: Encodable>(_ value: T) -> Data {
+        (try? JSONEncoder().encode(value)) ?? Data()
+    }
+
+    private static func decodeJSON<T: Decodable>(_ type: T.Type, from data: Data) -> [T] {
+        (try? JSONDecoder().decode([T].self, from: data)) ?? []
     }
 
     func makeTarget(for spec: ModelSpec) -> ResolvedModelTarget {

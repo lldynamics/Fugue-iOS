@@ -19,8 +19,9 @@ struct PracticeProfile: Codable, Equatable, Sendable {
     var trimmedScene: String { String(scene.trimmingCharacters(in: .whitespacesAndNewlines).prefix(240)) }
 
     func instructions(targets: [PracticeTarget], helpLanguage: String, recentDialogue: String? = nil) -> String {
-        let languageName = Locale(identifier: "en").localizedString(forIdentifier: language) ?? language
-        let help = Locale(identifier: "en").localizedString(forIdentifier: helpLanguage) ?? helpLanguage
+        let enLocale = Locale(identifier: "en")
+        let languageName = enLocale.localizedString(forIdentifier: language) ?? language
+        let help = enLocale.localizedString(forIdentifier: helpLanguage) ?? helpLanguage
         let correction = correctDuringCall
             ? "After the learner finishes, briefly recast at most one meaningful error and invite a retry. Continue the scene."
             : "Keep conversation flowing. Save corrections for after the call unless asked. Clarify when meaning is unclear."
@@ -59,7 +60,7 @@ struct PracticeCard: Codable, Equatable, Identifiable {
     var updatedAt = Date()
 
     mutating func rate(recalled: Bool, now: Date, calendar: Calendar) {
-        let days = [1, 3, 7, 14, 30]
+        let days = CoachReviewCard.intervalDays
         successes = recalled ? min(max(0, successes), days.count - 1) + 1 : 0
         due = recalled ? calendar.date(byAdding: .day, value: days[successes - 1], to: calendar.startOfDay(for: now)) : now
     }
@@ -101,16 +102,13 @@ enum LanguagePractice {
     {"type":"object","properties":{"cards":{"type":"array","items":{"type":"object","properties":{"source":{"type":"integer"},"quote":{"type":"string"},"expression":{"type":"string"},"note":{"type":"string"}},"required":["source","quote","expression","note"],"additionalProperties":false}}},"required":["cards"],"additionalProperties":false}
     """#
 
+    private static let excludedGeminiSubstrings = ["live", "native-audio", "embed", "tts", "imagen"]
+
     static func reviewModels(for provider: ProviderConfig) -> [ModelSpec] {
         if provider.protocolType == .gemini {
             return provider.enabledModels.filter { spec in
                 let lower = spec.id.lowercased()
-                return lower.contains("gemini")
-                    && !lower.contains("live")
-                    && !lower.contains("native-audio")
-                    && !lower.contains("embed")
-                    && !lower.contains("tts")
-                    && !lower.contains("imagen")
+                return lower.contains("gemini") && !excludedGeminiSubstrings.contains { lower.contains($0) }
             }
         }
         return provider.enabledModels.filter { OpenAICompatibleAdapter.isOpenAIChatModel($0.id) }
@@ -196,9 +194,10 @@ enum LanguagePractice {
         guard chat.modelContext != nil, !chat.isDeleted, reviewTurns(in: chat) == turns else { throw AppCompliance.RequestChanged() }
         let cards = try validatedCards(from: output.text, turns: turns)
         guard chat.assistanceSettings.voicePractice?.reviewed == false else { return }
-        let messages = chat.messages.filter { message in cards.contains { $0.messageID == message.id } }
+        let cardsByMessageID = Dictionary(cards.map { ($0.messageID, $0) }, uniquingKeysWith: { first, _ in first })
+        let messages = chat.messages.filter { cardsByMessageID[$0.id] != nil }
         let previousCards = messages.map { $0.assistanceMetadata.practiceCard }
-        for message in messages { message.assistanceMetadata.practiceCard = cards.first { $0.messageID == message.id } }
+        for message in messages { message.assistanceMetadata.practiceCard = cardsByMessageID[message.id] }
         do {
             try update(chat) { current in
                 current.reviewed = true

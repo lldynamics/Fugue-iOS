@@ -29,28 +29,24 @@ enum WebDAVSyncPolicy {
         cooldownSeconds: TimeInterval,
         now: Date
     ) -> CloudSyncDecision {
-        if trigger != .manualSmart,
-           let lastSyncAt,
-           now.timeIntervalSince(lastSyncAt) < max(0, cooldownSeconds) {
-            return .skipCooldown
-        }
-
         let remoteChanged = isRemoteNewer(
             remote: remote,
             knownETag: knownETag,
             knownModifiedAt: knownModifiedAt
         )
-
-        if !remote.exists {
-            return (localDirty || trigger == .manualSmart || lastSyncAt == nil) ? .pushOnly : .upToDate
-        }
-        if !WebDAVSyncService.isStrongETag(remote.etag) || !WebDAVSyncService.isStrongETag(knownETag) {
-            // A weak tag or matching second cannot establish byte-for-byte equality.
-            return localDirty || trigger == .manualSmart ? .pullMergeThenPush : .pullThenMerge
-        }
-        if remoteChanged && localDirty { return .pullMergeThenPush }
-        if remoteChanged { return .pullThenMerge }
-        if localDirty || trigger == .manualSmart { return .pushOnly }
-        return .upToDate
+        let hasStrongValidators = WebDAVSyncService.isStrongETag(remote.etag)
+            && WebDAVSyncService.isStrongETag(knownETag)
+        return CloudSyncDecisionPolicy.decide(
+            trigger: trigger,
+            remoteExists: remote.exists,
+            remoteChanged: remoteChanged,
+            hasStrongValidators: hasStrongValidators,
+            requireStrongValidators: true,
+            manualForcesPushOnRemoteChange: false,
+            localDirty: localDirty,
+            lastSyncAt: lastSyncAt,
+            cooldownSeconds: cooldownSeconds,
+            now: now
+        )
     }
 }

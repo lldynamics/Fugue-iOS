@@ -22,7 +22,7 @@ struct CoachTTSAudioCache: Sendable {
             text.trimmingCharacters(in: .whitespacesAndNewlines)
         ].joined(separator: "|")
         let digest = SHA256.hash(data: Data(raw.utf8))
-        return digest.map { String(format: "%02x", $0) }.joined()
+        return digest.lowercaseHexString()
     }
 
     func cachedAudio(for key: String) -> Data? {

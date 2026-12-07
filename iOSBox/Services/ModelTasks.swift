@@ -48,7 +48,7 @@ struct TaskModel: Identifiable {
     }
     var recipient: String { AppCompliance.recipient(provider: provider.name, model: spec.id, baseURL: provider.baseURL) }
     var fingerprint: String {
-        SHA256.hash(data: Data([provider.credentialID.uuidString, provider.baseURL, provider.protocolRaw, spec.id].joined(separator: "\n").utf8)).map { String(format: "%02x", $0) }.joined()
+        SHA256.hash(data: Data([provider.credentialID.uuidString, provider.baseURL, provider.protocolRaw, spec.id].joined(separator: "\n").utf8)).lowercaseHexString()
     }
 
     func run(_ instruction: String, input: String, attachments: [MessageAttachment] = [],

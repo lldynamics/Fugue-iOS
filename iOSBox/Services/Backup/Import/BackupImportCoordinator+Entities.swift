@@ -3,6 +3,11 @@ import FugueCore
 import SwiftData
 
 extension BackupImportCoordinator {
+    private static func recordManualRestore(_ kind: SyncEntityKind, id: UUID, enforcingTombstones: Bool,
+                                          into sidecars: inout BackupPostCommitSidecarUpdates) {
+        if !enforcingTombstones { sidecars.manuallyRestoredItems.append((kind, id)) }
+    }
+
     static func importAnnotationsAndBooks(
         archive: BackupArchive,
         enforcingTombstones: Bool,
@@ -31,7 +36,7 @@ extension BackupImportCoordinator {
                 } else {
                     txContext.insert(ReadingAnnotation(item))
                 }
-                if !enforcingTombstones { sidecars.manuallyRestoredItems.append((.readingAnnotation, item.id)) }
+                recordManualRestore(.readingAnnotation, id: item.id, enforcingTombstones: enforcingTombstones, into: &sidecars)
                 summary.annotations += 1
             }
         }
@@ -55,33 +60,22 @@ extension BackupImportCoordinator {
                     sidecars.originalPDFs[book.id] = try importBlobStore.storeData(bytes)
                 }
             }
+            let bookIDToInsert: UUID?
             if let local = try BookLibrary.find(book.id, in: txContext) {
                 if prepared.id != local.id, prepared.chapterManifest != local.chapterManifest,
                    try BookLibrary.find(prepared.id, in: txContext) == nil {
-                    txContext.insert(BookVolume(
-                        id: prepared.id,
-                        title: book.title,
-                        chapterManifest: prepared.chapterManifest,
-                        byteCount: prepared.data.count,
-                        importedAt: book.importedAt
-                    ))
-                    sidecars.restoredBookDigests.formUnion(prepared.chapterManifest.map(\.blobDigest))
-                    chapterCounts[prepared.id] = prepared.chapterTitles.count
-                    summary.books += 1
-                    if !enforcingTombstones { sidecars.manuallyRestoredItems.append((.book, prepared.id)) }
-                }
+                    bookIDToInsert = prepared.id
+                } else { bookIDToInsert = nil }
             } else {
-                txContext.insert(BookVolume(
-                    id: book.id,
-                    title: book.title,
-                    chapterManifest: prepared.chapterManifest,
-                    byteCount: prepared.data.count,
-                    importedAt: book.importedAt
-                ))
+                bookIDToInsert = book.id
+            }
+            if let insertID = bookIDToInsert {
+                txContext.insert(BookVolume(id: insertID, title: book.title, chapterManifest: prepared.chapterManifest,
+                                            byteCount: prepared.data.count, importedAt: book.importedAt))
                 sidecars.restoredBookDigests.formUnion(prepared.chapterManifest.map(\.blobDigest))
-                chapterCounts[book.id] = prepared.chapterTitles.count
+                chapterCounts[insertID] = prepared.chapterTitles.count
                 summary.books += 1
-                if !enforcingTombstones { sidecars.manuallyRestoredItems.append((.book, book.id)) }
+                recordManualRestore(.book, id: insertID, enforcingTombstones: enforcingTombstones, into: &sidecars)
             }
         }
     }
@@ -148,7 +142,7 @@ extension BackupImportCoordinator {
                 linkedProfiles[saved.id] = portable
                 updatedProfileIDs.insert(saved.id)
                 summary.restoredProfiles += 1
-                if !enforcingTombstones { sidecars.manuallyRestoredItems.append((.personaProfile, member.id)) }
+                recordManualRestore(.personaProfile, id: member.id, enforcingTombstones: enforcingTombstones, into: &sidecars)
             }
         }
         if !updatedProfileIDs.isEmpty {
@@ -247,7 +241,7 @@ extension BackupImportCoordinator {
             txContext.insert(memory)
             existingMemories.insert(mem.id)
             summary.memories += 1
-            if !enforcingTombstones { sidecars.manuallyRestoredItems.append((.memory, mem.id)) }
+            recordManualRestore(.memory, id: mem.id, enforcingTombstones: enforcingTombstones, into: &sidecars)
         }
         sidecars.survivingMemoryIDs = existingMemories
         sidecars.deletedMemoryIDs.removeAll { existingMemories.contains($0) }
@@ -298,7 +292,7 @@ extension BackupImportCoordinator {
             }
             existingProviders.insert(p.id)
             summary.providers += 1
-            if !enforcingTombstones { sidecars.manuallyRestoredItems.append((.provider, p.id)) }
+            recordManualRestore(.provider, id: p.id, enforcingTombstones: enforcingTombstones, into: &sidecars)
         }
 
         for var p in archive.presets {
@@ -310,14 +304,13 @@ extension BackupImportCoordinator {
                 guard current != p else { summary.skipped += 1; continue }
                 if let merged = try SyncProfileBaseline.merged(current, incoming: p, base: profileBase?.presets[p.id]) {
                     if merged != p { summary.keptLocalProfileChanges = true }
-                    let scalarChanged = BackupEntityMergers.mergeExistingPreset(merged, into: local)
+                    var presetChanged = BackupEntityMergers.mergeExistingPreset(merged, into: local)
                     if merged.knowledgeVolumeIDs != current.knowledgeVolumeIDs || merged.memoryIDs != current.memoryIDs {
                         sidecars.updatedPresetKnowledgeBindings[p.id] = merged.knowledgeVolumeIDs ?? []
                         sidecars.updatedPresetMemoryBindings[p.id] = merged.memoryIDs.map(Set.init)
-                        summary.presets += 1
-                    } else if scalarChanged {
-                        summary.presets += 1
-                    } else { summary.skipped += 1 }
+                        presetChanged = true
+                    }
+                    if presetChanged { summary.presets += 1 } else { summary.skipped += 1 }
                     continue
                 }
                 let copyID = try SyncProfileBaseline.conflictID(for: p)
@@ -340,7 +333,7 @@ extension BackupImportCoordinator {
             ))
             existingPresets.insert(p.id)
             summary.presets += 1
-            if !enforcingTombstones { sidecars.manuallyRestoredItems.append((.preset, p.id)) }
+            recordManualRestore(.preset, id: p.id, enforcingTombstones: enforcingTombstones, into: &sidecars)
         }
     }
 }

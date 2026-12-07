@@ -8,15 +8,10 @@ struct GenerationOutcome {
 
     init(statuses: [RequestStatus], stopped: Bool) {
         completedTurns = statuses.filter { $0 == .succeeded }.count
-        if stopped || statuses.contains(.cancelled) {
-            phase = String(localized: "已停止生成")
-        } else if !statuses.isEmpty && completedTurns == statuses.count {
-            phase = String(localized: "已完成")
-        } else if completedTurns > 0 || statuses.contains(.incomplete) {
-            phase = String(localized: "部分完成")
-        } else {
-            phase = String(localized: "生成失败")
-        }
+        if stopped || statuses.contains(.cancelled) { phase = String(localized: "已停止生成") }
+        else if !statuses.isEmpty && completedTurns == statuses.count { phase = String(localized: "已完成") }
+        else if completedTurns > 0 || statuses.contains(.incomplete) { phase = String(localized: "部分完成") }
+        else { phase = String(localized: "生成失败") }
     }
 }
 
@@ -128,21 +123,12 @@ final class LiveActivityCoordinator {
     }
 
     func update(
-        conversationID: UUID,
-        speakerOrModel: String? = nil,
-        phaseText: String? = nil,
-        completedTurns: Int? = nil,
-        totalTurns: Int? = nil,
-        previewSnippet: String? = nil,
-        force: Bool = false
+        conversationID: UUID, speakerOrModel: String? = nil, phaseText: String? = nil,
+        completedTurns: Int? = nil, totalTurns: Int? = nil, previewSnippet: String? = nil, force: Bool = false
     ) {
         guard var current = activeStates[conversationID] else { return }
-        if !force, let last = lastUpdateTime[conversationID], last.duration(to: .now) < .milliseconds(1200) {
-            return
-        }
-        if isAppLockActive, current.presentation == .preview {
-            current.hideDetails()
-        }
+        if !force, let last = lastUpdateTime[conversationID], last.duration(to: .now) < .milliseconds(1200) { return }
+        if isAppLockActive, current.presentation == .preview { current.hideDetails() }
         let canExposeDetails = current.presentation == .preview && !isAppLockActive
         if canExposeDetails, let speakerOrModel { current.speakerOrModel = speakerOrModel }
         if let phaseText { current.phaseText = phaseText }
@@ -150,18 +136,12 @@ final class LiveActivityCoordinator {
         if let totalTurns { current.totalTurns = max(1, totalTurns) }
         if canExposeDetails, let previewSnippet {
             current.previewSnippet = String(
-                previewSnippet.suffix(180)
-                    .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                    .suffix(90)
+                previewSnippet.suffix(180).split(whereSeparator: \.isWhitespace).joined(separator: " ").suffix(90)
             )
         }
         activeStates[conversationID] = current
         lastUpdateTime[conversationID] = .now
-
-        if let activity = activities[conversationID] {
-            publishCurrentState(for: conversationID, to: activity)
-        }
+        if let activity = activities[conversationID] { publishCurrentState(for: conversationID, to: activity) }
     }
 
     private func publishCurrentState(for conversationID: UUID, to activity: Activity<IOSBoxGenerationAttributes>) {
@@ -178,14 +158,12 @@ final class LiveActivityCoordinator {
     private func endActivity(_ activity: Activity<IOSBoxGenerationAttributes>, state: IOSBoxGenerationAttributes.ContentState,
                              policy: ActivityUIDismissalPolicy) {
         let previous = pendingUpdates.removeValue(forKey: activity.id)
-        let shouldHide = !showsPreviews || (preferences?.appLockEnabled ?? AppPreferences.shared.appLockEnabled) || AppLockController.shared.effectiveIsLocked()
+        let shouldHide = !showsPreviews || isAppLockActive || AppLockController.shared.effectiveIsLocked()
         nonisolated(unsafe) let targetActivity = activity
         Task {
             await previous?.value
             var summary = state
-            if shouldHide {
-                summary.hideDetails()
-            }
+            if shouldHide { summary.hideDetails() }
             await targetActivity.end(ActivityContent(state: summary, staleDate: nil), dismissalPolicy: policy)
         }
     }

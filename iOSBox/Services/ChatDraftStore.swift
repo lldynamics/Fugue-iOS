@@ -287,7 +287,7 @@ final class ChatDraftStore {
         let dir = directory
         let url = fileURL(id)
         do {
-            try ioQueue.sync {
+            _ = try ioQueue.sync {
                 try Self.writeDraftToDisk(draft, directory: dir, url: url)
             }
             unsaved[id] = nil
@@ -501,34 +501,17 @@ final class ChatDraftState {
         guard snapshot != lastSavedDraft || persistenceError != nil || store.hasPendingWrite(for: id) else { return }
         do {
             guard let persisted = try await store.saveAsync(snapshot, for: id), !isDeleted else { return }
-            adoptExternalizedAttachments(from: persisted.attachments)
+            // CAS conversion preserves order. Adopt the result only if the editor still
+            // contains the exact attachments that were submitted for this write.
+            if attachments == snapshot.attachments, attachments != persisted.attachments {
+                attachments = persisted.attachments
+            }
             lastSavedDraft = persisted
             savedText = persisted.text
             persistenceError = nil
         } catch {
             guard !isDeleted else { return }
             persistenceError = error.localizedDescription
-        }
-    }
-
-    /// Replaces in-memory inline base64 payloads with their persisted CAS digests once written,
-    /// avoiding redundant base64 decode, SHA-256 hashing, and thumbnail regeneration on every autosave.
-    private func adoptExternalizedAttachments(from persisted: [MessageAttachment]) {
-        guard !persisted.isEmpty, !attachments.isEmpty else { return }
-        let byID = Dictionary(uniqueKeysWithValues: persisted.map { ($0.id, $0) })
-        var updated = attachments
-        var changed = false
-        for idx in updated.indices {
-            guard let ext = byID[updated[idx].id],
-                  (updated[idx].dataBase64 != nil && ext.blobDigest != nil)
-                    || (updated[idx].extractedText != nil && ext.extractedTextDigest != nil) else {
-                continue
-            }
-            updated[idx] = ext
-            changed = true
-        }
-        if changed {
-            attachments = updated
         }
     }
 

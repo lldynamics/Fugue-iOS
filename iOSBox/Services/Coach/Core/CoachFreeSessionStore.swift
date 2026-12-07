@@ -22,14 +22,14 @@ final class CoachFreeSessionStore {
     }
 
     static func matchedTargets(in text: String, targets: [String]) -> [String] {
-        let lowerText = text.lowercased()
         var results = EnglishLessonPractice.phrases(in: text, from: targets)
-        for target in targets where !target.isEmpty {
+        var seenLower = Set(results.map { $0.lowercased() })
+        var lazyLowerText: String?
+        // Support CJK languages that lack ASCII whitespace word boundaries.
+        for target in targets where !target.isEmpty && target.unicodeScalars.contains(where: { $0.value > 0x2E80 }) {
+            let lowerText = lazyLowerText ?? { let s = text.lowercased(); lazyLowerText = s; return s }()
             let lowerTarget = target.lowercased()
-            // Support CJK languages that lack ASCII whitespace word boundaries.
-            if target.unicodeScalars.contains(where: { $0.value > 0x2E80 }),
-               lowerText.contains(lowerTarget),
-               !results.contains(where: { $0.caseInsensitiveCompare(target) == .orderedSame }) {
+            if lowerText.contains(lowerTarget), seenLower.insert(lowerTarget).inserted {
                 results.append(target)
             }
         }
@@ -37,13 +37,9 @@ final class CoachFreeSessionStore {
     }
 
     func createSession(
-        profile: PracticeProfile,
-        mode: CoachPracticeMode,
-        dueCards: [CoachReviewCard],
-        preferredProviderID: UUID? = nil,
-        preferredRealtimeModelID: String? = nil,
-        initialTutorGreeting: String? = nil,
-        now: Date = Date()
+        profile: PracticeProfile, mode: CoachPracticeMode, dueCards: [CoachReviewCard],
+        preferredProviderID: UUID? = nil, preferredRealtimeModelID: String? = nil,
+        initialTutorGreeting: String? = nil, now: Date = Date()
     ) -> CoachPracticeSession {
         let outcomes = dueCards.map { CoachPracticeTargetOutcome(id: $0.id, expression: $0.expression, recalled: nil) }
         var initialTurns: [EnglishRoleplayTurn] = []
@@ -51,15 +47,9 @@ final class CoachFreeSessionStore {
             initialTurns.append(EnglishRoleplayTurn(speaker: .tutor, text: greeting, createdAt: now))
         }
         let session = CoachPracticeSession(
-            profile: profile,
-            lastMode: mode,
-            turns: initialTurns,
-            targets: outcomes,
-            isResumable: true,
-            preferredProviderID: preferredProviderID,
-            preferredRealtimeModelID: preferredRealtimeModelID,
-            createdAt: now,
-            updatedAt: now
+            profile: profile, lastMode: mode, turns: initialTurns, targets: outcomes, isResumable: true,
+            preferredProviderID: preferredProviderID, preferredRealtimeModelID: preferredRealtimeModelID,
+            createdAt: now, updatedAt: now
         )
         freePracticeSessions.insert(session, at: 0)
         sortSessions()
@@ -68,57 +58,41 @@ final class CoachFreeSessionStore {
 
     @discardableResult
     func syncRealtimeLines(
-        sessionID: UUID,
-        lines: [LiveVoiceLine],
-        addedCallSeconds: Double = 0,
-        incomplete: Bool = false,
-        tapToTalk: Bool? = nil,
-        ending: Bool = false,
-        now: Date = Date()
+        sessionID: UUID, lines: [LiveVoiceLine], addedCallSeconds: Double = 0,
+        incomplete: Bool = false, tapToTalk: Bool? = nil, ending: Bool = false, now: Date = Date()
     ) -> Bool {
         guard let sIdx = freePracticeSessions.firstIndex(where: { $0.id == sessionID }) else { return false }
         var session = freePracticeSessions[sIdx]
         session.lastMode = .realtime
         if let tapToTalk { session.profile.tapToTalk = tapToTalk }
         if incomplete { session.incompleteTranscript = true }
-        if addedCallSeconds > 0 {
-            session.callSeconds = max(session.callSeconds, addedCallSeconds)
-        }
+        if addedCallSeconds > 0 { session.callSeconds = max(session.callSeconds, addedCallSeconds) }
 
         let targetStrings = session.targets.map(\.expression)
-        let eligible = lines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && ($0.isFinal || $0.interrupted || ending) }
         var byID = Dictionary(session.turns.indices.map { (session.turns[$0].id, $0) }, uniquingKeysWith: min)
-
-        for line in eligible {
+        for line in lines where line.isFinal || line.interrupted || ending {
             let clean = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else { continue }
             let speaker: EnglishRoleplayTurn.Speaker = line.role == .user ? .learner : .tutor
             let matched = speaker == .learner ? Self.matchedTargets(in: clean, targets: targetStrings) : []
+            let interrupted = line.interrupted ? true : nil
             if let idx = byID[line.id] {
                 session.turns[idx].text = clean
                 session.turns[idx].usedTargetPhrases = matched
-                session.turns[idx].interrupted = line.interrupted ? true : nil
+                session.turns[idx].interrupted = interrupted
             } else {
                 byID[line.id] = session.turns.count
-                session.turns.append(
-                    EnglishRoleplayTurn(
-                        id: line.id,
-                        speaker: speaker,
-                        text: clean,
-                        usedTargetPhrases: matched,
-                        interrupted: line.interrupted ? true : nil,
-                        createdAt: line.startedAt
-                    )
-                )
+                session.turns.append(EnglishRoleplayTurn(
+                    id: line.id, speaker: speaker, text: clean, usedTargetPhrases: matched,
+                    interrupted: interrupted, createdAt: line.startedAt
+                ))
             }
         }
-        session.turns = session.turns.enumerated()
-            .sorted { lhs, rhs in
-                if lhs.element.createdAt != rhs.element.createdAt {
-                    return lhs.element.createdAt < rhs.element.createdAt
-                }
-                return lhs.offset < rhs.offset
-            }
-            .map(\.element)
+        if session.turns.count > 1 {
+            session.turns = session.turns.enumerated()
+                .sorted { $0.element.createdAt != $1.element.createdAt ? $0.element.createdAt < $1.element.createdAt : $0.offset < $1.offset }
+                .map(\.element)
+        }
         guard session != freePracticeSessions[sIdx] else { return false }
         session.updatedAt = now
         freePracticeSessions[sIdx] = session
@@ -155,12 +129,8 @@ final class CoachFreeSessionStore {
         let map = Dictionary(annotations.map { ($0.turnID, $0) }, uniquingKeysWith: { first, _ in first })
         for idx in session.turns.indices where session.turns[idx].speaker == .learner {
             guard let note = map[session.turns[idx].id] else { continue }
-            if let corr = note.grammarCorrection, !corr.isEmpty {
-                session.turns[idx].grammarCorrection = corr
-            }
-            if let recast = note.nativeRecast, !recast.isEmpty {
-                session.turns[idx].nativeRecast = recast
-            }
+            if let corr = note.grammarCorrection, !corr.isEmpty { session.turns[idx].grammarCorrection = corr }
+            if let recast = note.nativeRecast, !recast.isEmpty { session.turns[idx].nativeRecast = recast }
             if let pattern = note.blindspotPattern, !pattern.isEmpty {
                 session.turns[idx].blindspotPattern = pattern
                 if session.profile.language == "en", let recast = note.nativeRecast, !recast.isEmpty {
@@ -168,15 +138,9 @@ final class CoachFreeSessionStore {
                 }
             }
         }
-        if !annotations.isEmpty || !newCards.isEmpty {
-            session.reviewed = true
-        }
-        if let summary = summary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
-            session.tutorSummary = summary
-        }
-        if markCompleted {
-            session.isResumable = false
-        }
+        if !annotations.isEmpty || !newCards.isEmpty { session.reviewed = true }
+        if let summary = summary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty { session.tutorSummary = summary }
+        if markCompleted { session.isResumable = false }
         session.updatedAt = now
         freePracticeSessions[sIdx] = session
 

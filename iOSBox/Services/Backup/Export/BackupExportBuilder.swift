@@ -53,29 +53,21 @@ enum BackupExportBuilder {
         } else {
             hasDraft = { _ in false }
         }
-        let blindCases: [BlindCase]? = isPersistent ? {
-            let items = (try? BlindLibrary.read()) ?? []
-            return items.isEmpty ? nil : items
-        }() : nil
-        let probes: [CapabilityProbe.Snapshot]? = isPersistent ? {
-            let items = CapabilityProbe.exportAll()
-            return items.isEmpty ? nil : items
-        }() : nil
-        let mcpServers: [MCPServerConfig]? = isPersistent ? {
-            let items = MCPServerStore.shared.exportSanitizedServers()
-            return items.isEmpty ? nil : items
-        }() : nil
         return SidecarSnapshot(
             bindings: try knowledgeStore.readableBindings(),
             includeMemoryCollections: tombstoneStore == nil,
             tombstones: try tombstoneStore?.allTombstones() ?? [],
             english: isPersistent ? try CoachRuntime.shared.snapshotForBackup() : nil,
             friendMemories: try (friendMemoryStore ?? (isPersistent ? .shared : nil))?.exportState(),
-            blindCases: blindCases,
-            capabilityProbes: probes,
-            mcpServers: mcpServers,
+            blindCases: isPersistent ? nonEmpty((try? BlindLibrary.read()) ?? []) : nil,
+            capabilityProbes: isPersistent ? nonEmpty(CapabilityProbe.exportAll()) : nil,
+            mcpServers: isPersistent ? nonEmpty(MCPServerStore.shared.exportSanitizedServers()) : nil,
             hasDraft: hasDraft
         )
+    }
+
+    private static func nonEmpty<T>(_ items: [T]) -> [T]? {
+        items.isEmpty ? nil : items
     }
 
     @MainActor
@@ -304,6 +296,9 @@ enum BackupExportBuilder {
             assistanceSettings.groupMembers = c.groupMembers
             assistanceSettings = assistanceSettings.forPersonaBackup
         }
+        let messagesByGroupID: [UUID: [ChatMessage]] = forExport
+            ? Dictionary(grouping: messages.filter { $0.comparisonGroupID != nil }, by: { $0.comparisonGroupID! })
+            : [:]
         return ConversationBackup(
             id: c.id, title: c.title, isPinned: c.isPinned, assistantID: c.assistantID,
             assistantEmoji: c.assistantEmoji, systemPrompt: c.systemPrompt,
@@ -325,8 +320,11 @@ enum BackupExportBuilder {
                     metadata = value
                 }
                 var digest = m.synthesisSourceDigest
-                if forExport, let groupID = m.comparisonGroupID, digest != nil, ArenaSynthesis.isCurrent(m, in: messages) {
-                    digest = ArenaSynthesis.digest(of: ArenaSynthesis.sources(in: messages, groupID: groupID), errorDescription: diagnostic)
+                if forExport, let groupID = m.comparisonGroupID, digest != nil {
+                    let groupMessages = messagesByGroupID[groupID] ?? []
+                    if ArenaSynthesis.isCurrent(m, in: groupMessages) {
+                        digest = ArenaSynthesis.digest(of: ArenaSynthesis.sources(in: groupMessages, groupID: groupID), errorDescription: diagnostic)
+                    }
                 }
                 return MessageBackup(
                     id: m.id, role: m.roleRaw, content: m.content,
@@ -364,13 +362,17 @@ enum BackupExportBuilder {
         return data
     }
 
-    static func writeToTemporaryFile(_ data: Data, now: Date = Date()) throws -> URL {
-        try BackupArchiveValidator.validateFileSize(data.count)
+    private nonisolated static func exportTimestamp(_ date: Date = Date()) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyyMMdd-HHmmss"
+        return formatter.string(from: date)
+    }
+
+    static func writeToTemporaryFile(_ data: Data, now: Date = Date()) throws -> URL {
+        try BackupArchiveValidator.validateFileSize(data.count)
         let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Fugue_Backup_\(formatter.string(from: now)).json")
+            .appendingPathComponent("Fugue_Backup_\(exportTimestamp(now)).json")
         try data.write(to: url, options: [.atomic, .completeFileProtection])
         return url
     }
@@ -382,20 +384,7 @@ enum BackupExportBuilder {
         now: Date = Date()
     ) async throws -> URL {
         let fullPayload = try await makeV2Payload(context: context, knowledgeStore: knowledgeStore, includeSecrets: false)
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyyMMdd-HHmmss"
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Fugue-Backup-\(formatter.string(from: now))-\(UUID().uuidString).\(FugueV2Constants.backupFileExtension)")
-        try await Task.detached(priority: .userInitiated) {
-            try FugueV2Packager.writeStreamingArchiveFile(
-                fullPayload: fullPayload,
-                password: nil,
-                to: url,
-                casStore: .shared
-            )
-        }.value
-        return url
+        return try await writeStreamingV2TemporaryFile(payload: fullPayload, password: nil, filenamePrefix: "Fugue-Backup", now: now)
     }
 
     @MainActor
@@ -414,19 +403,27 @@ enum BackupExportBuilder {
             includeSecrets: true,
             draftStore: includeDrafts ? .shared : nil
         )
-        return try await Task.detached(priority: .userInitiated) {
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.dateFormat = "yyyyMMdd-HHmmss"
-            let name = "Fugue-Encrypted-\(formatter.string(from: Date()))-\(UUID().uuidString).\(FugueV2Constants.backupFileExtension)"
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        return try await writeStreamingV2TemporaryFile(payload: payload, password: password, filenamePrefix: "Fugue-Encrypted")
+    }
+
+    @MainActor
+    private static func writeStreamingV2TemporaryFile(
+        payload: EncryptedBackupFullPayload,
+        password: String?,
+        filenamePrefix: String,
+        now: Date = Date()
+    ) async throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(filenamePrefix)-\(exportTimestamp(now))-\(UUID().uuidString).\(FugueV2Constants.backupFileExtension)")
+        let writer = Task.detached(priority: .userInitiated) {
             try FugueV2Packager.writeStreamingArchiveFile(
                 fullPayload: payload,
                 password: password,
                 to: url,
                 casStore: .shared
             )
-            return url
-        }.value
+        }
+        try await withTaskCancellationHandler { try await writer.value } onCancel: { writer.cancel() }
+        return url
     }
 }

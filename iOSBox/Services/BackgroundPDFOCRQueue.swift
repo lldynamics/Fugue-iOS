@@ -26,10 +26,7 @@ private actor PDFOCRWorker {
     private var documentID: UUID?
 
     func release(_ id: UUID) {
-        if documentID == id {
-            document = nil
-            documentID = nil
-        }
+        if documentID == id { document = nil; documentID = nil }
     }
 
     func process(_ pages: ArraySlice<Int>, input: PDFOCRInput, id: UUID, total: Int, container: ModelContainer,
@@ -89,8 +86,7 @@ struct PDFOCRJobProgress: Identifiable, Equatable, Sendable {
     var status: Status = .running
 
     var fractionCompleted: Double {
-        guard totalPages > 0 else { return 1.0 }
-        return min(max(Double(completedPages) / Double(totalPages), 0), 1)
+        totalPages > 0 ? min(max(Double(completedPages) / Double(totalPages), 0), 1) : 1.0
     }
 }
 
@@ -129,22 +125,17 @@ final class BackgroundPDFOCRQueue {
             let worker = Task.detached(priority: .utility) {
                 try Self.mergeIntoStoredBook(bookID: id, additions: incoming, container: container)
             }
-            let update = try await withTaskCancellationHandler {
-                try await worker.value
-            } onCancel: {
-                worker.cancel()
-            }
+            let update = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
             manifest = update.manifest
             if update.changed { await didUpdateBook(id, in: container) }
         }
         let deferred = Set(result.remainingPDFPageIndices)
-        let pageNumbers = Set(manifest.compactMap { Self.extractPageNumber(from: $0.title) })
+        let (pageNumbers, readable) = Self.pageSets(in: manifest)
         let omitted = incoming.compactMap { chapter -> Int? in
             guard let number = Self.extractPageNumber(from: chapter.title), !pageNumbers.contains(number),
                   deferred.contains(number - 1) || !chapter.previewSnippet.isEmpty else { return nil }
             return number
         }
-        let readable = Set(manifest.compactMap { $0.previewSnippet.isEmpty ? nil : Self.extractPageNumber(from: $0.title) })
         let remaining = result.remainingPDFPageIndices.filter { pageNumbers.contains($0 + 1) && !readable.contains($0 + 1) }
         try Task.checkCancellation()
         let store = PDFOCRJobStore(container: container)
@@ -180,9 +171,7 @@ final class BackgroundPDFOCRQueue {
                 guard let book = try BookLibrary.find(id, in: reader) else { try store.remove(id); continue }
                 title = book.title
                 var record = try store.load(id)
-                let manifest = book.chapterManifest
-                let available = Set(manifest.compactMap { Self.extractPageNumber(from: $0.title) })
-                let readable = Set(manifest.compactMap { $0.previewSnippet.isEmpty ? nil : Self.extractPageNumber(from: $0.title) })
+                let (available, readable) = Self.pageSets(in: book.chapterManifest)
                 // A process may have stopped after committing a batch but before advancing the cursor.
                 let missing = record.remaining.filter { !available.contains($0 + 1) }.map { $0 + 1 }
                 record.omitted = Set(record.omitted).union(missing).sorted()
@@ -193,8 +182,7 @@ final class BackgroundPDFOCRQueue {
             } catch {
                 retainedStores[id] = store
                 owners[id] = ObjectIdentifier(context.container)
-                activeJobs[id] = .init(id: id, bookTitle: title, completedPages: 0, totalPages: 0, recognizedNewPages: 0,
-                                       status: .failed(message: error.localizedDescription, remaining: [], canRetry: true))
+                activeJobs[id] = Self.failedJob(id: id, title: title, message: error.localizedDescription, canRetry: true)
                 retryActions[id] = { [weak self] in
                     self?.stopInMemory(id)
                     Task { await self?.resumePending(in: context) }
@@ -219,15 +207,9 @@ final class BackgroundPDFOCRQueue {
     }
 
     func enqueue(
-        bookID: UUID,
-        bookTitle: String,
-        pdfData: Data,
-        remainingPageIndices: [Int],
-        totalPDFPages: Int,
-        modelContext: ModelContext,
-        batchSize: Int = 8,
-        previouslyRecognized: Int = 0,
-        omittedLegacyPages: [Int] = []
+        bookID: UUID, bookTitle: String, pdfData: Data, remainingPageIndices: [Int],
+        totalPDFPages: Int, modelContext: ModelContext, batchSize: Int = 8,
+        previouslyRecognized: Int = 0, omittedLegacyPages: [Int] = []
     ) {
         guard !remainingPageIndices.isEmpty else { return }
         start(bookID, title: bookTitle, input: .memory(pdfData),
@@ -242,9 +224,8 @@ final class BackgroundPDFOCRQueue {
         jobTokens[id] = generation
         owners[id] = ObjectIdentifier(context.container)
         retainedStores[id] = input.store
-        activeJobs[id] = PDFOCRJobProgress(id: id, bookTitle: title,
-            completedPages: record.total - record.remaining.count - record.omitted.count, totalPages: record.total,
-            recognizedNewPages: record.recognized, omittedLegacyPages: record.omitted)
+        activeJobs[id] = PDFOCRJobProgress(id: id, bookTitle: title, completedPages: Self.completedCount(for: record),
+            totalPages: record.total, recognizedNewPages: record.recognized, omittedLegacyPages: record.omitted)
         if record.noReadableText {
             offerBlankRetry(id, title: title, input: input, record: record, context: context, batchSize: batchSize)
             return
@@ -274,7 +255,7 @@ final class BackgroundPDFOCRQueue {
                     next.remaining.removeFirst(pages.count)
                     try input.store?.save(next, for: id)
                     cursor = next
-                    self.activeJobs[id]?.completedPages = cursor.total - cursor.remaining.count - cursor.omitted.count
+                    self.activeJobs[id]?.completedPages = Self.completedCount(for: cursor)
                     self.activeJobs[id]?.recognizedNewPages = cursor.recognized
                 }
                 guard !token.isCancelled else { return }
@@ -374,9 +355,27 @@ final class BackgroundPDFOCRQueue {
             retainedStores[bookID] = nil
         } catch {
             retainedStores[bookID] = store
-            activeJobs[bookID] = .init(id: bookID, bookTitle: title, completedPages: 0, totalPages: 0,
-                recognizedNewPages: 0, status: .failed(message: error.localizedDescription, remaining: [], canRetry: false))
+            activeJobs[bookID] = Self.failedJob(id: bookID, title: title, message: error.localizedDescription, canRetry: false)
         }
+    }
+
+    private nonisolated static func pageSets(in manifest: [BookChapterMeta]) -> (available: Set<Int>, readable: Set<Int>) {
+        var available = Set<Int>(), readable = Set<Int>()
+        for chapter in manifest {
+            guard let page = extractPageNumber(from: chapter.title) else { continue }
+            available.insert(page)
+            if !chapter.previewSnippet.isEmpty { readable.insert(page) }
+        }
+        return (available, readable)
+    }
+
+    private static func completedCount(for record: PDFOCRJobStore.Record) -> Int {
+        record.total - record.remaining.count - record.omitted.count
+    }
+
+    private static func failedJob(id: UUID, title: String, message: String, canRetry: Bool) -> PDFOCRJobProgress {
+        PDFOCRJobProgress(id: id, bookTitle: title, completedPages: 0, totalPages: 0, recognizedNewPages: 0,
+                          status: .failed(message: message, remaining: [], canRetry: canRetry))
     }
 
     func dismissFinished(bookID: UUID) {
@@ -419,28 +418,21 @@ final class BackgroundPDFOCRQueue {
         return (merged, true)
     }
 
-    enum PageTitleStyle: Sendable {
-        case english
-        case simplifiedChinese
-        case traditionalChinese
-        case japanese
+    enum PageTitleStyle: CaseIterable, Sendable {
+        case english, simplifiedChinese, traditionalChinese, japanese
 
         func format(page: Int) -> String {
             switch self {
-            case .english: return "Page \(page)"
-            case .simplifiedChinese: return "第 \(page) 页"
-            case .traditionalChinese: return "第 \(page) 頁"
-            case .japanese: return "\(page) ページ"
+            case .english: "Page \(page)"
+            case .simplifiedChinese: "第 \(page) 页"
+            case .traditionalChinese: "第 \(page) 頁"
+            case .japanese: "\(page) ページ"
             }
         }
 
         static func detect(from title: String) -> PageTitleStyle? {
             guard let page = BackgroundPDFOCRQueue.extractPageNumber(from: title) else { return nil }
-            if title == "Page \(page)" { return .english }
-            if title == "第 \(page) 页" { return .simplifiedChinese }
-            if title == "第 \(page) 頁" { return .traditionalChinese }
-            if title == "\(page) ページ" { return .japanese }
-            return nil
+            return allCases.first { $0.format(page: page) == title }
         }
     }
 

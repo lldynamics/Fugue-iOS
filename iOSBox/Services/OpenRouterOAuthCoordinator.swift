@@ -41,18 +41,15 @@ final class OpenRouterOAuthCoordinator: NSObject, ASWebAuthenticationPresentatio
         let challenge: String
     }
 
+    private nonisolated static func secureRandomData(byteCount: Int, fallback: () -> String) -> Data {
+        var bytes = [UInt8](repeating: 0, count: byteCount)
+        return SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess
+            ? Data(bytes) : Data(fallback().utf8)
+    }
+
     nonisolated static func generatePKCEPair() -> PKCEPair {
-        var randomBytes = [UInt8](repeating: 0, count: 32)
-        let status = SecRandomCopyBytes(kSecRandomDefault, randomBytes.count, &randomBytes)
-        let seedData: Data
-        if status == errSecSuccess {
-            seedData = Data(randomBytes)
-        } else {
-            seedData = Data((UUID().uuidString + UUID().uuidString).utf8)
-        }
-        let verifier = base64URLEncode(seedData)
-        let digest = SHA256.hash(data: Data(verifier.utf8))
-        let challenge = base64URLEncode(Data(digest))
+        let verifier = base64URLEncode(secureRandomData(byteCount: 32) { UUID().uuidString + UUID().uuidString })
+        let challenge = base64URLEncode(Data(SHA256.hash(data: Data(verifier.utf8))))
         return PKCEPair(verifier: verifier, challenge: challenge)
     }
 
@@ -64,10 +61,7 @@ final class OpenRouterOAuthCoordinator: NSObject, ASWebAuthenticationPresentatio
     }
 
     nonisolated static func generateStateNonce() -> String {
-        var randomBytes = [UInt8](repeating: 0, count: 16)
-        let status = SecRandomCopyBytes(kSecRandomDefault, randomBytes.count, &randomBytes)
-        let data = (status == errSecSuccess) ? Data(randomBytes) : Data(UUID().uuidString.utf8)
-        return base64URLEncode(data)
+        base64URLEncode(secureRandomData(byteCount: 16) { UUID().uuidString })
     }
 
     nonisolated static func buildAuthorizationURL(
@@ -93,23 +87,15 @@ final class OpenRouterOAuthCoordinator: NSObject, ASWebAuthenticationPresentatio
         return components?.url
     }
 
-    nonisolated static func extractAuthorizationCode(
-        from callbackURL: URL,
-        expectedState: String? = nil
-    ) -> String? {
-        guard let components = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false) else { return nil }
-        guard components.scheme?.lowercased() == callbackScheme,
+    nonisolated static func extractAuthorizationCode(from callbackURL: URL, expectedState: String? = nil) -> String? {
+        guard let components = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false),
+              components.scheme?.lowercased() == callbackScheme,
               components.host?.lowercased() == "openrouter-oauth",
-              components.path.isEmpty || components.path == "/" else {
-            return nil
-        }
-        if let expectedState, !expectedState.isEmpty {
-            let returnedState = components.queryItems?.first(where: { $0.name == "state" })?.value
-            guard returnedState == expectedState else { return nil }
-        }
-        let code = components.queryItems?.first(where: { $0.name == "code" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let code, !code.isEmpty else { return nil }
-        return code
+              components.path.isEmpty || components.path == "/" else { return nil }
+        let queryValue: (String) -> String? = { name in components.queryItems?.first { $0.name == name }?.value }
+        if let expectedState, !expectedState.isEmpty, queryValue("state") != expectedState { return nil }
+        let code = queryValue("code")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return code?.isEmpty == false ? code : nil
     }
 
     nonisolated static func parseKeyExchangeResponse(_ data: Data) throws -> String {
@@ -174,12 +160,17 @@ final class OpenRouterOAuthCoordinator: NSObject, ASWebAuthenticationPresentatio
         return URLSession(configuration: config, delegate: SameOriginRedirectDelegate.shared, delegateQueue: nil)
     }
 
+    private func clearActiveSession(matching token: UUID? = nil, cancelSession: Bool = false) {
+        if let token, activeSessionToken != token { return }
+        if cancelSession { activeSession?.cancel() }
+        activeSession = nil
+        activeGate = nil
+        activeSessionToken = nil
+    }
+
     func authorize() async throws -> String {
         activeGate?.resume(with: .failure(OpenRouterOAuthError.cancelled))
-        activeGate = nil
-        activeSession?.cancel()
-        activeSession = nil
-        activeSessionToken = nil
+        clearActiveSession(cancelSession: true)
 
         let pkce = Self.generatePKCEPair()
         let stateNonce = Self.generateStateNonce()
@@ -199,47 +190,30 @@ final class OpenRouterOAuthCoordinator: NSObject, ASWebAuthenticationPresentatio
                     callbackURLScheme: Self.callbackScheme
                 ) { [weak self] url, error in
                     Task { @MainActor in
-                        if self?.activeSessionToken == sessionToken {
-                            self?.activeSession = nil
-                            self?.activeGate = nil
-                            self?.activeSessionToken = nil
-                        }
-                        if let authErr = error as? ASWebAuthenticationSessionError,
-                           authErr.code == .canceledLogin {
+                        self?.clearActiveSession(matching: sessionToken)
+                        if let authErr = error as? ASWebAuthenticationSessionError, authErr.code == .canceledLogin {
                             gate.resume(with: .failure(OpenRouterOAuthError.cancelled))
-                            return
-                        }
-                        if let error {
+                        } else if let error {
                             gate.resume(with: .failure(OpenRouterOAuthError.exchangeFailed(error.localizedDescription)))
-                            return
-                        }
-                        guard let url else {
+                        } else if let url {
+                            gate.resume(with: .success(url))
+                        } else {
                             gate.resume(with: .failure(OpenRouterOAuthError.missingCallbackCode))
-                            return
                         }
-                        gate.resume(with: .success(url))
                     }
                 }
                 session.presentationContextProvider = self
                 session.prefersEphemeralWebBrowserSession = false
                 self.activeSession = session
                 if !session.start() {
-                    if self.activeSessionToken == sessionToken {
-                        self.activeSession = nil
-                        self.activeGate = nil
-                        self.activeSessionToken = nil
-                    }
+                    self.clearActiveSession(matching: sessionToken)
                     gate.resume(with: .failure(OpenRouterOAuthError.exchangeFailed("")))
                 }
             }
         } onCancel: {
             gate.resume(with: .failure(CancellationError()))
             Task { @MainActor [weak self] in
-                guard let self, self.activeSessionToken == sessionToken else { return }
-                self.activeSession?.cancel()
-                self.activeSession = nil
-                self.activeGate = nil
-                self.activeSessionToken = nil
+                self?.clearActiveSession(matching: sessionToken, cancelSession: true)
             }
         }
 
@@ -301,15 +275,7 @@ final class OpenRouterOAuthCoordinator: NSObject, ASWebAuthenticationPresentatio
 
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        if let activeWindow = scenes
-            .first(where: { $0.activationState == .foregroundActive })?
-            .windows
-            .first(where: { $0.isKeyWindow }) {
-            return activeWindow
-        }
-        if let anyWindow = scenes.flatMap(\.windows).first {
-            return anyWindow
-        }
-        return ASPresentationAnchor()
+        return scenes.first { $0.activationState == .foregroundActive }?.windows.first { $0.isKeyWindow }
+            ?? scenes.flatMap(\.windows).first ?? ASPresentationAnchor()
     }
 }

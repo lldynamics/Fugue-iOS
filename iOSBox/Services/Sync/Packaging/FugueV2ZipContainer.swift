@@ -35,6 +35,7 @@ final class ZIPFoundationContainerWriter: FugueV2ArchiveContainerWriter {
                 uncompressedSize: byteCount,
                 compressionMethod: method
             ) { position, size in
+                try Task.checkCancellation()
                 let start = Int(position)
                 let end = min(start + size, data.count)
                 return data.subdata(in: start..<end)
@@ -82,20 +83,32 @@ final class ZIPFoundationContainerReader: FugueV2ArchiveContainerReader {
         paths
     }
 
-    func readEntry(path: String) throws -> Data? {
+    func entry(at path: String) throws -> Entry? {
         guard let entry = entries[path] else { return nil }
         let limit = min(remainingBytes, path == FugueV2Constants.kdfFileName ? 4096 : remainingBytes)
         guard entry.type == .file, entry.uncompressedSize <= UInt64(limit) else { throw BackupError.fileTooLarge }
+        return entry
+    }
+
+    func extract(_ entry: Entry, consume: (Data) throws -> Void) throws {
+        guard entry.uncompressedSize <= UInt64(remainingBytes) else { throw BackupError.fileTooLarge }
+        let byteCount = Int(entry.uncompressedSize)
+        var extracted = 0
+        let checksum = try archive.extract(entry) { chunk in
+            try Task.checkCancellation()
+            guard chunk.count <= byteCount - extracted else { throw BackupError.fileTooLarge }
+            try consume(chunk)
+            extracted += chunk.count
+        }
+        guard checksum == entry.checksum, extracted == byteCount else { throw BackupError.unrecognizedFormat }
+        remainingBytes -= extracted
+    }
+
+    func readEntry(path: String) throws -> Data? {
+        guard let entry = try entry(at: path) else { return nil }
         var collected = Data()
         collected.reserveCapacity(Int(min(entry.uncompressedSize, 4 * 1024 * 1024)))
-        let checksum = try archive.extract(entry) { chunk in
-            guard chunk.count <= limit - collected.count else { throw BackupError.fileTooLarge }
-            collected.append(chunk)
-        }
-        guard checksum == entry.checksum, collected.count == entry.uncompressedSize else {
-            throw BackupError.unrecognizedFormat
-        }
-        remainingBytes -= collected.count
+        try extract(entry) { collected.append($0) }
         return collected
     }
 }

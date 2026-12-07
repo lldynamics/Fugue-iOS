@@ -150,11 +150,9 @@ final class S3SyncChannel {
             cacheScope = FugueV2S3SyncEngine.cacheScope(for: config)
         }
 
-        let backgroundGuard = CloudSyncBackgroundGuard()
-        if trigger == .background {
-            backgroundGuard.beginSystemTask(named: "FugueS3AutoSync")
-        }
-        defer { backgroundGuard.finish() }
+        isSyncing = true
+        lastError = nil
+        defer { isSyncing = false }
 
         let syncTask = Task<CloudSyncDecision, Never> { @MainActor in
             await self.performSync(
@@ -167,12 +165,7 @@ final class S3SyncChannel {
                 now: now
             )
         }
-        backgroundGuard.attachTask(syncTask)
-        return await withTaskCancellationHandler {
-            await syncTask.value
-        } onCancel: {
-            syncTask.cancel()
-        }
+        return await trigger.waitForSync(syncTask, backgroundName: "FugueS3AutoSync")
     }
 
     private func performSync(
@@ -184,36 +177,35 @@ final class S3SyncChannel {
         context: ModelContext,
         now: Date
     ) async -> CloudSyncDecision {
-        isSyncing = true
-        lastError = nil
-        defer { isSyncing = false }
-
         let targetGeneration = localChangeGeneration
         let localDirty = hasLocalChangesPending
 
         do {
+            try flushPendingDeletionsIfNeeded(in: context)
             let remoteMeta = try await transport.headObject(relativePath: FugueV2Constants.manifestEncryptedFileName)
             let remoteETag = remoteMeta.etag?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let knownETag = lastRemoteETag.trimmingCharacters(in: .whitespacesAndNewlines)
             let remoteChanged = remoteMeta.exists && (remoteETag.isEmpty || knownETag.isEmpty || remoteETag != knownETag)
 
-            let decision: CloudSyncDecision
-            if !remoteMeta.exists {
-                decision = (localDirty || trigger == .manualSmart || lastSyncAt == nil) ? .pushOnly : .upToDate
-            } else if remoteChanged && (localDirty || trigger == .manualSmart) {
-                decision = .pullMergeThenPush
-            } else if remoteChanged {
-                decision = .pullThenMerge
-            } else if localDirty || trigger == .manualSmart {
-                decision = .pushOnly
-            } else {
-                decision = .upToDate
+            let decision = CloudSyncDecisionPolicy.decide(
+                trigger: trigger,
+                remoteExists: remoteMeta.exists,
+                remoteChanged: remoteChanged,
+                hasStrongValidators: !remoteETag.isEmpty && !knownETag.isEmpty,
+                requireStrongValidators: false,
+                manualForcesPushOnRemoteChange: true,
+                localDirty: localDirty,
+                lastSyncAt: trigger == .manualSmart ? nil : lastSyncAt,
+                cooldownSeconds: TimeInterval(autoSyncIntervalMinutes * 60),
+                now: now
+            )
+
+            if decision == .skipCooldown {
+                return .skipCooldown
             }
 
             if decision == .upToDate {
-                lastSyncAt = now
-                defaults.set(now.timeIntervalSince1970, forKey: StorageKeys.lastSyncEpoch)
-                lastSummary = String(localized: "云端与本机已是最新状态。")
+                recordCompletion(now: now, manifestETag: nil, targetGeneration: nil, summary: String(localized: "云端与本机已是最新状态。"))
                 return .upToDate
             }
 
@@ -222,27 +214,17 @@ final class S3SyncChannel {
             var cachedKey: FugueV2S3SyncEngine.DerivedKeyContext? = nil
 
             if decision == .pullThenMerge || decision == .pullMergeThenPush {
-                let staging = BackupBlobStaging()
-                let pulled = try await FugueV2S3SyncEngine.pullPayload(
-                    password: passphrase,
+                let pulled = try await pullAndApply(
+                    passphrase: passphrase,
                     transport: transport,
-                    casStore: staging.store,
-                    reusableStore: casStore,
-                    coldCache: coldCache,
-                    coldCacheScope: cacheScope,
-                    cachedKey: cachedKey
+                    cacheScope: cacheScope,
+                    casStore: casStore,
+                    cachedKey: cachedKey,
+                    context: context
                 )
+                pulledCount = pulled.changedCount
                 cachedKey = pulled.derivedKey
                 expectedETag = pulled.manifestETag
-                let summary = try changeTracker.withRemoteMergeSuppressed {
-                    try EncryptedBackupService.applyDecryptedPayload(
-                        pulled.payload,
-                        to: context,
-                        tombstonePolicy: .enforce(.shared),
-                        staging: staging
-                    )
-                }
-                pulledCount = summary.conversations + summary.restoredConversations + summary.books
                 if let etag = pulled.manifestETag {
                     lastRemoteETag = etag
                 }
@@ -258,18 +240,20 @@ final class S3SyncChannel {
                     cachedKey: cachedKey,
                     context: context
                 )
-                if let etag = report.manifestETag {
-                    lastRemoteETag = etag
-                }
-                changeTracker.markSynced(upTo: targetGeneration)
-                lastSummary = String(localized: "同步完成：合并 \(pulledCount) 项，上传 \(report.uploadedBlobs) 个新对象（复用 \(report.skippedBlobs) 个）。")
+                recordCompletion(
+                    now: now,
+                    manifestETag: report.manifestETag,
+                    targetGeneration: targetGeneration,
+                    summary: String(localized: "同步完成：合并 \(pulledCount) 项，上传 \(report.uploadedBlobs) 个新对象（复用 \(report.skippedBlobs) 个）。")
+                )
             } else {
-                changeTracker.markSynced(upTo: targetGeneration)
-                lastSummary = String(localized: "已拉取并合并云端更新（\(pulledCount) 项）。")
+                recordCompletion(
+                    now: now,
+                    manifestETag: nil,
+                    targetGeneration: targetGeneration,
+                    summary: String(localized: "已拉取并合并云端更新（\(pulledCount) 项）。")
+                )
             }
-
-            lastSyncAt = now
-            defaults.set(now.timeIntervalSince1970, forKey: StorageKeys.lastSyncEpoch)
             return decision
         } catch is CancellationError {
             return .skipCooldown
@@ -278,6 +262,57 @@ final class S3SyncChannel {
             lastError = error.localizedDescription
             return .skipCooldown
         }
+    }
+
+    private func flushPendingDeletionsIfNeeded(in context: ModelContext) throws {
+        if !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
+            try PendingSyncDeletions.flush(in: context.container, to: .shared)
+        }
+    }
+
+    private func pullAndApply(
+        passphrase: String,
+        transport: any SyncObjectTransport,
+        cacheScope: String,
+        casStore: CASBlobStore,
+        cachedKey: FugueV2S3SyncEngine.DerivedKeyContext?,
+        context: ModelContext
+    ) async throws -> (changedCount: Int, derivedKey: FugueV2S3SyncEngine.DerivedKeyContext, manifestETag: String?) {
+        let staging = BackupBlobStaging()
+        let pulled = try await FugueV2S3SyncEngine.pullPayload(
+            password: passphrase,
+            transport: transport,
+            casStore: staging.store,
+            reusableStore: casStore,
+            coldCache: coldCache,
+            coldCacheScope: cacheScope,
+            cachedKey: cachedKey
+        )
+        let summary = try changeTracker.applyRemotePayload(
+            pulled.payload,
+            to: context,
+            staging: staging,
+            refreshOnlyWhenChanged: true
+        )
+        let changedCount = summary.conversations + summary.restoredConversations + summary.books
+        return (changedCount, pulled.derivedKey, pulled.manifestETag)
+    }
+
+    private func recordCompletion(
+        now: Date,
+        manifestETag: String?,
+        targetGeneration: UInt64?,
+        summary: String
+    ) {
+        if let manifestETag {
+            lastRemoteETag = manifestETag
+        }
+        if let targetGeneration {
+            changeTracker.markSynced(upTo: targetGeneration)
+        }
+        lastSyncAt = now
+        defaults.set(now.timeIntervalSince1970, forKey: StorageKeys.lastSyncEpoch)
+        lastSummary = summary
     }
 
     private func pushWithConflictRetry(
@@ -310,26 +345,16 @@ final class S3SyncChannel {
             } catch S3SyncError.preconditionFailed where attempt == 0 {
                 FugueLog.sync.notice("S3 manifest ETag conflict detected; pulling and merging before retry")
                 // Another device published a newer revision concurrently: pull & merge before retrying push.
-                let staging = BackupBlobStaging()
-                let pulled = try await FugueV2S3SyncEngine.pullPayload(
-                    password: passphrase,
+                let pulled = try await pullAndApply(
+                    passphrase: passphrase,
                     transport: transport,
-                    casStore: staging.store,
-                    reusableStore: casStore,
-                    coldCache: coldCache,
-                    coldCacheScope: cacheScope,
-                    cachedKey: activeKey
+                    cacheScope: cacheScope,
+                    casStore: casStore,
+                    cachedKey: activeKey,
+                    context: context
                 )
                 activeKey = pulled.derivedKey
                 currentExpected = pulled.manifestETag
-                _ = try changeTracker.withRemoteMergeSuppressed {
-                    try EncryptedBackupService.applyDecryptedPayload(
-                        pulled.payload,
-                        to: context,
-                        tombstonePolicy: .enforce(.shared),
-                        staging: staging
-                    )
-                }
             }
         }
         throw S3SyncError.preconditionFailed
@@ -343,6 +368,14 @@ final class S3SyncChannel {
         in context: ModelContext
     ) async throws -> String {
         guard !isSyncing else { return String(localized: "正在同步中") }
+        guard !AppLockController.shared.effectiveIsLocked() else {
+            throw WebDAVSyncError.credentialRestorePending
+        }
+        if !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
+            guard PersistenceController.canCommitUserData(in: context) else {
+                return String(localized: "正在同步中")
+            }
+        }
         let transport = try S3SyncTransport(config: config, accessKeyID: accessKey, secretAccessKey: secretKey)
         let cacheScope = FugueV2S3SyncEngine.cacheScope(for: config)
         isSyncing = true
@@ -351,33 +384,24 @@ final class S3SyncChannel {
 
         let targetGeneration = localChangeGeneration
         do {
+            try flushPendingDeletionsIfNeeded(in: context)
             let remoteMeta = try await transport.headObject(relativePath: FugueV2Constants.manifestEncryptedFileName)
             var pulledCount = 0
             var expectedETag: String? = nil
             var cachedKey: FugueV2S3SyncEngine.DerivedKeyContext? = nil
 
             if remoteMeta.exists {
-                let staging = BackupBlobStaging()
-                let pulled = try await FugueV2S3SyncEngine.pullPayload(
-                    password: passphrase,
+                let pulled = try await pullAndApply(
+                    passphrase: passphrase,
                     transport: transport,
-                    casStore: staging.store,
-                    reusableStore: .shared,
-                    coldCache: coldCache,
-                    coldCacheScope: cacheScope,
-                    cachedKey: cachedKey
+                    cacheScope: cacheScope,
+                    casStore: .shared,
+                    cachedKey: cachedKey,
+                    context: context
                 )
+                pulledCount = pulled.changedCount
                 cachedKey = pulled.derivedKey
                 expectedETag = pulled.manifestETag
-                let summary = try changeTracker.withRemoteMergeSuppressed {
-                    try EncryptedBackupService.applyDecryptedPayload(
-                        pulled.payload,
-                        to: context,
-                        tombstonePolicy: .enforce(.shared),
-                        staging: staging
-                    )
-                }
-                pulledCount = summary.conversations + summary.restoredConversations + summary.books
             }
 
             let report = try await pushWithConflictRetry(
@@ -389,15 +413,13 @@ final class S3SyncChannel {
                 cachedKey: cachedKey,
                 context: context
             )
-            let now = Date()
-            lastSyncAt = now
-            defaults.set(now.timeIntervalSince1970, forKey: StorageKeys.lastSyncEpoch)
-            if let etag = report.manifestETag {
-                lastRemoteETag = etag
-            }
-            changeTracker.markSynced(upTo: targetGeneration)
             let msg = String(localized: "同步完成：合并 \(pulledCount) 项，上传 \(report.uploadedBlobs) 个新对象（复用 \(report.skippedBlobs) 个）。")
-            lastSummary = msg
+            recordCompletion(
+                now: Date(),
+                manifestETag: report.manifestETag,
+                targetGeneration: targetGeneration,
+                summary: msg
+            )
             return msg
         } catch {
             FugueLog.sync.error("S3 smartSync failed: \(EndpointRedactor.redactSecrets(in: error.localizedDescription), privacy: .public)")

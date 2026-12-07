@@ -43,7 +43,7 @@ enum ArenaSynthesis {
                 + ($0.assistanceMetadata.isExcludedFromContext ? ["excluded"] : [])
         }
         let data = (try? JSONEncoder().encode(snapshot)) ?? Data()
-        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return SHA256.hash(data: data).lowercaseHexString()
     }
 
     static func isCurrent(_ summary: ChatMessage, in messages: [ChatMessage]) -> Bool {

@@ -84,22 +84,14 @@ enum PersistenceController {
             }
             if isExplicitCorruptionError(current) {
                 sawExplicitCorruption = true
-            } else if current.domain.contains("SwiftData") {
-                needsOnDiskIntegrityVerification = true
-            } else if current.domain == NSCocoaErrorDomain,
-                      current.code == NSFileReadCorruptFileError ||
-                      (NSPersistentStoreInvalidTypeError...NSInferredMappingModelError).contains(current.code) {
+            } else if current.domain.contains("SwiftData")
+                || (current.domain == NSCocoaErrorDomain && (current.code == NSFileReadCorruptFileError
+                    || (NSPersistentStoreInvalidTypeError...NSInferredMappingModelError).contains(current.code))) {
                 needsOnDiskIntegrityVerification = true
             }
         }
 
-        if sawExplicitCorruption {
-            return true
-        }
-        if needsOnDiskIntegrityVerification, let storeURL {
-            return isSQLiteStoreCorrupted(at: storeURL)
-        }
-        return false
+        return sawExplicitCorruption || (needsOnDiskIntegrityVerification && storeURL.map(isSQLiteStoreCorrupted) == true)
     }
 
     private static func extractMirroredErrors(from value: Any, depth: Int = 0) -> [NSError] {
@@ -128,98 +120,61 @@ enum PersistenceController {
     }
 
     private static let transientSQLiteBaseCodes: Set<Int> = [
-        Int(SQLITE_PERM),      // 3
-        Int(SQLITE_ABORT),     // 4
-        Int(SQLITE_BUSY),      // 5
-        Int(SQLITE_LOCKED),    // 6
-        Int(SQLITE_NOMEM),     // 7
-        Int(SQLITE_READONLY),  // 8
-        Int(SQLITE_INTERRUPT), // 9
-        Int(SQLITE_IOERR),     // 10
-        Int(SQLITE_FULL),      // 13
-        Int(SQLITE_CANTOPEN),  // 14
-        Int(SQLITE_PROTOCOL),  // 15
-        Int(SQLITE_AUTH)       // 23
+        Int(SQLITE_PERM), Int(SQLITE_ABORT), Int(SQLITE_BUSY), Int(SQLITE_LOCKED),
+        Int(SQLITE_NOMEM), Int(SQLITE_READONLY), Int(SQLITE_INTERRUPT), Int(SQLITE_IOERR),
+        Int(SQLITE_FULL), Int(SQLITE_CANTOPEN), Int(SQLITE_PROTOCOL), Int(SQLITE_AUTH)
     ]
+    private static let transientCocoaCodes: Set<Int> = [
+        NSFileLockingError, NSFileReadNoPermissionError, NSFileWriteNoPermissionError,
+        NSFileWriteOutOfSpaceError, NSFileWriteVolumeReadOnlyError,
+        134090, // NSPersistentStoreTimeoutError
+        134120  // NSMigrationCancelledError
+    ]
+    private static let transientPOSIXCodes: Set<Int> = [
+        Int(EPERM), Int(EIO), Int(ENOMEM), Int(EACCES), Int(EBUSY), Int(ENOSPC), Int(EROFS), Int(EAGAIN)
+    ]
+    private static let transientPhrases = [
+        "database is locked", "database table is locked", "database or disk is full",
+        "no space left on device", "out of space", "attempt to write a readonly database"
+    ]
+    private static let corruptionPhrases = [
+        "database disk image is malformed", "file is not a database", "malformed database schema",
+        "sqlite_corrupt", "sqlite_notadb"
+    ]
+    private static let sqliteMagic = Data("SQLite format 3\0".utf8)
+
+    private static func embeddedSQLiteBaseCode(in nsError: NSError) -> Int? {
+        (nsError.userInfo["NSSQLiteErrorDomain"] as? NSNumber).map { $0.intValue & 0xFF }
+    }
+
+    private static func isSQLiteCorruptionCode<T: BinaryInteger>(_ code: T) -> Bool {
+        let base = Int(code) & 0xFF
+        return base == Int(SQLITE_CORRUPT) || base == Int(SQLITE_NOTADB)
+    }
 
     private static func isTransientOrEnvironmentalError(_ nsError: NSError) -> Bool {
-        if let embeddedSQLite = (nsError.userInfo["NSSQLiteErrorDomain"] as? NSNumber)?.intValue {
-            let baseCode = embeddedSQLite & 0xFF
-            if transientSQLiteBaseCodes.contains(baseCode) {
-                return true
-            }
-        }
-
-        switch nsError.domain {
-        case NSCocoaErrorDomain:
-            let transientCodes: Set<Int> = [
-                NSFileLockingError,                  // 255
-                NSFileReadNoPermissionError,         // 257
-                NSFileWriteNoPermissionError,        // 513
-                NSFileWriteOutOfSpaceError,          // 640
-                NSFileWriteVolumeReadOnlyError,      // 642
-                134090,                              // NSPersistentStoreTimeoutError
-                134120                               // NSMigrationCancelledError
-            ]
-            if transientCodes.contains(nsError.code) { return true }
-        case NSPOSIXErrorDomain:
-            let transientPOSIX: Set<Int> = [
-                Int(EPERM),   // 1
-                Int(EIO),     // 5
-                Int(ENOMEM),  // 12
-                Int(EACCES),  // 13
-                Int(EBUSY),   // 16
-                Int(ENOSPC),  // 28
-                Int(EROFS),   // 30
-                Int(EAGAIN)   // 35
-            ]
-            if transientPOSIX.contains(nsError.code) { return true }
-        case "NSSQLiteErrorDomain":
-            let baseCode = nsError.code & 0xFF
-            if transientSQLiteBaseCodes.contains(baseCode) { return true }
-        default:
-            break
-        }
-
-        let combinedMessage = errorDiagnosticText(nsError)
-        let transientPhrases = [
-            "database is locked",
-            "database table is locked",
-            "database or disk is full",
-            "no space left on device",
-            "out of space",
-            "attempt to write a readonly database"
-        ]
-        if transientPhrases.contains(where: { combinedMessage.contains($0) }) {
+        if let baseCode = embeddedSQLiteBaseCode(in: nsError), transientSQLiteBaseCodes.contains(baseCode) {
             return true
         }
-        return false
+        switch nsError.domain {
+        case NSCocoaErrorDomain where transientCocoaCodes.contains(nsError.code): return true
+        case NSPOSIXErrorDomain where transientPOSIXCodes.contains(nsError.code): return true
+        case "NSSQLiteErrorDomain" where transientSQLiteBaseCodes.contains(nsError.code & 0xFF): return true
+        default: break
+        }
+        let combinedMessage = errorDiagnosticText(nsError)
+        return transientPhrases.contains(where: { combinedMessage.contains($0) })
     }
 
     private static func isExplicitCorruptionError(_ nsError: NSError) -> Bool {
-        if let embeddedSQLite = (nsError.userInfo["NSSQLiteErrorDomain"] as? NSNumber)?.intValue {
-            let baseCode = embeddedSQLite & 0xFF
-            if baseCode == Int(SQLITE_CORRUPT) || baseCode == Int(SQLITE_NOTADB) {
-                return true
-            }
-        }
-        if nsError.domain == "NSSQLiteErrorDomain" {
-            let baseCode = nsError.code & 0xFF
-            // 11 = SQLITE_CORRUPT, 26 = SQLITE_NOTADB
-            if baseCode == 11 || baseCode == 26 { return true }
-        }
-        let combinedMessage = errorDiagnosticText(nsError)
-        let corruptionPhrases = [
-            "database disk image is malformed",
-            "file is not a database",
-            "malformed database schema",
-            "sqlite_corrupt",
-            "sqlite_notadb"
-        ]
-        if corruptionPhrases.contains(where: { combinedMessage.contains($0) }) {
+        if let baseCode = embeddedSQLiteBaseCode(in: nsError), isSQLiteCorruptionCode(baseCode) {
             return true
         }
-        return false
+        if nsError.domain == "NSSQLiteErrorDomain", isSQLiteCorruptionCode(nsError.code) {
+            return true
+        }
+        let combinedMessage = errorDiagnosticText(nsError)
+        return corruptionPhrases.contains(where: { combinedMessage.contains($0) })
     }
 
     private static func errorDiagnosticText(_ nsError: NSError) -> String {
@@ -232,62 +187,37 @@ enum PersistenceController {
     /// Verifies on-disk SQLite integrity in read-only mode so generic `SwiftData` container errors
     /// caused by transient lock contention or low disk space never quarantine a healthy user store.
     static func isSQLiteStoreCorrupted(at storeURL: URL) -> Bool {
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: storeURL.path) else { return false }
+        guard FileManager.default.fileExists(atPath: storeURL.path) else { return false }
 
-        let sqliteMagic = Data("SQLite format 3\0".utf8)
         do {
             let handle = try FileHandle(forReadingFrom: storeURL)
             defer { try? handle.close() }
-            guard let header = try handle.read(upToCount: sqliteMagic.count) else {
-                // Empty 0-byte placeholder file is not confirmed corruption.
-                return false
-            }
-            if header.isEmpty { return false }
-            if header.count < sqliteMagic.count || header != sqliteMagic {
-                return true
-            }
+            // Empty 0-byte placeholder file is not confirmed corruption.
+            guard let header = try handle.read(upToCount: sqliteMagic.count), !header.isEmpty else { return false }
+            if header != sqliteMagic { return true }
         } catch {
             // Permission or file lock error while probing header: treat as non-corrupt.
             return false
         }
 
         var db: OpaquePointer?
-        let openFlags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX
-        let openRC = sqlite3_open_v2(storeURL.path, &db, openFlags, nil)
-        defer {
-            if let db { sqlite3_close_v2(db) }
-        }
-        let baseOpenRC = openRC & 0xFF
-        if baseOpenRC == SQLITE_CORRUPT || baseOpenRC == SQLITE_NOTADB {
-            return true
-        }
-        guard openRC == SQLITE_OK, let db else {
-            return false
-        }
+        let openRC = sqlite3_open_v2(storeURL.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil)
+        defer { if let db { sqlite3_close_v2(db) } }
+        if isSQLiteCorruptionCode(openRC) { return true }
+        guard openRC == SQLITE_OK, let db else { return false }
 
         sqlite3_busy_timeout(db, 100)
 
         var stmt: OpaquePointer?
+        defer { if let stmt { sqlite3_finalize(stmt) } }
         let prepRC = sqlite3_prepare_v2(db, "PRAGMA quick_check(1);", -1, &stmt, nil)
-        let basePrepRC = prepRC & 0xFF
-        if basePrepRC == SQLITE_CORRUPT || basePrepRC == SQLITE_NOTADB {
-            if let stmt { sqlite3_finalize(stmt) }
-            return true
-        }
-        guard prepRC == SQLITE_OK, let stmt else {
-            if let stmt { sqlite3_finalize(stmt) }
-            return false
-        }
-        defer { sqlite3_finalize(stmt) }
+        if isSQLiteCorruptionCode(prepRC) { return true }
+        guard prepRC == SQLITE_OK, let prepared = stmt else { return false }
 
-        let stepRC = sqlite3_step(stmt)
-        let baseStepRC = stepRC & 0xFF
-        if baseStepRC == SQLITE_CORRUPT || baseStepRC == SQLITE_NOTADB {
-            return true
-        }
+        let stepRC = sqlite3_step(prepared)
+        if isSQLiteCorruptionCode(stepRC) { return true }
         if stepRC == SQLITE_ROW {
-            let verdict = sqlite3_column_text(stmt, 0).map { String(cString: $0) } ?? ""
+            let verdict = sqlite3_column_text(prepared, 0).map { String(cString: $0) } ?? ""
             return verdict.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "ok"
         }
         return false

@@ -81,22 +81,21 @@ actor SearchIndexer {
         in container: ModelContainer,
         index overrideIndex: SearchIndexRuntime
     ) async throws {
+        if overrideIndex.hasPublishedSnapshotDuringRebuild { return }
         await attach(container: container)
-        await coalescer.flushNow()
         let isInMemory = container.configurations.allSatisfy(\.isStoredInMemoryOnly)
-        if isInMemory {
-            // In-memory unit test containers often insert/mutate SwiftData objects directly without going
-            // through write-behind events, whereas persistent containers use write-behind incremental sync.
-            let driver = SearchModelDriver(modelContainer: container)
-            try await driver.fullSync(into: overrideIndex, includeConversations: true, includeBooks: true)
+        let ready = await overrideIndex.stateValue(forKey: Self.bootstrapStateKey) == "1"
+        let canRead = ready ? true : try await overrideIndex.hasIndexedDocuments()
+        if !isInMemory, canRead, index === overrideIndex, needsRepair || !ready {
+            await coalescer.scheduleFullRebuild()
             return
         }
-        let state = await overrideIndex.stateValue(forKey: Self.bootstrapStateKey)
-        if needsRepair || state != "1" {
+        await coalescer.flushNow(allowReadsDuringRebuild: canRead)
+        let stillNeedsBootstrap = ready ? false : await overrideIndex.stateValue(forKey: Self.bootstrapStateKey) != "1"
+        if isInMemory || needsRepair || stillNeedsBootstrap {
             let driver = SearchModelDriver(modelContainer: container)
-            if needsRepair { try await overrideIndex.resetGlobalSearchTables() }
-            try await driver.fullSync(into: overrideIndex, includeConversations: true, includeBooks: true)
-            try await overrideIndex.setStateValue("1", forKey: Self.bootstrapStateKey)
+            try await driver.fullSync(into: overrideIndex, includeConversations: true, includeBooks: true,
+                                      force: needsRepair, readyKey: isInMemory ? nil : Self.bootstrapStateKey)
             needsRepair = false
         }
     }
@@ -106,10 +105,8 @@ actor SearchIndexer {
         let driver = SearchModelDriver(modelContainer: container)
         do {
             if batch.fullRebuild || needsRepair {
-                try await index.setStateValue("0", forKey: Self.bootstrapStateKey)
-                try await index.resetGlobalSearchTables()
-                try await driver.fullSync(into: index, includeConversations: true, includeBooks: true)
-                try await index.setStateValue("1", forKey: Self.bootstrapStateKey)
+                try await driver.fullSync(into: index, includeConversations: true, includeBooks: true,
+                                          force: true, readyKey: Self.bootstrapStateKey)
                 needsRepair = false
                 return
             }
@@ -120,6 +117,8 @@ actor SearchIndexer {
                 try await driver.indexChangedMessages(ids, conversationID: conversationID, into: index)
             }
             for id in batch.dirtyBooks { try await driver.extractAndIndexBook(id: id, into: index) }
+        } catch is CancellationError {
+            return
         } catch {
             needsRepair = true
             try? await index.setStateValue("0", forKey: Self.bootstrapStateKey)

@@ -88,6 +88,7 @@ final class CoachTTSPlayer: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayer
                     localeIdentifier: localeIdentifier
                 )
             } catch is CancellationError {
+                guard self.playbackToken == token else { return }
                 self.finishPlayback()
             } catch {
                 guard !Task.isCancelled, self.playbackToken == token else { return }

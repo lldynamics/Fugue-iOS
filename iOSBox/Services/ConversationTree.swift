@@ -85,9 +85,13 @@ enum ConversationTree {
     /// Returns the ordered messages along the currently active branch, including all cards of any
     /// Arena comparison group encountered on the path.
     static func activeMessages(in conversation: Conversation, endingAt leafID: UUID? = nil) -> [ChatMessage] {
-        let sorted = conversation.sortedMessages
+        activeMessages(sorted: conversation.sortedMessages, usesTree: usesTree(conversation),
+                       leafID: leafID ?? conversation.activeLeafMessageID)
+    }
+
+    static func activeMessages(sorted: [ChatMessage], usesTree: Bool, leafID: UUID?) -> [ChatMessage] {
         guard !sorted.isEmpty else { return [] }
-        guard usesTree(conversation) else {
+        guard usesTree else {
             // A judge can summarize an older round after newer turns have been written.
             // Keep its real timestamp while displaying the comparison as one turn.
             let groups = Dictionary(grouping: sorted.filter { $0.comparisonGroupID != nil }, by: \.comparisonGroupID)
@@ -109,9 +113,9 @@ enum ConversationTree {
                 comparisons[.init(groupID: gid, parentID: message.parentMessageID), default: []].append(message)
             }
         }
-        let byID = Dictionary(uniqueKeysWithValues: sorted.map { ($0.id, $0) })
+        let byID = Dictionary(sorted.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         let leaf: ChatMessage
-        if let leafID = leafID ?? conversation.activeLeafMessageID, let found = byID[leafID] {
+        if let leafID, let found = byID[leafID] {
             leaf = found
         } else if let fallback = sorted.last {
             leaf = fallback
@@ -130,13 +134,14 @@ enum ConversationTree {
 
         let path = Array(pathReversed.reversed())
         var result: [ChatMessage] = []
-        var emittedGroups = Set<UUID>()
+        var emittedGroups = Set<ComparisonBranch>()
         var emittedIDs = Set<UUID>()
 
         for node in path {
             if let gid = node.comparisonGroupID {
-                guard emittedGroups.insert(gid).inserted else { continue }
-                let groupMembers = comparisons[.init(groupID: gid, parentID: node.parentMessageID)] ?? []
+                let branchKey = ComparisonBranch(groupID: gid, parentID: node.parentMessageID)
+                guard emittedGroups.insert(branchKey).inserted else { continue }
+                let groupMembers = comparisons[branchKey] ?? []
                 for member in groupMembers where emittedIDs.insert(member.id).inserted {
                     result.append(member)
                 }
@@ -173,12 +178,16 @@ enum ConversationTree {
     /// so SwiftUI message rows don't re-sort the full history per row on every streaming tick.
     static func branchSiblingsMap(in conversation: Conversation) -> [UUID: [ChatMessage]] {
         guard usesTree(conversation) else { return [:] }
+        return branchSiblingsMap(sorted: conversation.sortedMessages)
+    }
+
+    static func branchSiblingsMap(sorted: [ChatMessage]) -> [UUID: [ChatMessage]] {
         struct GroupKey: Hashable {
             let parentID: UUID
             let roleRaw: String
         }
         var grouped: [GroupKey: [ChatMessage]] = [:]
-        for candidate in conversation.sortedMessages where candidate.comparisonGroupID == nil {
+        for candidate in sorted where candidate.comparisonGroupID == nil {
             let key = GroupKey(parentID: candidate.parentMessageID ?? virtualRootID, roleRaw: candidate.roleRaw)
             grouped[key, default: []].append(candidate)
         }
@@ -254,9 +263,8 @@ enum ConversationTree {
 
         var collected: [ChatMessage] = []
         var visited = Set<UUID>()
-        var queue = seeds
-        while let node = queue.first {
-            queue.removeFirst()
+        var queue = seeds[...]
+        while let node = queue.popFirst() {
             guard visited.insert(node.id).inserted else { continue }
             collected.append(node)
             if let children = childrenByParent[node.id] {
@@ -270,7 +278,7 @@ enum ConversationTree {
     static func detachBeforeDeleting(_ message: ChatMessage, in conversation: Conversation) {
         guard usesTree(conversation) else { return }
         let sorted = conversation.sortedMessages
-        let byID = Dictionary(uniqueKeysWithValues: sorted.map { ($0.id, $0) })
+        let byID = Dictionary(sorted.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         var replacementParent = message.parentMessageID ?? virtualRootID
         // Guard against corrupted parent cycles when detaching `message`.
         var ancestorCheck = replacementParent
@@ -286,7 +294,9 @@ enum ConversationTree {
         // If deleting a member of an Arena group that still has other members, only re-parent
         // children onto the surviving winner.
         if let gid = message.comparisonGroupID {
-            let survivors = sorted.filter { $0.comparisonGroupID == gid && $0.id != message.id }
+            let survivors = sorted.filter {
+                $0.comparisonGroupID == gid && $0.parentMessageID == message.parentMessageID && $0.id != message.id
+            }
             if let nextAnchor = survivors.first(where: \.isSelectedInGroup) ?? survivors.first {
                 if !nextAnchor.isSelectedInGroup && !nextAnchor.isSynthesis {
                     nextAnchor.isSelectedInGroup = true
