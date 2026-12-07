@@ -112,4 +112,19 @@ final class SyncTombstonePrecisionTests: XCTestCase {
         XCTAssertEqual(try ModelContext(container).fetch(FetchDescriptor<PersonalMemory>()).map(\.id), [])
         XCTAssertEqual(store.latestDeletion(kind: .memory, id: memory.id), mark.deletedAt)
     }
+
+    func testCapPruningTrimsExpiringTombstonesWhilePreservingIndefiniteTombstones() throws {
+        let dir = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("cap-tombstones.json")
+        let store = SyncTombstoneStore(fileURL: url)
+        let base = Date(timeIntervalSince1970: second)
+        let indefiniteIDs = (0..<5_000).map { _ in UUID() }
+        store.recordDeletions(kind: .conversation, ids: indefiniteIDs, at: base)
+        let expiringIDs = (0..<10_100).map { _ in UUID() }
+        store.recordDeletions(kind: .preset, ids: expiringIDs, at: base.addingTimeInterval(1))
+        let all = try store.allTombstones(now: base.addingTimeInterval(2))
+        XCTAssertEqual(all.filter { $0.kind == .conversation }.count, 5_000)
+        XCTAssertEqual(all.filter { $0.kind == .preset }.count, SyncTombstoneStore.maximumEntries)
+    }
 }

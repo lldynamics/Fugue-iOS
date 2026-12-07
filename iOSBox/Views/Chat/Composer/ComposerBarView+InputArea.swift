@@ -82,33 +82,7 @@ extension ComposerBarView {
     }
 
     func inlineQuoteRow(_ quoted: String) -> some View {
-        HStack(spacing: DS.Spacing.sm) {
-            Capsule()
-                .fill(theme.tintColor.opacity(0.7))
-                .frame(width: 2.5, height: 18)
-                .accessibilityHidden(true)
-            Text(verbatim: quoted)
-                .accessibilityIdentifier("chatComposer.quote")
-                .font(.footnote)
-                .foregroundStyle(DS.Surface.inkSecondary)
-                .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button {
-                draft.quotedText = nil
-                draft.save()
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("移除引用")
-        }
-        .padding(.leading, DS.Spacing.md)
-        .padding(.top, DS.Spacing.xxs)
+        quoteBanner(quoted, inline: true)
     }
 
     var writingEditor: some View {
@@ -241,6 +215,11 @@ extension ComposerBarView {
               !writingFirst || !needsModel else {
             return .ignored
         }
+        submitComposerMessage()
+        return .handled
+    }
+
+    private func submitComposerMessage() {
         speech.stopDictationIfActive()
         if isCapabilityDrawerOpen {
             DS.Motion.withAccessibleAnimation(.snappy(duration: 0.18)) {
@@ -248,7 +227,6 @@ extension ComposerBarView {
             }
         }
         onSend()
-        return .handled
     }
 
     func handleHardwareImagePaste(_ press: KeyPress) -> KeyPress.Result {
@@ -315,57 +293,45 @@ extension ComposerBarView {
 
             if isGenerating {
                 HStack(spacing: DS.Spacing.xs) {
-                    Button(action: onStop) {
-                        Image(systemName: "stop.circle.fill")
-                            .font(.system(size: 31))
-                            .foregroundStyle(DS.StatusText.error)
-                            .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .hoverEffect(.highlight)
-                    .accessibilityLabel("停止生成")
+                    composerCircleIconButton(systemName: "stop.circle.fill", foreground: DS.StatusText.error, accessibilityLabel: "停止生成", action: onStop)
 
                     if conversation.isGroupMode && canSend {
-                        Button {
+                        composerCircleIconButton(systemName: "arrow.up.circle.fill", foreground: theme.solidFill, accessibilityLabel: "插话发送") {
                             speech.stopDictationIfActive()
                             onSend()
-                        } label: {
-                            Image(systemName: "arrow.up.circle.fill")
-                                .font(.system(size: 31))
-                                .foregroundStyle(theme.solidFill)
-                                .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
-                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
-                        .hoverEffect(.highlight)
-                        .accessibilityLabel("插话发送")
                     }
                 }
             } else if !writingFirst || !needsModel {
-                Button {
-                    speech.stopDictationIfActive()
-                    if isCapabilityDrawerOpen {
-                        DS.Motion.withAccessibleAnimation(.snappy(duration: 0.18)) {
-                            isCapabilityDrawerOpen = false
-                        }
-                    }
-                    onSend()
-                } label: {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 31))
-                        .foregroundStyle(canSend ? theme.solidFill : Color.secondary.opacity(0.32))
-                        .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .hoverEffect(.highlight)
+                composerCircleIconButton(
+                    systemName: "arrow.up.circle.fill",
+                    foreground: canSend ? theme.solidFill : Color.secondary.opacity(0.32),
+                    accessibilityLabel: "发送",
+                    action: submitComposerMessage
+                )
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(!canSend)
-                .accessibilityLabel("发送")
                 .accessibilityIdentifier("chatComposer.send")
             }
         }
+    }
+
+    private func composerCircleIconButton(
+        systemName: String,
+        foreground: Color,
+        accessibilityLabel: LocalizedStringKey,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 31))
+                .foregroundStyle(foreground)
+                .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .accessibilityLabel(accessibilityLabel)
     }
     var searchQueryRow: some View {
         HStack(spacing: 7) {
@@ -399,6 +365,10 @@ extension ComposerBarView {
         .padding(.horizontal, DS.Spacing.md)
     }
     func quotedPreviewBanner(_ quoted: String) -> some View {
+        quoteBanner(quoted, inline: false)
+    }
+
+    private func quoteBanner(_ quoted: String, inline: Bool) -> some View {
         HStack(spacing: DS.Spacing.sm) {
             Capsule()
                 .fill(theme.tintColor.opacity(0.7))
@@ -408,15 +378,15 @@ extension ComposerBarView {
                 .accessibilityIdentifier("chatComposer.quote")
                 .font(.footnote)
                 .foregroundStyle(DS.Surface.inkSecondary)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
+                .lineLimit(inline ? (typeSize.isAccessibilitySize ? 2 : 1) : 2)
+                .fixedSize(horizontal: false, vertical: !inline)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button {
                 draft.quotedText = nil
                 draft.save()
             } label: {
                 Image(systemName: "xmark.circle.fill")
-                    .font(.caption)
+                    .font(inline ? .footnote : .caption)
                     .foregroundStyle(.secondary)
                     .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
                     .contentShape(Rectangle())
@@ -425,8 +395,9 @@ extension ComposerBarView {
             .accessibilityLabel("移除引用")
         }
         .padding(.leading, DS.Spacing.md)
-        .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
-        .padding(.horizontal, DS.Spacing.md)
+        .padding(.top, inline ? DS.Spacing.xxs : 0)
+        .background(inline ? Color.clear : DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+        .padding(.horizontal, inline ? 0 : DS.Spacing.md)
     }
 
     var draftRecoveryBanner: some View {
@@ -480,20 +451,16 @@ extension ComposerBarView {
             HStack(spacing: DS.Spacing.sm) {
                 if conversation.isGroupMode {
                     if query.isEmpty || "所有人".contains(query) || "all".contains(query) {
-                        Button {
+                        mentionPillButton {
                             draft.insertGroupMention(String(localized: "@所有人 ").trimmingCharacters(in: .whitespacesAndNewlines))
                         } label: {
                             Text("📣 所有人")
                                 .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(.regularMaterial, in: Capsule())
                         }
-                        .buttonStyle(.plain)
                     }
 
                     ForEach(matchingMembers) { member in
-                        Button {
+                        mentionPillButton {
                             draft.insertGroupMention("@\(member.mentionToken)", memberID: member.id)
                         } label: {
                             HStack(spacing: 5) {
@@ -502,15 +469,11 @@ extension ComposerBarView {
                                 Text(member.displayLabel)
                                     .font(.caption.weight(.medium))
                             }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(.regularMaterial, in: Capsule())
                         }
-                        .buttonStyle(.plain)
                     }
                 } else {
                     ForEach(matchingTargets) { target in
-                        Button {
+                        mentionPillButton {
                             temporaryTarget = target
                             if let atIndex = draft.text.lastIndex(of: "@") {
                                 draft.text = String(draft.text[..<atIndex])
@@ -523,15 +486,24 @@ extension ComposerBarView {
                                 Text(target.modelDisplayName)
                                     .font(.caption.weight(.medium))
                             }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(.regularMaterial, in: Capsule())
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }
             .padding(.horizontal, DS.Spacing.md)
         }
+    }
+
+    private func mentionPillButton<Label: View>(
+        action: @escaping () -> Void,
+        @ViewBuilder label: () -> Label
+    ) -> some View {
+        Button(action: action) {
+            label()
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(.regularMaterial, in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 }

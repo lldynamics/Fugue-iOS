@@ -93,9 +93,7 @@ private final class StreamGate: @unchecked Sendable {
     func waitUntilStarted(expectedCalls: Int) async {
         let deadline = ContinuousClock.now + .seconds(2)
         while ContinuousClock.now < deadline {
-            lock.lock()
-            let current = callCount
-            lock.unlock()
+            let current = lock.withLock { callCount }
             if current >= expectedCalls { return }
             try? await Task.sleep(for: .milliseconds(10))
         }
@@ -292,6 +290,38 @@ final class ChatArchitectureTests: XCTestCase {
         XCTAssertEqual(lease.activeLeaseCount, 0)
         XCTAssertFalse(lease.isHoldingBackgroundTask)
         XCTAssertEqual(spy.endCount, 2)
+    }
+
+    func testImmediateAndStaleBackgroundExpirationEndOnlyTheirOwnTasks() throws {
+        let spy = BackgroundLeaseSpy()
+        let lease = BackgroundExecutionLease(
+            beginSystemTask: { name, handler in
+                let id = spy.begin(name: name, expirationHandler: handler)
+                if spy.beginCount == 1 { handler() }
+                return id
+            },
+            endSystemTask: { spy.end($0) }
+        )
+
+        var expired: [Int] = []
+        _ = lease.acquire { expired.append(1) }
+        XCTAssertEqual(expired, [1])
+        XCTAssertTrue(spy.activeSystemTaskIDs.isEmpty)
+
+        let stale = try XCTUnwrap(spy.latestExpirationHandler)
+        _ = lease.acquire {
+            expired.append(2)
+            _ = lease.acquire { expired.append(3) }
+        }
+        stale()
+        XCTAssertEqual(expired, [1])
+        spy.latestExpirationHandler?()
+        XCTAssertEqual(expired, [1, 2])
+        XCTAssertEqual(spy.activeSystemTaskIDs.count, 1)
+        spy.latestExpirationHandler?()
+        XCTAssertEqual(expired, [1, 2, 3])
+        XCTAssertEqual(spy.endCount, 3)
+        XCTAssertTrue(spy.activeSystemTaskIDs.isEmpty)
     }
 
     // MARK: - 3. ToolExecutionCoordinator FIFO, Cancellation & rememberHost
@@ -590,5 +620,23 @@ final class ChatArchitectureTests: XCTestCase {
         let approvalOutcome = await approvalTask.value
         XCTAssertEqual(approvalOutcome, .deny)
         XCTAssertTrue(runtime1.sessions.activeConversationIDs.isEmpty)
+    }
+
+    func testForkConversationRecomputesSummaryImmediately() throws {
+        let source = Conversation(title: "Source Chat")
+        let u = ChatMessage(role: .user, content: "Hello world", sortIndex: 0)
+        let a = ChatMessage(role: .assistant, content: "Fork reply preview", sortIndex: 1)
+        u.conversation = source
+        a.conversation = source
+        source.messages.append(contentsOf: [u, a])
+        context.insert(source)
+        context.insert(u)
+        context.insert(a)
+        try context.save()
+
+        let mutator = ConversationMutator(sessionStore: ConversationSessionStore())
+        let forked = mutator.forkConversation(upTo: a, in: source, context: context)
+        XCTAssertEqual(forked.messageCount, 2)
+        XCTAssertEqual(forked.lastMessagePreview, "Fork reply preview")
     }
 }

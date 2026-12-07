@@ -5,9 +5,9 @@ import UniformTypeIdentifiers
 
 extension ChatDetailView {
     var writingFirst: Bool {
-        conversation.messages.isEmpty && conversation.assistanceSettings.studyCheckpoint == nil && !conversation.isArenaMode && !conversation.isGroupMode &&
+        conversation.assistanceSettings.studyCheckpoint == nil && !conversation.isArenaMode && !conversation.isGroupMode &&
         conversation.activeBookFriend == nil && conversation.assistanceSettings.knowledgeVolumeIDs.isEmpty &&
-        clearedHistory == nil
+        clearedHistory == nil && timelineSnapshot.totalMessageCount == 0
     }
 
     var routedTarget: ResolvedModelTarget? {
@@ -244,6 +244,32 @@ extension ChatDetailView {
         var remainingSlots = max(0, AttachmentProcessor.maximumAttachmentCount - targetDraft.attachments.count)
         var handledAny = false
 
+        func claimAttachmentSlot() -> Bool {
+            handledAny = true
+            guard remainingSlots > 0 else {
+                targetDraft.attachmentError = AttachmentError.limit.localizedDescription
+                return false
+            }
+            remainingSlots -= 1
+            activateLandingDraft()
+            targetDraft.processingAttachments += 1
+            return true
+        }
+
+        @Sendable func completeAttachmentLoad(_ result: Result<MessageAttachment, Error>, prefixError: Bool = true) {
+            Task { @MainActor in
+                defer { targetDraft.processingAttachments = max(0, targetDraft.processingAttachments - 1) }
+                switch result {
+                case .success(let attachment):
+                    targetDraft.append(attachment)
+                case .failure(let err):
+                    targetDraft.attachmentError = prefixError
+                        ? String(localized: "读取文件失败：\(err.localizedDescription)")
+                        : err.localizedDescription
+                }
+            }
+        }
+
         for provider in itemProviders.prefix(AttachmentProcessor.maximumAttachmentCount) {
             if provider.hasItemConformingToTypeIdentifier(UTType.json.identifier),
                !provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
@@ -252,16 +278,7 @@ extension ChatDetailView {
                 Task { @MainActor in
                     guard let payload = await CrossWindowDragPayload.loadIfPresent(from: provider),
                           targetDraft.isLoaded, !targetDraft.isDeleted else { return }
-                    switch payload {
-                    case .readingCitation(let citation):
-                        try? targetDraft.addReadingCitation(citation)
-                    case .quotedReply(let text, _):
-                        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !trimmed.isEmpty {
-                            targetDraft.quotedText = String(trimmed.prefix(1600))
-                            targetDraft.save()
-                        }
-                    }
+                    payload.apply(to: targetDraft)
                     preferences.triggerLightHaptic()
                     focusReadingComposer()
                 }
@@ -288,15 +305,7 @@ extension ChatDetailView {
                 continue
             }
             if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                guard remainingSlots > 0 else {
-                    targetDraft.attachmentError = AttachmentError.limit.localizedDescription
-                    handledAny = true
-                    continue
-                }
-                remainingSlots -= 1
-                handledAny = true
-                activateLandingDraft()
-                targetDraft.processingAttachments += 1
+                guard claimAttachmentSlot() else { continue }
                 _ = provider.loadDataRepresentation(forTypeIdentifier: UTType.fileURL.identifier) { data, error in
                     let result: Result<MessageAttachment, Error>
                     if let data, let url = URL(dataRepresentation: data, relativeTo: nil), url.isFileURL {
@@ -304,26 +313,10 @@ extension ChatDetailView {
                     } else {
                         result = .failure(error ?? AttachmentError.unsupportedBinary)
                     }
-                    Task { @MainActor in
-                        defer { targetDraft.processingAttachments = max(0, targetDraft.processingAttachments - 1) }
-                        switch result {
-                        case .success(let attachment):
-                            targetDraft.append(attachment)
-                        case .failure(let err):
-                            targetDraft.attachmentError = String(localized: "读取文件失败：\(err.localizedDescription)")
-                        }
-                    }
+                    completeAttachmentLoad(result)
                 }
             } else if provider.hasItemConformingToTypeIdentifier(UTType.pdf.identifier) {
-                guard remainingSlots > 0 else {
-                    targetDraft.attachmentError = AttachmentError.limit.localizedDescription
-                    handledAny = true
-                    continue
-                }
-                remainingSlots -= 1
-                handledAny = true
-                activateLandingDraft()
-                targetDraft.processingAttachments += 1
+                guard claimAttachmentSlot() else { continue }
                 let suggestedName = provider.suggestedName
                 _ = provider.loadFileRepresentation(forTypeIdentifier: UTType.pdf.identifier) { tempURL, error in
                     let result: Result<MessageAttachment, Error>
@@ -338,36 +331,18 @@ extension ChatDetailView {
                     } else {
                         result = .failure(error ?? AttachmentError.unsupportedBinary)
                     }
-                    Task { @MainActor in
-                        defer { targetDraft.processingAttachments = max(0, targetDraft.processingAttachments - 1) }
-                        switch result {
-                        case .success(let attachment):
-                            targetDraft.append(attachment)
-                        case .failure(let err):
-                            targetDraft.attachmentError = String(localized: "读取文件失败：\(err.localizedDescription)")
-                        }
-                    }
+                    completeAttachmentLoad(result)
                 }
             } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-                guard remainingSlots > 0 else {
-                    targetDraft.attachmentError = AttachmentError.limit.localizedDescription
-                    handledAny = true
-                    continue
-                }
-                remainingSlots -= 1
-                handledAny = true
-                activateLandingDraft()
-                targetDraft.processingAttachments += 1
+                guard claimAttachmentSlot() else { continue }
                 let imageType = provider.registeredTypeIdentifiers.first { UTType($0)?.conforms(to: .image) == true }
                     ?? UTType.image.identifier
                 Task { @MainActor in
-                    defer { targetDraft.processingAttachments = max(0, targetDraft.processingAttachments - 1) }
-                    switch await ComposerBarView.loadAttachmentViaFileRepresentation(provider, typeIdentifier: imageType, imageOnly: true) {
-                    case .success(let attachment):
-                        targetDraft.append(attachment)
-                    case .failure(let error):
-                        targetDraft.attachmentError = error.localizedDescription
+                    let result: Result<MessageAttachment, Error> = switch await ComposerBarView.loadAttachmentViaFileRepresentation(provider, typeIdentifier: imageType, imageOnly: true) {
+                    case .success(let att): .success(att)
+                    case .failure(let err): .failure(err)
                     }
+                    completeAttachmentLoad(result, prefixError: false)
                 }
             } else if provider.hasItemConformingToTypeIdentifier(UTType.utf8PlainText.identifier)
                 || provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
@@ -462,7 +437,7 @@ extension ChatDetailView {
 
     @ViewBuilder
     var chatWithDraftControls: some View {
-        chatWithToolbar
+        AnyView(chatWithToolbar)
         .onAppear {
             prepareDraftModels(chooseInitial: true)
             loadDraft()
@@ -470,6 +445,7 @@ extension ChatDetailView {
         }
         .onChange(of: conversation.id) { oldID, newID in
             guard oldID != newID else { return }
+            chat.sessions.existingSession(for: oldID)?.invalidateTimelineSnapshot()
             SpeechService.shared.stopDictationIfActive()
             activeDockedArtifact = nil
             collapsedArtifactSheet = nil
@@ -480,6 +456,7 @@ extension ChatDetailView {
         .onChange(of: draftProviderFingerprint) { prepareDraftModels(chooseInitial: false) }
         .onReceive(NotificationCenter.default.publisher(for: .iosBoxCredentialsChanged)) { _ in prepareDraftModels(chooseInitial: false) }
         .onDisappear {
+            chat.sessions.existingSession(for: conversation.id)?.invalidateTimelineSnapshot()
             modelDirectory.cancelInFlight()
             if sheetHandoff.active == nil && sheetHandoff.isPresentingOrDismissing {
                 _ = sheetHandoff.handleDismiss()

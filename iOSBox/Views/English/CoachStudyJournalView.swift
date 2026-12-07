@@ -192,15 +192,9 @@ struct CoachStudyJournalView: View {
                                     .font(.system(size: 14, weight: .semibold, design: .serif))
                                     .foregroundStyle(DS.AccentTheme.teal.readableText)
                                 Spacer()
-                                Button {
-                                    speechCoach.speakWithPreferences(
-                                        pair.nativeVersion,
-                                        localeIdentifier: store.profile.accent.localeIdentifier,
-                                        slow: false,
-                                        providers: providers,
-                                        gate: consent
-                                    )
-                                } label: {
+                                    Button {
+                                        speak(pair.nativeVersion)
+                                    } label: {
                                     Image(systemName: "speaker.wave.2.fill")
                                         .font(.caption)
                                         .foregroundStyle(DS.AccentTheme.teal.readableText)
@@ -280,13 +274,7 @@ struct CoachStudyJournalView: View {
                     Spacer()
                     if let recast = turn.nativeRecast {
                         Button {
-                            speechCoach.speakWithPreferences(
-                                recast,
-                                localeIdentifier: locale,
-                                slow: false,
-                                providers: providers,
-                                gate: consent
-                            )
+                            speak(recast, locale: locale)
                         } label: {
                             Image(systemName: "speaker.wave.2.fill")
                                 .font(.caption)
@@ -339,17 +327,21 @@ struct CoachStudyJournalView: View {
         .dsCard(cornerRadius: DS.Radius.lg, fill: DS.Surface.card, padding: DS.Spacing.md)
     }
 
+    private func speak(_ text: String, locale: String? = nil) {
+        speechCoach.speakWithPreferences(
+            text,
+            localeIdentifier: locale ?? store.profile.accent.localeIdentifier,
+            slow: false,
+            providers: providers,
+            gate: consent
+        )
+    }
+
     private func journalPhrases(_ phrases: [String], locale: String) -> some View {
         WrappingWordFlowLayout(spacing: 6, lineSpacing: 6) {
             ForEach(phrases, id: \.self) { phrase in
                 Button {
-                    speechCoach.speakWithPreferences(
-                        phrase,
-                        localeIdentifier: locale,
-                        slow: false,
-                        providers: providers,
-                        gate: consent
-                    )
+                    speak(phrase, locale: locale)
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "speaker.wave.2")

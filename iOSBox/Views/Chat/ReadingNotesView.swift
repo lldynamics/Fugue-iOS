@@ -2,6 +2,10 @@ import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
 
+private func optionalBinding<T>(_ value: Binding<T?>) -> Binding<Bool> {
+    Binding(get: { value.wrappedValue != nil }, set: { if !$0 { value.wrappedValue = nil } })
+}
+
 struct ReadingNoteDraft: Identifiable {
     let id: UUID
     let citation: ReadingCitation
@@ -28,6 +32,7 @@ struct ReadingPassageSelection: View {
         } else if let note {
             ReadingNoteEditor(draft: note)
         } else {
+            let selectedCitation = source.selecting(selectedRange)
             NavigationStack {
                 SelectableTextRepresentable(text: source.excerpt, selection: .constant(nil),
                     selectedRange: $selectedRange, identifier: "reading.selectText")
@@ -38,23 +43,21 @@ struct ReadingPassageSelection: View {
                         if let onQuote {
                             ToolbarItem(placement: .bottomBar) {
                                 Button("引用并提问") {
-                                    if let citation = source.selecting(selectedRange) {
-                                        onQuote(citation)
-                                        dismiss()
-                                    }
+                                    if let selectedCitation { onQuote(selectedCitation); dismiss() }
                                 }
-                                .disabled(source.selecting(selectedRange) == nil)
+                                .disabled(selectedCitation == nil)
                                 .accessibilityIdentifier("reading.quoteSelection")
                             }
                         }
                         ToolbarItem(placement: .bottomBar) {
-                            Button("本机处理") { offlineText = source.selecting(selectedRange)?.excerpt }.disabled(source.selecting(selectedRange) == nil)
+                            Button("本机处理") { offlineText = selectedCitation?.excerpt }
+                                .disabled(selectedCitation == nil)
                         }
                         ToolbarItem(placement: .bottomBar) {
                             Button("摘录与批注") {
-                                if let citation = source.selecting(selectedRange) { note = ReadingNoteDraft(citation: citation) }
+                                if let selectedCitation { note = ReadingNoteDraft(citation: selectedCitation) }
                             }
-                            .disabled(source.selecting(selectedRange) == nil)
+                            .disabled(selectedCitation == nil)
                             .accessibilityIdentifier("reading.saveSelection")
                         }
                     }
@@ -139,18 +142,14 @@ struct ReadingNotesView: View {
     @State private var onlyWithNotes = false
 
     private var visible: [ReadingAnnotation] {
-        let volumes = Dictionary(books.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let volumes = throughChapter == nil ? [:] : Dictionary(books.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         return notes.filter { item in
             guard volumeID == nil || item.volumeID == volumeID else { return false }
-            if onlyWithNotes && item.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return false
-            }
+            if onlyWithNotes && item.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
             if !q.isEmpty {
-                let matches = item.excerpt.localizedStandardContains(q)
-                    || item.note.localizedStandardContains(q)
-                    || item.bookTitle.localizedStandardContains(q)
-                    || item.chapterTitle.localizedStandardContains(q)
+                let matches = item.excerpt.localizedStandardContains(q) || item.note.localizedStandardContains(q)
+                    || item.bookTitle.localizedStandardContains(q) || item.chapterTitle.localizedStandardContains(q)
                 guard matches else { return false }
             }
             guard let throughChapter else { return true }
@@ -163,22 +162,22 @@ struct ReadingNotesView: View {
 
     var body: some View {
         let entries = visible
+        let bookIDs = Set(books.map(\.id))
+        let hasActiveFilter = !searchQuery.isEmpty || onlyWithNotes
         let sections = Dictionary(grouping: entries, by: \.volumeID).values.sorted {
             ($0[0].bookTitle, $0[0].volumeID.uuidString) < ($1[0].bookTitle, $1[0].volumeID.uuidString)
         }
         List {
             if !notes.isEmpty {
-                Section {
-                    Toggle("仅显示含批注的摘录", isOn: $onlyWithNotes)
-                }
+                Section { Toggle("仅显示含批注的摘录", isOn: $onlyWithNotes) }
             }
             if entries.isEmpty {
                 ContentUnavailableView(
-                    searchQuery.isEmpty && !onlyWithNotes ? String(localized: "暂无摘录") : String(localized: "没有匹配的摘录"),
+                    hasActiveFilter ? String(localized: "没有匹配的摘录") : String(localized: "暂无摘录"),
                     systemImage: "book.pages",
-                    description: Text(searchQuery.isEmpty && !onlyWithNotes
-                                      ? String(localized: "在书中长按段落，选择「摘录与批注」。")
-                                      : String(localized: "尝试更换搜索词或关闭仅看批注筛选。"))
+                    description: Text(hasActiveFilter
+                                      ? String(localized: "尝试更换搜索词或关闭仅看批注筛选。")
+                                      : String(localized: "在书中长按段落，选择「摘录与批注」。"))
                 )
             }
             ForEach(sections, id: \.first?.volumeID) { group in
@@ -190,7 +189,7 @@ struct ReadingNotesView: View {
                             Text(verbatim: entry.excerpt).textSelection(.enabled)
                             if !entry.note.isEmpty { Text(verbatim: entry.note).font(.callout).foregroundStyle(.secondary) }
                             HStack {
-                                if books.contains(where: { $0.id == entry.volumeID }) {
+                                if bookIDs.contains(entry.volumeID) {
                                     Button("回到原文") { openOriginal(snapshot.citation) }
                                 } else { Text("原书已移除").font(.caption).foregroundStyle(.secondary) }
                                 Spacer()
@@ -198,9 +197,7 @@ struct ReadingNotesView: View {
                             }
                             .buttonStyle(.borderless)
                         }
-                        .swipeActions {
-                            Button("删除", role: .destructive) { removal = snapshot }
-                        }
+                        .swipeActions { Button("删除", role: .destructive) { removal = snapshot } }
                     }
                 } header: { Text(verbatim: group[0].bookTitle) }
             }
@@ -217,13 +214,11 @@ struct ReadingNotesView: View {
             }
         }
         .sheet(item: $edit) { ReadingNoteEditor(draft: $0) }
-        .fileExporter(isPresented: Binding(get: { exportDocument != nil }, set: { if !$0 { exportDocument = nil } }),
-                      document: exportDocument, contentType: ReadingNotesDocument.markdownType,
-                      defaultFilename: String(localized: "阅读笔记") + ".md") { result in
+        .fileExporter(isPresented: optionalBinding($exportDocument), document: exportDocument,
+                      contentType: ReadingNotesDocument.markdownType, defaultFilename: String(localized: "阅读笔记") + ".md") { result in
             if case .failure(let failure) = result { error = failure.localizedDescription }
         }
-        .confirmationDialog("删除这条摘录及批注？", isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
-                            presenting: removal) { item in
+        .confirmationDialog("删除这条摘录及批注？", isPresented: optionalBinding($removal), presenting: removal) { item in
             Button("删除", role: .destructive) {
                 do {
                     let id = item.id
@@ -234,9 +229,7 @@ struct ReadingNotesView: View {
                 } catch { self.error = error.localizedDescription }
             }
         }
-        .alert("无法更新阅读笔记", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
-            Button("好") { }
-        } message: { Text(error ?? "") }
+        .alert("无法更新阅读笔记", isPresented: optionalBinding($error)) { Button("好") { } } message: { Text(error ?? "") }
     }
 }
 
@@ -268,7 +261,7 @@ struct ShelfReadingNotesSheet: View {
                 request = ReadingRequest(chapter: citation.chapterIndex, citation: citation)
                 source = citation
             }
-            .navigationDestination(isPresented: Binding(get: { source != nil }, set: { if !$0 { source = nil } })) {
+            .navigationDestination(isPresented: optionalBinding($source)) {
                 if let source {
                     BookOriginalView(volumeID: source.volumeID, throughChapter: nil, request: $request, place: $place,
                                      openShelf: nil, quote: quote)

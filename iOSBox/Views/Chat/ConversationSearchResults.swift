@@ -1,6 +1,10 @@
 import SwiftUI
 import SwiftData
 
+private func optionalErrorBinding(_ error: Binding<String?>) -> Binding<Bool> {
+    Binding(get: { error.wrappedValue != nil }, set: { if !$0 { error.wrappedValue = nil } })
+}
+
 struct ConversationMessageRoute: Hashable {
     let conversation: Conversation
     let messageID: UUID
@@ -39,35 +43,27 @@ struct ConversationSearchResults: View {
             ContentUnavailableView.search(text: query.text)
         } else {
             let byID = Dictionary(uniqueKeysWithValues: conversations.map { ($0.id, $0) })
+            let matchingDraftIDs = Set(matchingDrafts.map(\.id))
             ForEach(session.results) { result in
-                if let chat = byID[result.id], !result.hits.isEmpty || !matchingDrafts.contains(where: { $0.id == result.id }) {
-                    rows(for: result, chat: chat)
+                let isDraftMatched = matchingDraftIDs.contains(result.id)
+                if let chat = byID[result.id], !result.hits.isEmpty || !isDraftMatched {
+                    rows(for: result, chat: chat, isDraftMatched: isDraftMatched)
                 }
             }
 
             if !session.bookHits.isEmpty {
                 Section("书架文档 (\(session.bookHits.count))") {
                     ForEach(session.bookHits) { hit in
-                        Button {
-                            onSelectBookHit?(hit)
-                        } label: {
+                        Button { onSelectBookHit?(hit) } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack(spacing: 6) {
-                                    Image(systemName: "book.closed.fill")
-                                        .foregroundStyle(.teal)
-                                    Text(verbatim: hit.bookTitle)
-                                        .fontWeight(.semibold)
-                                        .lineLimit(1)
+                                    Image(systemName: "book.closed.fill").foregroundStyle(.teal)
+                                    Text(verbatim: hit.bookTitle).fontWeight(.semibold).lineLimit(1)
                                     Text("·")
-                                    Text(verbatim: hit.sectionTitle)
-                                        .lineLimit(1)
+                                    Text(verbatim: hit.sectionTitle).lineLimit(1)
                                 }
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                Text(hit.excerpt.highlighted)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(3)
+                                .font(.caption).foregroundStyle(.secondary)
+                                Text(hit.excerpt.highlighted).font(.subheadline).foregroundStyle(.primary).lineLimit(3)
                             }
                             .padding(.vertical, 2)
                         }
@@ -78,19 +74,14 @@ struct ConversationSearchResults: View {
         }
     }
 
-    private func rows(for result: ConversationSearchResult, chat: Conversation) -> some View {
+    private func rows(for result: ConversationSearchResult, chat: Conversation, isDraftMatched: Bool) -> some View {
         Section(chat.title) {
-            if result.matchesDetails && !matchingDrafts.contains(where: { $0.id == chat.id }) {
+            if result.matchesDetails && !isDraftMatched {
+                let openLabel = Label("打开对话", systemImage: "bubble.left.and.bubble.right")
                 if let onSelectConversation {
-                    Button {
-                        onSelectConversation(chat)
-                    } label: {
-                        Label("打开对话", systemImage: "bubble.left.and.bubble.right")
-                    }
+                    Button { onSelectConversation(chat) } label: { openLabel }
                 } else {
-                    NavigationLink(value: chat) {
-                        Label("打开对话", systemImage: "bubble.left.and.bubble.right")
-                    }
+                    NavigationLink(value: chat) { openLabel }
                 }
             }
             ForEach(result.hits) { hit in
@@ -134,23 +125,23 @@ struct ConversationSearchResults: View {
 
 extension SearchExcerpt {
     var highlighted: AttributedString {
+        let highlightColor = Color.accentColor.opacity(0.2)
         if highlightTerms.count <= 1 {
             guard !match.isEmpty else { return AttributedString(fullSnippet) }
             var keyword = AttributedString(match)
             keyword.inlinePresentationIntent = .stronglyEmphasized
-            keyword.backgroundColor = Color.accentColor.opacity(0.2)
+            keyword.backgroundColor = highlightColor
             return AttributedString(before) + keyword + AttributedString(after)
         }
         let full = fullSnippet
         var result = AttributedString(full)
-        let sortedTerms = highlightTerms.sorted { $0.count > $1.count }
-        for term in sortedTerms where !term.isEmpty {
+        for term in highlightTerms.sorted(by: { $0.count > $1.count }) where !term.isEmpty {
             var cursor = full.startIndex
             while cursor < full.endIndex,
                   let range = full.range(of: term, options: [.caseInsensitive, .diacriticInsensitive], range: cursor..<full.endIndex) {
                 if let attrRange = Range(range, in: result) {
                     result[attrRange].inlinePresentationIntent = .stronglyEmphasized
-                    result[attrRange].backgroundColor = Color.accentColor.opacity(0.2)
+                    result[attrRange].backgroundColor = highlightColor
                 }
                 cursor = range.upperBound
             }
@@ -182,11 +173,7 @@ struct BookSearchHitReaderSheet: View {
             )
             .navigationTitle(hit.bookTitle)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                }
-            }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
             .sheet(isPresented: $selectingConversation) {
                 NavigationStack {
                     List {
@@ -200,17 +187,13 @@ struct BookSearchHitReaderSheet: View {
                         }
                     }
                     .navigationTitle("将引文加入草稿")
-                    .toolbar { ToolbarItem(placement: .cancellationAction) {
-                        Button("取消") { selectingConversation = false }
-                    } }
-                    .alert("无法更新对话记录", isPresented: Binding(
-                        get: { quoteError != nil }, set: { if !$0 { quoteError = nil } }
-                    )) { Button("好") { } } message: { Text(quoteError ?? "") }
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { selectingConversation = false } } }
+                    .alert("无法更新对话记录", isPresented: optionalErrorBinding($quoteError)) {
+                        Button("好") { }
+                    } message: { Text(quoteError ?? "") }
                 }
             }
-            .onAppear {
-                readingRequest = ReadingRequest(chapter: hit.chapterIndex, citation: hit.citation)
-            }
+            .onAppear { readingRequest = ReadingRequest(chapter: hit.chapterIndex, citation: hit.citation) }
         }
     }
     private func select(_ chat: Conversation?) {
@@ -265,7 +248,7 @@ struct ConversationSearchDestination: View {
                 .frame(maxWidth: .infinity)
                 .background(.bar)
             }
-            .alert("无法更新对话记录", isPresented: Binding(get: { switchError != nil }, set: { if !$0 { switchError = nil } })) {
+            .alert("无法更新对话记录", isPresented: optionalErrorBinding($switchError)) {
                 Button("好", role: .cancel) {}
             } message: { Text(switchError ?? "") }
         } else {

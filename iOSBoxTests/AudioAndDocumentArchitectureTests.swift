@@ -90,6 +90,16 @@ struct AudioAndDocumentArchitectureTests {
         #expect(chunks[0].count <= 160)
         #expect(chunks[0].hasSuffix("。"))
         #expect(chunks.joined() == sentences)
+        #expect(CloudSpeechTextChunker.splitForStreaming(" \r\n ").isEmpty)
+        #expect(CloudSpeechTextChunker.prepareInputText("abc", maxCharacters: -1).isEmpty)
+        let cluster = "👩🏽‍💻e\u{301}"
+        let joined = String(repeating: cluster, count: 241)
+        let bounded = CloudSpeechTextChunker.splitForStreaming(joined, firstChunkMax: 120, subsequentMax: 400)
+        #expect(bounded.map(\.count) == [120, 362])
+        #expect(bounded.joined() == joined)
+        let plain = String(repeating: "a", count: 90)
+        let decoratedStop = "。\u{301}" + String(repeating: "b", count: 45)
+        #expect(CloudSpeechTextChunker.splitForStreaming(plain + decoratedStop, firstChunkMax: 120) == [plain, decoratedStop])
 
         let body = try CloudSpeechTextChunker.buildRequestBody(model: "", voice: "", input: "Hello")
         let decoded = try #require(try JSONSerialization.jsonObject(with: body) as? [String: Any])

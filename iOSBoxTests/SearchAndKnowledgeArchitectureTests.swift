@@ -4,6 +4,7 @@ import FugueLLM
 import FuguePersistence
 import SwiftData
 import Testing
+import os
 @testable import iOSBox
 
 @Suite("Search & Knowledge Layered Architecture", .serialized)
@@ -148,6 +149,37 @@ struct SearchAndKnowledgeArchitectureTests {
         #expect(stats.ragChunkCount == 0)
     }
 
+    @Test("A missing chapter cannot shift evidence or poison the cache after the file is restored")
+    func missingChapterRecovery() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cas = CASBlobStore(rootDirectory: dir)
+        let runtime = KnowledgeRuntime(casStore: cas)
+        let id = UUID()
+        let chapters = [BookChapter(title: "First", text: "alpha"),
+                        BookChapter(title: "Second", text: "beta")]
+        let manifest = try BookChapterCASHelper.shardChapters(chapters, into: cas)
+        let book = BookVolume(id: id, title: "Book", chapterManifest: manifest)
+        let previousManifest = book.chapterManifest
+        book.manuscript = Data("invalid".utf8)
+        #expect(book.chapterManifest == previousManifest)
+        let doc = KnowledgeDocumentSnapshot(id: id, title: "Book", manuscript: nil, manifest: manifest)
+        _ = try await runtime.retrieve(from: [doc], query: "alpha")
+        await runtime.evictAllCachedChunks()
+        try FileManager.default.removeItem(at: cas.fileURL(forDigest: manifest[0].blobDigest))
+        let stub = KnowledgeDocumentSnapshot(id: id, title: "Book", manuscript: nil)
+        for snapshot in [stub, doc] {
+            await #expect(throws: BookImportError.self) {
+                _ = try await runtime.retrieve(from: [snapshot], query: "alpha")
+            }
+            #expect(!runtime.isCached(id))
+        }
+        _ = try cas.storeText(chapters[0].text)
+        let result = try await runtime.retrieve(from: [doc], query: "beta")
+        #expect(result.passages.first?.chapterIndex == 1)
+        #expect(result.passages.first?.excerpt == "beta")
+    }
+
     @Test("KnowledgeRuntime.retrieveWithCacheRetry recovers cleanly from mid-flight eviction and AppEnvironment wires SearchRuntime")
     func retrieveWithCacheRetryAndAppEnvironmentWiring() async throws {
         let dir = FileManager.default.temporaryDirectory
@@ -175,16 +207,16 @@ struct SearchAndKnowledgeArchitectureTests {
         let fullDoc = KnowledgeDocumentSnapshot(id: bookID, title: "规范", manuscript: nil, manifest: manifest)
         let coldStub = KnowledgeDocumentSnapshot(id: bookID, title: "规范", manuscript: nil, manifest: nil)
 
-        var reloadCalls = 0
+        let reloadCalls = OSAllocatedUnfairLock(initialState: 0)
         let evidence = try await knowledgeRuntime.retrieveWithCacheRetry(
             initialSnapshots: [coldStub],
             query: "故障切换"
         ) { missing in
             #expect(missing == [bookID])
-            reloadCalls += 1
+            reloadCalls.withLock { $0 += 1 }
             return [fullDoc]
         }
-        #expect(reloadCalls == 1)
+        #expect(reloadCalls.withLock { $0 } == 1)
         #expect(evidence.passages.first?.excerpt.contains("12 秒") == true)
     }
 }

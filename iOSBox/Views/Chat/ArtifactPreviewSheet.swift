@@ -5,28 +5,20 @@ import UIKit
 struct ArtifactPreviewSheet: View {
     let language: String
     let code: String
-    @Environment(\.dismiss) var dismiss
-    @State var showSource = false
-    @State var webViewHandle = ArtifactWebViewExportHandle()
-    @State var snapshotFileURL: URL?
-    @State var svgExportURL: URL?
-    @State var sharePayload: ArtifactSharePayload?
-    @State var isExporting = false
-    @State var exportError: String?
-
-    struct ArtifactSharePayload: Identifiable {
-        let id = UUID()
-        let url: URL
-    }
+    @Environment(\.dismiss) private var dismiss
+    @State private var showSource = false
+    @State private var exporter = ArtifactExportController()
+    @State private var renderedHTML: String = ""
+    @State private var highlightedSource: AttributedString?
 
     var body: some View {
         let normalizedLang = language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         NavigationStack {
             ZStack {
                 SandboxedArtifactWebView(
-                    html: ArtifactDocumentBuilder.htmlDocument(language: language, code: code),
+                    html: renderedHTML,
                     allowsJavaScript: ArtifactDocumentBuilder.allowsJavaScript(for: language),
-                    exportHandle: webViewHandle
+                    exportHandle: exporter.webViewHandle
                 )
                 .opacity(showSource ? 0 : 1)
                 .allowsHitTesting(!showSource)
@@ -34,58 +26,33 @@ struct ArtifactPreviewSheet: View {
 
                 if showSource {
                     ScrollView([.horizontal, .vertical]) {
-                        Text(SyntaxHighlighter.highlight(code: code, cacheable: true))
+                        Text(highlightedSource ?? AttributedString(code))
                             .font(.footnote.monospaced())
                             .padding(14)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .textSelection(.enabled)
                     }
                     .background(DS.Surface.card)
-                } else if webViewHandle.loadFailed {
-                    ContentUnavailableView {
-                        Label("安全沙箱加载失败", systemImage: "exclamationmark.triangle")
-                    } description: {
-                        Text("无法初始化离线拦截规则，已切换保护模式。你可以查看或复制源码。")
-                    }
-                    .background(DS.Surface.canvas)
+                } else if exporter.webViewHandle.loadFailed {
+                    ArtifactSandboxFallbackView()
                 }
             }
-            .alert(
-                "导出失败",
-                isPresented: Binding(
-                    get: { exportError != nil },
-                    set: { if !$0 { exportError = nil } }
-                )
-            ) {
-                Button("好", role: .cancel) { exportError = nil }
-            } message: {
-                Text(exportError ?? "")
-            }
+            .artifactExportPresentation(exporter)
             .navigationTitle(language.uppercased())
             .navigationBarTitleDisplayMode(.inline)
-            .onAppear {
-                if normalizedLang == "svg",
-                   let data = ArtifactDocumentBuilder.sanitizedSVG(code).data(using: .utf8) {
-                    if let old = svgExportURL {
-                        try? FileManager.default.removeItem(at: old)
-                    }
-                    let url = FileManager.default.temporaryDirectory
-                        .appendingPathComponent("Fugue-Artifact-\(UUID().uuidString.prefix(8)).svg")
-                    try? data.write(to: url, options: [.atomic, .completeFileProtection])
-                    svgExportURL = url
+            .task(id: "\(normalizedLang)|\(code)") {
+                renderedHTML = ArtifactDocumentBuilder.htmlDocument(language: language, code: code)
+                if showSource && highlightedSource == nil {
+                    highlightedSource = SyntaxHighlighter.highlight(code: code, language: language, cacheable: true)
+                }
+                exporter.prepareSVGExport(language: language, code: code)
+            }
+            .onChange(of: showSource) { _, isSource in
+                if isSource && highlightedSource == nil {
+                    highlightedSource = SyntaxHighlighter.highlight(code: code, language: language, cacheable: true)
                 }
             }
-            .onDisappear {
-                if let snapshotFileURL {
-                    try? FileManager.default.removeItem(at: snapshotFileURL)
-                }
-                if let svgExportURL {
-                    try? FileManager.default.removeItem(at: svgExportURL)
-                }
-            }
-            .sheet(item: $sharePayload) { payload in
-                ReplyActivityShareSheet(items: [payload.url])
-            }
+            .onDisappear { exporter.cleanup() }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
@@ -99,30 +66,30 @@ struct ArtifactPreviewSheet: View {
                     .frame(width: 140)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    if webViewHandle.isReady || svgExportURL != nil {
+                    if exporter.webViewHandle.isReady || exporter.svgExportURL != nil {
                         Menu {
-                            if webViewHandle.isReady {
+                            if exporter.webViewHandle.isReady {
                                 Button {
-                                    exportOnDemandPNG()
+                                    exporter.exportPNG()
                                 } label: {
                                     Label("导出 PNG 图片", systemImage: "photo")
                                 }
                             }
-                            if normalizedLang == "mermaid" || svgExportURL != nil {
+                            if normalizedLang == "mermaid" || exporter.svgExportURL != nil {
                                 Button {
-                                    exportOnDemandSVG(normalizedLang: normalizedLang)
+                                    exporter.exportSVG(normalizedLang: normalizedLang)
                                 } label: {
                                     Label("导出 SVG 矢量图", systemImage: "doc.richtext")
                                 }
                             }
                         } label: {
-                            if isExporting {
+                            if exporter.isExporting {
                                 ProgressView().controlSize(.small)
                             } else {
                                 Image(systemName: "square.and.arrow.up")
                             }
                         }
-                        .disabled(isExporting)
+                        .disabled(exporter.isExporting)
                         .accessibilityLabel("导出图表")
                     }
                 }

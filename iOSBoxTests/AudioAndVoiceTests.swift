@@ -91,6 +91,35 @@ final class AudioAndVoiceTests: XCTestCase {
     }
 
     @MainActor
+    func testReplacingCloudNarrationLeavesTheNextRequestCancellable() async {
+        let speech = SpeechService.shared
+        defer { speech.stopSpeaking() }
+        let firstStarted = expectation(description: "first request started")
+        let firstEnded = expectation(description: "first request cancelled")
+        let nextStarted = expectation(description: "next request started")
+        let nextEnded = expectation(description: "next request cancelled")
+        func blocked(_ started: XCTestExpectation, _ ended: XCTestExpectation) -> @Sendable (String) async throws -> Data {
+            { _ in
+                started.fulfill()
+                defer { ended.fulfill() }
+                try await Task.sleep(for: .seconds(30))
+                return Data()
+            }
+        }
+        speech.toggleSpeaking(messageID: UUID(), text: "First", cloudSynthesizer: blocked(firstStarted, firstEnded))
+        await fulfillment(of: [firstStarted], timeout: 3)
+        let nextID = UUID()
+        speech.toggleSpeaking(messageID: nextID, text: "Next", cloudSynthesizer: blocked(nextStarted, nextEnded))
+        await fulfillment(of: [nextStarted, firstEnded], timeout: 3)
+        XCTAssertEqual(speech.speakingMessageID, nextID)
+        XCTAssertTrue(speech.isSynthesizingCloudSpeech)
+        speech.stopSpeaking()
+        await fulfillment(of: [nextEnded], timeout: 3)
+        XCTAssertNil(speech.speakingMessageID)
+        XCTAssertFalse(speech.isSynthesizingCloudSpeech)
+    }
+
+    @MainActor
     func testIdleCoachAndRecorderPreserveAnotherAudioSession() async {
         let session = VoiceAudioSession(configure: { _, _, _ in XCTFail("Unexpected activation") },
                                        deactivate: { XCTFail("Idle exit released another session") })
@@ -297,7 +326,7 @@ final class AudioAndVoiceTests: XCTestCase {
         XCTAssertTrue(cleaned.contains(String(localized: "代码片段。")))
 
         let longText = "第一段结束。" + String(repeating: "a", count: 3800) + "第二段结束。" + String(repeating: "b", count: 500)
-        let trimmed = CloudSpeechSynthesizer.prepareInputText(longText, maxCharacters: 4096)
+        let trimmed = CloudSpeechTextChunker.prepareInputText(longText, maxCharacters: 4096)
         XCTAssertLessThanOrEqual(trimmed.count, 4096)
         XCTAssertTrue(trimmed.hasSuffix("第二段结束。"))
     }

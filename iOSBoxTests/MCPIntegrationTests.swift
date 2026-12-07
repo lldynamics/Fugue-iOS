@@ -3,6 +3,7 @@ import FugueCore
 import FugueLLM
 import FuguePersistence
 import Testing
+import os
 @testable import iOSBox
 
 @Suite("Remote MCP Store & Approval Gate Integration", .serialized)
@@ -81,21 +82,21 @@ struct MCPIntegrationTests {
         defer { store.delete(id: server.id) }
         try store.upsert(server)
 
-        var sawApprovalPrompt = false
+        let sawApprovalPrompt = OSAllocatedUnfairLock(initialState: false)
         let call = LLMToolCall(
             id: "call-1",
             name: server.namespacedToolName(for: "delete_issue"),
             argumentsJSON: #"{"id":"42"}"#
         )
         let output = await store.executeToolCall(call) { request in
-            sawApprovalPrompt = true
+            sawApprovalPrompt.withLock { $0 = true }
             #expect(request.serverName == "Tracker")
             #expect(request.toolName == "delete_issue")
             #expect(request.argumentsPreview.contains("42"))
             return .deny
         }
 
-        #expect(sawApprovalPrompt)
+        #expect(sawApprovalPrompt.withLock { $0 })
         #expect(output.record.succeeded == false)
         #expect(output.toolOutputJSON.contains("error"))
     }
@@ -119,7 +120,10 @@ struct MCPIntegrationTests {
             isEnabled: true,
             requireApprovalPerCall: true,
             customHeaders: [CustomHeader(key: "X-Workspace", value: "alpha", isSecret: false)],
-            discoveredTools: [localTool],
+            discoveredTools: [
+                MCPDiscoveredTool(name: "query_docs", description: "Duplicate", inputSchemaJSON: "{}", isEnabled: true),
+                localTool
+            ],
             lastSyncedAt: olderDate
         )
         defer { store.delete(id: serverID) }
@@ -145,6 +149,7 @@ struct MCPIntegrationTests {
         let mergedCount = store.mergeImported([incomingServer])
         #expect(mergedCount == 1)
         let merged = try #require(store.servers.first { $0.id == serverID })
+        #expect(merged.discoveredTools.count == 2)
         // Local disabled preference for `query_docs` is preserved while new tool is enabled.
         #expect(merged.discoveredTools.first { $0.name == "query_docs" }?.isEnabled == false)
         #expect(merged.discoveredTools.first { $0.name == "resolve_id" }?.isEnabled == true)

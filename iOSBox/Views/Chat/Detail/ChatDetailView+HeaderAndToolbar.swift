@@ -4,11 +4,28 @@ import UIKit
 import UniformTypeIdentifiers
 
 extension ChatDetailView {
+    private var showsModelInReadingHeader: Bool {
+        !usesPhoneWorkspace && horizontalSizeClass == .regular && conversation.readingVolumeID != nil
+            && conversation.activeBookFriend == nil && !conversation.isGroupMode && !conversation.isArenaMode
+    }
+
     @ViewBuilder
     var workspaceContent: some View {
         if let volumeID = conversation.readingVolumeID {
+            let chatPane = ReadingChatPane {
+                practiceTimeline
+            } onAppear: {
+                if focusOnShowingReadingChat {
+                    focusOnShowingReadingChat = false
+                    inputFocused = true
+                }
+            }
             GeometryReader { geometry in
-                let wide = geometry.size.width >= 720
+                // A closing split sidebar proposes its old width once before the detail fills the window.
+                let readingWidth = (activeDockedArtifact == nil && !showPadInspector)
+                    ? max(geometry.size.width, expandedReadingWidth ?? 0)
+                    : geometry.size.width
+                let wide = readingWidth >= 720
                 let showBook = wide && readingSplitLayout != .chatOnly
                 let showChat = !wide || readingSplitLayout != .bookOnly
 
@@ -17,6 +34,7 @@ extension ChatDetailView {
                         VStack(spacing: 0) {
                             if readingSplitLayout == .bookOnly {
                                 HStack {
+                                    if showsModelInReadingHeader { modelPickerButton() }
                                     Spacer()
                                     readingLayoutPicker(compact: dynamicTypeSize.isAccessibilitySize)
                                 }
@@ -24,23 +42,23 @@ extension ChatDetailView {
                                 .frame(minHeight: DS.TouchTarget.minimum)
                                 Divider()
                             }
-                            originalBook(defaultID: volumeID)
+                            AnyView(originalBook(defaultID: volumeID))
                         }
                         .frame(
                             width: readingSplitLayout == .bookOnly
-                                ? geometry.size.width
-                                : max(300, min(geometry.size.width - 300, geometry.size.width * CGFloat(readingSplitFraction)))
+                                ? readingWidth
+                                : max(300, min(readingWidth - 300, readingWidth * CGFloat(readingSplitFraction)))
                         )
                     }
 
                     if showBook && showChat {
-                        readingSplitDivider(totalWidth: geometry.size.width)
+                        readingSplitDivider(totalWidth: readingWidth)
                     }
 
                     if showChat {
                         VStack(spacing: 0) {
                             HStack(spacing: DS.Spacing.sm) {
-                                if !usesPhoneWorkspace && conversation.activeBookFriend != nil {
+                                if showsModelInReadingHeader || (!usesPhoneWorkspace && conversation.activeBookFriend != nil) {
                                     modelPickerButton()
                                 }
                                 if !conversation.assistanceSettings.knowledgeVolumeIDs.isEmpty {
@@ -48,7 +66,7 @@ extension ChatDetailView {
                                 }
                                 Spacer(minLength: 0)
                                 if wide {
-                                    readingLayoutPicker(compact: dynamicTypeSize.isAccessibilitySize || geometry.size.width < 900)
+                                    readingLayoutPicker(compact: dynamicTypeSize.isAccessibilitySize || readingWidth < 900)
                                 } else {
                                     Button {
                                         citationVolumeID = nil
@@ -69,16 +87,11 @@ extension ChatDetailView {
                             }
                             .padding(.horizontal, 16).frame(minHeight: 48)
                             Divider()
-                            practiceTimeline
-                                .onAppear {
-                                    if focusOnShowingReadingChat {
-                                        focusOnShowingReadingChat = false
-                                        inputFocused = true
-                                    }
-                                }
+                            chatPane
                         }
                     }
                 }
+                .frame(width: readingWidth, alignment: .leading)
                 .onChange(of: SystemEntryRouter.shared.openOriginalForChatID, initial: true) { _, id in
                     guard id == conversation.id else { return }
                     SystemEntryRouter.shared.openOriginalForChatID = nil
@@ -96,7 +109,7 @@ extension ChatDetailView {
             }
             .onDisappear { hasInlineBook = false }
         } else if writingFirst {
-            if usesPhoneWorkspace { phoneWritingWorkspace } else { writingWorkspace }
+            if usesPhoneWorkspace { AnyView(phoneWritingWorkspace) } else { AnyView(writingWorkspace) }
         } else {
             practiceTimeline
         }
@@ -148,52 +161,38 @@ extension ChatDetailView {
     }
 
     func readingSplitDivider(totalWidth: CGFloat) -> some View {
-        ZStack {
-            Divider()
-            Capsule()
-                .fill(DS.Surface.strongBorder)
-                .frame(width: 4, height: 36)
-        }
-        .frame(width: 14)
-        .contentShape(Rectangle())
-        .hoverEffect(.highlight)
-        #if os(macOS)
-        .pointerStyle(.columnResize)
-        #endif
-        .onTapGesture(count: 2) {
-            preferences.triggerLightHaptic()
-            DS.Motion.withAccessibleAnimation(.snappy(duration: 0.22)) {
-                readingSplitFraction = 0.56
-            }
-        }
-        .gesture(
-            DragGesture(minimumDistance: 2)
-                .onChanged { value in
-                    let start = readingDragStartFraction ?? CGFloat(readingSplitFraction)
-                    if readingDragStartFraction == nil { readingDragStartFraction = start }
-                    let delta = value.translation.width / max(totalWidth, 1)
-                    readingSplitFraction = Double(min(max(start + delta, 0.36), 0.72))
-                }
-                .onEnded { _ in
-                    readingDragStartFraction = nil
-                }
+        splitDivider(
+            totalWidth: totalWidth,
+            fraction: $readingSplitFraction,
+            dragStart: $readingDragStartFraction,
+            defaultFraction: 0.56,
+            range: 0.36...0.72,
+            directionSign: 1,
+            accessibilityLabel: "调节原文与对话分栏宽度"
         )
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("调节原文与对话分栏宽度")
-        .accessibilityValue(Text("\(Int((readingSplitFraction * 100).rounded()))%"))
-        .accessibilityAdjustableAction { direction in
-            switch direction {
-            case .increment:
-                readingSplitFraction = min(0.72, readingSplitFraction + 0.06)
-            case .decrement:
-                readingSplitFraction = max(0.36, readingSplitFraction - 0.06)
-            @unknown default:
-                break
-            }
-        }
     }
 
     func artifactSplitDivider(availableWidth: CGFloat) -> some View {
+        splitDivider(
+            totalWidth: availableWidth,
+            fraction: $artifactSplitFraction,
+            dragStart: $artifactDragStartFraction,
+            defaultFraction: 0.46,
+            range: 0.30...0.62,
+            directionSign: -1,
+            accessibilityLabel: "调节画布预览分栏宽度"
+        )
+    }
+
+    private func splitDivider(
+        totalWidth: CGFloat,
+        fraction: Binding<Double>,
+        dragStart: Binding<CGFloat?>,
+        defaultFraction: Double,
+        range: ClosedRange<Double>,
+        directionSign: CGFloat,
+        accessibilityLabel: LocalizedStringKey
+    ) -> some View {
         ZStack {
             Divider()
             Capsule()
@@ -209,30 +208,30 @@ extension ChatDetailView {
         .onTapGesture(count: 2) {
             preferences.triggerLightHaptic()
             DS.Motion.withAccessibleAnimation(.snappy(duration: 0.22)) {
-                artifactSplitFraction = 0.46
+                fraction.wrappedValue = defaultFraction
             }
         }
         .gesture(
             DragGesture(minimumDistance: 2)
                 .onChanged { value in
-                    let start = artifactDragStartFraction ?? CGFloat(artifactSplitFraction)
-                    if artifactDragStartFraction == nil { artifactDragStartFraction = start }
-                    let delta = -value.translation.width / max(availableWidth, 1)
-                    artifactSplitFraction = Double(min(max(start + delta, 0.30), 0.62))
+                    let start = dragStart.wrappedValue ?? CGFloat(fraction.wrappedValue)
+                    if dragStart.wrappedValue == nil { dragStart.wrappedValue = start }
+                    let delta = (value.translation.width * directionSign) / max(totalWidth, 1)
+                    fraction.wrappedValue = Double(min(max(start + delta, CGFloat(range.lowerBound)), CGFloat(range.upperBound)))
                 }
                 .onEnded { _ in
-                    artifactDragStartFraction = nil
+                    dragStart.wrappedValue = nil
                 }
         )
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("调节画布预览分栏宽度")
-        .accessibilityValue(Text("\(Int((artifactSplitFraction * 100).rounded()))%"))
+        .accessibilityLabel(Text(accessibilityLabel))
+        .accessibilityValue(Text("\(Int((fraction.wrappedValue * 100).rounded()))%"))
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .increment:
-                artifactSplitFraction = min(0.62, artifactSplitFraction + 0.06)
+                fraction.wrappedValue = min(range.upperBound, fraction.wrappedValue + 0.06)
             case .decrement:
-                artifactSplitFraction = max(0.30, artifactSplitFraction - 0.06)
+                fraction.wrappedValue = max(range.lowerBound, fraction.wrappedValue - 0.06)
             @unknown default:
                 break
             }
@@ -366,9 +365,9 @@ extension ChatDetailView {
     func originalBook(defaultID: UUID) -> some View {
         let id = citationVolumeID ?? conversation.activeBookFriend?.bookID ?? defaultID
         let limit = conversation.readingChapterLimits[id]
-        let currentPlace = citationVolumeID == nil ? readingPlace : citationPlace
+        let place = citationVolumeID == nil ? $readingPlace : $citationPlace
         return BookOriginalView(volumeID: id, throughChapter: limit, request: $readingRequest,
-                                place: citationVolumeID == nil ? $readingPlace : $citationPlace,
+                                place: place,
                                 companionID: citationVolumeID == nil && conversation.isCompanion(for: id) ? conversation.id : nil,
                                 showsInlineFollowUp: !usesPhoneWorkspace,
                                 openShelf: workspaceNavigation.map { navigation in
@@ -387,7 +386,7 @@ extension ChatDetailView {
                                     popOutBookToDetachedWindow(
                                         volumeID: id,
                                         throughChapter: limit,
-                                        initialChapter: currentPlace.chapter
+                                        initialChapter: place.wrappedValue.chapter
                                     )
                                 } : nil,
                                 onCaptureImage: { attachment in
@@ -441,19 +440,11 @@ extension ChatDetailView {
     var chatWithToolbar: some View {
         let draftTitle = !usesPhoneWorkspace && writingFirst ? draft.savedHeading(for: conversation) : nil
         let title = draftTitle ?? conversation.title
-        let inspectorWidth: CGFloat = (usesDockedInspector && showPadInspector) ? (dockedInspectorWidth + 1) : 0
-        let availableForChatAndArtifact = max(0, stageWidth - inspectorWidth)
-        let artifactPaneWidth = min(
-            max(340, availableForChatAndArtifact * CGFloat(artifactSplitFraction)),
-            max(340, availableForChatAndArtifact - 380)
-        )
         return HStack(spacing: 0) {
-            workspaceContent
+            AnyView(workspaceContent)
                 .environment(
                     \.openDockedArtifact,
-                    usesDockedInspector ? { payload in
-                        openDockedArtifactPanel(payload)
-                    } : nil
+                    usesPhoneWorkspace ? nil : DockedArtifactAction(availability: artifactDock, open: openDockedArtifactPanel)
                 )
                 .environment(
                     \.openDetachedArtifactWindow,
@@ -465,7 +456,13 @@ extension ChatDetailView {
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if usesDockedInspector, let artifact = activeDockedArtifact {
+            if let artifact = activeDockedArtifact, usesDockedInspector {
+                let inspectorWidth: CGFloat = showPadInspector ? dockedInspectorWidth + 1 : 0
+                let availableForChatAndArtifact = max(0, stageWidth - inspectorWidth)
+                let artifactPaneWidth = min(
+                    max(340, availableForChatAndArtifact * CGFloat(artifactSplitFraction)),
+                    max(340, availableForChatAndArtifact - 380)
+                )
                 artifactSplitDivider(availableWidth: availableForChatAndArtifact)
                 ArtifactDockedCanvasView(
                     artifact: artifact,
@@ -479,9 +476,9 @@ extension ChatDetailView {
                 .transition(.move(edge: .trailing).combined(with: .opacity))
             }
 
-            if usesDockedInspector && showPadInspector {
+            if showPadInspector && usesDockedInspector {
                 Divider()
-                dockedInspectorPanel
+                AnyView(dockedInspectorPanel)
                     .frame(width: dockedInspectorWidth)
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             }
@@ -500,7 +497,7 @@ extension ChatDetailView {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
             stageWidth = width
             let fits = width >= 880
-            canFitInspector = fits
+            artifactDock.fits = fits
             if !fits {
                 if showPadInspector {
                     showPadInspector = false
@@ -534,31 +531,33 @@ extension ChatDetailView {
                     .accessibilityIdentifier("chat.history")
                 }
             }
-            ToolbarItem(placement: .principal) {
-                if let friend = conversation.activeBookFriend {
-                    BookChatHeading(friend: friend, title: conversation.title) { presentSheet(.bookProgress) }
-                        .disabled(session.isGenerating)
-                } else if !conversation.isArenaMode && !conversation.isGroupMode {
-                    if usesPhoneWorkspace || writingFirst {
-                        Text(verbatim: title).font(.headline).lineLimit(1)
-                    } else {
-                        modelPickerButton(title: conversation.title)
-                    }
-                } else {
-                    Button {
-                        presentSheet(conversation.isGroupMode ? .groupSetup : .arena)
-                    } label: {
-                        VStack(spacing: 2) {
-                            Text(verbatim: conversation.title).font(.headline).lineLimit(1)
-                            HStack(spacing: 4) {
-                                if conversation.isGroupMode { Text("群聊 · \(conversation.activeGroupMembers.count) 人") }
-                                else { Text("并发对比 · \(conversation.arenaTargets.count) 模型") }
-                                Image(systemName: "chevron.down").font(.caption2)
-                            }
-                            .font(.caption).foregroundStyle(.secondary)
+            if !showsModelInReadingHeader {
+                ToolbarItem(placement: .principal) {
+                    if let friend = conversation.activeBookFriend {
+                        BookChatHeading(friend: friend, title: conversation.title) { presentSheet(.bookProgress) }
+                            .disabled(session.isGenerating)
+                    } else if !conversation.isArenaMode && !conversation.isGroupMode {
+                        if usesPhoneWorkspace || writingFirst {
+                            Text(verbatim: title).font(.headline).lineLimit(1)
+                        } else {
+                            modelPickerButton(title: conversation.title)
                         }
+                    } else {
+                        Button {
+                            presentSheet(conversation.isGroupMode ? .groupSetup : .arena)
+                        } label: {
+                            VStack(spacing: 2) {
+                                Text(verbatim: conversation.title).font(.headline).lineLimit(1)
+                                HStack(spacing: 4) {
+                                    if conversation.isGroupMode { Text("群聊 · \(conversation.activeGroupMembers.count) 人") }
+                                    else { Text("并发对比 · \(conversation.arenaTargets.count) 模型") }
+                                    Image(systemName: "chevron.down").font(.caption2)
+                                }
+                                .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
             if (conversation.isGroupMode || conversation.isArenaMode) && !conversation.assistanceSettings.knowledgeVolumeIDs.isEmpty {
@@ -567,127 +566,39 @@ extension ChatDetailView {
             if usesPhoneWorkspace && writingFirst {
                 ToolbarItem(placement: .topBarTrailing) { phoneStartModeMenu }
             }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    preferences.triggerSelectionHaptic()
-                    togglePadInspector()
-                } label: {
-                    Image(systemName: "sidebar.right")
-                        .symbolVariant(usesDockedInspector && showPadInspector ? .fill : .none)
-                }
-                .hoverEffect(.highlight)
-                .accessibilityLabel("会话检视器")
-                .accessibilityIdentifier("chat.inspector")
-            }
-            if !FriendMemorySubject.subjects(in: conversation).isEmpty {
+            let hasFriendMemory = !FriendMemorySubject.subjects(in: conversation).isEmpty
+            if showsModelInReadingHeader && !hasFriendMemory {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        presentSheet(.friendMemory)
-                    } label: {
-                        Image(systemName: "brain.head.profile")
-                    }
-                    .accessibilityLabel("好友持续记忆")
-                    .accessibilityIdentifier("chat.friendMemory")
+                    ReadingNavigationActions(inspectorActive: showPadInspector && usesDockedInspector, inspect: {
+                        preferences.triggerSelectionHaptic()
+                        togglePadInspector()
+                    }, makeSections: moreMenuSections)
+                    .frame(width: 2 * DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
                 }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
+            } else {
+                ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
-                        presentSheet(.settings)
+                        preferences.triggerSelectionHaptic()
+                        togglePadInspector()
                     } label: {
-                        Label("系统提示词与参数", systemImage: "slider.horizontal.3")
+                        Image(systemName: "sidebar.right")
+                            .symbolVariant(showPadInspector && usesDockedInspector ? .fill : .none)
                     }
-
-                    if !FriendMemorySubject.subjects(in: conversation).isEmpty {
+                    .hoverEffect(.highlight)
+                    .accessibilityLabel("会话检视器")
+                    .accessibilityIdentifier("chat.inspector")
+                    if hasFriendMemory {
                         Button {
                             presentSheet(.friendMemory)
                         } label: {
-                            Label("好友持续记忆", systemImage: "brain.head.profile")
+                            Image(systemName: "brain.head.profile")
                         }
+                        .accessibilityLabel("好友持续记忆")
+                        .accessibilityIdentifier("chat.friendMemory")
                     }
-
-                    if conversation.activeBookFriend != nil {
-                        Divider()
-                        if preferences.showsGroupChat {
-                            Button { presentSheet(.bookInvitation) } label: { Label("邀请进群", systemImage: "person.2.badge.plus") }
-                        }
-                        Button { presentSheet(.bookProgress) } label: { Label("调整阅读进度", systemImage: "bookmark") }
-                            .disabled(session.isGenerating)
-                    }
-
-                    Divider()
-
-                    Button {
-                        presentSheet(.search)
-                    } label: {
-                        Label("会话内查找与收藏", systemImage: "magnifyingglass")
-                    }
-                    if activeMessages.contains(where: { $0.role == .user }) {
-                        Button { presentSheet(.questionDirectory) } label: { Label("问题目录", systemImage: "list.number") }
-                            .accessibilityIdentifier("chat.questionDirectory")
-                    }
-
-
-                    Button {
-                        renameDraft = conversation.title
-                        showRenameAlert = true
-                    } label: {
-                        Label("重命名对话", systemImage: "pencil")
-                    }
-
-                    Button {
-                        if let target = SendTargetPlanner.titleTarget(in: conversation, providers: providers) {
-                            authorize([target]) {
-                                isGeneratingTitle = true
-                                Task {
-                                    defer { isGeneratingTitle = false }
-                                    _ = await chat.jobs.generateSmartTitle(for: conversation, providers: providers, context: modelContext)
-                                }
-                            }
-                        }
-                    } label: {
-                        Label("AI 智能生成标题", systemImage: "sparkles")
-                    }
-                    .disabled(isGeneratingTitle || activeMessages.count < 2)
-
-                    Divider()
-
-                    if preferences.showsArena || conversation.isArenaMode {
-                        Button {
-                            presentSheet(.arena)
-                        } label: {
-                            Label("配置多模型并发对比", systemImage: "square.split.2x1")
-                        }
-                        .disabled(session.isGenerating)
-                    }
-
-                    if conversation.isGroupMode || preferences.showsGroupChat {
-                        Button { presentSheet(.groupSetup) } label: {
-                            Label("配置圆桌群聊角色", systemImage: "person.3")
-                        }
-                    }
-
-                    Divider()
-
-                    Button {
-                        presentSheet(.conversationExport)
-                    } label: {
-                        Label("分享与导出", systemImage: "square.and.arrow.up")
-                    }
-                    .disabled(activeMessages.isEmpty)
-
-                    Divider()
-
-                    Button(role: .destructive) {
-                        confirmClear = true
-                    } label: {
-                        Label("清空当前消息记录", systemImage: "trash")
-                    }
-                    .disabled(conversation.messages.isEmpty)
-                } label: {
-                    Image(systemName: "ellipsis")
+                    ChatMoreActionsButton(makeSections: moreMenuSections)
+                        .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
                 }
-                .accessibilityLabel("更多操作")
             }
         }
         .onChange(of: session.isGenerating) { wasGenerating, isNowGenerating in
@@ -701,8 +612,75 @@ extension ChatDetailView {
             focusReadingComposer()
         }
     }
+    private func moreMenuSections() -> [UIMenuElement] {
+        func action(_ title: String, _ symbol: String, disabled: Bool = false,
+                    destructive: Bool = false, perform: @escaping () -> Void) -> UIAction {
+            var attributes: UIMenuElement.Attributes = []
+            if disabled { attributes.insert(.disabled) }
+            if destructive { attributes.insert(.destructive) }
+            return UIAction(title: title, image: UIImage(systemName: symbol), attributes: attributes) { _ in perform() }
+        }
+
+        var settings = [action(String(localized: "系统提示词与参数"), "slider.horizontal.3") { presentSheet(.settings) }]
+        if !FriendMemorySubject.subjects(in: conversation).isEmpty {
+            settings.append(action(String(localized: "好友持续记忆"), "brain.head.profile") { presentSheet(.friendMemory) })
+        }
+
+        var book: [UIAction] = []
+        if conversation.activeBookFriend != nil {
+            if preferences.showsGroupChat {
+                book.append(action(String(localized: "邀请进群"), "person.2.badge.plus") { presentSheet(.bookInvitation) })
+            }
+            book.append(action(String(localized: "调整阅读进度"), "bookmark", disabled: session.isGenerating) {
+                presentSheet(.bookProgress)
+            })
+        }
+
+        let snapshot = timelineSnapshot
+        var history = [action(String(localized: "会话内查找与收藏"), "magnifyingglass") { presentSheet(.search) }]
+        if snapshot.latestUserPromptID != nil {
+            let directory = action(String(localized: "问题目录"), "list.number") { presentSheet(.questionDirectory) }
+            directory.accessibilityIdentifier = "chat.questionDirectory"
+            history.append(directory)
+        }
+        history.append(action(String(localized: "重命名对话"), "pencil") {
+            renameDraft = conversation.title
+            showRenameAlert = true
+        })
+        history.append(action(String(localized: "AI 智能生成标题"), "sparkles",
+                              disabled: isGeneratingTitle || snapshot.activeMessages.count < 2) {
+            if let target = SendTargetPlanner.titleTarget(in: conversation, providers: providers) {
+                authorize([target]) {
+                    isGeneratingTitle = true
+                    Task {
+                        defer { isGeneratingTitle = false }
+                        _ = await chat.jobs.generateSmartTitle(for: conversation, providers: providers, context: modelContext)
+                    }
+                }
+            }
+        })
+
+        var models: [UIAction] = []
+        if preferences.showsArena || conversation.isArenaMode {
+            models.append(action(String(localized: "配置多模型并发对比"), "square.split.2x1", disabled: session.isGenerating) {
+                presentSheet(.arena)
+            })
+        }
+        if conversation.isGroupMode || preferences.showsGroupChat {
+            models.append(action(String(localized: "配置圆桌群聊角色"), "person.3") { presentSheet(.groupSetup) })
+        }
+        let export = action(String(localized: "分享与导出"), "square.and.arrow.up", disabled: snapshot.activeMessages.isEmpty) {
+            presentSheet(.conversationExport)
+        }
+        let clear = action(String(localized: "清空当前消息记录"), "trash", disabled: snapshot.totalMessageCount == 0,
+                           destructive: true) { confirmClear = true }
+        return [settings, book, history, models, [export], [clear]].filter { !$0.isEmpty }.map {
+            UIMenu(options: .displayInline, children: $0)
+        }
+    }
+
     var usesDockedInspector: Bool {
-        !usesPhoneWorkspace && canFitInspector
+        !usesPhoneWorkspace && artifactDock.fits
     }
 
     var dockedInspectorPanel: some View {
@@ -791,5 +769,129 @@ extension ChatDetailView {
         .background(DS.Surface.grouped)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.inspectorPanel")
+    }
+}
+
+private struct ReadingChatPane<Timeline: View>: View {
+    @ViewBuilder let timeline: () -> Timeline
+    let onAppear: () -> Void
+
+    var body: some View {
+        timeline().onAppear(perform: onAppear)
+    }
+}
+
+private struct ReadingNavigationActions: UIViewRepresentable {
+    let inspectorActive: Bool
+    let inspect: () -> Void
+    let makeSections: () -> [UIMenuElement]
+
+    final class InspectorButton: UIButton {
+        private let symbol = UIImageView()
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            symbol.frame = bounds
+            symbol.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            symbol.contentMode = .center
+            symbol.preferredSymbolConfiguration = .init(textStyle: .body, scale: .large)
+            symbol.isAccessibilityElement = false
+            addSubview(symbol)
+        }
+
+        required init?(coder: NSCoder) { return nil }
+
+        override var isHighlighted: Bool {
+            didSet { symbol.alpha = isHighlighted ? 0.5 : 1 }
+        }
+
+        func showPanel(_ active: Bool) {
+            symbol.image = UIImage(systemName: active ? "rectangle.rightthird.inset.filled" : "sidebar.right")
+            if active {
+                accessibilityTraits.insert(.selected)
+            } else {
+                accessibilityTraits.remove(.selected)
+            }
+        }
+    }
+
+    final class Controls: UIView {
+        let inspector = InspectorButton(type: .system)
+        let more = ChatMoreActionsButton.makeMenuButton()
+        var inspect: (() -> Void)?
+        var inspectorActive: Bool?
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isAccessibilityElement = false
+            inspector.accessibilityLabel = String(localized: "会话检视器")
+            inspector.accessibilityIdentifier = "chat.inspector"
+            inspector.isPointerInteractionEnabled = true
+            inspector.addTarget(self, action: #selector(openInspector), for: .primaryActionTriggered)
+            addSubview(inspector)
+            addSubview(more)
+            accessibilityElements = [inspector, more]
+        }
+
+        required init?(coder: NSCoder) { return nil }
+
+        @objc private func openInspector() { inspect?() }
+
+        override var intrinsicContentSize: CGSize {
+            CGSize(width: 2 * DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            let half = bounds.width / 2
+            let first = CGRect(x: bounds.minX, y: bounds.minY, width: half, height: bounds.height)
+            let second = first.offsetBy(dx: half, dy: 0)
+            let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+            inspector.frame = rtl ? second : first
+            more.frame = rtl ? first : second
+        }
+    }
+
+    func makeUIView(context: Context) -> Controls { Controls(frame: .zero) }
+
+    func updateUIView(_ controls: Controls, context: Context) {
+        controls.inspect = inspect
+        controls.more.makeSections = makeSections
+        if controls.inspectorActive != inspectorActive {
+            controls.inspectorActive = inspectorActive
+            controls.inspector.showPanel(inspectorActive)
+        }
+        let direction: UISemanticContentAttribute = context.environment.layoutDirection == .rightToLeft
+            ? .forceRightToLeft : .forceLeftToRight
+        if controls.semanticContentAttribute != direction {
+            controls.semanticContentAttribute = direction
+            controls.setNeedsLayout()
+        }
+    }
+}
+
+private struct ChatMoreActionsButton: UIViewRepresentable {
+    let makeSections: () -> [UIMenuElement]
+
+    final class MenuButton: UIButton {
+        var makeSections: (() -> [UIMenuElement])?
+    }
+
+    func makeUIView(context: Context) -> MenuButton { Self.makeMenuButton() }
+
+    static func makeMenuButton() -> MenuButton {
+        let button = MenuButton(type: .system)
+        button.setImage(UIImage(systemName: "ellipsis"), for: .normal)
+        button.accessibilityLabel = String(localized: "更多操作")
+        button.isPointerInteractionEnabled = true
+        button.showsMenuAsPrimaryAction = true
+        button.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak button] complete in
+            complete(button?.makeSections?() ?? [])
+        }])
+        return button
+    }
+
+    func updateUIView(_ button: MenuButton, context: Context) {
+        button.makeSections = makeSections
     }
 }

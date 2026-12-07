@@ -93,7 +93,7 @@ final class ChatDefaultsPeopleAndShelfTests: XCTestCase {
 
     private func recordingEngine(
         _ requests: OSAllocatedUnfairLock<[LLMChatRequest]>,
-        friendMemoryStore: FriendMemoryStore = .shared
+        friendMemoryStore: FriendMemoryStore
     ) -> ChatRuntime {
         ChatRuntime(stream: { request in
             requests.withLock { $0.append(request) }
@@ -148,7 +148,7 @@ final class ChatDefaultsPeopleAndShelfTests: XCTestCase {
         chat.assistanceSettings.enableAgentTools = true
         try ctx.save()
         var options = ComposerRequestOptions(omitKnowledge: true)
-        let requests = OSAllocatedUnfairLock(initialState: [LLMChatRequest]()), engine = recordingEngine(requests)
+        let requests = OSAllocatedUnfairLock(initialState: [LLMChatRequest]()), engine = recordingEngine(requests, friendMemoryStore: .shared)
         func send() -> SendOutcome {
             engine.turns.sendUserMessage(text: "Where is the copper bell?", attachments: [], in: chat, providers: [p], context: ctx,
                                    options: options.forSend(in: chat, quote: nil))

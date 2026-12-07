@@ -2,6 +2,13 @@ import SwiftData
 import SwiftUI
 import UIKit
 
+/// Read when opening search or rebuilding the message window. Moving the viewport alone
+/// does not change any row, so recording its position must not invalidate the timeline.
+@MainActor
+final class TimelineReadingPosition {
+    var messageID: UUID?
+}
+
 extension ChatDetailView {
     @ViewBuilder var timelineAndComposer: some View {
         #if DEBUG && targetEnvironment(simulator)
@@ -21,35 +28,31 @@ extension ChatDetailView {
         // Completed turns are already in SwiftData while their live captions are still visible.
         let callIDs = Set(voice?.transcript.lines.map(\.id) ?? [])
         let snapshot = session.snapshot(for: conversation, hiddenCallIDs: callIDs)
-        let currentActiveMessages = snapshot.activeMessages
-        let scrollTargetHint = pendingScrollMessageID ?? questionNavigationAnchor
-        let items = Array(snapshot.windowedEntries(tailLimit: session.visibleTailLimit, forceIncludeMessageID: scrollTargetHint))
-        let hiddenEarlier = snapshot.hiddenEarlierCount(tailLimit: session.visibleTailLimit, forceIncludeMessageID: scrollTargetHint)
+        let page = pendingScrollMessageID.map(ConversationTimelineSnapshot.Page.startingAt) ?? timelinePage
+        let pageItems = snapshot.windowedEntries(page)
+        let isOpeningTail = !expandedOpeningPage && !usesPhoneWorkspace && voice == nil &&
+            page == .latest && snapshot.allEntries.count > ConversationTimelineSnapshot.pageSize
+        let items = isOpeningTail ? pageItems.suffix(ConversationTimelineSnapshot.openingPageSize) : pageItems
+        let hiddenEarlier = items.startIndex
+        let hiddenLater = snapshot.allEntries.endIndex - items.endIndex
         let promptMilestones = snapshot.promptMilestones
 
+        let rows = timelineRows(items, snapshot: snapshot)
         return ScrollViewReader { proxy in
-            let timeline = ZStack(alignment: .bottomTrailing) {
+            let timeline = AnyView(ZStack(alignment: .bottomTrailing) {
                 ScrollView {
                     LazyVStack(spacing: 18) {
-                        if hiddenEarlier > 0 {
-                            Button {
-                                let anchorID = items.first?.id
-                                session.expandEarlierPage()
-                                if let anchorID {
-                                    Task { @MainActor in
-                                        await Task.yield()
-                                        proxy.scrollTo(anchorID, anchor: .top)
-                                    }
-                                }
-                            } label: {
-                                Label("加载更早的 \(hiddenEarlier) 条消息", systemImage: "clock.arrow.circlepath")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, DS.Spacing.md)
-                                    .padding(.vertical, 6)
-                                    .background(DS.Surface.subtle, in: Capsule())
+                        if hiddenEarlier > 0, let edge = items.first, let id = edge.firstMessageID {
+                            timelinePageButton(Text("加载更早的 \(hiddenEarlier) 条消息"), icon: "arrow.up", identifier: "chat.earlierPage") {
+                                turnTimelinePage(.endingAt(id), edge: edge, anchor: .bottom, proxy: proxy)
                             }
-                            .buttonStyle(.plain)
+                            // At the bottom anchor, the top paging button is visible if the whole
+                            // opening page fits. The lazy stack's initial height can be an underestimate.
+                            .onScrollVisibilityChange(threshold: 1) { visible in
+                                if visible && isOpeningTail && !isUserScrolling {
+                                    expandedOpeningPage = true
+                                }
+                            }
                         }
 
                         if voice == nil && needsAPIKeyBanner && conversation.readingVolumeID == nil && (!usesPhoneWorkspace || conversation.isGroupMode || conversation.isArenaMode) {
@@ -67,73 +70,22 @@ extension ChatDetailView {
                             emptyWelcomeView
                                 .padding(.top, 36)
                         } else {
-                            let siblingsByID = snapshot.branchSiblingsByID
-                            let latestPromptID = snapshot.latestUserPromptID
-                            let compareTargets = availableTargets
-                            ForEach(items) { entry in
-                                switch entry {
-                                case .single(let msg):
-                                    MessageRowView(
-                                        message: msg,
-                                        branchSiblings: siblingsByID[msg.id] ?? [msg],
-                                        availableCompareTargets: compareTargets,
-                                        actions: messageActions(for: msg),
-                                        conversationID: conversation.id,
-                                        showsPromptActions: msg.role != .user || msg.id == latestPromptID
-                                    )
-                                    .id(entry.id)
-
-                                case .arenaGroup(let gid, let groupMsgs):
-                                    ArenaComparisonGroupView(
-                                        groupID: gid,
-                                        messages: groupMsgs,
-                                        isGenerating: session.isGenerating,
-                                        searchFocus: arenaSearchFocus?.groupID == gid ? arenaSearchFocus : nil,
-                                        onFollowUp: { reply in
-                                            do {
-                                                try chat.arena.selectContextReply(reply, in: conversation, context: modelContext)
-                                                inputFocused = true
-                                            } catch { presentHistoryError(error.localizedDescription) }
-                                        },
-                                        onRegenerateSingle: { retry($0) },
-                                        onContinueSingle: { continueReply($0) },
-                                        onSelectRevision: { single, idx in
-                                            chat.mutations.selectRevision(index: idx, for: single, context: modelContext)
-                                        },
-                                        onQuote: { quoteAndFocus($0) },
-                                        onToggleBookmark: { single in
-                                            chat.mutations.toggleBookmark(for: single, context: modelContext)
-                                        },
-                                        onForkConversation: { single in
-                                            let forked = chat.mutations.forkConversation(upTo: single, in: conversation, context: modelContext)
-                                            onOpenConversation?(forked)
-                                        },
-                                        onSynthesize: {
-                                            presentSheet(.synthesis(gid))
-                                        },
-                                        availableCompareTargets: compareTargets,
-                                        onOpenCitation: { openCitation($0) },
-                                        onToggleSpeak: { toggleSpeechWithOptionalCloud(for: $0) },
-                                        onRegenerateWithOverride: { single, chosen in
-                                            retry(single, override: chosen)
-                                        },
-                                        onDeleteMessage: { single in
-                                            messageActions(for: single).onDeleteMessage?()
-                                        }
-                                    )
-                                    .id(entry.id)
-                                }
+                            rows
+                                .disabled(voice != nil)
+                        }
+                        if hiddenLater > 0, let edge = items.last, let id = edge.firstMessageID {
+                            timelinePageButton(Text("加载更晚的 \(hiddenLater) 条消息"), icon: "arrow.down", identifier: "chat.laterPage") {
+                                turnTimelinePage(.startingAt(id), edge: edge, anchor: .top, proxy: proxy)
                             }
-                            .disabled(voice != nil)
+                        } else {
+                            if let voice {
+                                LiveTranscriptSection(transcript: voice.transcript)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            Color.clear
+                                .frame(height: 4)
+                                .id("BOTTOM_ANCHOR")
                         }
-                        if let voice {
-                            LiveTranscriptSection(transcript: voice.transcript)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-
-                        Color.clear
-                            .frame(height: 4)
-                            .id("BOTTOM_ANCHOR")
                     }
                     .scrollTargetLayout()
                     .frame(maxWidth: horizontalSizeClass == .regular && !conversation.isArenaMode ? 820 : .infinity)
@@ -154,42 +106,60 @@ extension ChatDetailView {
                     guard isUserScrolling else { return }
                     let visible = Set(ids)
                     if let first = items.first(where: { visible.contains($0.id) }) {
-                        switch first {
-                        case .single(let message): questionNavigationAnchor = message.id
-                        case .arenaGroup(_, let messages): questionNavigationAnchor = messages.first?.id
-                        }
+                        timelineReadingPosition.messageID = first.firstMessageID
                     }
                 }
                 .onScrollGeometryChange(for: Bool.self) { geometry in
                     geometry.visibleRect.maxY >= geometry.contentSize.height - 4
                 } action: { _, nearBottom in
-                    if isUserScrolling { isPinnedToBottom = nearBottom }
+                    if isUserScrolling { isPinnedToBottom = nearBottom && hiddenLater == 0 }
                 }
                 .onScrollPhaseChange { _, newPhase, context in
                     if newPhase == .interacting {
+                        if isPinnedToBottom || timelinePage == .latest, let id = items.first?.firstMessageID {
+                            // Keep the same rows under the finger, including if a reply arrives mid-drag.
+                            timelinePage = isOpeningTail ? .readingOpeningPage(id) : .startingAt(id)
+                        }
                         isPinnedToBottom = false
                     } else if newPhase == .idle && isUserScrolling {
                         let geometry = context.geometry
-                        isPinnedToBottom = geometry.visibleRect.maxY >= geometry.contentSize.height - 4
+                        isPinnedToBottom = hiddenLater == 0 && geometry.visibleRect.maxY >= geometry.contentSize.height - 4
+                        if case .readingOpeningPage = timelinePage, !isPinnedToBottom,
+                           geometry.visibleRect.minY <= 44, let first = items.first, let last = items.last?.firstMessageID {
+                            turnTimelinePage(.endingAt(last), edge: first, anchor: .top, proxy: proxy)
+                        }
                     }
                     isUserScrolling = newPhase == .tracking || newPhase == .interacting || newPhase == .decelerating
                 }
                 .background {
                     StreamingAutoScroller(session: session, proxy: proxy, isEnabled: isPinnedToBottom && !isUserScrolling)
                 }
-                .onChange(of: conversation.messages.count) { _, _ in
+                .onChange(of: isPinnedToBottom) { _, pinned in
+                    if pinned { timelinePage = .latest }
+                }
+                .onChange(of: snapshot.totalMessageCount) { _, _ in
                     dismissUndoIfRestored()
                     guard isPinnedToBottom, !isUserScrolling, pendingScrollMessageID == nil else { return }
                     DS.Motion.withAccessibleAnimation(.easeOut(duration: 0.2)) {
                         proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom)
                     }
                 }
+                .onChange(of: hiddenLater > 0) { wasShowingHistory, isShowingHistory in
+                    if wasShowingHistory && !isShowingHistory && isPinnedToBottom {
+                        proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom)
+                    }
+                }
                 .task(id: pendingScrollMessageID) {
-                    guard let id = pendingScrollMessageID,
-                          let message = currentActiveMessages.first(where: { $0.id == id }) else { return }
-                    let focus = MessageSearchFocus(messageID: id, groupID: message.comparisonGroupID)
+                    guard let id = pendingScrollMessageID else { return }
+                    expandedOpeningPage = true
+                    guard let focus = snapshot.searchFocus(for: id) else {
+                        pendingScrollMessageID = nil
+                        if timelinePage == .latest { isPinnedToBottom = true }
+                        return
+                    }
+                    timelinePage = .startingAt(id)
                     arenaSearchFocus = focus
-                    questionNavigationAnchor = id
+                    timelineReadingPosition.messageID = id
                     isPinnedToBottom = false
                     await Task.yield()
                     guard !Task.isCancelled else { return }
@@ -199,7 +169,7 @@ extension ChatDetailView {
 
                 if voice == nil && promptMilestones.count >= 3 {
                     ChatTopicScrubberView(milestones: promptMilestones, openDirectory: { presentSheet(.questionDirectory) }) { targetMessageID in
-                        questionNavigationAnchor = targetMessageID
+                        timelineReadingPosition.messageID = targetMessageID
                         isPinnedToBottom = false
                         pendingScrollMessageID = targetMessageID
                     }
@@ -209,9 +179,14 @@ extension ChatDetailView {
 
                 if !isPinnedToBottom && !items.isEmpty {
                     Button {
+                        pendingScrollMessageID = nil
+                        timelinePage = .latest
+                        timelineReadingPosition.messageID = nil
                         isPinnedToBottom = true
-                        DS.Motion.withAccessibleAnimation(.easeOut(duration: 0.25)) {
-                            proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom)
+                        if hiddenLater == 0 {
+                            DS.Motion.withAccessibleAnimation(.easeOut(duration: 0.25)) {
+                                proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom)
+                            }
                         }
                     } label: {
                         HStack(spacing: 5) {
@@ -236,7 +211,7 @@ extension ChatDetailView {
                     .padding(.trailing, DS.Spacing.lg)
                     .padding(.bottom, 14)
                 }
-            }
+            })
             if voice != nil {
                 timeline
             } else if usesPhoneWorkspace {
@@ -266,18 +241,105 @@ extension ChatDetailView {
         }
     }
 
-    @ViewBuilder var practiceTimeline: some View {
-        if let checkpoint = conversation.assistanceSettings.studyCheckpoint {
+    private func timelinePageButton(_ title: Text, icon: String, identifier: String,
+                                    action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label { title } icon: { Image(systemName: icon) }
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, DS.Spacing.md)
+                .padding(.vertical, 6)
+                .background(DS.Surface.subtle, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(identifier)
+    }
+
+    private func turnTimelinePage(_ page: ConversationTimelineSnapshot.Page, edge: ChatTimelineEntry,
+                                  anchor: UnitPoint, proxy: ScrollViewProxy) {
+        expandedOpeningPage = true
+        isPinnedToBottom = false
+        timelinePage = page
+        timelineReadingPosition.messageID = edge.firstMessageID
+        Task { @MainActor in
+            await Task.yield()
+            guard timelinePage == page, !isPinnedToBottom, pendingScrollMessageID == nil else { return }
+            proxy.scrollTo(edge.id, anchor: anchor)
+        }
+    }
+
+    private func timelineRows(_ items: ArraySlice<ChatTimelineEntry>, snapshot: ConversationTimelineSnapshot) -> some View {
+        let siblingsByID = snapshot.branchSiblingsByID
+        let latestPromptID = snapshot.latestUserPromptID
+        let compareTargets = items.isEmpty ? [] : availableTargets
+        return ForEach(items) { entry in
+            // Both message types occupy one scroll target.
             VStack(spacing: 0) {
+                switch entry {
+                case .single(let msg):
+                    MessageRowView(
+                        message: msg,
+                        branchSiblings: siblingsByID[msg.id] ?? [msg],
+                        availableCompareTargets: compareTargets,
+                        actions: messageActions(for: msg),
+                        conversationID: conversation.id,
+                        showsPromptActions: msg.role != .user || msg.id == latestPromptID
+                    )
+
+                case .arenaGroup(let gid, let groupMsgs):
+                    ArenaComparisonGroupView(
+                        groupID: gid,
+                        messages: groupMsgs,
+                        isGenerating: session.isGenerating,
+                        searchFocus: arenaSearchFocus?.groupID == gid ? arenaSearchFocus : nil,
+                        onFollowUp: { reply in
+                            do {
+                                try chat.arena.selectContextReply(reply, in: conversation, context: modelContext)
+                                inputFocused = true
+                            } catch { presentHistoryError(error.localizedDescription) }
+                        },
+                        onRegenerateSingle: { retry($0) },
+                        onContinueSingle: { continueReply($0) },
+                        onSelectRevision: { single, idx in
+                            chat.mutations.selectRevision(index: idx, for: single, context: modelContext)
+                        },
+                        onQuote: { quoteAndFocus($0) },
+                        onToggleBookmark: { single in
+                            chat.mutations.toggleBookmark(for: single, context: modelContext)
+                        },
+                        onForkConversation: { single in
+                            let forked = chat.mutations.forkConversation(upTo: single, in: conversation, context: modelContext)
+                            onOpenConversation?(forked)
+                        },
+                        onSynthesize: {
+                            presentSheet(.synthesis(gid))
+                        },
+                        availableCompareTargets: compareTargets,
+                        onOpenCitation: { openCitation($0) },
+                        onToggleSpeak: { toggleSpeechWithOptionalCloud(for: $0) },
+                        onRegenerateWithOverride: { single, chosen in
+                            retry(single, override: chosen)
+                        },
+                        onDeleteMessage: { single in
+                            messageActions(for: single).onDeleteMessage?()
+                        }
+                    )
+                }
+            }
+            .id(entry.id)
+        }
+    }
+
+    @ViewBuilder var practiceTimeline: some View {
+        VStack(spacing: 0) {
+            if let checkpoint = conversation.assistanceSettings.studyCheckpoint {
                 StudyPracticeHeader(chat: conversation, checkpoint: checkpoint) {
                     let current = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !current.isEmpty { return current }
                     return PromptAssembler.eligiblePromptContext(activeMessages).last { $0.role == .user && !$0.content.isEmpty }?.content
                 }
                 Divider()
-                timelineAndComposer
             }
-        } else {
             timelineAndComposer
         }
     }
@@ -493,16 +555,6 @@ struct FlowGroupRosterPreview: View {
             .padding(.horizontal, DS.Spacing.lg)
         }
     }
-}
-
-struct ActivityShareSheet: UIViewControllerRepresentable {
-    let url: URL
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [url], applicationActivities: nil)
-    }
-
-    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
 struct StreamingAutoScroller: View {

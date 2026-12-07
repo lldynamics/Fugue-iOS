@@ -30,10 +30,14 @@ struct AudioTranscriptionSheet: View {
     @State private var showAudioImporter = false
 
     private var activeProvider: ProviderConfig? {
-        AudioTranscriptionService.resolveAudioProvider(
+        AudioEndpointPolicy.resolveAudioProvider(
             in: providers,
             preferredID: preferences.audioTranscriptionProviderID
         )
+    }
+
+    private var elapsedMinutesAndSeconds: (Int, Int) {
+        (recorder.elapsedSeconds / 60, recorder.elapsedSeconds % 60)
     }
 
     private var formattedSize: String {
@@ -117,8 +121,7 @@ struct AudioTranscriptionSheet: View {
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(recorder.isPaused ? .orange : .red)
                                 Spacer()
-                                let mins = recorder.elapsedSeconds / 60
-                                let secs = recorder.elapsedSeconds % 60
+                                let (mins, secs) = elapsedMinutesAndSeconds
                                 Text(String(format: "%02d:%02d", mins, secs))
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
@@ -148,11 +151,10 @@ struct AudioTranscriptionSheet: View {
 
                             Button {
                                 if let url = recorder.stopRecording() {
-                                    loadRecordedFile(from: url)
+                                    loadAudioFile(from: url, isTemporaryRecording: true)
                                 }
                             } label: {
-                                let mins = recorder.elapsedSeconds / 60
-                                let secs = recorder.elapsedSeconds % 60
+                                let (mins, secs) = elapsedMinutesAndSeconds
                                 Label(
                                     String(format: String(localized: "停止 %02d:%02d"), mins, secs),
                                     systemImage: "stop.circle.fill"
@@ -251,34 +253,9 @@ struct AudioTranscriptionSheet: View {
 
                 if !transcriptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Section {
-                        Button {
-                            dismiss()
-                            onSubmit(transcriptText, stagedFileName, .meetingMinutes)
-                        } label: {
-                            Label("生成会议纪要并发送", systemImage: "list.clipboard")
-                                .fontWeight(.semibold)
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(isTranscribing)
-
-                        Button {
-                            dismiss()
-                            onSubmit(transcriptText, stagedFileName, .voiceNoteCleanup)
-                        } label: {
-                            Label("整理为口述笔记", systemImage: "text.alignleft")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .disabled(isTranscribing)
-
-                        Button {
-                            dismiss()
-                            onSubmit(transcriptText, stagedFileName, .insertRaw)
-                        } label: {
-                            Label("仅填入输入框", systemImage: "square.and.arrow.down")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .disabled(isTranscribing)
+                        submitActionButton("生成会议纪要并发送", systemImage: "list.clipboard", mode: .meetingMinutes, prominent: true)
+                        submitActionButton("整理为口述笔记", systemImage: "text.alignleft", mode: .voiceNoteCleanup)
+                        submitActionButton("仅填入输入框", systemImage: "square.and.arrow.down", mode: .insertRaw)
                     }
                 }
             }
@@ -287,10 +264,7 @@ struct AudioTranscriptionSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") {
-                        transcriptionTask?.cancel()
-                        transcriptionTask = nil
-                        recorder.cancelAndDelete()
-                        cleanupStagedTempFile()
+                        tearDownSession()
                         dismiss()
                     }
                 }
@@ -303,20 +277,8 @@ struct AudioTranscriptionSheet: View {
             ) { result in
                 switch result {
                 case .success(let urls):
-                    guard let url = urls.first else { return }
-                    Task {
-                        do {
-                            let data = try await Task.detached(priority: .userInitiated) {
-                                try AudioTranscriptionService.readBoundedAudioData(from: url)
-                            }.value
-                            cleanupStagedTempFile()
-                            stagedFileName = AudioTranscriptionService.sanitizeFileName(url.lastPathComponent)
-                            stagedAudioData = data
-                            isTemporaryRecording = false
-                            errorMessage = nil
-                        } catch {
-                            errorMessage = error.localizedDescription
-                        }
+                    if let url = urls.first {
+                        loadAudioFile(from: url, isTemporaryRecording: false)
                     }
                 case .failure(let err):
                     errorMessage = err.localizedDescription
@@ -328,28 +290,58 @@ struct AudioTranscriptionSheet: View {
                     selectedEngine = .localSpeech
                 }
             }
-            .onDisappear {
-                transcriptionTask?.cancel()
-                transcriptionTask = nil
-                recorder.cancelAndDelete()
-                cleanupStagedTempFile()
-            }
+            .onDisappear { tearDownSession() }
         }
     }
 
-    private func loadRecordedFile(from url: URL) {
+    @ViewBuilder
+    private func submitActionButton(
+        _ title: LocalizedStringKey,
+        systemImage: String,
+        mode: TranscriptActionMode,
+        prominent: Bool = false
+    ) -> some View {
+        let button = Button {
+            dismiss()
+            onSubmit(transcriptText, stagedFileName, mode)
+        } label: {
+            Label(title, systemImage: systemImage)
+                .fontWeight(prominent ? .semibold : .regular)
+                .frame(maxWidth: .infinity)
+        }
+        .disabled(isTranscribing)
+        if prominent {
+            button.buttonStyle(.borderedProminent)
+        } else {
+            button
+        }
+    }
+
+    private func tearDownSession() {
+        transcriptionTask?.cancel()
+        transcriptionTask = nil
+        recorder.cancelAndDelete()
+        cleanupStagedTempFile()
+    }
+
+    private func loadAudioFile(from url: URL, isTemporaryRecording temp: Bool) {
         Task {
             do {
                 let data = try await Task.detached(priority: .userInitiated) {
-                    try AudioTranscriptionService.readBoundedAudioData(from: url)
+                    try AudioMultipartCodec.readBoundedAudioData(from: url)
                 }.value
-                stagedTempURL = url
-                isTemporaryRecording = true
-                stagedFileName = url.lastPathComponent
+                cleanupStagedTempFile()
+                if temp {
+                    stagedTempURL = url
+                    stagedFileName = url.lastPathComponent
+                } else {
+                    stagedFileName = AudioMultipartCodec.sanitizeFileName(url.lastPathComponent)
+                }
+                isTemporaryRecording = temp
                 stagedAudioData = data
                 errorMessage = nil
             } catch {
-                try? FileManager.default.removeItem(at: url)
+                if temp { try? FileManager.default.removeItem(at: url) }
                 errorMessage = error.localizedDescription
             }
         }
@@ -390,7 +382,7 @@ struct AudioTranscriptionSheet: View {
             model: preferences.audioTranscriptionModel,
             language: preferences.audioTranscriptionLanguage,
             fileName: fileName,
-            mimeType: AudioTranscriptionService.mimeType(forFileName: fileName),
+            mimeType: AudioMultipartCodec.mimeType(forFileName: fileName),
             audioData: data
         )
         consent.perform(recipients: [recipient], isCurrent: {
@@ -419,32 +411,23 @@ struct AudioTranscriptionSheet: View {
         transcriptionTask?.cancel()
         isTranscribing = true
         errorMessage = nil
-        transcriptionTask = Task {
+        transcriptionTask = Task { @MainActor in
+            defer {
+                isTranscribing = false
+                transcriptionTask = nil
+            }
             do {
                 let text = try await operation()
-                await MainActor.run {
-                    guard !Task.isCancelled else {
-                        isTranscribing = false
-                        transcriptionTask = nil
-                        return
-                    }
-                    if transcriptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        transcriptText = text
-                    } else {
-                        transcriptText += "\n\n\(text)"
-                    }
-                    isTranscribing = false
-                    transcriptionTask = nil
-                    cleanupStagedTempFile()
+                guard !Task.isCancelled else { return }
+                if transcriptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    transcriptText = text
+                } else {
+                    transcriptText += "\n\n\(text)"
                 }
+                cleanupStagedTempFile()
+            } catch is CancellationError {
             } catch {
-                await MainActor.run {
-                    if !(error is CancellationError) {
-                        errorMessage = error.localizedDescription
-                    }
-                    isTranscribing = false
-                    transcriptionTask = nil
-                }
+                errorMessage = error.localizedDescription
             }
         }
     }

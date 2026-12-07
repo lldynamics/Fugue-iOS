@@ -197,51 +197,12 @@ struct WebDAVSyncView: View {
     var body: some View {
         Form {
             Section {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("WebDAV 地址").font(.caption).foregroundStyle(.secondary)
-                    TextField("例如：https://dav.jianguoyun.com/dav/", text: $draft.serverURL)
-                        .accessibilityLabel("WebDAV 地址")
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-                }
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("账号 / 用户名").font(.caption).foregroundStyle(.secondary)
-                    TextField("请输入账号", text: $draft.username)
-                        .accessibilityLabel("账号 / 用户名")
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                }
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("WebDAV 密码 / 应用专用密码").font(.caption).foregroundStyle(.secondary)
-                    HStack(spacing: 8) {
-                        Group {
-                            if revealPassword {
-                                TextField("请输入密码", text: $draft.password)
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled()
-                            } else {
-                                SecureField("请输入密码", text: $draft.password)
-                            }
-                        }
-                        .accessibilityLabel("WebDAV 密码 / 应用专用密码")
-                        Button {
-                            revealPassword.toggle()
-                        } label: {
-                            Image(systemName: revealPassword ? "eye.slash" : "eye")
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel(revealPassword ? String(localized: "隐藏密码") : String(localized: "显示密码"))
-                    }
-                }
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("远端同步目录前缀").font(.caption).foregroundStyle(.secondary)
-                    TextField("例如：Fugue/fugue-sync.enc.json（v2 同步写入同级 v2/ 目录）", text: $draft.remotePath)
-                        .accessibilityLabel("远端文件路径")
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                }
+                inputFieldRow("WebDAV 地址", placeholder: "例如：https://dav.jianguoyun.com/dav/", keyboard: .URL, text: $draft.serverURL)
+                inputFieldRow("账号 / 用户名", placeholder: "请输入账号", text: $draft.username)
+                secretFieldRow("WebDAV 密码 / 应用专用密码", placeholder: "请输入密码", text: $draft.password,
+                               isRevealed: $revealPassword, hideLabel: String(localized: "隐藏密码"), showLabel: String(localized: "显示密码"))
+                inputFieldRow("远端同步目录前缀", placeholder: "例如：Fugue/fugue-sync.enc.json（v2 同步写入同级 v2/ 目录）",
+                              accessibilityLabel: "远端文件路径", text: $draft.remotePath)
             } header: {
                 Text("服务器连接")
             } footer: {
@@ -249,29 +210,8 @@ struct WebDAVSyncView: View {
             }
 
             Section {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("同步加密密码（至少 8 位）").font(.caption).foregroundStyle(.secondary)
-                    HStack(spacing: 8) {
-                        Group {
-                            if revealPassphrase {
-                                TextField("请输入加密密码", text: $draft.syncPassphrase)
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled()
-                            } else {
-                                SecureField("请输入加密密码", text: $draft.syncPassphrase)
-                            }
-                        }
-                        .accessibilityLabel("同步加密密码（至少 8 位）")
-                        Button {
-                            revealPassphrase.toggle()
-                        } label: {
-                            Image(systemName: revealPassphrase ? "eye.slash" : "eye")
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel(revealPassphrase ? String(localized: "隐藏加密密码") : String(localized: "显示加密密码"))
-                    }
-                }
+                secretFieldRow("同步加密密码（至少 8 位）", placeholder: "请输入加密密码", text: $draft.syncPassphrase,
+                               isRevealed: $revealPassphrase, hideLabel: String(localized: "隐藏加密密码"), showLabel: String(localized: "显示加密密码"))
 
                 if let validationError = draft.validationError {
                     Label(validationError, systemImage: "exclamationmark.triangle.fill")
@@ -289,8 +229,7 @@ struct WebDAVSyncView: View {
 
                 Button {
                     if saveConfig() {
-                        statusMessage = String(localized: "已安全保存 WebDAV 配置与凭据。")
-                        statusIsError = false
+                        setStatus(String(localized: "已安全保存 WebDAV 配置与凭据。"))
                     }
                 } label: {
                     Label("保存配置", systemImage: "checkmark.shield")
@@ -530,12 +469,78 @@ struct WebDAVSyncView: View {
         }
     }
 
+    private var keychainWriteErrorMessage: String {
+        String(localized: "无法写入系统钥匙串，请解锁设备后重试。")
+    }
+
+    private func setStatus(_ message: String, isError: Bool = false) {
+        statusIsError = isError
+        statusMessage = message
+    }
+
+    private func runBusyTask(requiresSavedConfig: Bool = true, _ work: () async -> Void) async {
+        if requiresSavedConfig { guard saveConfig() else { return } }
+        isBusy = true
+        statusMessage = nil
+        defer { isBusy = false }
+        await work()
+    }
+
+    private func inputFieldRow(
+        _ title: LocalizedStringKey,
+        placeholder: LocalizedStringKey,
+        accessibilityLabel: LocalizedStringKey? = nil,
+        keyboard: UIKeyboardType = .default,
+        text: Binding<String>
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            TextField(placeholder, text: text)
+                .accessibilityLabel(Text(accessibilityLabel ?? title))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(keyboard)
+        }
+    }
+
+    private func secretFieldRow(
+        _ title: LocalizedStringKey,
+        placeholder: LocalizedStringKey,
+        text: Binding<String>,
+        isRevealed: Binding<Bool>,
+        hideLabel: String,
+        showLabel: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Group {
+                    if isRevealed.wrappedValue {
+                        TextField(placeholder, text: text)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    } else {
+                        SecureField(placeholder, text: text)
+                    }
+                }
+                .accessibilityLabel(Text(title))
+                Button {
+                    isRevealed.wrappedValue.toggle()
+                } label: {
+                    Image(systemName: isRevealed.wrappedValue ? "eye.slash" : "eye")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(isRevealed.wrappedValue ? hideLabel : showLabel)
+            }
+        }
+    }
+
     @discardableResult
     private func saveConfig() -> Bool {
         let clean = draft.normalized
         guard clean.persist(to: preferences) else {
-            statusIsError = true
-            statusMessage = clean.validationError ?? String(localized: "无法写入系统钥匙串，请解锁设备后重试。")
+            setStatus(clean.validationError ?? keychainWriteErrorMessage, isError: true)
             return false
         }
         draft = clean
@@ -546,8 +551,7 @@ struct WebDAVSyncView: View {
     private func clearAllCredentials() {
         let cleared = WebDAVDraftConfig()
         guard cleared.persist(to: preferences) else {
-            statusIsError = true
-            statusMessage = String(localized: "无法写入系统钥匙串，请解锁设备后重试。")
+            setStatus(keychainWriteErrorMessage, isError: true)
             return
         }
         draft = cleared
@@ -558,55 +562,41 @@ struct WebDAVSyncView: View {
         KeychainService.shared.deleteSecret(account: WebDAVSyncService.webDAVPasswordAccount)
         KeychainService.shared.deleteSecret(account: WebDAVSyncService.webDAVPassphraseAccount)
         coordinator.clearCachedState(preferences: preferences)
-        statusIsError = false
-        statusMessage = String(localized: "已清除本地 WebDAV 凭据与同步状态。")
+        setStatus(String(localized: "已清除本地 WebDAV 凭据与同步状态。"))
     }
 
     private func runTestConnection() async {
-        isBusy = true
-        statusMessage = nil
-        defer { isBusy = false }
-        let candidate = draft.normalized
-        do {
-            try await WebDAVSyncService.testConnection(
-                serverURL: candidate.serverURL,
-                username: candidate.username,
-                password: candidate.password
-            )
-            guard draft.normalized == candidate else { return }
-            if candidate.validationError == nil, candidate.persist(to: preferences) {
-                if draft.normalized == candidate {
-                    draft = candidate
+        await runBusyTask(requiresSavedConfig: false) {
+            let candidate = draft.normalized
+            do {
+                try await WebDAVSyncService.testConnection(
+                    serverURL: candidate.serverURL,
+                    username: candidate.username,
+                    password: candidate.password
+                )
+                guard draft.normalized == candidate else { return }
+                if candidate.validationError == nil, candidate.persist(to: preferences) {
+                    if draft.normalized == candidate { draft = candidate }
+                    savedDraft = candidate
+                    setStatus(String(localized: "WebDAV 连接验证成功，已保存当前配置。"))
+                } else if candidate.validationError != nil {
+                    setStatus(String(localized: "WebDAV 服务器连接验证成功，请补全有效同步加密密码后保存。"))
+                } else {
+                    setStatus(keychainWriteErrorMessage, isError: true)
                 }
-                savedDraft = candidate
-                statusMessage = String(localized: "WebDAV 连接验证成功，已保存当前配置。")
-                statusIsError = false
-            } else if candidate.validationError != nil {
-                statusMessage = String(localized: "WebDAV 服务器连接验证成功，请补全有效同步加密密码后保存。")
-                statusIsError = false
-            } else {
-                statusIsError = true
-                statusMessage = String(localized: "无法写入系统钥匙串，请解锁设备后重试。")
+            } catch {
+                setStatus(error.localizedDescription, isError: true)
             }
-        } catch {
-            statusIsError = true
-            statusMessage = error.localizedDescription
         }
     }
 
     private func runCheckRemoteStatus() async {
-        guard saveConfig() else { return }
-        isBusy = true
-        statusMessage = nil
-        defer { isBusy = false }
-        if let meta = await coordinator.checkRemoteStatus(preferences: preferences) {
-            statusIsError = false
-            statusMessage = meta.exists
-                ? String(localized: "已获取云端加密备份信息。")
-                : String(localized: "云端尚未找到该同步文件。")
-        } else {
-            statusIsError = true
-            statusMessage = coordinator.lastSyncError ?? String(localized: "检查云端状态失败。")
+        await runBusyTask {
+            if let meta = await coordinator.checkRemoteStatus(preferences: preferences) {
+                setStatus(meta.exists ? String(localized: "已获取云端加密备份信息。") : String(localized: "云端尚未找到该同步文件。"))
+            } else {
+                setStatus(coordinator.lastSyncError ?? String(localized: "检查云端状态失败。"), isError: true)
+            }
         }
     }
 
@@ -616,81 +606,67 @@ struct WebDAVSyncView: View {
         let trimmedCode = enteredSnapshotCode.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedCode.isEmpty {
             await runEncryptedDownloadAndMerge()
-            if !statusIsError {
-                enteredSnapshotCode = ""
-            }
+            if !statusIsError { enteredSnapshotCode = "" }
             return
         }
         await coordinator.syncIfNeeded(trigger: .manualSmart, context: modelContext, preferences: preferences)
         if let err = coordinator.lastSyncError, !err.isEmpty {
-            statusIsError = true
-            statusMessage = err
+            setStatus(err, isError: true)
             if err == WebDAVSyncError.snapshotTrustRequired.localizedDescription {
-                DS.Motion.withAccessibleAnimation(.easeInOut(duration: 0.2)) {
-                    showAdvancedSync = true
-                }
+                DS.Motion.withAccessibleAnimation(.easeInOut(duration: 0.2)) { showAdvancedSync = true }
             }
         } else {
-            statusIsError = false
-            statusMessage = coordinator.lastStatusMessage ?? String(localized: "智能双向同步已完成。")
+            setStatus(coordinator.lastStatusMessage ?? String(localized: "智能双向同步已完成。"))
         }
     }
 
     private func runEncryptedUpload() async {
-        guard saveConfig() else { return }
-        isBusy = true
-        statusMessage = nil
-        defer { isBusy = false }
-        do {
-            try await coordinator.forceOverwriteRemote(
-                serverURL: preferences.webDAVServerURL,
-                remotePath: preferences.webDAVRemotePath,
-                username: preferences.webDAVUsername,
-                password: draft.password,
-                passphrase: draft.syncPassphrase,
-                context: modelContext,
-                preferences: preferences
-            )
-            statusIsError = false
-            statusMessage = String(localized: "已加密上传完整备份到 \(preferences.webDAVRemotePath)。")
-        } catch is CancellationError {
-            return
-        } catch {
-            statusIsError = true
-            statusMessage = error.localizedDescription
+        await runBusyTask {
+            do {
+                try await coordinator.forceOverwriteRemote(
+                    serverURL: preferences.webDAVServerURL,
+                    remotePath: preferences.webDAVRemotePath,
+                    username: preferences.webDAVUsername,
+                    password: draft.password,
+                    passphrase: draft.syncPassphrase,
+                    context: modelContext,
+                    preferences: preferences
+                )
+                setStatus(String(localized: "已加密上传完整备份到 \(preferences.webDAVRemotePath)。"))
+            } catch is CancellationError {
+                return
+            } catch {
+                setStatus(error.localizedDescription, isError: true)
+            }
         }
     }
 
     private func runEncryptedDownloadAndMerge(allowLegacyRecovery: Bool = false) async {
-        guard saveConfig() else { return }
-        isBusy = true
-        statusMessage = nil
-        defer { isBusy = false }
-        do {
-            let raw = enteredSnapshotCode.trimmingCharacters(in: .whitespacesAndNewlines)
-            let trustedSnapshot = UUID(uuidString: raw)
-            if !allowLegacyRecovery, !raw.isEmpty, trustedSnapshot == nil {
-                throw WebDAVSyncError.snapshotTrustRequired
+        await runBusyTask {
+            do {
+                let raw = enteredSnapshotCode.trimmingCharacters(in: .whitespacesAndNewlines)
+                let trustedSnapshot = UUID(uuidString: raw)
+                if !allowLegacyRecovery, !raw.isEmpty, trustedSnapshot == nil {
+                    throw WebDAVSyncError.snapshotTrustRequired
+                }
+                let summary = try await coordinator.forceDownloadAndMerge(
+                    serverURL: preferences.webDAVServerURL,
+                    remotePath: preferences.webDAVRemotePath,
+                    username: preferences.webDAVUsername,
+                    password: draft.password,
+                    passphrase: draft.syncPassphrase,
+                    context: modelContext,
+                    preferences: preferences,
+                    trustedSnapshot: allowLegacyRecovery ? nil : trustedSnapshot,
+                    allowLegacyRecovery: allowLegacyRecovery
+                )
+                enteredSnapshotCode = ""
+                setStatus("\(summary.title)：\(summary.description)", isError: summary.hasWarnings)
+            } catch is CancellationError {
+                return
+            } catch {
+                setStatus(error.localizedDescription, isError: true)
             }
-            let summary = try await coordinator.forceDownloadAndMerge(
-                serverURL: preferences.webDAVServerURL,
-                remotePath: preferences.webDAVRemotePath,
-                username: preferences.webDAVUsername,
-                password: draft.password,
-                passphrase: draft.syncPassphrase,
-                context: modelContext,
-                preferences: preferences,
-                trustedSnapshot: allowLegacyRecovery ? nil : trustedSnapshot,
-                allowLegacyRecovery: allowLegacyRecovery
-            )
-            enteredSnapshotCode = ""
-            statusIsError = summary.hasWarnings
-            statusMessage = "\(summary.title)：\(summary.description)"
-        } catch is CancellationError {
-            return
-        } catch {
-            statusIsError = true
-            statusMessage = error.localizedDescription
         }
     }
 }

@@ -120,10 +120,28 @@ struct RequestLedgerView: View {
         return PricingTarget(provider: provider, modelID: record.modelID, modelDisplayName: record.modelDisplayName, usesAudioPricing: record.kind.usesAudioPricing)
     }
 
+    private func isUnpricedCompletedModelRecord(_ record: RequestRecord) -> Bool {
+        record.kind != .webSearch && record.status != .running && record.status != .blocked && !record.hasModelPricing
+    }
+
+    private func formattedTokenCount(_ count: Int) -> String {
+        Double(count).formatted(.number.precision(.fractionLength(0)))
+    }
+
+    private func deleteRecord(_ record: RequestRecord) {
+        modelContext.delete(record)
+        try? modelContext.save()
+    }
+
+    private func resetListingPagination() {
+        visibleLimit = 50
+        autoPriceFeedback = nil
+    }
+
     private func distinctUnpricedTargets(in modelRows: [RequestRecord]) -> [PricingTarget] {
         var seen = Set<String>()
         var list: [PricingTarget] = []
-        for row in modelRows where row.status != .running && row.status != .blocked && !row.hasModelPricing {
+        for row in modelRows where isUnpricedCompletedModelRecord(row) {
             guard let target = resolvePricingTarget(for: row), seen.insert(target.id).inserted else { continue }
             list.append(target)
         }
@@ -137,17 +155,16 @@ struct RequestLedgerView: View {
             var models = provider.models
             var matched: [ModelSpec] = []
             for item in group {
-                if let index = models.firstIndex(where: { $0.id == item.modelID }) {
-                    guard let priced = ModelPricingCatalog.pricingForBackfill(models[index], baseURL: provider.baseURL) else { continue }
-                    models[index] = priced
-                    matched.append(priced)
+                let existingIndex = models.firstIndex(where: { $0.id == item.modelID })
+                var candidate = existingIndex.map { models[$0] } ?? ModelSpec(id: item.modelID, displayName: item.modelDisplayName, isEnabled: false)
+                if existingIndex == nil { candidate.catalogStatus = .manual }
+                guard let priced = ModelPricingCatalog.pricingForBackfill(candidate, baseURL: provider.baseURL) else { continue }
+                if let existingIndex {
+                    models[existingIndex] = priced
                 } else {
-                    var model = ModelSpec(id: item.modelID, displayName: item.modelDisplayName, isEnabled: false)
-                    model.catalogStatus = .manual
-                    guard let priced = ModelPricingCatalog.pricingForBackfill(model, baseURL: provider.baseURL) else { continue }
                     models.append(priced)
-                    matched.append(priced)
                 }
+                matched.append(priced)
             }
             if !matched.isEmpty { changes.append(.init(provider: provider, models: models, backfill: matched)) }
         }
@@ -180,7 +197,7 @@ struct RequestLedgerView: View {
         let succeededCount = rows.filter { $0.status == .succeeded }.count
         let totals = RequestLedger.costs(modelRows)
         let savings = RequestLedger.cacheSavings(modelRows)
-        let unpricedCount = modelRows.filter { $0.status != .running && $0.status != .blocked && !$0.hasModelPricing }.count
+        let unpricedCount = modelRows.filter(isUnpricedCompletedModelRecord).count
         let unpricedTargets = distinctUnpricedTargets(in: modelRows)
         let monthSpentByCurrency = RequestLedger.costs(currentMonthModelRecords)
         let budgetEval = MonthlyBudgetEvaluator.evaluate(
@@ -327,10 +344,10 @@ struct RequestLedgerView: View {
                             .padding(.vertical, DS.Spacing.xxs)
                         }
 
-                        LabeledContent("已知输入 Token", value: Double(totalPrompt).formatted(.number.precision(.fractionLength(0))))
-                        LabeledContent("已知输出 Token", value: Double(totalCompletion).formatted(.number.precision(.fractionLength(0))))
+                        LabeledContent("已知输入 Token", value: formattedTokenCount(totalPrompt))
+                        LabeledContent("已知输出 Token", value: formattedTokenCount(totalCompletion))
                         if totalCached > 0 {
-                            LabeledContent("缓存命中 Token", value: Double(totalCached).formatted(.number.precision(.fractionLength(0))))
+                            LabeledContent("缓存命中 Token", value: formattedTokenCount(totalCached))
                         }
                         let searchCount = rows.count - modelRows.count
                         if searchCount > 0 { Text("含联网搜索 \(searchCount) 次；搜索费用另计。").font(.caption).foregroundStyle(.secondary) }
@@ -446,7 +463,7 @@ struct RequestLedgerView: View {
                 if !rows.isEmpty {
                     Section("请求明细") {
                         ForEach(Array(rows.prefix(visibleLimit))) { record in
-                            let rowPricingTarget = (!record.hasModelPricing && record.kind != .webSearch && record.status != .running && record.status != .blocked)
+                            let rowPricingTarget = isUnpricedCompletedModelRecord(record)
                                 ? resolvePricingTarget(for: record)
                                 : nil
                             NavigationLink {
@@ -463,7 +480,7 @@ struct RequestLedgerView: View {
                                             Text(RequestLedger.costText(cost, currency: currency))
                                                 .font(.caption2.monospacedDigit())
                                                 .foregroundStyle(.secondary)
-                                        } else if record.kind != .webSearch, record.status != .running, record.status != .blocked, !record.hasModelPricing {
+                                        } else if isUnpricedCompletedModelRecord(record) {
                                             Text("未定价")
                                                 .font(.caption)
                                                 .foregroundStyle(rowPricingTarget != nil ? Color.accentColor : Color.secondary)
@@ -477,25 +494,17 @@ struct RequestLedgerView: View {
                                 }
                             }
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                Button(role: .destructive) {
-                                    modelContext.delete(record)
-                                    try? modelContext.save()
-                                } label: {
+                                Button(role: .destructive) { deleteRecord(record) } label: {
                                     Label("删除", systemImage: "trash")
                                 }
                             }
                             .contextMenu {
                                 if let rowPricingTarget {
-                                    Button {
-                                        pricingTarget = rowPricingTarget
-                                    } label: {
+                                    Button { pricingTarget = rowPricingTarget } label: {
                                         Label("设置模型单价并补算…", systemImage: "creditcard")
                                     }
                                 }
-                                Button(role: .destructive) {
-                                    modelContext.delete(record)
-                                    try? modelContext.save()
-                                } label: {
+                                Button(role: .destructive) { deleteRecord(record) } label: {
                                     Label("删除此条记录", systemImage: "trash")
                                 }
                             }
@@ -523,10 +532,10 @@ struct RequestLedgerView: View {
                         .accessibilityIdentifier("usage.budget")
                 }
             }
-            .onChange(of: referenceDate) { _, _ in visibleLimit = 50; autoPriceFeedback = nil }
-            .onChange(of: providerID) { _, _ in modelID = nil; visibleLimit = 50; autoPriceFeedback = nil }
-            .onChange(of: period) { _, _ in visibleLimit = 50; autoPriceFeedback = nil }
-            .onChange(of: modelID) { _, _ in visibleLimit = 50; autoPriceFeedback = nil }
+            .onChange(of: referenceDate) { _, _ in resetListingPagination() }
+            .onChange(of: providerID) { _, _ in modelID = nil; resetListingPagination() }
+            .onChange(of: period) { _, _ in resetListingPagination() }
+            .onChange(of: modelID) { _, _ in resetListingPagination() }
             .sheet(item: $pricingTarget) { target in
                 ModelPricingSheet(provider: target.provider, modelID: target.modelID, defaultBackfill: true, showsAudioRates: target.usesAudioPricing)
             }
@@ -693,13 +702,7 @@ struct RequestLedgerView: View {
         budgetLimitInput = MonthlyBudgetEvaluator.formatInputAmount(preferences.monthlyBudgetLimit)
         budgetCurrencyInput = preferences.monthlyBudgetCurrency
         let currentRatio = preferences.monthlyBudgetAlertRatio
-        if abs(currentRatio - 0.7) < 0.05 {
-            budgetAlertRatioInput = 0.7
-        } else if abs(currentRatio - 0.9) < 0.05 {
-            budgetAlertRatioInput = 0.9
-        } else {
-            budgetAlertRatioInput = 0.8
-        }
+        budgetAlertRatioInput = [0.7, 0.9].first { abs(currentRatio - $0) < 0.05 } ?? 0.8
         showBudgetSheet = true
     }
 

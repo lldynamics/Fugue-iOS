@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftData
 import SwiftUI
 import UIKit
@@ -9,14 +10,28 @@ extension ArtifactWindowPayload {
         for message in messages.reversed() {
             guard message.role == .assistant, !message.isStreaming, !message.content.isEmpty else { continue }
             let blocks = MarkdownBlockParser.parseCached(message.content)
-            for block in blocks.reversed() {
+            for (blockIndex, block) in blocks.enumerated().reversed() {
                 if case .codeBlock(let language, let code) = block,
                    ArtifactDocumentBuilder.isPreviewable(language: language) {
-                    return DockedArtifactPayload(language: language, code: code)
+                    let id = stableArtifactID(messageID: message.id, blockIndex: blockIndex, language: language, code: code)
+                    return DockedArtifactPayload(id: id, language: language, code: code)
                 }
             }
         }
         return nil
+    }
+
+    private static func stableArtifactID(messageID: UUID, blockIndex: Int, language: String, code: String) -> UUID {
+        var hasher = SHA256()
+        hasher.update(data: Data("\(messageID.uuidString)|\(blockIndex)|\(language)|\(code.utf8.count)|".utf8))
+        hasher.update(data: Data(code.utf8))
+        let digest = Array(hasher.finalize())
+        return UUID(uuid: (
+            digest[0], digest[1], digest[2], digest[3],
+            digest[4], digest[5], digest[6], digest[7],
+            digest[8], digest[9], digest[10], digest[11],
+            digest[12], digest[13], digest[14], digest[15]
+        ))
     }
 }
 
@@ -66,10 +81,6 @@ struct DetachedArtifactWindowView: View {
         return ArtifactWindowPayload.latestPreviewableArtifact(in: branch) ?? pinnedArtifact
     }
 
-    private var shouldHideForLock: Bool {
-        lockController.isLocked || lockController.isPrivacyShieldVisible
-    }
-
     private var windowTitleText: String {
         let lang = displayedArtifact.language.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         let prefix = lang.isEmpty ? String(localized: "画布") : lang
@@ -80,55 +91,28 @@ struct DetachedArtifactWindowView: View {
     }
 
     var body: some View {
-        ZStack {
-            ArtifactDockedCanvasView(
-                artifact: displayedArtifact,
-                isDetachedWindow: true,
-                followLatest: payload.sourceConversationID != nil ? $followLatest : nil,
-                onPopOutToWindow: nil,
-                onClose: { dismiss() }
-            )
-            .opacity(shouldHideForLock ? 0 : 1)
-            .allowsHitTesting(!shouldHideForLock)
-            .accessibilityHidden(shouldHideForLock)
-
-            if shouldHideForLock && shieldCoordinator.mountedWindowCount == 0 {
-                AppLockOverlayView(controller: lockController)
-            }
-        }
-        .onChange(of: shouldHideForLock, initial: true) { _, visible in
-            SceneWindowCoordinator.shared.refreshAllWindowTitles()
-            _ = shieldCoordinator.update(visible: visible, controller: lockController)
-        }
-        .tint(preferences.accentTheme.tintColor)
-        .background {
-            WindowSceneObserver { resolved in
-                windowScene = resolved
-                syncSceneRegistration(markActive: true)
-            }
-            .frame(width: 0, height: 0)
-        }
-        .onAppear {
-            syncSceneRegistration(markActive: true)
-        }
-        .onDisappear {
-            coordinator.unregister(sceneKey: sceneKey)
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
-                coordinator.markSceneActive(sceneKey)
-                syncSceneRegistration(markActive: true)
-            }
-        }
-        .onChange(of: followLatest) { _, _ in
-            syncSceneRegistration(markActive: false)
-        }
-        .onChange(of: sourceConversation?.title) { _, _ in
-            syncSceneRegistration(markActive: false)
-        }
-        .onChange(of: displayedArtifact.language) { _, _ in
-            syncSceneRegistration(markActive: false)
-        }
+        ArtifactDockedCanvasView(
+            artifact: displayedArtifact,
+            isDetachedWindow: true,
+            followLatest: payload.sourceConversationID != nil ? $followLatest : nil,
+            onPopOutToWindow: nil,
+            onClose: { dismiss() }
+        )
+        .detachedLockMasked(shouldHide: lockController.isLocked || lockController.isPrivacyShieldVisible)
+        .detachedWindowLifecycle(
+            sceneKey: sceneKey,
+            windowScene: $windowScene,
+            coordinator: coordinator,
+            lockController: lockController,
+            shieldCoordinator: shieldCoordinator,
+            tintColor: preferences.accentTheme.tintColor,
+            scenePhase: scenePhase,
+            syncRegistration: syncSceneRegistration(markActive:)
+        )
+        .onAppear { syncSceneRegistration(markActive: true) }
+        .onChange(of: followLatest) { _, _ in syncSceneRegistration(markActive: false) }
+        .onChange(of: sourceConversation?.title) { _, _ in syncSceneRegistration(markActive: false) }
+        .onChange(of: displayedArtifact.language) { _, _ in syncSceneRegistration(markActive: false) }
     }
 
     private func syncSceneRegistration(markActive: Bool) {

@@ -34,7 +34,7 @@ struct MCPServersSettingsView: View {
                         )
                     }
                     .onDelete { offsets in
-                        for idx in offsets where store.servers.indices.contains(idx) {
+                        for idx in offsets.reversed() where store.servers.indices.contains(idx) {
                             store.delete(id: store.servers[idx].id)
                         }
                     }
@@ -93,7 +93,7 @@ struct MCPServersSettingsView: View {
 private struct MCPServerRow: View {
     let server: MCPServerConfig
     let isRefreshing: Bool
-    let onToggleEnabled: (Bool) -> Void
+    let onToggleEnabled: @MainActor @Sendable (Bool) -> Void
     let onEdit: () -> Void
     let onRefresh: () -> Void
     let onToggleTool: (String, Bool) -> Void

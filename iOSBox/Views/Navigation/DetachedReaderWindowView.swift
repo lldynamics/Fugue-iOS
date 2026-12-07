@@ -47,10 +47,6 @@ struct DetachedReaderWindowView: View {
         return title.isEmpty ? String(localized: "第 \(readingPlace.chapter + 1) 章") : title
     }
 
-    private var shouldHideForLock: Bool {
-        lockController.isLocked || lockController.isPrivacyShieldVisible
-    }
-
     var body: some View {
         ZStack(alignment: .bottom) {
             Group {
@@ -78,11 +74,9 @@ struct DetachedReaderWindowView: View {
                     .background(DS.Surface.canvas.ignoresSafeArea())
                 }
             }
-            .opacity(shouldHideForLock ? 0 : 1)
-            .allowsHitTesting(!shouldHideForLock)
-            .accessibilityHidden(shouldHideForLock)
+            .detachedLockMasked(shouldHide: lockController.isLocked || lockController.isPrivacyShieldVisible)
 
-            if let toastMessage, !shouldHideForLock {
+            if let toastMessage, !(lockController.isLocked || lockController.isPrivacyShieldVisible) {
                 Text(verbatim: toastMessage)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.primary)
@@ -94,23 +88,18 @@ struct DetachedReaderWindowView: View {
                     .padding(.bottom, DS.Spacing.lg)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-
-            if shouldHideForLock && shieldCoordinator.mountedWindowCount == 0 {
-                AppLockOverlayView(controller: lockController)
-            }
         }
-        .onChange(of: shouldHideForLock, initial: true) { _, visible in
-            SceneWindowCoordinator.shared.refreshAllWindowTitles()
-            _ = shieldCoordinator.update(visible: visible, controller: lockController)
-        }
-        .tint(preferences.accentTheme.tintColor)
-        .background {
-            WindowSceneObserver { resolved in
-                windowScene = resolved
-                syncSceneRegistration(markActive: true)
-            }
-            .frame(width: 0, height: 0)
-        }
+        .detachedWindowLifecycle(
+            sceneKey: sceneKey,
+            windowScene: $windowScene,
+            coordinator: coordinator,
+            lockController: lockController,
+            shieldCoordinator: shieldCoordinator,
+            tintColor: preferences.accentTheme.tintColor,
+            scenePhase: scenePhase,
+            syncRegistration: syncSceneRegistration(markActive:),
+            onBecameActive: consumePendingCitationCommandIfNeeded
+        )
         .onAppear {
             if !didSeedInitialChapter {
                 didSeedInitialChapter = true
@@ -121,25 +110,9 @@ struct DetachedReaderWindowView: View {
             syncSceneRegistration(markActive: true)
             consumePendingCitationCommandIfNeeded()
         }
-        .onDisappear {
-            coordinator.unregister(sceneKey: sceneKey)
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
-                coordinator.markSceneActive(sceneKey)
-                syncSceneRegistration(markActive: true)
-                consumePendingCitationCommandIfNeeded()
-            }
-        }
-        .onChange(of: readingPlace.chapter) { _, _ in
-            syncSceneRegistration(markActive: false)
-        }
-        .onChange(of: book?.title) { _, _ in
-            syncSceneRegistration(markActive: false)
-        }
-        .onChange(of: coordinator.pendingReaderCommands[payload.volumeID]) { _, _ in
-            consumePendingCitationCommandIfNeeded()
-        }
+        .onChange(of: readingPlace.chapter) { _, _ in syncSceneRegistration(markActive: false) }
+        .onChange(of: book?.title) { _, _ in syncSceneRegistration(markActive: false) }
+        .onChange(of: coordinator.pendingReaderCommands[payload.volumeID]) { _, _ in consumePendingCitationCommandIfNeeded() }
     }
 
     private func syncSceneRegistration(markActive: Bool) {
@@ -215,6 +188,53 @@ struct DetachedReaderWindowView: View {
                         toastMessage = nil
                     }
                 }
+            }
+        }
+    }
+}
+
+extension View {
+    func detachedLockMasked(shouldHide: Bool) -> some View {
+        opacity(shouldHide ? 0 : 1)
+            .allowsHitTesting(!shouldHide)
+            .accessibilityHidden(shouldHide)
+    }
+
+    func detachedWindowLifecycle(
+        sceneKey: UUID,
+        windowScene: Binding<UIWindowScene?>,
+        coordinator: SceneWindowCoordinator,
+        lockController: AppLockController,
+        shieldCoordinator: MultiSceneLockShieldCoordinator,
+        tintColor: Color,
+        scenePhase: ScenePhase,
+        syncRegistration: @escaping (Bool) -> Void,
+        onBecameActive: @escaping () -> Void = {}
+    ) -> some View {
+        let shouldHideForLock = lockController.isLocked || lockController.isPrivacyShieldVisible
+        return overlay {
+            if shouldHideForLock && shieldCoordinator.mountedWindowCount == 0 {
+                AppLockOverlayView(controller: lockController)
+            }
+        }
+        .onChange(of: shouldHideForLock, initial: true) { _, visible in
+            coordinator.refreshAllWindowTitles()
+            _ = shieldCoordinator.update(visible: visible, controller: lockController)
+        }
+        .tint(tintColor)
+        .background {
+            WindowSceneObserver { resolved in
+                windowScene.wrappedValue = resolved
+                syncRegistration(true)
+            }
+            .frame(width: 0, height: 0)
+        }
+        .onDisappear { coordinator.unregister(sceneKey: sceneKey) }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                coordinator.markSceneActive(sceneKey)
+                syncRegistration(true)
+                onBecameActive()
             }
         }
     }

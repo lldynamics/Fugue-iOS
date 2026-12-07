@@ -77,7 +77,6 @@ struct ConversationListView: View {
     @State var bookmarkedConversationIDs: Set<UUID> = []
     @State var postSaveRefreshTask: Task<Void, Never>?
     @State var isBatchSelecting = false
-    @AppStorage("iosbox.pad.workspaceExpanded") var padWorkspaceExpanded = true
     @SceneStorage("iosbox.scene.conversationID") var sceneConversationIDRaw: String = ""
     @SceneStorage("iosbox.scene.columnVisibility") var sceneColumnVisibilityRaw: String = ""
     @SceneStorage("iosbox.scene.settingsDestination") var sceneSettingsDestinationRaw: String = ""
@@ -111,6 +110,10 @@ struct ConversationListView: View {
 
     var hasPersistentStore: Bool {
         modelContext.container.configurations.contains { !$0.isStoredInMemoryOnly }
+    }
+
+    private var canHandlePadCommand: Bool {
+        !usesPhoneWorkspace && !AppLockController.shared.effectiveIsLocked() && isActiveCommandScene
     }
 
     var isActiveCommandScene: Bool {
@@ -341,9 +344,7 @@ struct ConversationListView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .fugueToggleSidebar)) { _ in
-            guard !usesPhoneWorkspace,
-                  !AppLockController.shared.effectiveIsLocked(),
-                  isActiveCommandScene else { return }
+            guard canHandlePadCommand else { return }
             DS.Motion.withAccessibleAnimation(.snappy(duration: 0.22)) {
                 if columnVisibility == .detailOnly {
                     preferredPadColumn = .sidebar
@@ -354,18 +355,13 @@ struct ConversationListView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .fugueFocusGlobalSearch)) { _ in
-            guard !usesPhoneWorkspace,
-                  !AppLockController.shared.effectiveIsLocked(),
-                  isActiveCommandScene else { return }
+            guard canHandlePadCommand else { return }
             preferredPadColumn = .sidebar
             columnVisibility = .all
             historySearchPresented = true
         }
         .onReceive(NotificationCenter.default.publisher(for: .fugueSelectAdjacentConversation)) { notification in
-            guard !usesPhoneWorkspace,
-                  !AppLockController.shared.effectiveIsLocked(),
-                  isActiveCommandScene,
-                  let delta = notification.object as? Int else { return }
+            guard canHandlePadCommand, let delta = notification.object as? Int else { return }
             let list = filteredConversations
             guard !list.isEmpty else { return }
             if let current = splitSelection, let idx = list.firstIndex(where: { $0.id == current.id }) {
@@ -386,10 +382,7 @@ struct ConversationListView: View {
                 settingsDestination = restoredSettings
             }
             if !usesPhoneWorkspace && landingDraft == nil {
-                landingDraft = conversations.first {
-                    Conversation.isDefaultTitle($0.title) && $0.messageCount == 0 && !$0.isArenaMode &&
-                    !$0.isGroupMode && $0.activeBookFriend == nil && $0.assistanceSettings.knowledgeVolumeIDs.isEmpty
-                } ?? newDraft(arenaMode: false)
+                landingDraft = reusableEmptyConversation() ?? newDraft(arenaMode: false)
             }
             handleQuickActionIfNeeded()
             syncWorkspaceWindowRegistration(markActive: true)
@@ -526,42 +519,8 @@ struct ConversationListView: View {
         .overlay(alignment: .bottom) {
             if !usesPhoneWorkspace {
                 VStack(spacing: DS.Spacing.xs) {
-                    if let undo = deletionUndo {
-                        HStack(spacing: DS.Spacing.md) {
-                            Text("已删除 \(undo.snapshots.count) 段对话")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(.primary)
-                            Spacer(minLength: DS.Spacing.sm)
-                            Button("撤销删除") {
-                                do {
-                                    try undo.restore(in: modelContext, drafts: .shared, summaries: .shared)
-                                    deletionUndo = nil
-                                } catch { deletionError = error.localizedDescription }
-                            }
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(theme.readableText)
-                            .buttonStyle(.plain)
-                            .hoverEffect(.highlight)
-                            .accessibilityIdentifier("history.undoDeletion")
-                        }
-                        .padding(.horizontal, DS.Spacing.lg)
-                        .padding(.vertical, DS.Spacing.md)
-                        .frame(maxWidth: 420)
-                        .dsFloatingIsland(cornerRadius: DS.Radius.pill)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                        .task(id: undo.id) {
-                            try? await Task.sleep(for: .seconds(15))
-                            if !Task.isCancelled, deletionUndo?.id == undo.id { deletionUndo = nil }
-                        }
-                    }
-                    if let error = SystemIntegration.shared.error {
-                        Text(error)
-                            .font(.caption)
-                            .foregroundStyle(DS.StatusText.warning)
-                            .padding(.horizontal, DS.Spacing.md)
-                            .padding(.vertical, DS.Spacing.xs)
-                            .background(.regularMaterial, in: Capsule())
-                    }
+                    if let undo = deletionUndo { undoDeletionBanner(undo, floating: true) }
+                    integrationErrorBanner(floating: true)
                 }
                 .padding(.horizontal, DS.Spacing.lg)
                 .padding(.bottom, DS.Spacing.lg)
@@ -570,28 +529,8 @@ struct ConversationListView: View {
         }
         .safeAreaInset(edge: .bottom) {
             if usesPhoneWorkspace {
-                if let undo = deletionUndo {
-                    HStack {
-                        Text("已删除 \(undo.snapshots.count) 段对话")
-                        Spacer()
-                        Button("撤销删除") {
-                            do {
-                                try undo.restore(in: modelContext, drafts: .shared, summaries: .shared)
-                                deletionUndo = nil
-                            } catch { deletionError = error.localizedDescription }
-                        }
-                        .accessibilityIdentifier("history.undoDeletion")
-                    }
-                    .padding()
-                    .background(.regularMaterial)
-                    .task(id: undo.id) {
-                        try? await Task.sleep(for: .seconds(15))
-                        if !Task.isCancelled, deletionUndo?.id == undo.id { deletionUndo = nil }
-                    }
-                }
-                if let error = SystemIntegration.shared.error {
-                    Text(error).font(.caption).foregroundStyle(DS.StatusText.warning).padding(8)
-                }
+                if let undo = deletionUndo { undoDeletionBanner(undo, floating: false) }
+                integrationErrorBanner(floating: false)
             }
         }
         .alert("删除这段对话？", isPresented: Binding(get: { pendingDeletion != nil }, set: { if !$0 { pendingDeletion = nil } }),
@@ -676,36 +615,76 @@ struct ConversationListView: View {
         workspaceNavigation?.isDrawerPresented = false
     }
 
+    private func restoreDeletedConversations(_ undo: ConversationDeletionUndo) {
+        do {
+            try undo.restore(in: modelContext, drafts: .shared, summaries: .shared)
+            deletionUndo = nil
+        } catch { deletionError = error.localizedDescription }
+    }
+
+    @ViewBuilder
+    private func undoDeletionBanner(_ undo: ConversationDeletionUndo, floating: Bool) -> some View {
+        let row = HStack(spacing: floating ? DS.Spacing.md : nil) {
+            Text("已删除 \(undo.snapshots.count) 段对话")
+                .font(floating ? .subheadline.weight(.medium) : nil)
+                .foregroundStyle(.primary)
+            Spacer(minLength: floating ? DS.Spacing.sm : 0)
+            Button("撤销删除") { restoreDeletedConversations(undo) }
+                .font(floating ? .subheadline.weight(.semibold) : nil)
+                .foregroundStyle(floating ? theme.readableText : .accentColor)
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .accessibilityIdentifier("history.undoDeletion")
+        }
+        Group {
+            if floating {
+                row.padding(.horizontal, DS.Spacing.lg)
+                    .padding(.vertical, DS.Spacing.md)
+                    .frame(maxWidth: 420)
+                    .dsFloatingIsland(cornerRadius: DS.Radius.pill)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else {
+                row.padding().background(.regularMaterial)
+            }
+        }
+        .task(id: undo.id) {
+            try? await Task.sleep(for: .seconds(15))
+            if !Task.isCancelled, deletionUndo?.id == undo.id { deletionUndo = nil }
+        }
+    }
+
+    @ViewBuilder
+    private func integrationErrorBanner(floating: Bool) -> some View {
+        if let error = SystemIntegration.shared.error {
+            let text = Text(error).font(.caption).foregroundStyle(DS.StatusText.warning)
+            if floating {
+                text.padding(.horizontal, DS.Spacing.md)
+                    .padding(.vertical, DS.Spacing.xs)
+                    .background(.regularMaterial, in: Capsule())
+            } else {
+                text.padding(8)
+            }
+        }
+    }
+
     func syncWorkspaceWindowRegistration(markActive: Bool) {
         guard !usesPhoneWorkspace, let nav = workspaceNavigation else { return }
         let activeChat = splitSearchRoute?.conversation ?? splitSelection
-        let windowTitle: String
-        let windowSubtitle: String?
-        switch activePadSpace {
+        let windowTitle: String = switch activePadSpace {
         case .chat:
             if let activeChat, !activeChat.isDeleted {
-                let raw = activeChat.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                windowTitle = raw.isEmpty ? String(localized: "新对话") : raw
-                windowSubtitle = nil
+                {
+                    let raw = activeChat.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return raw.isEmpty ? String(localized: "新对话") : raw
+                }()
             } else {
-                windowTitle = String(localized: "夜奔")
-                windowSubtitle = nil
+                String(localized: "夜奔")
             }
-        case .bookshelf:
-            windowTitle = String(localized: "书架")
-            windowSubtitle = nil
-        case .friends:
-            windowTitle = String(localized: "好友")
-            windowSubtitle = nil
-        case .workshop:
-            windowTitle = String(localized: "工作台")
-            windowSubtitle = nil
-        case .settings:
-            windowTitle = String(localized: "设置")
-            windowSubtitle = nil
-        case .usage:
-            windowTitle = String(localized: "用量与测速")
-            windowSubtitle = nil
+        case .bookshelf: String(localized: "书架")
+        case .friends: String(localized: "好友")
+        case .workshop: String(localized: "工作台")
+        case .settings: String(localized: "设置")
+        case .usage: String(localized: "用量与测速")
         }
 
         let convID = activePadSpace == .chat ? activeChat?.id : nil
@@ -722,7 +701,7 @@ struct ConversationListView: View {
             boundKnowledgeVolumeIDs: boundVolumes,
             padSpace: activePadSpace,
             title: windowTitle,
-            subtitle: windowSubtitle,
+            subtitle: nil,
             markActive: markActive
         )
     }
@@ -750,20 +729,34 @@ struct ConversationListView: View {
     }
 
     func openConversation(_ conv: Conversation) {
-        splitSearchRoute = nil
-        splitSelection = conv
+        if !usesPhoneWorkspace, conv.messageCount > ConversationTimelineSnapshot.pageSize {
+            // The split view can animate the new timeline from offset zero to its bottom anchor.
+            // Select and present it together so the first layout starts at the last reply.
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { selectConversation(conv) }
+        } else {
+            selectConversation(conv)
+        }
+    }
+
+    private func recordSceneConversation(_ conv: Conversation) {
         if !usesPhoneWorkspace, conv.modelContext != nil, !conv.isDeleted {
             sceneConversationIDRaw = conv.id.uuidString
         }
+    }
+
+    private func selectConversation(_ conv: Conversation) {
+        splitSearchRoute = nil
+        splitSelection = conv
+        recordSceneConversation(conv)
         presentSelectedChat()
     }
 
     func openSearchRoute(_ route: ConversationMessageRoute) {
         splitSelection = route.conversation
         splitSearchRoute = route
-        if !usesPhoneWorkspace, route.conversation.modelContext != nil, !route.conversation.isDeleted {
-            sceneConversationIDRaw = route.conversation.id.uuidString
-        }
+        recordSceneConversation(route.conversation)
         presentSelectedChat()
     }
 
@@ -798,7 +791,9 @@ struct ConversationListView: View {
             for id in ids { await chatRuntime.stopAndWait(for: id) }
             do {
                 try modelContext.save()
-                let remaining = try modelContext.fetch(FetchDescriptor<Conversation>())
+                let remaining = try modelContext.fetch(
+                    FetchDescriptor<Conversation>(sortBy: [SortDescriptor(\.updatedAt, order: .reverse)])
+                )
                 let targets = remaining.filter { ids.contains($0.id) }
                 guard !targets.isEmpty else { return }
                 let undo = allowUndo ? try ConversationDeletionUndo(chats: targets, drafts: .shared, summaries: .shared) : nil
@@ -815,6 +810,7 @@ struct ConversationListView: View {
                 CloudSyncRuntime.shared.markWorkspaceChanged(in: modelContext)
                 WidgetSnapshotService.shared.sync(context: modelContext, forceReload: true)
                 for id in removed {
+                    chatRuntime.sessions.removeSession(for: id)
                     SearchIndexer.shared.markConversationRemoved(id)
                     LiveActivityCoordinator.shared.dismissForDeletion(id)
                     RollingContextSummaryStore.shared.remove(for: id)
@@ -907,15 +903,9 @@ struct ConversationListView: View {
                 openFreshChat()
             }
         case .voiceNote:
-            dismissLocalSheets()
-            if let conv = openOrCreateFreshQuickChat() {
-                SystemEntryRouter.shared.pendingChatToolRequest = ChatToolLaunchRequest(conversationID: conv.id, tool: .voiceNote)
-            }
+            launchQuickTool(.voiceNote)
         case .scanDocument:
-            dismissLocalSheets()
-            if let conv = openOrCreateFreshQuickChat() {
-                SystemEntryRouter.shared.pendingChatToolRequest = ChatToolLaunchRequest(conversationID: conv.id, tool: .scanDocument)
-            }
+            launchQuickTool(.scanDocument)
         case .bookmarks:
             if showBookmarksHub && workspaceNavigation?.activeModal == nil {
                 dismissLocalSheets(keepingBookmarks: true)
@@ -936,12 +926,23 @@ struct ConversationListView: View {
         }
     }
 
-    func openOrCreateFreshQuickChat() -> Conversation? {
-        let conv: Conversation
-        if !usesPhoneWorkspace, let existing = conversations.first(where: {
+    private func launchQuickTool(_ tool: ChatToolLaunchRequest.Tool) {
+        dismissLocalSheets()
+        if let conv = openOrCreateFreshQuickChat() {
+            SystemEntryRouter.shared.pendingChatToolRequest = ChatToolLaunchRequest(conversationID: conv.id, tool: tool)
+        }
+    }
+
+    private func reusableEmptyConversation() -> Conversation? {
+        conversations.first {
             Conversation.isDefaultTitle($0.title) && $0.messageCount == 0 && !$0.isArenaMode &&
             !$0.isGroupMode && $0.activeBookFriend == nil && $0.assistanceSettings.knowledgeVolumeIDs.isEmpty
-        }) {
+        }
+    }
+
+    func openOrCreateFreshQuickChat() -> Conversation? {
+        let conv: Conversation
+        if !usesPhoneWorkspace, let existing = reusableEmptyConversation() {
             conv = existing
         } else {
             let fresh = newDraft(arenaMode: false)

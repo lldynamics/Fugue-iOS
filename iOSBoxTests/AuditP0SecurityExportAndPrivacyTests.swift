@@ -394,19 +394,19 @@ struct AuditP0SecurityExportAndPrivacyTests {
     @Test("AudioTranscriptionService filters incompatible OpenAI-compatible chat hosts and logs ledger records")
     func audioEndpointCompatibilityLedgerAndSpeechPrivacyChecks() throws {
         // 1. Endpoint compatibility checks
-        #expect(!AudioTranscriptionService.supportsOpenAIAudioSpeech(baseURL: "https://api.deepseek.com"))
-        #expect(!AudioTranscriptionService.supportsOpenAIAudioSpeech(baseURL: "https://api.deepseek.com/v1"))
-        #expect(!AudioTranscriptionService.supportsOpenAIAudioSpeech(baseURL: "https://openrouter.ai/api/v1"))
-        #expect(!AudioTranscriptionService.supportsOpenAIAudioSpeech(baseURL: "https://generativelanguage.googleapis.com/v1beta/openai"))
-        #expect(!AudioTranscriptionService.supportsOpenAIAudioSpeech(baseURL: "https://api.anthropic.com/v1"))
-        #expect(!AudioTranscriptionService.supportsOpenAIAudioSpeech(baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"))
-        #expect(!AudioTranscriptionService.supportsOpenAIAudioSpeech(baseURL: "https://api.groq.com/openai/v1"))
+        #expect(!AudioEndpointPolicy.supportsOpenAIAudioSpeech(baseURL: "https://api.deepseek.com"))
+        #expect(!AudioEndpointPolicy.supportsOpenAIAudioSpeech(baseURL: "https://api.deepseek.com/v1"))
+        #expect(!AudioEndpointPolicy.supportsOpenAIAudioSpeech(baseURL: "https://openrouter.ai/api/v1"))
+        #expect(!AudioEndpointPolicy.supportsOpenAIAudioSpeech(baseURL: "https://generativelanguage.googleapis.com/v1beta/openai"))
+        #expect(!AudioEndpointPolicy.supportsOpenAIAudioSpeech(baseURL: "https://api.anthropic.com/v1"))
+        #expect(!AudioEndpointPolicy.supportsOpenAIAudioSpeech(baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"))
+        #expect(!AudioEndpointPolicy.supportsOpenAIAudioSpeech(baseURL: "https://api.groq.com/openai/v1"))
 
-        #expect(!AudioTranscriptionService.supportsOpenAIAudioTranscriptions(baseURL: "https://api.deepseek.com/v1"))
-        #expect(!AudioTranscriptionService.supportsOpenAIAudioTranscriptions(baseURL: "https://openrouter.ai/api/v1"))
-        #expect(AudioTranscriptionService.supportsOpenAIAudioTranscriptions(baseURL: "https://api.groq.com/openai/v1"))
-        #expect(AudioTranscriptionService.supportsOpenAIAudioSpeech(baseURL: "https://api.openai.com/v1"))
-        #expect(AudioTranscriptionService.supportsOpenAIAudioSpeech(baseURL: "http://192.168.1.50:8000/v1"))
+        #expect(!AudioEndpointPolicy.supportsOpenAIAudioTranscriptions(baseURL: "https://api.deepseek.com/v1"))
+        #expect(!AudioEndpointPolicy.supportsOpenAIAudioTranscriptions(baseURL: "https://openrouter.ai/api/v1"))
+        #expect(AudioEndpointPolicy.supportsOpenAIAudioTranscriptions(baseURL: "https://api.groq.com/openai/v1"))
+        #expect(AudioEndpointPolicy.supportsOpenAIAudioSpeech(baseURL: "https://api.openai.com/v1"))
+        #expect(AudioEndpointPolicy.supportsOpenAIAudioSpeech(baseURL: "http://192.168.1.50:8000/v1"))
 
         // 2. Auto-resolution skips DeepSeek & OpenRouter unless explicitly selected by preferredID
         let deepseek = ProviderConfig(
@@ -445,17 +445,17 @@ struct AuditP0SecurityExportAndPrivacyTests {
             KeychainService.shared.deleteAPIKey(for: oaCredID)
         }
 
-        #expect(AudioTranscriptionService.resolveAudioProvider(
+        #expect(AudioEndpointPolicy.resolveAudioProvider(
             in: [deepseek, openrouter],
             preferredID: nil,
             capability: .speech
         ) == nil)
-        #expect(AudioTranscriptionService.resolveAudioProvider(
+        #expect(AudioEndpointPolicy.resolveAudioProvider(
             in: [deepseek, openrouter, openai],
             preferredID: nil,
             capability: .speech
         )?.id == openai.id)
-        #expect(AudioTranscriptionService.resolveAudioProvider(
+        #expect(AudioEndpointPolicy.resolveAudioProvider(
             in: [deepseek, openrouter],
             preferredID: deepseek.id,
             capability: .speech
@@ -465,7 +465,7 @@ struct AuditP0SecurityExportAndPrivacyTests {
         context.insert(openai)
         try context.save()
 
-        let record = try #require(AudioTranscriptionService.recordAudioLedgerEntry(
+        let record = try #require(AudioLedgerRecorder.recordAudioLedgerEntry(
             baseURL: "https://api.openai.com/v1",
             modelID: "tts-1-hd",
             isSpeechSynthesis: true,
@@ -494,5 +494,31 @@ struct AuditP0SecurityExportAndPrivacyTests {
         #expect(AIDataConsentSheet.transmittedDataSummary.contains("TTS"))
         #expect(AIDataConsentSheet.transmittedDataSummary.contains("英语陪练"))
         #expect(AIDataConsentSheet.webSearchGroundingSummary.contains("Web Grounding"))
+    }
+
+    @Test("SVG sanitizer emits valid sibling xlink XML and preserves security parity on fast path")
+    func svgSanitizerSiblingXlinkAndSecurityParity() {
+        let svg = #"""
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><defs><circle id="c" r="5"/></defs><g><use xlink:href="#c"/></g><g><use xlink:href="#c"/></g><path d="M0 0 L10 10" onclick="alert(1)" style="background:url(javascript:alert(1))"/></svg>
+        """#
+        let clean = SVGSafeAllowlistSanitizer.sanitize(svg)
+        #expect(clean.contains("<use xlink:href=\"#c\"/>"))
+        #expect(!clean.contains("onclick"))
+        #expect(!clean.contains("javascript:"))
+        let parser = XMLParser(data: Data(clean.utf8))
+        #expect(parser.parse())
+    }
+
+    @Test("SyntaxHighlighter matches expected keyword, string, number, and comment spans")
+    func syntaxHighlighterParity() {
+        let sample = """
+        // comment 42
+        let count = 42
+        let text = "func 99"
+        """
+        let highlighted = SyntaxHighlighter.highlight(code: sample, language: "swift", cacheable: false)
+        #expect(String(highlighted.characters) == sample)
+        let cached = SyntaxHighlighter.highlight(code: sample, language: "swift", cacheable: true)
+        #expect(String(cached.characters) == sample)
     }
 }

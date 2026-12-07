@@ -213,33 +213,15 @@ struct EnglishShadowingSectionView: View {
 
             // Action Bar (wrapping layout prevents overflow on narrow iPhones, 44pt minimum touch targets)
             WrappingWordFlowLayout(spacing: DS.Spacing.xs, lineSpacing: DS.Spacing.xs) {
-                Button {
-                    preferences.triggerSelectionHaptic()
-                    speechCoach.speakEnglish(drill.sentence, accent: accent, slow: false)
-                } label: {
+                drillActionChip { speakEnglish(drill.sentence, slow: false) } label: {
                     Label("常速", systemImage: "speaker.wave.2.fill")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .padding(.horizontal, 11)
-                        .frame(minHeight: DS.TouchTarget.minimum)
-                        .background(DS.Surface.subtle, in: Capsule())
                 }
-                .buttonStyle(.plain)
 
-                Button {
-                    preferences.triggerSelectionHaptic()
-                    speechCoach.speakEnglish(drill.sentence, accent: accent, slow: true)
-                } label: {
+                drillActionChip { speakEnglish(drill.sentence, slow: true) } label: {
                     Label("慢读", systemImage: "tortoise.fill")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .padding(.horizontal, 11)
-                        .frame(minHeight: DS.TouchTarget.minimum)
-                        .background(DS.Surface.subtle, in: Capsule())
                 }
-                .buttonStyle(.plain)
 
-                Button {
+                drillActionChip(font: .caption.weight(.bold), foreground: theme.solidForeground, fill: isRecordingThis ? Color.red : theme.solidFill, horizontalPadding: 14) {
                     toggleDrillRecording(drill)
                 } label: {
                     Label(
@@ -248,33 +230,19 @@ struct EnglishShadowingSectionView: View {
                             : String(localized: "跟读"),
                         systemImage: isRecordingThis ? "stop.fill" : "mic.fill"
                     )
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(theme.solidForeground)
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: DS.TouchTarget.minimum)
-                    .background(isRecordingThis ? Color.red : theme.solidFill, in: Capsule())
                 }
-                .buttonStyle(.plain)
                 .disabled(isFinalizingRecording)
 
                 if drill.lastSpokenTranscript != nil {
-                    Button {
+                    drillActionChip(foreground: theme.readableText, fill: theme.softFill, horizontalPadding: 10) {
                         onRequestAICoach(drill)
                     } label: {
                         if coachingDrillID == drill.id {
-                            ProgressView()
-                                .controlSize(.small)
-                                .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                            ProgressView().controlSize(.small)
                         } else {
                             Label("练习建议", systemImage: "sparkle")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(theme.readableText)
-                                .padding(.horizontal, 10)
-                                .frame(minHeight: DS.TouchTarget.minimum)
-                                .background(theme.softFill, in: Capsule())
                         }
                     }
-                    .buttonStyle(.plain)
                     .disabled(coachingDrillID != nil)
                 }
             }
@@ -292,40 +260,41 @@ struct EnglishShadowingSectionView: View {
 
         WrappingWordFlowLayout(spacing: 6, lineSpacing: 7) {
             ForEach(tokens) { item in
+                let wordTheme = accentTheme(for: item.state)
                 Button {
-                    preferences.triggerSelectionHaptic()
-                    speechCoach.speakEnglish(item.expectedWord, accent: accent, slow: true)
+                    speakEnglish(item.expectedWord, slow: true)
                 } label: {
                     Text(item.expectedWord)
                         .font(.system(size: 17, weight: .semibold, design: .serif))
-                        .foregroundStyle(wordForeground(item.state, evaluated: hasEvaluated))
+                        .foregroundStyle(hasEvaluated ? wordTheme.readableText : .primary)
                         .padding(.horizontal, hasEvaluated ? 6 : 2)
                         .padding(.vertical, 2)
-                        .background(
-                            wordBackground(item.state, evaluated: hasEvaluated),
-                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        )
+                        .background(hasEvaluated ? wordTheme.softFill : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
                 .buttonStyle(.plain)
             }
         }
     }
 
-    private func wordForeground(_ state: ShadowingWordState, evaluated: Bool) -> Color {
-        guard evaluated else { return .primary }
-        switch state {
-        case .accurate: return DS.AccentTheme.teal.readableText
-        case .fuzzy: return DS.AccentTheme.amber.readableText
-        case .missed: return DS.AccentTheme.vermilion.readableText
-        }
+    private func speakEnglish(_ text: String, slow: Bool) {
+        preferences.triggerSelectionHaptic()
+        speechCoach.speakEnglish(text, accent: accent, slow: slow)
     }
 
-    private func wordBackground(_ state: ShadowingWordState, evaluated: Bool) -> Color {
-        guard evaluated else { return .clear }
+    private func drillActionChip<Label: View>(font: Font = .caption.weight(.semibold), foreground: Color = .primary,
+                                            fill: Color = DS.Surface.subtle, horizontalPadding: CGFloat = 11,
+                                            action: @escaping () -> Void, @ViewBuilder label: () -> Label) -> some View {
+        Button(action: action) {
+            label().font(font).foregroundStyle(foreground).padding(.horizontal, horizontalPadding)
+                .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum).background(fill, in: Capsule())
+        }.buttonStyle(.plain)
+    }
+
+    private func accentTheme(for state: ShadowingWordState) -> DS.AccentTheme {
         switch state {
-        case .accurate: return DS.AccentTheme.teal.softFill
-        case .fuzzy: return DS.AccentTheme.amber.softFill
-        case .missed: return DS.AccentTheme.vermilion.softFill
+        case .accurate: .teal
+        case .fuzzy: .amber
+        case .missed: .vermilion
         }
     }
 
@@ -404,42 +373,28 @@ struct WrappingWordFlowLayout: Layout {
     var spacing: CGFloat = 6
     var lineSpacing: CGFloat = 6
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let maxWidth = proposal.width ?? .infinity
-        var currentX: CGFloat = 0
-        var currentY: CGFloat = 0
-        var rowHeight: CGFloat = 0
-        var usedWidth: CGFloat = 0
-
+    private func arrange(maxWidth: CGFloat, subviews: Subviews) -> (size: CGSize, offsets: [CGPoint]) {
+        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, usedWidth: CGFloat = 0
+        var offsets: [CGPoint] = []
+        offsets.reserveCapacity(subviews.count)
         for view in subviews {
             let size = view.sizeThatFits(.unspecified)
-            if currentX > 0 && currentX + size.width > maxWidth {
-                currentX = 0
-                currentY += rowHeight + lineSpacing
-                rowHeight = 0
-            }
-            usedWidth = max(usedWidth, currentX + size.width)
+            if x > 0 && x + size.width > maxWidth { x = 0; y += rowHeight + lineSpacing; rowHeight = 0 }
+            offsets.append(CGPoint(x: x, y: y))
+            usedWidth = max(usedWidth, x + size.width)
             rowHeight = max(rowHeight, size.height)
-            currentX += size.width + spacing
+            x += size.width + spacing
         }
-        return CGSize(width: usedWidth, height: currentY + rowHeight)
+        return (CGSize(width: usedWidth, height: y + rowHeight), offsets)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(maxWidth: proposal.width ?? .infinity, subviews: subviews).size
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var currentX = bounds.minX
-        var currentY = bounds.minY
-        var rowHeight: CGFloat = 0
-
-        for view in subviews {
-            let size = view.sizeThatFits(.unspecified)
-            if currentX > bounds.minX && currentX + size.width > bounds.maxX {
-                currentX = bounds.minX
-                currentY += rowHeight + lineSpacing
-                rowHeight = 0
-            }
-            view.place(at: CGPoint(x: currentX, y: currentY), proposal: ProposedViewSize(size))
-            rowHeight = max(rowHeight, size.height)
-            currentX += size.width + spacing
+        for (view, offset) in zip(subviews, arrange(maxWidth: bounds.width, subviews: subviews).offsets) {
+            view.place(at: CGPoint(x: bounds.minX + offset.x, y: bounds.minY + offset.y), proposal: .unspecified)
         }
     }
 }

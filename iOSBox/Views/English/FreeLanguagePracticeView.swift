@@ -148,11 +148,7 @@ struct FreeLanguagePracticeView: View {
                 }
             }
 
-            HStack {
-                Text("练习语言")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(DS.Surface.inkSecondary)
-                Spacer()
+            settingRow("练习语言") {
                 Picker("练习语言", selection: $profile.language) {
                     ForEach(PracticeProfile.languages, id: \.self) { code in
                         Text(Locale.current.localizedString(forIdentifier: code) ?? code).tag(code)
@@ -161,18 +157,10 @@ struct FreeLanguagePracticeView: View {
                 .tint(.primary)
             }
 
-            HStack {
-                Text("目标水平")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(DS.Surface.inkSecondary)
-                Spacer()
-                Picker("口语水平", selection: $profile.level) {
-                    ForEach(EnglishProficiencyLevel.allCases) { level in
-                        Text(level.rawValue.uppercased()).tag(level)
-                    }
+            segmentedSettingRow("目标水平", pickerTitle: "口语水平", selection: $profile.level, maxWidth: 220) {
+                ForEach(EnglishProficiencyLevel.allCases) { level in
+                    Text(level.rawValue.uppercased()).tag(level)
                 }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 220)
             }
 
             VStack(alignment: .leading, spacing: 6) {
@@ -204,18 +192,10 @@ struct FreeLanguagePracticeView: View {
                     }
             }
 
-            HStack {
-                Text("开练模式")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(DS.Surface.inkSecondary)
-                Spacer()
-                Picker("开练模式", selection: $preferredMode) {
-                    ForEach(CoachPracticeMode.allCases) { item in
-                        Text(item.title).tag(item)
-                    }
+            segmentedSettingRow("开练模式", pickerTitle: "开练模式", selection: $preferredMode) {
+                ForEach(CoachPracticeMode.allCases) { item in
+                    Text(item.title).tag(item)
                 }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 200)
             }
 
             if !hasRealtimeProvider {
@@ -228,32 +208,16 @@ struct FreeLanguagePracticeView: View {
             }
 
             if preferredMode == .realtime {
-                HStack {
-                    Text("通话纠错")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(DS.Surface.inkSecondary)
-                    Spacer()
-                    Picker("纠错时机", selection: $profile.correctDuringCall) {
-                        Text("课后复盘").tag(false)
-                        Text("当场提示").tag(true)
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(maxWidth: 200)
+                segmentedSettingRow("通话纠错", pickerTitle: "纠错时机", selection: $profile.correctDuringCall) {
+                    Text("课后复盘").tag(false)
+                    Text("当场提示").tag(true)
                 }
 
-                HStack {
-                    Text("发言方式")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(DS.Surface.inkSecondary)
-                    Spacer()
-                    Picker("发言方式", selection: $profile.tapToTalk) {
-                        Text("自动插话").tag(false)
-                        Text("点按轮流说").tag(true)
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(maxWidth: 200)
-                    .accessibilityIdentifier("practice.turnMode")
+                segmentedSettingRow("发言方式", pickerTitle: "发言方式", selection: $profile.tapToTalk) {
+                    Text("自动插话").tag(false)
+                    Text("点按轮流说").tag(true)
                 }
+                .accessibilityIdentifier("practice.turnMode")
             }
 
             Button {
@@ -274,6 +238,27 @@ struct FreeLanguagePracticeView: View {
             .accessibilityIdentifier("practice.start")
         }
         .dsCard(cornerRadius: DS.Radius.lg, fill: DS.Surface.card, padding: DS.Spacing.lg)
+    }
+
+    private func settingRow<Control: View>(_ title: LocalizedStringKey, @ViewBuilder control: () -> Control) -> some View {
+        HStack {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(DS.Surface.inkSecondary)
+            Spacer()
+            control()
+        }
+    }
+
+    private func segmentedSettingRow<Selection: Hashable, Content: View>(
+        _ title: LocalizedStringKey, pickerTitle: LocalizedStringKey, selection: Binding<Selection>,
+        maxWidth: CGFloat = 200, @ViewBuilder content: () -> Content
+    ) -> some View {
+        settingRow(title) {
+            Picker(pickerTitle, selection: selection, content: content)
+                .pickerStyle(.segmented)
+                .frame(maxWidth: maxWidth)
+        }
     }
 
     private func dueExpressionsPreviewCard(_ due: [CoachReviewCard]) -> some View {

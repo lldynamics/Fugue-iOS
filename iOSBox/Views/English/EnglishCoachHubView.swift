@@ -539,6 +539,27 @@ struct EnglishCoachHubView: View {
         }
     }
 
+    private func selectableOptionButton<Label: View>(
+        selected: Bool,
+        solidFill: Bool = false,
+        alignment: Alignment = .center,
+        action: @escaping () -> Void,
+        @ViewBuilder label: () -> Label
+    ) -> some View {
+        let fill: Color = selected ? (solidFill ? theme.solidFill : theme.softFill) : DS.Surface.card
+        let border: Color = selected ? (solidFill ? .clear : theme.tintColor.opacity(0.35)) : DS.Surface.hairline
+        return Button {
+            preferences.triggerSelectionHaptic()
+            action()
+        } label: {
+            label()
+                .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: alignment)
+                .background(fill, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous).strokeBorder(border, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+
     @ViewBuilder
     private func profileFormFields(draft: Binding<EnglishLearnerProfile>) -> some View {
         VStack(alignment: .leading, spacing: DS.Spacing.md) {
@@ -547,8 +568,7 @@ struct EnglishCoachHubView: View {
 
             ForEach(EnglishProficiencyLevel.allCases) { level in
                 let selected = draft.wrappedValue.level == level
-                Button {
-                    preferences.triggerSelectionHaptic()
+                selectableOptionButton(selected: selected, alignment: .leading) {
                     draft.wrappedValue.level = level
                 } label: {
                     HStack(alignment: .top, spacing: DS.Spacing.sm) {
@@ -567,11 +587,7 @@ struct EnglishCoachHubView: View {
                         Spacer(minLength: 0)
                     }
                     .padding(DS.Spacing.md)
-                    .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
-                    .background(selected ? theme.softFill : DS.Surface.card, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous).strokeBorder(selected ? theme.tintColor.opacity(0.35) : DS.Surface.hairline, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
             }
         }
 
@@ -581,8 +597,7 @@ struct EnglishCoachHubView: View {
 
             ForEach(EnglishLearningGoal.allCases) { goal in
                 let selected = draft.wrappedValue.goal == goal
-                Button {
-                    preferences.triggerSelectionHaptic()
+                selectableOptionButton(selected: selected) {
                     draft.wrappedValue.goal = goal
                 } label: {
                     HStack(spacing: DS.Spacing.sm) {
@@ -601,11 +616,7 @@ struct EnglishCoachHubView: View {
                         }
                     }
                     .padding(.horizontal, DS.Spacing.md)
-                    .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
-                    .background(selected ? theme.softFill : DS.Surface.card, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous).strokeBorder(selected ? theme.tintColor.opacity(0.35) : DS.Surface.hairline, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
             }
         }
 
@@ -616,36 +627,26 @@ struct EnglishCoachHubView: View {
             HStack(spacing: DS.Spacing.xs) {
                 ForEach(EnglishAccentPreference.allCases) { accent in
                     let selected = draft.wrappedValue.accent == accent
-                    Button {
-                        preferences.triggerSelectionHaptic()
+                    selectableOptionButton(selected: selected, solidFill: true) {
                         draft.wrappedValue.accent = accent
                     } label: {
                         Text(accent.title)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(selected ? theme.solidForeground : .primary)
-                            .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
-                            .background(selected ? theme.solidFill : DS.Surface.card, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous).strokeBorder(selected ? Color.clear : DS.Surface.hairline, lineWidth: 1))
                     }
-                    .buttonStyle(.plain)
                 }
             }
 
             HStack(spacing: DS.Spacing.xs) {
                 ForEach([10, 15, 25], id: \.self) { mins in
                     let selected = draft.wrappedValue.dailyMinutes == mins
-                    Button {
-                        preferences.triggerSelectionHaptic()
+                    selectableOptionButton(selected: selected) {
                         draft.wrappedValue.dailyMinutes = mins
                     } label: {
                         Text("\(mins) 分钟 / 天")
                             .font(.caption.monospacedDigit().weight(.semibold))
                             .foregroundStyle(selected ? theme.readableText : .primary)
-                            .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
-                            .background(selected ? theme.softFill : DS.Surface.card, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous).strokeBorder(selected ? theme.tintColor.opacity(0.35) : DS.Surface.hairline, lineWidth: 1))
                     }
-                    .buttonStyle(.plain)
                 }
             }
         }
@@ -734,7 +735,10 @@ struct EnglishCoachHubView: View {
         return loaded
     }
 
-    private func generateTodayLesson(customDirective: String? = nil) {
+    private func performConsentedTutorTask(
+        setBusy: @escaping @MainActor (Bool) -> Void,
+        work: @escaping @MainActor ((target: ResolvedModelTarget, provider: ProviderConfig, spec: ModelSpec)) async throws -> Void
+    ) {
         guard let resolved = resolvedModelTuple else {
             errorMessage = CoachTutorError.noReadyModel.localizedDescription
             return
@@ -746,25 +750,12 @@ struct EnglishCoachHubView: View {
         )
         let validate = resolved.provider.transmissionCheck(for: resolved.target.modelID)
         consent.perform(recipients: [recipient], search: false, tools: false, isCurrent: { (try? validate()) != nil }) {
-            isGeneratingLesson = true
+            setBusy(true)
             Task { @MainActor in
-                defer { isGeneratingLesson = false }
+                defer { setBusy(false) }
                 do {
                     try validate()
-                    let lesson = try await CoachTutorClient.generateDailyLesson(
-                        profile: store.profile,
-                        memory: store.memory,
-                        dayNumber: store.nextDayNumber,
-                        recentTopics: store.recentTopicTitles,
-                        recentPractice: store.nextLessonPracticeContext,
-                        customDirective: customDirective,
-                        target: resolved.target,
-                        provider: resolved.provider,
-                        spec: resolved.spec,
-                        context: modelContext
-                    )
-                    try store.setActiveLesson(lesson)
-                    preferences.triggerLightHaptic()
+                    try await work(resolved)
                 } catch {
                     errorMessage = error.localizedDescription
                 }
@@ -772,43 +763,42 @@ struct EnglishCoachHubView: View {
         }
     }
 
-    private func requestShadowingCoach(for drill: EnglishShadowingDrill) {
-        guard let resolved = resolvedModelTuple else {
-            errorMessage = CoachTutorError.noReadyModel.localizedDescription
-            return
+    private func generateTodayLesson(customDirective: String? = nil) {
+        performConsentedTutorTask(setBusy: { isGeneratingLesson = $0 }) { resolved in
+            let lesson = try await CoachTutorClient.generateDailyLesson(
+                profile: store.profile,
+                memory: store.memory,
+                dayNumber: store.nextDayNumber,
+                recentTopics: store.recentTopicTitles,
+                recentPractice: store.nextLessonPracticeContext,
+                customDirective: customDirective,
+                target: resolved.target,
+                provider: resolved.provider,
+                spec: resolved.spec,
+                context: modelContext
+            )
+            try store.setActiveLesson(lesson)
+            preferences.triggerLightHaptic()
         }
-        let recipient = AppCompliance.recipient(
-            provider: resolved.provider.name,
-            model: resolved.target.modelDisplayName,
-            baseURL: resolved.provider.baseURL
-        )
+    }
+
+    private func requestShadowingCoach(for drill: EnglishShadowingDrill) {
         let spoken = drill.lastSpokenTranscript ?? ""
         let missed = (drill.lastEvaluationTokens ?? []).filter { $0.state == .missed }.map(\.expectedWord)
         let fuzzy = (drill.lastEvaluationTokens ?? []).filter { $0.state == .fuzzy }.map(\.expectedWord)
-
-        let validate = resolved.provider.transmissionCheck(for: resolved.target.modelID)
-        consent.perform(recipients: [recipient], search: false, tools: false, isCurrent: { (try? validate()) != nil }) {
-            coachingDrillID = drill.id
-            Task { @MainActor in
-                defer { coachingDrillID = nil }
-                do {
-                    try validate()
-                    let coaching = try await CoachTutorClient.coachShadowingAttempt(
-                        drill: drill,
-                        spokenTranscript: spoken,
-                        missedWords: missed,
-                        fuzzyWords: fuzzy,
-                        accent: store.profile.accent,
-                        target: resolved.target,
-                        provider: resolved.provider,
-                        spec: resolved.spec,
-                        context: modelContext
-                    )
-                    store.setShadowingCoachFeedback(drillID: drill.id, feedback: coaching)
-                } catch {
-                    errorMessage = error.localizedDescription
-                }
-            }
+        performConsentedTutorTask(setBusy: { coachingDrillID = $0 ? drill.id : nil }) { resolved in
+            let coaching = try await CoachTutorClient.coachShadowingAttempt(
+                drill: drill,
+                spokenTranscript: spoken,
+                missedWords: missed,
+                fuzzyWords: fuzzy,
+                accent: store.profile.accent,
+                target: resolved.target,
+                provider: resolved.provider,
+                spec: resolved.spec,
+                context: modelContext
+            )
+            store.setShadowingCoachFeedback(drillID: drill.id, feedback: coaching)
         }
     }
 

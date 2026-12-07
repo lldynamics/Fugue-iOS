@@ -46,16 +46,7 @@ struct BookFriendsDirectorySection: View {
     private var theme: DS.AccentTheme { AppPreferences.shared.accentTheme }
 
     private var filteredHistories: [BookFriendHistory] {
-        let all = BookFriendHistory.grouped(conversations)
-        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return all }
-        return all.filter { history in
-            let friend = history.friend
-            let book = books.first { $0.id == friend.bookID }
-            return friend.name.localizedStandardContains(query)
-                || friend.bookTitle.localizedStandardContains(query)
-                || friend.progressLabel(in: book).localizedStandardContains(query)
-        }
+        FriendsDirectoryFilter.bookFriends(conversations, books: books, matching: searchQuery)
     }
 
     var body: some View {
@@ -149,13 +140,7 @@ struct PhoneFriendsView: View {
     @State private var createdChatID: UUID?
 
     private var filteredGroupChats: [Conversation] {
-        let groups = conversations.filter(\.isGroupMode)
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return groups }
-        return groups.filter { chat in
-            chat.title.localizedStandardContains(query)
-                || chat.groupMembers.contains { $0.name.localizedStandardContains(query) }
-        }
+        FriendsDirectoryFilter.groups(conversations, matching: searchText)
     }
 
     var body: some View {
@@ -199,15 +184,8 @@ struct PhoneFriendsView: View {
                 EmptyFriendsView()
             } else if !trimmedQuery.isEmpty,
                       filteredGroupChats.isEmpty,
-                      !profiles.contains(where: { profile in
-                          let member = try? profile.member()
-                          return profile.name.localizedStandardContains(trimmedQuery)
-                              || (member?.title.localizedStandardContains(trimmedQuery) ?? false)
-                              || (member?.rolePrompt.localizedStandardContains(trimmedQuery) ?? false)
-                      }),
-                      !BookFriendHistory.grouped(conversations).contains(where: {
-                          $0.friend.name.localizedStandardContains(trimmedQuery) || $0.friend.bookTitle.localizedStandardContains(trimmedQuery)
-                      }) {
+                      FriendsDirectoryFilter.profiles(profiles, matching: trimmedQuery).isEmpty,
+                      FriendsDirectoryFilter.bookFriends(conversations, books: books, matching: trimmedQuery).isEmpty {
                 ContentUnavailableView.search(text: searchText)
             }
         }
@@ -229,30 +207,18 @@ struct PhoneFriendsView: View {
                 )
             }
         }
-        .sheet(isPresented: $showBookFriends, onDismiss: routeCreatedChatIfNeeded) {
-            BookFriendSetupSheet(initialBookID: preselectedBookID) { chat in
-                createdChatID = chat.id
-                showBookFriends = false
-            }
-        }
-        .sheet(item: $invitedProfile) { PersonaInvitationView(member: $0) }
-        .sheet(item: $activeMemorySubject) { subject in
-            FriendMemorySheet(subjects: [subject])
-        }
-        .sheet(item: $inviting, onDismiss: routeCreatedChatIfNeeded) { chat in
-            if let friend = chat.activeBookFriend {
-                BookInvitationSheet(friend: friend) { opened in
-                    createdChatID = opened.id
-                    inviting = nil
-                }
-            }
-        }
-        .sheet(isPresented: $showGroupSetup, onDismiss: routeCreatedChatIfNeeded) {
-            GroupCreationFlow(providers: providers, presets: presets) { created in
-                createdChatID = created.id
-                showGroupSetup = false
-            }
-        }
+        .friendsSharedSheets(
+            showBookFriends: $showBookFriends,
+            preselectedBookID: preselectedBookID,
+            invitedProfile: $invitedProfile,
+            activeMemorySubject: $activeMemorySubject,
+            invitingBookChat: $inviting,
+            showGroupSetup: $showGroupSetup,
+            providers: providers,
+            presets: presets,
+            onCreatedChat: { createdChatID = $0.id },
+            onDismissCreatedChat: routeCreatedChatIfNeeded
+        )
     }
 
     private func routeCreatedChatIfNeeded() {
@@ -311,5 +277,114 @@ struct FriendsAddMenu: View {
 
     private func createPersona(using target: ResolvedModelTarget) {
         draft = GroupMember(name: "", rolePrompt: "", target: target)
+    }
+}
+
+enum FriendsDirectoryFilter {
+    static func profiles(_ profiles: [PersonaProfile], matching query: String) -> [PersonaProfile] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return profiles }
+        return profiles.filter { profile in
+            let member = try? profile.member()
+            return profile.name.localizedStandardContains(trimmed)
+                || (member?.title.localizedStandardContains(trimmed) ?? false)
+                || (member?.rolePrompt.localizedStandardContains(trimmed) ?? false)
+        }
+    }
+
+    static func bookFriends(
+        _ conversations: [Conversation],
+        books: [BookVolume],
+        matching query: String
+    ) -> [BookFriendHistory] {
+        let all = BookFriendHistory.grouped(conversations)
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return all }
+        return all.filter { history in
+            let friend = history.friend
+            let book = books.first { $0.id == friend.bookID }
+            return friend.name.localizedStandardContains(trimmed)
+                || friend.bookTitle.localizedStandardContains(trimmed)
+                || friend.progressLabel(in: book).localizedStandardContains(trimmed)
+        }
+    }
+
+    static func groups(_ conversations: [Conversation], matching query: String) -> [Conversation] {
+        let groups = conversations.filter(\.isGroupMode)
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return groups }
+        return groups.filter { chat in
+            chat.title.localizedStandardContains(trimmed)
+                || chat.groupMembers.contains { $0.name.localizedStandardContains(trimmed) }
+        }
+    }
+}
+
+struct FriendsSharedSheetsModifier: ViewModifier {
+    @Binding var showBookFriends: Bool
+    let preselectedBookID: UUID?
+    @Binding var invitedProfile: GroupMember?
+    @Binding var activeMemorySubject: FriendMemorySubject?
+    @Binding var invitingBookChat: Conversation?
+    @Binding var showGroupSetup: Bool
+    let providers: [ProviderConfig]
+    let presets: [AssistantPreset]
+    let onCreatedChat: (Conversation) -> Void
+    let onDismissCreatedChat: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(isPresented: $showBookFriends, onDismiss: onDismissCreatedChat) {
+                BookFriendSetupSheet(initialBookID: preselectedBookID) { chat in
+                    onCreatedChat(chat)
+                    showBookFriends = false
+                }
+            }
+            .sheet(item: $invitedProfile) { PersonaInvitationView(member: $0) }
+            .sheet(item: $activeMemorySubject) { subject in
+                FriendMemorySheet(subjects: [subject])
+            }
+            .sheet(item: $invitingBookChat, onDismiss: onDismissCreatedChat) { chat in
+                if let friend = chat.activeBookFriend {
+                    BookInvitationSheet(friend: friend) { opened in
+                        onCreatedChat(opened)
+                        invitingBookChat = nil
+                    }
+                }
+            }
+            .sheet(isPresented: $showGroupSetup, onDismiss: onDismissCreatedChat) {
+                GroupCreationFlow(providers: providers, presets: presets) { created in
+                    onCreatedChat(created)
+                    showGroupSetup = false
+                }
+            }
+    }
+}
+
+extension View {
+    func friendsSharedSheets(
+        showBookFriends: Binding<Bool>,
+        preselectedBookID: UUID?,
+        invitedProfile: Binding<GroupMember?>,
+        activeMemorySubject: Binding<FriendMemorySubject?>,
+        invitingBookChat: Binding<Conversation?>,
+        showGroupSetup: Binding<Bool>,
+        providers: [ProviderConfig],
+        presets: [AssistantPreset],
+        onCreatedChat: @escaping (Conversation) -> Void,
+        onDismissCreatedChat: @escaping () -> Void
+    ) -> some View {
+        modifier(FriendsSharedSheetsModifier(
+            showBookFriends: showBookFriends,
+            preselectedBookID: preselectedBookID,
+            invitedProfile: invitedProfile,
+            activeMemorySubject: activeMemorySubject,
+            invitingBookChat: invitingBookChat,
+            showGroupSetup: showGroupSetup,
+            providers: providers,
+            presets: presets,
+            onCreatedChat: onCreatedChat,
+            onDismissCreatedChat: onDismissCreatedChat
+        ))
     }
 }

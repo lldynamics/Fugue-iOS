@@ -4,6 +4,10 @@ import PhotosUI
 import UniformTypeIdentifiers
 
 struct ComposerBarView: View {
+    private static let importableDocumentTypes: [UTType] = [
+        .pdf, .plainText, .text, .json, .commaSeparatedText, .xml, .sourceCode, .image
+    ] + ["docx", "xlsx", "pptx", "md", "markdown"].compactMap { UTType(filenameExtension: $0) }
+
     @Bindable var conversation: Conversation
     @Bindable var draft: ChatDraftState
     let providers: [ProviderConfig]
@@ -83,7 +87,7 @@ struct ComposerBarView: View {
 
             // Inline capability & attachment drawer (expanded via '+' on compact screens; iPad regular uses anchored popover)
             if isCapabilityDrawerOpen && !usesPadCapabilityPopover {
-                capabilityDrawer
+                AnyView(capabilityDrawer)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
@@ -199,7 +203,7 @@ struct ComposerBarView: View {
 
             // Main single-row minimal input bar (Floating Glass Pill Island)
             if usesPhoneSingleComposer {
-                phoneSingleComposer
+                AnyView(phoneSingleComposer)
             } else if writingFirst {
                 writingEditor
             } else {
@@ -355,8 +359,7 @@ struct ComposerBarView: View {
         }
         .fileImporter(
             isPresented: $showFileImporter,
-            allowedContentTypes: [.pdf, .plainText, .text, .json, .commaSeparatedText, .xml, .sourceCode, .image]
-                + ["docx", "xlsx", "pptx", "md", "markdown"].compactMap { UTType(filenameExtension: $0) },
+            allowedContentTypes: Self.importableDocumentTypes,
             allowsMultipleSelection: true
         ) { result in
             switch result {

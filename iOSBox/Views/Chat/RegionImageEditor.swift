@@ -38,12 +38,16 @@ struct RegionImageEditor: View {
         "\(selected?.uuidString ?? "orig")|\(versions.count)|\(compare)"
     }
 
-    private func picture(_ id: UUID?) -> UIImage? {
+    private nonisolated static func decodeImage(id: UUID?, item: MessageAttachment?, versions: [EditedImage]) -> UIImage? {
         let bytes: Data?
         if let id { bytes = versions.first(where: { $0.id == id })?.hydratedPNG(from: .shared) }
         else { bytes = item?.hydratedData(from: .shared, maximumBytes: MessageAttachment.maximumEncodedImageBytes) }
         guard let data = bytes, MessageAttachment.boundedImageSource(data: data) != nil else { return nil }
         return UIImage(data: data)
+    }
+
+    private func picture(_ id: UUID?) -> UIImage? {
+        Self.decodeImage(id: id, item: item, versions: versions)
     }
 
     private func reloadCachedImages() async {
@@ -53,17 +57,10 @@ struct RegionImageEditor: View {
         let parentID = version?.parent
         let needsParent = isComparingVersion
         let (decodedActive, decodedParent) = await Task.detached(priority: .userInitiated) {
-            func decode(_ id: UUID?) -> UIImage? {
-                let bytes: Data?
-                if let id {
-                    bytes = currentVersions.first(where: { $0.id == id })?.hydratedPNG(from: .shared)
-                } else {
-                    bytes = currentItem?.hydratedData(from: .shared, maximumBytes: MessageAttachment.maximumEncodedImageBytes)
-                }
-                guard let data = bytes, MessageAttachment.boundedImageSource(data: data) != nil else { return nil }
-                return UIImage(data: data)
-            }
-            return (decode(selectedID), needsParent ? decode(parentID) : nil)
+            (
+                Self.decodeImage(id: selectedID, item: currentItem, versions: currentVersions),
+                needsParent ? Self.decodeImage(id: parentID, item: currentItem, versions: currentVersions) : nil
+            )
         }.value
         guard !Task.isCancelled else { return }
         activeImage = decodedActive
@@ -138,35 +135,13 @@ struct RegionImageEditor: View {
 
                     Spacer(minLength: DS.Spacing.sm)
 
-                    Button {
+                    studioCanvasButton("重置选区", systemImage: "arrow.counterclockwise", disabled: task != nil || isComparingVersion || !hasValidSelection) {
                         selection = .zero
-                    } label: {
-                        Label("重置选区", systemImage: "arrow.counterclockwise")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(DS.Surface.card, in: Capsule())
-                            .overlay(Capsule().strokeBorder(DS.Surface.hairline, lineWidth: 1))
                     }
-                    .buttonStyle(.plain)
-                    .hoverEffect(.highlight)
-                    .opacity((task != nil || isComparingVersion || !hasValidSelection) ? 0.42 : 1)
-                    .disabled(task != nil || isComparingVersion || !hasValidSelection)
 
-                    Button {
+                    studioCanvasButton("导出当前版本", systemImage: "square.and.arrow.up") {
                         exportCurrentVersion()
-                    } label: {
-                        Label("导出当前版本", systemImage: "square.and.arrow.up")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(DS.Surface.card, in: Capsule())
-                            .overlay(Capsule().strokeBorder(DS.Surface.hairline, lineWidth: 1))
                     }
-                    .buttonStyle(.plain)
-                    .hoverEffect(.highlight)
                 }
 
                 Spacer(minLength: 0)
@@ -375,18 +350,38 @@ struct RegionImageEditor: View {
         .aspectRatio(image.size, contentMode: .fit)
     }
 
+    private func studioCanvasButton(_ title: LocalizedStringKey, systemImage: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(DS.Surface.card, in: Capsule())
+                .overlay(Capsule().strokeBorder(DS.Surface.hairline, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .opacity(disabled ? 0.42 : 1)
+        .disabled(disabled)
+    }
+
+    private static func pixelSelectionRect(selection: CGRect, pixelSize: CGSize) -> CGRect {
+        CGRect(
+            x: selection.minX * pixelSize.width,
+            y: selection.minY * pixelSize.height,
+            width: selection.width * pixelSize.width,
+            height: selection.height * pixelSize.height
+        ).integral.intersection(CGRect(origin: .zero, size: pixelSize))
+    }
+
     private func canvasDimensionSummary(for image: UIImage) -> String {
         if isComparingVersion {
             return split.formatted(.percent)
         }
         let pixelSize = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
         if hasValidSelection {
-            let rect = CGRect(
-                x: selection.minX * pixelSize.width,
-                y: selection.minY * pixelSize.height,
-                width: selection.width * pixelSize.width,
-                height: selection.height * pixelSize.height
-            ).integral.intersection(CGRect(origin: .zero, size: pixelSize))
+            let rect = Self.pixelSelectionRect(selection: selection, pixelSize: pixelSize)
             if !rect.isNull, !rect.isEmpty {
                 return "\(Int(rect.width)) × \(Int(rect.height)) px"
             }
@@ -444,7 +439,7 @@ struct RegionImageEditor: View {
               let attachment = message.attachments.first(where: { $0.id == attachmentID }),
               (attachment.editedVersions?.count ?? 0) < 12 else { throw ModelTaskError.invalid(String(localized: "支持最长边 4096 像素、最多 12 个版本")) }
         let size = CGSize(width: base.size.width * base.scale, height: base.size.height * base.scale)
-        let rect = CGRect(x: selection.minX*size.width, y: selection.minY*size.height, width: selection.width*size.width, height: selection.height*size.height).integral.intersection(CGRect(origin: .zero, size: size))
+        let rect = pixelSelectionRect(selection: selection, pixelSize: size)
         guard !rect.isNull, !rect.isEmpty else { throw ModelTaskError.invalid(String(localized: "请先在图片上选择编辑区域")) }
         let format = UIGraphicsImageRendererFormat(); format.scale = 1
         let region = UIGraphicsImageRenderer(size: rect.size, format: format).pngData { _ in

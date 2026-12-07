@@ -35,6 +35,24 @@ struct BatchDocumentExtractionTests {
         }
     }
 
+    @Test("Row limits preserve later citations and field boundaries remain distinct")
+    func rowIdentityAndCitationsAtCapacity() {
+        typealias Cell = ModelWorkshop.ExtractCell
+        let source = ReadingCitation(KnowledgePassage(id: 1, volumeID: UUID(), documentTitle: "Book",
+            sectionTitle: "Ch", excerpt: "evidence", chapterIndex: 0, utf16Offset: 0))
+        let first = [Cell(value: "a\u{1F}b", column: "A", row: 1, source: nil),
+                     Cell(value: "c", column: "B", row: 1, source: nil)]
+        let second = [Cell(value: "a", column: "A", row: 2, source: nil),
+                      Cell(value: "b\u{1F}c", column: "B", row: 2, source: nil)]
+        let later = [Cell(value: "full", column: "A", row: 1, source: nil),
+                     Cell(value: first[0].value, column: "A", row: 2, source: source),
+                     Cell(value: "c", column: "B", row: 2, source: nil)]
+        let result = DocumentBatchExtractor.mergeAndDeduplicateRows([first + second, later], columns: ["A", "B"], maxRows: 2)
+        #expect(result.map(\.value) == (first + second).map(\.value))
+        #expect(result.first?.source == source)
+        #expect(DocumentBatchExtractor.estimatedBatchCount(forTotalBytes: .max, batchByteBudget: .max) == 1)
+    }
+
     @Test("Multi-batch extraction handles >120 KB documents, reports progress, deduplicates rows, and verifies citations")
     func multiBatchExtractionOver120KB() async throws {
         let schema = Schema(versionedSchema: CurrentSchema.self)

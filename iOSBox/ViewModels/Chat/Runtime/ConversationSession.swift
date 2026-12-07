@@ -71,10 +71,25 @@ final class ConversationSession {
     var phase: GenerationPhase = .idle
     var activeGroupSpeaker: String? = nil
     var pendingApproval: PendingToolApproval? = nil
-    var visibleTailLimit: Int = ConversationTimelineSnapshot.defaultTailWindowSize
     private(set) var streamingSlots: [UUID: StreamingSlotState] = [:]
 
-    @ObservationIgnored private(set) var timelineSnapshot: ConversationTimelineSnapshot = .empty
+    @ObservationIgnored private var timelineCache: TimelineCache?
+
+    private final class TimelineCache {
+        weak var conversation: Conversation?
+        let validity: ObservedCacheValidity
+        let snapshot: ConversationTimelineSnapshot
+        var filtered: (ids: Set<UUID>, snapshot: ConversationTimelineSnapshot)?
+
+        @MainActor init(_ conversation: Conversation) {
+            self.conversation = conversation
+            let validity = ObservedCacheValidity()
+            self.validity = validity
+            snapshot = validity.tracking {
+                ConversationTimelineSnapshot(for: conversation)
+            }
+        }
+    }
 
     init(conversationID: UUID) {
         self.conversationID = conversationID
@@ -112,20 +127,23 @@ final class ConversationSession {
     }
 
     func snapshot(for conversation: Conversation, hiddenCallIDs: Set<UUID>) -> ConversationTimelineSnapshot {
-        let key = ConversationTimelineSnapshot.VersionKey.compute(for: conversation, hiddenCallIDs: hiddenCallIDs)
-        if timelineSnapshot.versionKey == key {
-            return timelineSnapshot
+        let cache: TimelineCache
+        if let current = timelineCache, current.conversation === conversation, current.validity.isValid {
+            cache = current
+        } else {
+            cache = TimelineCache(conversation)
+            timelineCache = cache
+            _ = cache.validity.isValid // Also subscribe the first SwiftUI render.
         }
-        let rebuilt = ConversationTimelineSnapshot.build(for: conversation, hiddenCallIDs: hiddenCallIDs, versionKey: key)
-        timelineSnapshot = rebuilt
-        return rebuilt
+        guard !hiddenCallIDs.isEmpty else { return cache.snapshot }
+        if let filtered = cache.filtered, filtered.ids == hiddenCallIDs { return filtered.snapshot }
+        let filtered = cache.snapshot.hiding(hiddenCallIDs)
+        cache.filtered = (hiddenCallIDs, filtered)
+        return filtered
     }
 
     func invalidateTimelineSnapshot() {
-        timelineSnapshot = .empty
-    }
-
-    func expandEarlierPage(step: Int = ConversationTimelineSnapshot.defaultTailWindowSize) {
-        visibleTailLimit += max(20, step)
+        timelineCache?.validity.invalidate()
+        timelineCache = nil
     }
 }

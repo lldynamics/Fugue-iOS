@@ -68,7 +68,7 @@ struct BookmarksHubSheet: View {
     @State private var searchText = ""
     @State private var selectedTag: String?
     @State private var copiedMessageID: UUID?
-    @State private var exportShareItem: BookmarkSharePayload?
+    @State private var exportShareItem: ExportSharePayload?
     @State private var exportErrorMessage: String?
     @State private var preferences = AppPreferences.shared
 
@@ -169,13 +169,13 @@ struct BookmarksHubSheet: View {
                             .joined(separator: " · ")
 
                         Button {
-                            exportArchiveMarkdown(entries: filtered, filterDescription: filterLabel)
+                            exportArchive(filtered, filter: filterLabel, pdf: false)
                         } label: {
                             Label("导出当前为 Markdown（\(filtered.count) 条）", systemImage: "doc.text")
                         }
 
                         Button {
-                            exportArchivePDF(entries: filtered, filterDescription: filterLabel)
+                            exportArchive(filtered, filter: filterLabel, pdf: true)
                         } label: {
                             Label("导出当前为 PDF（\(filtered.count) 条）", systemImage: "doc.richtext")
                         }
@@ -194,12 +194,12 @@ struct BookmarksHubSheet: View {
                         if filtered.count != entries.count && !entries.isEmpty {
                             Divider()
                             Button {
-                                exportArchiveMarkdown(entries: entries, filterDescription: nil)
+                                exportArchive(entries, pdf: false)
                             } label: {
                                 Label("导出全部为 Markdown（\(entries.count) 条）", systemImage: "tray.full")
                             }
                             Button {
-                                exportArchivePDF(entries: entries, filterDescription: nil)
+                                exportArchive(entries, pdf: true)
                             } label: {
                                 Label("导出全部为 PDF（\(entries.count) 条）", systemImage: "doc.richtext.fill")
                             }
@@ -211,7 +211,7 @@ struct BookmarksHubSheet: View {
                 }
             }
             .sheet(item: $exportShareItem) { item in
-                BookmarkActivityShareSheet(items: [item.url])
+                ReplyActivityShareSheet(items: [item.url])
             }
             .alert("导出失败", isPresented: Binding(
                 get: { exportErrorMessage != nil },
@@ -227,6 +227,7 @@ struct BookmarksHubSheet: View {
     @ViewBuilder
     private func bookmarkRow(entry: BookmarkedMessageEntry, message: ChatMessage?) -> some View {
         let preview = PlainTextFormatter.format(entry.content)
+        let displayContent = preview.isEmpty ? entry.content : preview
         VStack(alignment: .leading, spacing: DS.Spacing.xs) {
             HStack(spacing: 6) {
                 Text(entry.conversationTitle)
@@ -251,7 +252,7 @@ struct BookmarksHubSheet: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
 
-            Text(preview.isEmpty ? entry.content : preview)
+            Text(displayContent)
                 .font(.subheadline)
                 .lineLimit(4)
                 .foregroundStyle(.primary)
@@ -268,8 +269,7 @@ struct BookmarksHubSheet: View {
                 }
 
                 Button {
-                    let plain = preview.isEmpty ? entry.content : preview
-                    UIPasteboard.general.string = plain
+                    UIPasteboard.general.string = displayContent
                     copiedMessageID = entry.id
                     preferences.triggerLightHaptic()
                 } label: {
@@ -281,16 +281,13 @@ struct BookmarksHubSheet: View {
                 }
 
                 Button {
-                    do {
-                        let url = try MessageExportRenderer.writePDFFile(
+                    presentExport {
+                        try MessageExportRenderer.writePDFFile(
                             title: entry.conversationTitle,
                             speaker: entry.speaker,
                             date: entry.createdAt,
                             markdown: entry.content
                         )
-                        exportShareItem = BookmarkSharePayload(url: url)
-                    } catch {
-                        exportErrorMessage = error.localizedDescription
                     }
                 } label: {
                     Label("导出 PDF", systemImage: "doc.richtext")
@@ -319,27 +316,17 @@ struct BookmarksHubSheet: View {
         .padding(.vertical, 4)
     }
 
-    private func exportArchiveMarkdown(entries: [BookmarkedMessageEntry], filterDescription: String?) {
-        do {
-            let url = try BatchArchiveExporter.writeBookmarksMarkdownFile(
-                entries: entries,
-                filterDescription: (filterDescription?.isEmpty == false) ? filterDescription : nil
-            )
-            exportShareItem = BookmarkSharePayload(url: url)
-        } catch {
-            exportErrorMessage = error.localizedDescription
-        }
+    private func presentExport(_ buildURL: () throws -> URL) {
+        do { exportShareItem = ExportSharePayload(url: try buildURL()) }
+        catch { exportErrorMessage = error.localizedDescription }
     }
 
-    private func exportArchivePDF(entries: [BookmarkedMessageEntry], filterDescription: String?) {
-        do {
-            let url = try BatchArchiveExporter.writeBookmarksPDFFile(
-                entries: entries,
-                filterDescription: (filterDescription?.isEmpty == false) ? filterDescription : nil
-            )
-            exportShareItem = BookmarkSharePayload(url: url)
-        } catch {
-            exportErrorMessage = error.localizedDescription
+    private func exportArchive(_ entries: [BookmarkedMessageEntry], filter: String? = nil, pdf: Bool) {
+        let desc = filter?.isEmpty == false ? filter : nil
+        presentExport {
+            pdf
+                ? try BatchArchiveExporter.writeBookmarksPDFFile(entries: entries, filterDescription: desc)
+                : try BatchArchiveExporter.writeBookmarksMarkdownFile(entries: entries, filterDescription: desc)
         }
     }
 
@@ -354,19 +341,4 @@ struct BookmarksHubSheet: View {
         }
         .buttonStyle(.plain)
     }
-}
-
-private struct BookmarkSharePayload: Identifiable {
-    let id = UUID()
-    let url: URL
-}
-
-private struct BookmarkActivityShareSheet: UIViewControllerRepresentable {
-    let items: [Any]
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
-    }
-
-    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }

@@ -51,6 +51,7 @@ struct ModelInspectorSheet: View {
                         .buttonStyle(.plain)
                     }
 
+                    let trimmedDisplayName = displayNameInput.trimmingCharacters(in: .whitespacesAndNewlines)
                     HStack {
                         TextField("显示名称（留空则使用模型 ID）", text: $displayNameInput)
                             .onChange(of: displayNameInput) { _, newValue in
@@ -59,8 +60,7 @@ struct ModelInspectorSheet: View {
                                     spec.displayName = trimmed.isEmpty ? spec.id : trimmed
                                 }
                             }
-                        if !displayNameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                           displayNameInput.trimmingCharacters(in: .whitespacesAndNewlines) != modelID {
+                        if !trimmedDisplayName.isEmpty, trimmedDisplayName != modelID {
                             Button("重置") {
                                 displayNameInput = modelID
                                 persist { $0.displayName = $0.id }
@@ -76,28 +76,13 @@ struct ModelInspectorSheet: View {
                 }
 
                 Section("可用状态与能力") {
-                    Toggle("启用此模型", isOn: $isEnabled)
-                        .onChange(of: isEnabled) { _, val in
-                            persist {
-                                $0.isEnabled = val
-                                if val && $0.catalogStatus == .unlisted { $0.catalogStatus = .manual }
-                            }
-                        }
-
-                    Toggle("在模型切换器中常用置顶", isOn: $isStarred)
-                        .onChange(of: isStarred) { _, val in
-                            persist { $0.isStarred = val }
-                        }
-
-                    Toggle("识图（本地标记）", isOn: $supportsVision)
-                        .onChange(of: supportsVision) { _, val in
-                            persist { $0.supportsVision = val }
-                        }
-
-                    Toggle("支持深度思考过程展示", isOn: $supportsReasoning)
-                        .onChange(of: supportsReasoning) { _, val in
-                            persist { $0.supportsReasoning = val }
-                        }
+                    persistedToggle("启用此模型", isOn: $isEnabled) { spec, val in
+                        spec.isEnabled = val
+                        if val && spec.catalogStatus == .unlisted { spec.catalogStatus = .manual }
+                    }
+                    persistedToggle("在模型切换器中常用置顶", isOn: $isStarred) { $0.isStarred = $1 }
+                    persistedToggle("识图（本地标记）", isOn: $supportsVision) { $0.supportsVision = $1 }
+                    persistedToggle("支持深度思考过程展示", isOn: $supportsReasoning) { $0.supportsReasoning = $1 }
                 }
 
                 if let spec = currentSpec {
@@ -189,6 +174,10 @@ struct ModelInspectorSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    private func persistedToggle(_ title: LocalizedStringKey, isOn: Binding<Bool>, mutate: @escaping (inout ModelSpec, Bool) -> Void) -> some View {
+        Toggle(title, isOn: isOn).onChange(of: isOn.wrappedValue) { _, val in persist { mutate(&$0, val) } }
     }
 
     private func persist(_ mutate: (inout ModelSpec) -> Void) {

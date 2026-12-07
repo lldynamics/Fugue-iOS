@@ -127,13 +127,6 @@ private struct PadBookshelfContent: View {
         }
     }
 
-    private static let coverAccents: [DS.AccentTheme] = [.vermilion, .teal, .cobalt, .amber, .indigo, .graphite]
-
-    private func coverColor(for book: BookVolume) -> Color {
-        let hash = book.id.uuidString.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
-        return Self.coverAccents[abs(hash) % Self.coverAccents.count].solidFill
-    }
-
     var body: some View {
         let filtered = filteredBooks
         return ScrollView {
@@ -143,9 +136,7 @@ private struct PadBookshelfContent: View {
                     continueReadingBanner(session)
                 }
 
-                if !ocrQueue.orderedJobs.isEmpty {
-                    ocrJobsSection
-                }
+                BookshelfOCRJobsSection(queue: ocrQueue, theme: theme)
 
                 if books.isEmpty {
                     emptyShelfState
@@ -259,64 +250,24 @@ private struct PadBookshelfContent: View {
                 .disabled(importingBook)
             }
         }
-        .sheet(isPresented: $showingReadingNotes, onDismiss: routeCreatedLibraryChatIfNeeded) {
-            ShelfReadingNotesSheet { citation in
-                do {
-                    guard let book = try BookLibrary.find(citation.volumeID, in: modelContext) else { throw BookImportError.unavailable }
-                    let target = preferences.initialTarget(from: ProviderConfig.readyTargets(in: providers))
-                    let chat = try BookLibrary.companion(for: book, newDiscussion: false, target: target, in: modelContext)
-                    try ChatDraftStore.shared.state(for: chat.id).addReadingCitation(citation)
-                    createdLibraryChatID = chat.id
-                    showingReadingNotes = false
-                } catch { bookError = error.localizedDescription }
-            }
-        }
+        .bookshelfSharedModals(
+            showingReadingNotes: $showingReadingNotes,
+            startingLibraryDiscussion: $startingLibraryDiscussion,
+            pickingBookFile: $pickingBookFile,
+            bookToRemove: $bookToRemove,
+            bookError: $bookError,
+            providers: providers,
+            preferences: preferences,
+            modelContext: modelContext,
+            onCreatedChat: { createdLibraryChatID = $0.id },
+            onDismissCreatedChat: routeCreatedLibraryChatIfNeeded,
+            onImportBookURL: importBookToShelf
+        )
         .sheet(isPresented: $showBookFriends, onDismiss: routeCreatedLibraryChatIfNeeded) {
             BookFriendSetupSheet(initialBookID: preselectedBookID) { chat in
                 createdLibraryChatID = chat.id
                 showBookFriends = false
             }
-        }
-        .sheet(isPresented: $startingLibraryDiscussion, onDismiss: routeCreatedLibraryChatIfNeeded) {
-            LibraryDiscussionSheet { chat in
-                createdLibraryChatID = chat.id
-                startingLibraryDiscussion = false
-            }
-        }
-        .confirmationDialog(
-            "从书架移除这本书？",
-            isPresented: Binding(get: { bookToRemove != nil }, set: { if !$0 { bookToRemove = nil } }),
-            presenting: bookToRemove
-        ) { volume in
-            Button("从书架移除", role: .destructive) {
-                do {
-                    try BookLibrary.remove(volume, in: modelContext)
-                } catch {
-                    bookError = error.localizedDescription
-                }
-                bookToRemove = nil
-            }
-            Button("取消", role: .cancel) { bookToRemove = nil }
-        } message: { _ in
-            Text("已有聊天记录和引用会保留。继续与这本书的好友聊天时，需要重新导入同一版本。")
-        }
-        .fileImporter(
-            isPresented: $pickingBookFile,
-            allowedContentTypes: BookImporter.sourceContentTypes
-        ) { result in
-            switch result {
-            case .success(let url):
-                importBookToShelf(url)
-            case .failure(let failure):
-                if (failure as NSError).code != NSUserCancelledError {
-                    bookError = failure.localizedDescription
-                }
-            }
-        }
-        .alert("书籍提示", isPresented: Binding(get: { bookError != nil }, set: { if !$0 { bookError = nil } })) {
-            Button("好", role: .cancel) { bookError = nil }
-        } message: {
-            Text(verbatim: bookError ?? "")
         }
     }
 
@@ -324,7 +275,7 @@ private struct PadBookshelfContent: View {
         let total = max(session.book.chapterTitles.count, 1)
         let progress = session.chapterIndex.map { Double($0 + 1) / Double(total) }
         let title = progress == nil ? String(localized: "打开共读对话") : String(localized: "继续阅读")
-        let spineColor = coverColor(for: session.book)
+        let spineColor = BookshelfReadingMetrics.coverColor(for: session.book)
 
         let ctaButton = Button {
             openConversationInCurrentWindow(session.chat.id, openOriginal: progress != nil)
@@ -341,23 +292,16 @@ private struct PadBookshelfContent: View {
         .accessibilityIdentifier("workspace.workshop.resumeReading")
 
         let headerSummary = HStack(spacing: DS.Spacing.lg) {
-            ZStack(alignment: .bottomLeading) {
-                RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
-                    .fill(spineColor)
-                    .frame(width: 54, height: 74)
-                    .overlay(alignment: .leading) {
-                        Rectangle()
-                            .fill(Color.black.opacity(0.16))
-                            .frame(width: 6)
-                            .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
-                    }
-                Text(verbatim: String(session.book.title.prefix(4)))
-                    .font(.system(.caption2, design: .serif).weight(.bold))
-                    .foregroundStyle(.white)
-                    .lineLimit(2)
-                    .padding(6)
-            }
-            .accessibilityHidden(true)
+            BookshelfBookCover(
+                title: String(session.book.title.prefix(4)),
+                color: spineColor,
+                width: 54,
+                height: 74,
+                cornerRadius: DS.Radius.sm,
+                spineWidth: 6,
+                titleFont: .system(.caption2, design: .serif).weight(.bold),
+                titlePadding: EdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 6)
+            )
 
             VStack(alignment: .leading, spacing: DS.Spacing.xs) {
                 Text(verbatim: title)
@@ -530,85 +474,84 @@ private struct PadBookshelfContent: View {
         }
     }
 
-    private func bookListRow(_ book: BookVolume, savedChapter: Int?) -> some View {
-        let totalChapters = max(book.chapterTitles.count, 1)
-        let currentIndex = savedChapter.map { min(max(0, $0), totalChapters - 1) }
-        let progress = currentIndex.map { Double($0 + 1) / Double(totalChapters) } ?? 0
-        let coverTint = coverColor(for: book)
-
-        return HStack(spacing: DS.Spacing.md) {
-            Button {
-                startKnowledgeChat(with: book)
-            } label: {
-                HStack(spacing: DS.Spacing.md) {
-                    RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous)
-                        .fill(coverTint)
-                        .frame(width: 40, height: 54)
-                        .overlay(alignment: .leading) {
-                            Rectangle()
-                                .fill(Color.black.opacity(0.16))
-                                .frame(width: 5)
-                                .clipShape(RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
-                        }
-                        .accessibilityHidden(true)
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(verbatim: book.title)
-                            .font(.system(.headline, design: .serif).weight(.bold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-
-                        if let index = currentIndex, !book.chapterTitles.isEmpty {
-                            let title = book.chapterTitles[index]
-                            Text("上次读到 \(title.isEmpty ? String(localized: "第 \(index + 1) 节") : title) · 共 \(book.chapterTitles.count) 节")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        } else {
-                            Text("尚未开始阅读 · 共 \(book.chapterTitles.count) 节")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-
-                        ProgressView(value: progress)
-                            .tint(coverTint)
-                            .frame(maxWidth: 260)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .hoverEffect(.highlight)
-            .accessibilityLabel(savedChapter == nil ? Text("开始阅读《\(book.title)》") : Text("继续阅读《\(book.title)》"))
-
-            Menu {
-                bookActionMenuItems(for: book, savedChapter: savedChapter)
-            } label: {
-                Image(systemName: "ellipsis")
-                    .foregroundStyle(.secondary)
-                    .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
-                    .background(DS.Surface.subtle, in: Circle())
-                    .contentShape(Circle())
-            }
-            .hoverEffect(.highlight)
-            .accessibilityLabel(Text("《\(book.title)》的书籍操作"))
-        }
-        .padding(DS.Spacing.md)
-        .background(DS.Surface.card, in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous).strokeBorder(DS.Surface.hairline, lineWidth: 1))
-        .contextMenu {
+    private func bookEllipsisMenu(for book: BookVolume, savedChapter: Int?) -> some View {
+        Menu {
             bookActionMenuItems(for: book, savedChapter: savedChapter)
+        } label: {
+            Image(systemName: "ellipsis")
+                .foregroundStyle(.secondary)
+                .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
+                .background(DS.Surface.subtle, in: Circle())
+                .contentShape(Circle())
         }
-        .onDrag { makeBookDragProvider(for: book) }
+        .hoverEffect(.highlight)
+        .accessibilityLabel(Text("《\(book.title)》的书籍操作"))
     }
 
-    private var ocrJobsSection: some View {
-        VStack(alignment: .leading, spacing: DS.Spacing.sm) {
-            ForEach(ocrQueue.orderedJobs) { job in
-                PDFOCRJobRow(job: job, queue: ocrQueue, theme: theme)
-                    .dsCard(cornerRadius: DS.Radius.md, fill: DS.Surface.card)
+    private func bookItemCard<Content: View>(
+        for book: BookVolume,
+        savedChapter: Int?,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        content()
+            .padding(DS.Spacing.md)
+            .background(DS.Surface.card, in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous).strokeBorder(DS.Surface.hairline, lineWidth: 1))
+            .contextMenu { bookActionMenuItems(for: book, savedChapter: savedChapter) }
+            .onDrag { makeBookDragProvider(for: book) }
+    }
+
+    private func bookListRow(_ book: BookVolume, savedChapter: Int?) -> some View {
+        let (_, currentIndex, progress) = BookshelfReadingMetrics.chapterProgress(for: book, savedChapter: savedChapter)
+        let coverTint = BookshelfReadingMetrics.coverColor(for: book)
+
+        return bookItemCard(for: book, savedChapter: savedChapter) {
+            HStack(spacing: DS.Spacing.md) {
+                Button {
+                    startKnowledgeChat(with: book)
+                } label: {
+                    HStack(spacing: DS.Spacing.md) {
+                        BookshelfBookCover(
+                            title: nil,
+                            color: coverTint,
+                            width: 40,
+                            height: 54,
+                            cornerRadius: DS.Radius.xs,
+                            spineWidth: 5
+                        )
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(verbatim: book.title)
+                                .font(.system(.headline, design: .serif).weight(.bold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+
+                            if let index = currentIndex, !book.chapterTitles.isEmpty {
+                                let title = book.chapterTitles[index]
+                                Text("上次读到 \(title.isEmpty ? String(localized: "第 \(index + 1) 节") : title) · 共 \(book.chapterTitles.count) 节")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            } else {
+                                Text("尚未开始阅读 · 共 \(book.chapterTitles.count) 节")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+
+                            ProgressView(value: progress)
+                                .tint(coverTint)
+                                .frame(maxWidth: 260)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .accessibilityLabel(savedChapter == nil ? Text("开始阅读《\(book.title)》") : Text("继续阅读《\(book.title)》"))
+
+                bookEllipsisMenu(for: book, savedChapter: savedChapter)
             }
         }
     }
@@ -638,113 +581,91 @@ private struct PadBookshelfContent: View {
     }
 
     private func bookCard(_ book: BookVolume, savedChapter: Int?) -> some View {
-        let totalChapters = max(book.chapterTitles.count, 1)
-        let currentIndex = savedChapter.map { min(max(0, $0), totalChapters - 1) }
-        let progress = currentIndex.map { Double($0 + 1) / Double(totalChapters) } ?? 0
-        let coverTint = coverColor(for: book)
+        let (_, currentIndex, progress) = BookshelfReadingMetrics.chapterProgress(for: book, savedChapter: savedChapter)
+        let coverTint = BookshelfReadingMetrics.coverColor(for: book)
 
-        return VStack(alignment: .leading, spacing: DS.Spacing.md) {
-            // Literary cover header
-            Button {
-                startKnowledgeChat(with: book)
-            } label: {
-                ZStack(alignment: .bottomLeading) {
-                    RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
-                        .fill(coverTint)
-                        .frame(height: 112)
-                        .overlay(alignment: .leading) {
-                            Rectangle()
-                                .fill(Color.black.opacity(0.15))
-                                .frame(width: 10)
-                                .clipShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
-                        }
-                        .overlay(alignment: .topTrailing) {
-                            Text("共 \(book.chapterTitles.count) 节")
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(.white.opacity(0.86))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(Color.black.opacity(0.18), in: Capsule())
-                                .padding(10)
-                        }
-
-                    Text(verbatim: book.title)
-                        .font(.system(.headline, design: .serif).weight(.bold))
-                        .foregroundStyle(.white)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 12)
-                }
-                .contentShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .hoverEffect(.lift)
-            .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: DS.Spacing.xs) {
-                if let index = currentIndex, !book.chapterTitles.isEmpty {
-                    let title = book.chapterTitles[index]
-                    Text("上次读到 \(title.isEmpty ? String(localized: "第 \(index + 1) 节") : title)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .accessibilityIdentifier("shelf.progress")
-                } else {
-                    Text("尚未开始阅读")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                ProgressView(value: progress)
-                    .tint(coverTint)
-            }
-
-            HStack(spacing: DS.Spacing.xs) {
+        return bookItemCard(for: book, savedChapter: savedChapter) {
+            VStack(alignment: .leading, spacing: DS.Spacing.md) {
+                // Literary cover header
                 Button {
                     startKnowledgeChat(with: book)
                 } label: {
-                    Text(savedChapter == nil ? String(localized: "开始阅读") : String(localized: "继续阅读"))
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(theme.readableText)
-                        .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
-                        .background(theme.softFill, in: Capsule())
-                        .contentShape(Rectangle())
+                    ZStack(alignment: .bottomLeading) {
+                        RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                            .fill(coverTint)
+                            .frame(height: 112)
+                            .overlay(alignment: .leading) {
+                                Rectangle()
+                                    .fill(Color.black.opacity(0.15))
+                                    .frame(width: 10)
+                                    .clipShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                            }
+                            .overlay(alignment: .topTrailing) {
+                                Text("共 \(book.chapterTitles.count) 节")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(.white.opacity(0.86))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Color.black.opacity(0.18), in: Capsule())
+                                    .padding(10)
+                            }
+
+                        Text(verbatim: book.title)
+                            .font(.system(.headline, design: .serif).weight(.bold))
+                            .foregroundStyle(.white)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 12)
+                    }
+                    .contentShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .hoverEffect(.highlight)
-                .accessibilityLabel(savedChapter == nil ? Text("开始阅读《\(book.title)》") : Text("继续阅读《\(book.title)》"))
+                .hoverEffect(.lift)
+                .accessibilityHidden(true)
 
-                Menu {
-                    bookActionMenuItems(for: book, savedChapter: savedChapter)
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .foregroundStyle(.secondary)
-                        .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
-                        .background(DS.Surface.subtle, in: Circle())
-                        .contentShape(Circle())
+                VStack(alignment: .leading, spacing: DS.Spacing.xs) {
+                    if let index = currentIndex, !book.chapterTitles.isEmpty {
+                        let title = book.chapterTitles[index]
+                        Text("上次读到 \(title.isEmpty ? String(localized: "第 \(index + 1) 节") : title)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .accessibilityIdentifier("shelf.progress")
+                    } else {
+                        Text("尚未开始阅读")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+
+                    ProgressView(value: progress)
+                        .tint(coverTint)
                 }
-                .hoverEffect(.highlight)
-                .accessibilityLabel(Text("《\(book.title)》的书籍操作"))
+
+                HStack(spacing: DS.Spacing.xs) {
+                    Button {
+                        startKnowledgeChat(with: book)
+                    } label: {
+                        Text(savedChapter == nil ? String(localized: "开始阅读") : String(localized: "继续阅读"))
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(theme.readableText)
+                            .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
+                            .background(theme.softFill, in: Capsule())
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .accessibilityLabel(savedChapter == nil ? Text("开始阅读《\(book.title)》") : Text("继续阅读《\(book.title)》"))
+
+                    bookEllipsisMenu(for: book, savedChapter: savedChapter)
+                }
             }
         }
-        .padding(DS.Spacing.md)
-        .background(DS.Surface.card, in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous).strokeBorder(DS.Surface.hairline, lineWidth: 1))
-        .contextMenu {
-            bookActionMenuItems(for: book, savedChapter: savedChapter)
-        }
-        .onDrag { makeBookDragProvider(for: book) }
     }
 
     private func openConversationInCurrentWindow(_ id: UUID, openOriginal: Bool = false) {
-        if let workspaceNavigation {
-            workspaceNavigation.openConversation(id: id, openOriginal: openOriginal)
-        } else {
-            if openOriginal { SystemEntryRouter.shared.openOriginalForChatID = id }
-            SystemEntryRouter.shared.conversationID = id
-        }
+        BookshelfReadingMetrics.openConversationInCurrentWindow(id, openOriginal: openOriginal, navigation: workspaceNavigation)
     }
 
     private func openDetachedReaderWindow(for book: BookVolume, savedChapter: Int?) {
@@ -774,8 +695,13 @@ private struct PadBookshelfContent: View {
 
     private func startKnowledgeChat(with book: BookVolume, newDiscussion: Bool = false) {
         do {
-            let target = preferences.initialTarget(from: ProviderConfig.readyTargets(in: providers))
-            let chat = try BookLibrary.companion(for: book, newDiscussion: newDiscussion, target: target, in: modelContext)
+            let chat = try BookshelfReadingMetrics.startKnowledgeChat(
+                with: book,
+                newDiscussion: newDiscussion,
+                providers: providers,
+                preferences: preferences,
+                in: modelContext
+            )
             openConversationInCurrentWindow(chat.id, openOriginal: !newDiscussion)
         } catch {
             bookError = error.localizedDescription

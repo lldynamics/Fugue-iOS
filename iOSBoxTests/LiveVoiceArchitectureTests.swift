@@ -58,9 +58,7 @@ private final class ArchToolGate: @unchecked Sendable {
     func waitUntilStarted(_ callID: String) async {
         let deadline = ContinuousClock.now + .seconds(2)
         while ContinuousClock.now < deadline {
-            lock.lock()
-            let started = startedIDs.contains(callID)
-            lock.unlock()
+            let started = lock.withLock { startedIDs.contains(callID) }
             if started { return }
             try? await Task.sleep(for: .milliseconds(10))
         }
@@ -71,14 +69,16 @@ private final class ArchSocketSpy: LiveVoiceSocket, @unchecked Sendable {
     private let lock = NSLock()
     private var incoming: [Result<URLSessionWebSocketTask.Message, Error>] = []
     private var receiverContinuation: CheckedContinuation<URLSessionWebSocketTask.Message, Error>?
-    private(set) var sentEvents: [[String: Any]] = []
-    private(set) var closed = false
+    private var events: [[String: Any]] = []
+    private var isClosed = false
+    var sentEvents: [[String: Any]] { lock.withLock { events } }
+    var closed: Bool { lock.withLock { isClosed } }
 
     func resume() {}
 
     func cancel(with _: URLSessionWebSocketTask.CloseCode, reason _: Data?) {
         lock.lock()
-        closed = true
+        isClosed = true
         let pending = receiverContinuation
         receiverContinuation = nil
         lock.unlock()
@@ -93,9 +93,7 @@ private final class ArchSocketSpy: LiveVoiceSocket, @unchecked Sendable {
         @unknown default: return
         }
         if let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            lock.lock()
-            sentEvents.append(json)
-            lock.unlock()
+            lock.withLock { events.append(json) }
         }
     }
 
@@ -103,7 +101,7 @@ private final class ArchSocketSpy: LiveVoiceSocket, @unchecked Sendable {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 lock.lock()
-                if closed {
+                if isClosed {
                     lock.unlock()
                     continuation.resume(throwing: CancellationError())
                     return

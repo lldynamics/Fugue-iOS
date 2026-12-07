@@ -1,4 +1,5 @@
 import SwiftData
+import os
 import XCTest
 @testable import iOSBox
 
@@ -18,6 +19,100 @@ final class RecoveryAndConsentTests: XCTestCase {
     override func tearDown() async throws {
         defaults.removePersistentDomain(forName: suite)
         container = nil
+    }
+
+    func testDraftWithRepeatedAttachmentIDsSurvivesAutosave() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ChatDraftStore(directory: directory)
+        let id = UUID()
+        let state = store.state(for: id)
+        let first = MessageAttachment(kind: .document, fileName: "first", mimeType: "text/plain",
+                                      dataBase64: Data("a".utf8).base64EncodedString(), byteSize: 1)
+        var second = first
+        second.fileName = "second"
+        second.dataBase64 = Data("b".utf8).base64EncodedString()
+        state.attachments = [first, second]
+        await state.saveAsync()
+        let saved = try store.load(id)
+        XCTAssertEqual(state.attachments, saved.attachments)
+        XCTAssertEqual(saved.attachments.map(\.fileName), ["first", "second"])
+        XCTAssertNotEqual(saved.attachments.first?.blobDigest, saved.attachments.last?.blobDigest)
+    }
+
+    func testTimelineReflectsPromptEditsReorderingAndDividers() throws {
+        let chat = Conversation(title: "Timeline")
+        context.insert(chat)
+        let first = add("First", to: chat)
+        let second = add("Second", to: chat)
+        try context.save()
+        let session = ConversationSession(conversationID: chat.id)
+        func prompts() -> [String] {
+            session.snapshot(for: chat, hiddenCallIDs: []).promptMilestones.map(\.preview)
+        }
+        XCTAssertEqual(prompts(), ["First", "Second"])
+        first.content = "Edited"
+        XCTAssertEqual(prompts(), ["Edited", "Second"])
+        second.createdAt = first.createdAt.addingTimeInterval(-10)
+        XCTAssertEqual(prompts(), ["Second", "Edited"])
+        second.assistanceMetadata.isContextDivider = true
+        XCTAssertEqual(prompts(), ["Edited"])
+    }
+
+    func testWarmTimelineTracksInverseMembershipBranchesAndReplacementContexts() throws {
+        let chat = Conversation(title: "Observed timeline")
+        context.insert(chat)
+        let root = add("Question", to: chat, parent: ConversationTree.virtualRootID)
+        let left = add("Left", to: chat, parent: root.id, role: .assistant)
+        chat.activeLeafMessageID = left.id
+        try context.save()
+        let session = ConversationSession(conversationID: chat.id)
+        func ids(_ hidden: Set<UUID> = []) -> [UUID] {
+            session.snapshot(for: chat, hiddenCallIDs: hidden).activeMessages.map(\.id)
+        }
+        XCTAssertEqual(ids(), [root.id, left.id])
+        XCTAssertEqual(ids([root.id]), [left.id])
+        XCTAssertEqual(ids(), [root.id, left.id])
+
+        let invalidated = OSAllocatedUnfairLock(initialState: false)
+        _ = withObservationTracking { ids() } onChange: { invalidated.withLock { $0 = true } }
+        left.content += " updated"
+        XCTAssertFalse(invalidated.withLock { $0 })
+        let right = add("Right", to: chat, parent: root.id, role: .assistant)
+        XCTAssertTrue(invalidated.withLock { $0 })
+        XCTAssertEqual(session.snapshot(for: chat, hiddenCallIDs: []).branchSiblingsByID[left.id]?.count, 2)
+        chat.activeLeafMessageID = right.id
+        XCTAssertEqual(ids(), [root.id, right.id])
+        XCTAssertEqual(ids([root.id]), [right.id])
+        try context.save()
+        right.parentMessageID = left.id
+        XCTAssertEqual(ids(), [root.id, left.id, right.id])
+        context.rollback()
+        XCTAssertEqual(ids(), [root.id, right.id])
+
+        let other = ModelContext(container)
+        let sameChat = try XCTUnwrap(other.fetch(FetchDescriptor<Conversation>()).first)
+        let reread = session.snapshot(for: sameChat, hiddenCallIDs: []).activeMessages
+        XCTAssertTrue(reread.allSatisfy { $0.modelContext === other })
+        _ = ids()
+        chat.activeLeafMessageID = left.id
+        context.delete(right)
+        try context.save()
+        XCTAssertEqual(ids(), [root.id, left.id])
+        XCTAssertNil(session.snapshot(for: chat, hiddenCallIDs: []).branchSiblingsByID[left.id])
+    }
+
+    func testSummaryFileWithDuplicateConversationIDsKeepsNewest() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let id = UUID()
+        let recent = RollingContextSummary(conversationID: id, summaryText: "Recent", coveredMessageCount: 1,
+                                           lastCoveredMessageID: UUID(), updatedAt: Date())
+        var old = recent
+        old.summaryText = "Old"
+        old.updatedAt = recent.updatedAt.addingTimeInterval(-10)
+        try JSONEncoder().encode([recent, old]).write(to: file)
+        XCTAssertEqual(RollingContextSummaryStore(fileURL: file).summary(for: id), recent)
     }
 
     private func provider(_ name: String = "Local", address: String = "http://localhost:18080") -> ProviderConfig {
@@ -129,11 +224,16 @@ final class RecoveryAndConsentTests: XCTestCase {
         try context.save()
         let local = add("Current next turn", to: chat)
 
+        let session = ConversationSession(conversationID: chat.id)
+        _ = session.snapshot(for: chat, hiddenCallIDs: [])
         _ = try BackupService.apply(.full(archive), to: context)
+        let restored = session.snapshot(for: chat, hiddenCallIDs: [])
+        XCTAssertEqual(Set(restored.branchSiblingsByID[local.id, default: []].map(\.id)), [archivedID, local.id])
         XCTAssertEqual(ConversationTree.activeMessages(in: chat).map(\.content), ["First question", "First answer", "Current next turn"])
         let siblings = ConversationTree.branchSiblings(of: local, in: chat)
         XCTAssertEqual(Set(siblings.map(\.id)), [archivedID, local.id])
         ConversationTree.switchBranch(to: try XCTUnwrap(siblings.first { $0.id == archivedID }), in: chat)
+        XCTAssertEqual(session.snapshot(for: chat, hiddenCallIDs: []).activeMessages.last?.id, archivedID)
         XCTAssertEqual(ConversationTree.activeMessages(in: chat).last?.content, "Archived next turn")
     }
 

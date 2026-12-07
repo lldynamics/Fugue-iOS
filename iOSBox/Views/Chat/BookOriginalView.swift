@@ -219,6 +219,7 @@ struct BookOriginalView: View {
                     }
             } else if let page, chapters.indices.contains(page.chapterIndex) {
                 let followUpParagraph = showsInlineFollowUp ? page.paragraphs.last(where: { $0.highlight != nil })?.id : nil
+                let chapterNotes = annotations.filter { $0.chapterIndex == page.chapterIndex }
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 16) {
@@ -257,7 +258,7 @@ struct BookOriginalView: View {
                             }
                             ForEach(page.paragraphs) { paragraph in
                                 VStack(alignment: .leading, spacing: 4) {
-                                    paragraphText(paragraph, chapter: page.chapterIndex)
+                                    paragraphText(paragraph, chapter: page.chapterIndex, chapterNotes: chapterNotes)
                                     if paragraph.id == followUpParagraph, let citation = request?.citation {
                                         Button { quote(citation) } label: {
                                             Label("引用并追问", systemImage: "text.quote")
@@ -307,34 +308,16 @@ struct BookOriginalView: View {
         .background {
             if widthClass == .regular {
                 HStack(spacing: 0) {
-                    Button("增大字号") {
-                        readerFontDelta = min(8, min(max(readerFontDelta, -4), 8) + 1)
-                    }
-                    .keyboardShortcut("+", modifiers: .command)
-
-                    Button("减小字号") {
-                        readerFontDelta = max(-4, min(max(readerFontDelta, -4), 8) - 1)
-                    }
-                    .keyboardShortcut("-", modifiers: .command)
-
-                    Button("重置字号") {
-                        readerFontDelta = 0
-                    }
-                    .keyboardShortcut("0", modifiers: .command)
-
-                    Button("上一章") {
-                        if let current = page?.chapterIndex, current > 0 {
-                            request = ReadingRequest(chapter: current - 1)
-                        }
-                    }
-                    .keyboardShortcut("[", modifiers: .command)
-
-                    Button("下一章") {
-                        if let current = page?.chapterIndex, current + 1 < chapters.count {
-                            request = ReadingRequest(chapter: current + 1)
-                        }
-                    }
-                    .keyboardShortcut("]", modifiers: .command)
+                    Button("增大字号") { readerFontDelta = min(8, clampedFontDelta + 1) }
+                        .keyboardShortcut("+", modifiers: .command)
+                    Button("减小字号") { readerFontDelta = max(-4, clampedFontDelta - 1) }
+                        .keyboardShortcut("-", modifiers: .command)
+                    Button("重置字号") { readerFontDelta = 0 }
+                        .keyboardShortcut("0", modifiers: .command)
+                    Button("上一章") { stepChapter(-1) }
+                        .keyboardShortcut("[", modifiers: .command)
+                    Button("下一章") { stepChapter(1) }
+                        .keyboardShortcut("]", modifiers: .command)
                 }
                 .opacity(0.001)
                 .frame(width: 0, height: 0)
@@ -364,9 +347,34 @@ struct BookOriginalView: View {
         .task(id: LoadKey(available: !books.isEmpty, throughChapter: throughChapter, manifest: books.first?.chapterManifestData, requestID: request?.id)) { await load() }
     }
 
+    private var clampedFontDelta: Double { min(max(readerFontDelta, -4), 8) }
+    private var clampedLineSpacing: Double { min(max(readerLineSpacing, 4), 16) }
+
+    private func stepChapter(_ delta: Int) {
+        if let current = page?.chapterIndex, chapters.indices.contains(current + delta) {
+            request = ReadingRequest(chapter: current + delta)
+        }
+    }
+
+    private func typographyControlButton<Label: View>(
+        disabled: Bool,
+        action: @escaping () -> Void,
+        @ViewBuilder label: () -> Label
+    ) -> some View {
+        Button(action: action) {
+            label()
+                .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
+                .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .disabled(disabled)
+        .opacity(disabled ? 0.45 : 1)
+    }
+
     private var readerTypographyPopover: some View {
-        let clampedDelta = min(max(readerFontDelta, -4), 8)
-        let clampedSpacing = min(max(readerLineSpacing, 4), 16)
+        let clampedDelta = clampedFontDelta
+        let clampedSpacing = clampedLineSpacing
         let isDefault = clampedDelta == 0 && clampedSpacing == 8 && readerNarrowColumn
 
         return VStack(alignment: .leading, spacing: DS.Spacing.md) {
@@ -387,47 +395,26 @@ struct BookOriginalView: View {
                     .foregroundStyle(.secondary)
 
                 HStack(spacing: DS.Spacing.xs) {
-                    Button {
+                    typographyControlButton(disabled: clampedDelta <= -4) {
                         readerFontDelta = max(-4, clampedDelta - 1)
                     } label: {
-                        Text(verbatim: "A−")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
-                            .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+                        Text(verbatim: "A−").font(.subheadline.weight(.semibold))
                     }
-                    .buttonStyle(.plain)
-                    .hoverEffect(.highlight)
-                    .disabled(clampedDelta <= -4)
-                    .opacity(clampedDelta <= -4 ? 0.45 : 1)
                     .accessibilityLabel("减小字号")
 
-                    Button {
+                    typographyControlButton(disabled: isDefault) {
                         readerFontDelta = 0
                         readerLineSpacing = 8
                         readerNarrowColumn = true
                     } label: {
-                        Text("重置")
-                            .font(.footnote.weight(.medium))
-                            .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
-                            .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+                        Text("重置").font(.footnote.weight(.medium))
                     }
-                    .buttonStyle(.plain)
-                    .hoverEffect(.highlight)
-                    .disabled(isDefault)
-                    .opacity(isDefault ? 0.45 : 1)
 
-                    Button {
+                    typographyControlButton(disabled: clampedDelta >= 8) {
                         readerFontDelta = min(8, clampedDelta + 1)
                     } label: {
-                        Text(verbatim: "A+")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
-                            .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+                        Text(verbatim: "A+").font(.subheadline.weight(.semibold))
                     }
-                    .buttonStyle(.plain)
-                    .hoverEffect(.highlight)
-                    .disabled(clampedDelta >= 8)
-                    .opacity(clampedDelta >= 8 ? 0.45 : 1)
                     .accessibilityLabel("增大字号")
                 }
             }
@@ -553,14 +540,12 @@ struct BookOriginalView: View {
         .presentationCompactAdaptation(.popover)
     }
 
-    private func paragraphText(_ paragraph: BookReadingPage.Paragraph, chapter: Int) -> some View {
-        let clampedDelta = min(max(readerFontDelta, -4), 8)
-        let clampedSpacing = min(max(readerLineSpacing, 4), 16)
+    private func paragraphText(_ paragraph: BookReadingPage.Paragraph, chapter: Int, chapterNotes: [ReadingAnnotation]) -> some View {
         let baseReadingSize: CGFloat = widthClass == .regular ? readingSize : max(17, readingSize - 4)
-        let effectiveSize = max(15, baseReadingSize + CGFloat(clampedDelta))
-        return Text(formatted(paragraph, chapter: chapter))
+        let effectiveSize = max(15, baseReadingSize + CGFloat(clampedFontDelta))
+        return Text(formatted(paragraph, chapterNotes: chapterNotes))
             .font(.system(size: effectiveSize, design: .serif))
-            .lineSpacing(CGFloat(clampedSpacing))
+            .lineSpacing(CGFloat(clampedLineSpacing))
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
             .contextMenu {
@@ -586,6 +571,17 @@ struct BookOriginalView: View {
             chapterIndex: chapter, utf16Offset: paragraph.utf16Offset))
     }
 
+    private func chapterNavButton(targetIndex: Int, accessibilityID: String, @ViewBuilder label: () -> some View) -> some View {
+        Button {
+            request = ReadingRequest(chapter: targetIndex)
+        } label: {
+            HStack(content: label)
+                .frame(minHeight: DS.TouchTarget.minimum)
+                .contentShape(Rectangle())
+        }
+        .accessibilityIdentifier(accessibilityID)
+    }
+
     private func chapterFooter(at index: Int) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Divider()
@@ -595,35 +591,21 @@ struct BookOriginalView: View {
             let prev = index - 1
             let next = index + 1
             if chapters.indices.contains(prev) {
-                Button {
-                    request = ReadingRequest(chapter: prev)
-                } label: {
-                    HStack {
-                        Image(systemName: "chevron.backward").accessibilityHidden(true)
-                        Text("上一章 · \(chapters[prev].title)").multilineTextAlignment(.leading)
-                        Spacer()
-                    }
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .frame(minHeight: DS.TouchTarget.minimum)
-                    .contentShape(Rectangle())
+                chapterNavButton(targetIndex: prev, accessibilityID: "reading.previousChapter") {
+                    Image(systemName: "chevron.backward").accessibilityHidden(true)
+                    Text("上一章 · \(chapters[prev].title)").multilineTextAlignment(.leading)
+                    Spacer()
                 }
-                .accessibilityIdentifier("reading.previousChapter")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.secondary)
             }
             if chapters.indices.contains(next) {
-                Button {
-                    request = ReadingRequest(chapter: next)
-                } label: {
-                    HStack {
-                        Text("下一章 · \(chapters[next].title)").multilineTextAlignment(.leading)
-                        Spacer()
-                        Image(systemName: "chevron.forward").accessibilityHidden(true)
-                    }
-                    .font(.headline)
-                    .frame(minHeight: DS.TouchTarget.minimum)
-                    .contentShape(Rectangle())
+                chapterNavButton(targetIndex: next, accessibilityID: "reading.nextChapter") {
+                    Text("下一章 · \(chapters[next].title)").multilineTextAlignment(.leading)
+                    Spacer()
+                    Image(systemName: "chevron.forward").accessibilityHidden(true)
                 }
-                .accessibilityIdentifier("reading.nextChapter")
+                .font(.headline)
             }
         }
         .padding(.top, 8)
@@ -703,9 +685,8 @@ struct BookOriginalView: View {
         }
     }
 
-    private func formatted(_ paragraph: BookReadingPage.Paragraph, chapter: Int) -> AttributedString {
+    private func formatted(_ paragraph: BookReadingPage.Paragraph, chapterNotes: [ReadingAnnotation]) -> AttributedString {
         var text = AttributedString(paragraph.text)
-        let chapterNotes = annotations.filter { $0.chapterIndex == chapter }
         for note in chapterNotes {
             guard !note.excerpt.isEmpty,
                   let range = paragraph.text.range(of: note.excerpt),

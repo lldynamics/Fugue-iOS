@@ -61,8 +61,8 @@ enum SyntaxHighlighter {
         if !cacheable && code.count > 1_200 {
             return AttributedString(code)
         }
-        let cacheKey = "\(normalizedLang)|\(code)" as NSString
-        if cacheable, let hit = cache.object(forKey: cacheKey) {
+        let cacheKey: NSString? = cacheable ? ("\(normalizedLang)|\(code)" as NSString) : nil
+        if let cacheKey, let hit = cache.object(forKey: cacheKey) {
             return hit.value
         }
 
@@ -81,16 +81,18 @@ enum SyntaxHighlighter {
             } ?? []
         }
 
+        var numberRanges: [NSRange] = []
         if let numberRegex {
             for match in numberRegex.matches(in: code, range: fullRange) {
                 let inside = containsLocation(match.range.location, inSortedRanges: stringRanges)
                     || containsLocation(match.range.location, inSortedRanges: commentRanges)
-                if !inside, let swiftRange = Range(match.range, in: result) {
-                    result[swiftRange].foregroundColor = .blue
+                if !inside {
+                    numberRanges.append(match.range)
                 }
             }
         }
 
+        var keywordRanges: [NSRange] = []
         let activeKeywords = isDataFormat ? jsonLiteralKeywords : keywords
         if let wordRegex {
             for match in wordRegex.matches(in: code, range: fullRange) {
@@ -98,28 +100,48 @@ enum SyntaxHighlighter {
                 guard activeKeywords.contains(word) else { continue }
                 let inside = containsLocation(match.range.location, inSortedRanges: stringRanges)
                     || containsLocation(match.range.location, inSortedRanges: commentRanges)
-                if !inside, let swiftRange = Range(match.range, in: result) {
-                    result[swiftRange].foregroundColor = .purple
+                if !inside {
+                    keywordRanges.append(match.range)
                 }
             }
         }
 
-        for range in stringRanges {
-            if let swiftRange = Range(range, in: result) {
-                result[swiftRange].foregroundColor = stringForegroundColor
-            }
-        }
+        applyColor(.blue, toSortedRanges: numberRanges, in: &result)
+        applyColor(.purple, toSortedRanges: keywordRanges, in: &result)
+        applyColor(stringForegroundColor, toSortedRanges: stringRanges, in: &result)
+        applyColor(.secondary, toSortedRanges: commentRanges, in: &result)
 
-        for range in commentRanges {
-            if let swiftRange = Range(range, in: result) {
-                result[swiftRange].foregroundColor = .secondary
-            }
-        }
-
-        if cacheable {
+        if let cacheKey {
             cache.setObject(MarkdownAttributedStringBox(result), forKey: cacheKey)
         }
         return result
+    }
+
+    private static func applyColor(
+        _ color: Color,
+        toSortedRanges ranges: [NSRange],
+        in attributed: inout AttributedString
+    ) {
+        guard !ranges.isEmpty else { return }
+        let scalars = attributed.unicodeScalars
+        var scalarIdx = scalars.startIndex
+        var utf16Offset = 0
+        for nsRange in ranges where nsRange.length > 0 {
+            while utf16Offset < nsRange.location, scalarIdx < scalars.endIndex {
+                utf16Offset += scalars[scalarIdx].value > 0xFFFF ? 2 : 1
+                scalarIdx = scalars.index(after: scalarIdx)
+            }
+            guard utf16Offset == nsRange.location else { continue }
+            let startIdx = scalarIdx
+            let targetEnd = nsRange.location + nsRange.length
+            while utf16Offset < targetEnd, scalarIdx < scalars.endIndex {
+                utf16Offset += scalars[scalarIdx].value > 0xFFFF ? 2 : 1
+                scalarIdx = scalars.index(after: scalarIdx)
+            }
+            if startIdx < scalarIdx {
+                attributed[startIdx..<scalarIdx].foregroundColor = color
+            }
+        }
     }
 
     private static func containsLocation(_ location: Int, inSortedRanges ranges: [NSRange]) -> Bool {

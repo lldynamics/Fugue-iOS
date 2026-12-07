@@ -59,6 +59,7 @@ enum SVGSafeAllowlistSanitizer {
         var defaultNS: String
         var prefixes: [String: String]
         let canonicalElement: String?
+        var emittedXlinkNS: Bool = false
     }
 
     static func sanitize(_ rawSVG: String) -> String {
@@ -83,6 +84,7 @@ enum SVGSafeAllowlistSanitizer {
         var insideStyleDepth = 0
         var styleBuffer = ""
         var emittedXMLHeader = false
+        var hasNonWhitespaceOutput = false
 
         while idx < n {
             guard nsStack.count <= 96, skipStack.count <= 96 else { return "" }
@@ -124,6 +126,9 @@ enum SVGSafeAllowlistSanitizer {
                     let content = String(String.UnicodeScalarView(chars[start..<(end ?? n)]))
                     if skipStack.isEmpty {
                         out.append(escapeXMLText(content))
+                        if !hasNonWhitespaceOutput && content.unicodeScalars.contains(where: { !CharacterSet.whitespacesAndNewlines.contains($0) }) {
+                            hasNonWhitespaceOutput = true
+                        }
                     }
                     idx = end.map { $0 + 3 } ?? n
                     continue
@@ -132,7 +137,7 @@ enum SVGSafeAllowlistSanitizer {
                     let start = idx + 2
                     let end = findLiteral(chars, from: start, literal: "?>")
                     let piBody = String(String.UnicodeScalarView(chars[start..<(end ?? n)])).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !emittedXMLHeader, out.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    if !emittedXMLHeader, !hasNonWhitespaceOutput,
                        piBody.lowercased().hasPrefix("xml ") || piBody.lowercased() == "xml" {
                         out.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
                         emittedXMLHeader = true
@@ -153,7 +158,10 @@ enum SVGSafeAllowlistSanitizer {
                         while idx < n && chars[idx] != "<" && chars[idx] != ">" { idx += 1 }
                         if idx < n && chars[idx] == ">" { idx += 1 }
                     } else {
-                        if skipStack.isEmpty { out.append("&lt;") }
+                        if skipStack.isEmpty {
+                            out.append("&lt;")
+                            hasNonWhitespaceOutput = true
+                        }
                         idx += 1
                     }
                     continue
@@ -233,7 +241,8 @@ enum SVGSafeAllowlistSanitizer {
                         continue
                     }
                     out.append("<style>")
-                    nsStack.append(NamespaceFrame(defaultNS: frame.defaultNS, prefixes: frame.prefixes, canonicalElement: "style"))
+                    hasNonWhitespaceOutput = true
+                    nsStack.append(NamespaceFrame(defaultNS: frame.defaultNS, prefixes: frame.prefixes, canonicalElement: "style", emittedXlinkNS: frame.emittedXlinkNS))
                     insideStyleDepth = 1
                     styleBuffer.removeAll(keepingCapacity: true)
                     continue
@@ -305,13 +314,16 @@ enum SVGSafeAllowlistSanitizer {
 
                 if usesXlink && canonicalTag == "svg" && seenAttrNames.insert("xmlns:xlink").inserted {
                     sanitizedAttrs.insert(("xmlns:xlink", xlinkNS), at: 1)
-                } else if usesXlink && !out.contains("xmlns:xlink=") {
+                    frame.emittedXlinkNS = true
+                } else if usesXlink && !frame.emittedXlinkNS {
                     if seenAttrNames.insert("xmlns:xlink").inserted {
                         sanitizedAttrs.insert(("xmlns:xlink", xlinkNS), at: 0)
                     }
+                    frame.emittedXlinkNS = true
                 }
 
                 out.append("<\(canonicalTag)")
+                hasNonWhitespaceOutput = true
                 for (k, v) in sanitizedAttrs {
                     out.append(" \(k)=\"\(escapeXMLAttribute(v))\"")
                 }
@@ -319,7 +331,12 @@ enum SVGSafeAllowlistSanitizer {
                     out.append("/>")
                 } else {
                     out.append(">")
-                    nsStack.append(NamespaceFrame(defaultNS: frame.defaultNS, prefixes: frame.prefixes, canonicalElement: canonicalTag))
+                    nsStack.append(NamespaceFrame(
+                        defaultNS: frame.defaultNS,
+                        prefixes: frame.prefixes,
+                        canonicalElement: canonicalTag,
+                        emittedXlinkNS: frame.emittedXlinkNS
+                    ))
                 }
             } else {
                 let textStart = idx
@@ -331,7 +348,11 @@ enum SVGSafeAllowlistSanitizer {
                     if insideStyleDepth > 0 {
                         styleBuffer.append(decodeEntities(rawChunk))
                     } else {
-                        out.append(escapeXMLText(decodeEntities(rawChunk)))
+                        let escaped = escapeXMLText(decodeEntities(rawChunk))
+                        out.append(escaped)
+                        if !hasNonWhitespaceOutput && escaped.unicodeScalars.contains(where: { !CharacterSet.whitespacesAndNewlines.contains($0) }) {
+                            hasNonWhitespaceOutput = true
+                        }
                     }
                 }
             }
@@ -494,6 +515,14 @@ enum SVGSafeAllowlistSanitizer {
     }
 
     private static func sanitizeAttributeValue(_ value: String) -> String? {
+        var needsDeepCSSCheck = false
+        for byte in value.utf8 {
+            if byte == 0x2F || byte == 0x5C || byte == 0x3A || byte == 0x40 || byte == 0x28 {
+                needsDeepCSSCheck = true
+                break
+            }
+        }
+        guard needsDeepCSSCheck else { return value }
         let unescapedCSS = decodeCSSBackslashEscapes(stripCSSComments(value))
         let lower = unescapedCSS.lowercased()
         if lower.contains("javascript:") || lower.contains("vbscript:") || lower.contains("data:") || lower.contains("@import") || lower.contains("expression(") {
@@ -865,39 +894,54 @@ enum SVGSafeAllowlistSanitizer {
     }
 
     private static func startsWith(_ chars: [UnicodeScalar], at index: Int, literal: String) -> Bool {
-        let lit = Array(literal.unicodeScalars)
-        guard index + lit.count <= chars.count else { return false }
-        for offset in 0..<lit.count where chars[index + offset] != lit[offset] {
-            return false
+        let scalars = literal.unicodeScalars
+        var i = index
+        for expected in scalars {
+            guard i < chars.count, chars[i] == expected else { return false }
+            i += 1
         }
         return true
     }
 
     private static func startsWithCaseInsensitive(_ chars: [UnicodeScalar], at index: Int, literal: String) -> Bool {
-        let lit = Array(literal.lowercased().unicodeScalars)
-        guard index + lit.count <= chars.count else { return false }
-        for offset in 0..<lit.count {
-            let v = chars[index + offset].value
+        let scalars = literal.unicodeScalars
+        var i = index
+        for expected in scalars {
+            guard i < chars.count else { return false }
+            let v = chars[i].value
             let lowerV = (v >= 65 && v <= 90) ? (v + 32) : v
-            if lowerV != lit[offset].value {
+            let ev = expected.value
+            let lowerE = (ev >= 65 && ev <= 90) ? (ev + 32) : ev
+            if lowerV != lowerE {
                 return false
             }
+            i += 1
         }
         return true
     }
 
     private static func findLiteral(_ chars: [UnicodeScalar], from start: Int, literal: String) -> Int? {
-        let lit = Array(literal.unicodeScalars)
-        guard !lit.isEmpty, start + lit.count <= chars.count else { return nil }
+        let scalars = literal.unicodeScalars
+        guard let first = scalars.first else { return nil }
+        let litCount = scalars.count
+        guard start + litCount <= chars.count else { return nil }
+        let limit = chars.count - litCount
         var i = start
-        let limit = chars.count - lit.count
         while i <= limit {
-            var matched = true
-            for offset in 0..<lit.count where chars[i + offset] != lit[offset] {
-                matched = false
-                break
+            if chars[i] == first {
+                var offset = 1
+                var matched = true
+                var sIdx = scalars.index(after: scalars.startIndex)
+                while sIdx < scalars.endIndex {
+                    if chars[i + offset] != scalars[sIdx] {
+                        matched = false
+                        break
+                    }
+                    offset += 1
+                    sIdx = scalars.index(after: sIdx)
+                }
+                if matched { return i }
             }
-            if matched { return i }
             i += 1
         }
         return nil

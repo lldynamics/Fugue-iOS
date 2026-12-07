@@ -34,6 +34,8 @@ struct ModelPickerSheet: View {
         case arenaMulti
     }
 
+    private typealias ModelEntry = (provider: ProviderConfig, spec: ModelSpec, target: ResolvedModelTarget)
+
     private struct InspectedEntry: Identifiable {
         let provider: ProviderConfig
         let modelID: String
@@ -61,32 +63,22 @@ struct ModelPickerSheet: View {
     @State private var pricingEntry: InspectedEntry?
     @State private var inspectorEntry: InspectedEntry?
 
-    private var allEnabledTargets: [(provider: ProviderConfig, spec: ModelSpec, target: ResolvedModelTarget)] {
-        configuredProviders.flatMap { provider in
-            provider.enabledModels.map { spec in
-                (provider, spec, provider.makeTarget(for: spec))
-            }
-        }
+    private func enabledEntries() -> [ModelEntry] {
+        configuredProviders.flatMap { provider in provider.enabledModels.map { (provider, $0, provider.makeTarget(for: $0)) } }
     }
 
-    private var favoriteEntries: [(provider: ProviderConfig, spec: ModelSpec, target: ResolvedModelTarget)] {
-        allEnabledTargets.filter { $0.spec.isStarred }
-    }
-
-    private var recentEntries: [(provider: ProviderConfig, spec: ModelSpec, target: ResolvedModelTarget)] {
-        let map = Dictionary(uniqueKeysWithValues: allEnabledTargets.map { ($0.target.id, $0) })
-        let favoriteIDs = Set(favoriteEntries.map { $0.target.id })
-        return preferences.recentModelIDs.compactMap { id in
-            guard !favoriteIDs.contains(id) else { return nil }
-            return map[id]
-        }.prefix(5).map { $0 }
-    }
-
-    private var isSearching: Bool {
-        !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    private func recentEntries(from allEntries: [ModelEntry], excluding favoriteIDs: Set<String>) -> [ModelEntry] {
+        let map = Dictionary(uniqueKeysWithValues: allEntries.map { ($0.target.id, $0) })
+        return preferences.recentModelIDs.compactMap { id in favoriteIDs.contains(id) ? nil : map[id] }.prefix(5).map { $0 }
     }
 
     var body: some View {
+        let normalizedQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isSearching = !normalizedQuery.isEmpty
+        let allEntries = isSearching ? [] : enabledEntries()
+        let favorites = isSearching ? [] : allEntries.filter { $0.spec.isStarred }
+        let recents = isSearching ? [] : recentEntries(from: allEntries, excluding: Set(favorites.map(\.target.id)))
+
         NavigationStack {
             Group {
                 if configuredProviders.isEmpty {
@@ -114,7 +106,7 @@ struct ModelPickerSheet: View {
                             }
                         }
 
-                        if isSearching && configuredProviders.allSatisfy({ filterModels($0.models.filter { $0.catalogStatus != .unlisted }).isEmpty }) {
+                        if isSearching && configuredProviders.allSatisfy({ filterModels($0.models.filter { $0.catalogStatus != .unlisted }, query: normalizedQuery).isEmpty }) {
                             Section {
                                 ContentUnavailableView {
                                     Label("没有匹配的模型", systemImage: "magnifyingglass")
@@ -128,30 +120,17 @@ struct ModelPickerSheet: View {
                             }
                         }
 
-                        if !isSearching && !favoriteEntries.isEmpty {
-                            Section {
-                                ForEach(favoriteEntries, id: \.target.id) { entry in
-                                    modelRow(target: entry.target, spec: entry.spec, provider: entry.provider, showProviderSubtitle: true)
-                                }
-                            } header: {
-                                Label("常用置顶", systemImage: "star.fill")
-                            }
+                        if !isSearching && !favorites.isEmpty {
+                            quickAccessSection("常用置顶", systemImage: "star.fill", entries: favorites)
                         }
-
-                        if !isSearching && !recentEntries.isEmpty {
-                            Section {
-                                ForEach(recentEntries, id: \.target.id) { entry in
-                                    modelRow(target: entry.target, spec: entry.spec, provider: entry.provider, showProviderSubtitle: true)
-                                }
-                            } header: {
-                                Label("最近使用", systemImage: "clock.arrow.circlepath")
-                            }
+                        if !isSearching && !recents.isEmpty {
+                            quickAccessSection("最近使用", systemImage: "clock.arrow.circlepath", entries: recents)
                         }
 
                         let lastProviderID = configuredProviders.last?.id
                         ForEach(configuredProviders) { provider in
-                            let filteredModels = filterModels(provider.enabledModels)
-                            let discoverable = filterModels(provider.models.filter { !$0.isEnabled && $0.catalogStatus != .unlisted })
+                            let filteredModels = filterModels(provider.enabledModels, query: normalizedQuery)
+                            let discoverable = filterModels(provider.models.filter { !$0.isEnabled && $0.catalogStatus != .unlisted }, query: normalizedQuery)
                             if !filteredModels.isEmpty || !discoverable.isEmpty || !isSearching {
                                 Section {
                                     if filteredModels.isEmpty && discoverable.isEmpty {
@@ -295,14 +274,32 @@ struct ModelPickerSheet: View {
             .accessibilityIdentifier("modelPicker.configure")
     }
 
+    private func quickAccessSection(_ title: LocalizedStringKey, systemImage: String, entries: [ModelEntry]) -> some View {
+        Section {
+            ForEach(entries, id: \.target.id) { entry in
+                modelRow(target: entry.target, spec: entry.spec, provider: entry.provider, showProviderSubtitle: true)
+            }
+        } header: {
+            Label(title, systemImage: systemImage)
+        }
+    }
+
+    private func capabilityTag(_ title: LocalizedStringKey, foreground: Color, fill: Color) -> some View {
+        Text(title).font(.caption2.weight(.semibold)).foregroundStyle(foreground)
+            .padding(.horizontal, 5).padding(.vertical, 1.5).background(fill, in: Capsule())
+    }
+
+    private func appendArenaTargetIfPossible(_ target: ResolvedModelTarget) {
+        if !draftArenaTargets.contains(where: { $0.id == target.id }), draftArenaTargets.count < 4 {
+            draftArenaTargets.append(target)
+        }
+    }
+
     private func finishSetup() {
         guard let target = verified else { return }
         verified = nil
         reloadProviders()
-        if mode == .single { choose(target) }
-        else if !draftArenaTargets.contains(where: { $0.id == target.id }), draftArenaTargets.count < 4 {
-            draftArenaTargets.append(target)
-        }
+        if mode == .single { choose(target) } else { appendArenaTargetIfPossible(target) }
     }
 
     private func choose(_ target: ResolvedModelTarget) {
@@ -360,20 +357,10 @@ struct ModelPickerSheet: View {
                         if target.supportsReasoning || (target.supportsVision && media[.imageInput] == nil) {
                             HStack(spacing: 6) {
                                 if target.supportsReasoning {
-                                    Text("思考")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(DS.AccentTheme.indigo.readableText)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1.5)
-                                        .background(Color.purple.opacity(0.12), in: Capsule())
+                                    capabilityTag("思考", foreground: DS.AccentTheme.indigo.readableText, fill: Color.purple.opacity(0.12))
                                 }
                                 if target.supportsVision && media[.imageInput] == nil {
-                                    Text("识图（本地标记）")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(DS.AccentTheme.cobalt.readableText)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1.5)
-                                        .background(Color.blue.opacity(0.12), in: Capsule())
+                                    capabilityTag("识图（本地标记）", foreground: DS.AccentTheme.cobalt.readableText, fill: Color.blue.opacity(0.12))
                                 }
                             }
                         }
@@ -458,9 +445,7 @@ struct ModelPickerSheet: View {
                     let target = try ProviderModelCatalog.enable(modelID: spec.id, on: provider, in: modelContext)
                     switch mode {
                     case .single: choose(target)
-                    case .arenaMulti:
-                        guard !draftArenaTargets.contains(where: { $0.id == target.id }), draftArenaTargets.count < 4 else { return }
-                        draftArenaTargets.append(target)
+                    case .arenaMulti: appendArenaTargetIfPossible(target)
                     }
                 } catch { selectionError = error.localizedDescription }
             } label: {
@@ -486,11 +471,8 @@ struct ModelPickerSheet: View {
         preferences.triggerSelectionHaptic()
     }
 
-    private func filterModels(_ models: [ModelSpec]) -> [ModelSpec] {
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return models }
-        return models.filter {
-            $0.id.lowercased().contains(q) || $0.displayName.lowercased().contains(q)
-        }
+    private func filterModels(_ models: [ModelSpec], query: String) -> [ModelSpec] {
+        guard !query.isEmpty else { return models }
+        return models.filter { $0.id.lowercased().contains(query) || $0.displayName.lowercased().contains(query) }
     }
 }

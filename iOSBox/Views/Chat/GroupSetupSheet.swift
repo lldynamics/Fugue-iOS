@@ -74,10 +74,7 @@ struct GroupSetupSheet: View {
                             .frame(width: 46, height: 42)
                             .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             .onChange(of: roomEmoji) { _, newValue in
-                                if let first = newValue.first {
-                                    let single = String(first)
-                                    if newValue != single { roomEmoji = single }
-                                }
+                                clampSingleCharacter(newValue) { roomEmoji = $0 }
                             }
 
                         TextField("群聊名称（如：创业点子审委会）", text: $roomTitle)
@@ -452,10 +449,7 @@ struct GroupSetupSheet: View {
                 .padding(.vertical, 6)
                 .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: 8))
                 .onChange(of: member.wrappedValue.avatarEmoji) { _, val in
-                    if let first = val.first {
-                        let single = String(first)
-                        if val != single { member.wrappedValue.avatarEmoji = single }
-                    }
+                    clampSingleCharacter(val) { member.wrappedValue.avatarEmoji = $0 }
                 }
 
             TextField("昵称（必填，用于 @点名）", text: member.name)
@@ -602,39 +596,57 @@ struct GroupSetupSheet: View {
         }
     }
 
-    private func addBlankMember() {
-        guard let target = availableTargets.first else { return }
+    private func clampSingleCharacter(_ value: String, assign: (String) -> Void) {
+        if let first = value.first {
+            let single = String(first)
+            if value != single { assign(single) }
+        }
+    }
+
+    private func appendMember(name: String, title: String, emoji: String, rolePrompt: String, temperature: Double = 0.75) {
+        let pool = availableTargets
+        guard !pool.isEmpty else { return }
         let idx = members.count
-        let hex = GroupMember.paletteHexes[idx % GroupMember.paletteHexes.count]
         let created = GroupMember(
-            name: String(localized: "成员\(idx + 1)"),
-            title: String(localized: "讨论嘉宾"),
-            avatarEmoji: ["🦊", "🦉", "🐼", "🦁", "🐙", "🦄"][idx % 6],
-            accentHex: hex,
-            rolePrompt: String(localized: "请结合你的独立专业判断参与讨论，有不同意见直接指出。"),
-            target: availableTargets[idx % availableTargets.count]
+            name: name,
+            title: title,
+            avatarEmoji: emoji,
+            accentHex: GroupMember.paletteHexes[idx % GroupMember.paletteHexes.count],
+            rolePrompt: rolePrompt,
+            target: pool[idx % pool.count],
+            temperature: temperature
         )
-        _ = target
         members.append(created)
         expandedMemberID = created.id
     }
 
-    private func addMemberFromPreset(_ preset: AssistantPreset) {
-        let pool = availableTargets
-        guard !pool.isEmpty else { return }
+    private func addBlankMember() {
         let idx = members.count
-        let hex = GroupMember.paletteHexes[idx % GroupMember.paletteHexes.count]
-        let created = GroupMember(
+        appendMember(
+            name: String(localized: "成员\(idx + 1)"),
+            title: String(localized: "讨论嘉宾"),
+            emoji: ["🦊", "🦉", "🐼", "🦁", "🐙", "🦄"][idx % 6],
+            rolePrompt: String(localized: "请结合你的独立专业判断参与讨论，有不同意见直接指出。")
+        )
+    }
+
+    private func addMemberFromPreset(_ preset: AssistantPreset) {
+        appendMember(
             name: preset.name,
             title: "",
-            avatarEmoji: preset.iconEmoji,
-            accentHex: hex,
+            emoji: preset.iconEmoji,
             rolePrompt: preset.systemPrompt,
-            target: pool[idx % pool.count],
             temperature: preset.temperature
         )
-        members.append(created)
-        expandedMemberID = created.id
+    }
+
+    private func applyGroupSettings(to settings: inout AssistanceSettings, members sanitizedMembers: [GroupMember]) {
+        settings.isGroupMode = true
+        settings.groupMembers = sanitizedMembers
+        settings.groupSpeakingMode = speakingMode
+        settings.groupSpeechStyle = speechStyle
+        settings.groupMaxRelayTurns = maxRelayTurns
+        settings.groupSplitShortBubbles = splitShortBubbles
     }
 
     private func saveGroupConfiguration() {
@@ -646,12 +658,8 @@ struct GroupSetupSheet: View {
             var copy = m
             copy.name = m.name.trimmingCharacters(in: .whitespacesAndNewlines)
             copy.title = m.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            if copy.name.isEmpty {
-                copy.name = String(localized: "成员\(idx + 1)")
-            }
-            if copy.avatarEmoji.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                copy.avatarEmoji = "🤖"
-            }
+            if copy.name.isEmpty { copy.name = String(localized: "成员\(idx + 1)") }
+            if copy.avatarEmoji.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { copy.avatarEmoji = "🤖" }
             return copy
         }
         guard sanitizedMembers.contains(where: { !$0.isMuted }) else { return }
@@ -672,16 +680,9 @@ struct GroupSetupSheet: View {
             conv.assistantEmoji = effectiveEmoji
             conv.systemPrompt = sharedPrompt
             conv.isArenaMode = false
-            if conv.primaryTarget == nil {
-                conv.primaryTarget = sanitizedMembers.first?.target
-            }
+            if conv.primaryTarget == nil { conv.primaryTarget = sanitizedMembers.first?.target }
             var s = conv.assistanceSettings
-            s.isGroupMode = true
-            s.groupMembers = sanitizedMembers
-            s.groupSpeakingMode = speakingMode
-            s.groupSpeechStyle = speechStyle
-            s.groupMaxRelayTurns = maxRelayTurns
-            s.groupSplitShortBubbles = splitShortBubbles
+            applyGroupSettings(to: &s, members: sanitizedMembers)
             conv.assistanceSettings = s
             conv.updatedAt = Date()
             do { try modelContext.save() } catch {
@@ -700,12 +701,7 @@ struct GroupSetupSheet: View {
                 primaryTarget: sanitizedMembers.first?.target
             )
             var s = AssistanceSettings()
-            s.isGroupMode = true
-            s.groupMembers = sanitizedMembers
-            s.groupSpeakingMode = speakingMode
-            s.groupSpeechStyle = speechStyle
-            s.groupMaxRelayTurns = maxRelayTurns
-            s.groupSplitShortBubbles = splitShortBubbles
+            applyGroupSettings(to: &s, members: sanitizedMembers)
             conv.assistanceSettings = s
             modelContext.insert(conv)
             do { try modelContext.save() } catch {

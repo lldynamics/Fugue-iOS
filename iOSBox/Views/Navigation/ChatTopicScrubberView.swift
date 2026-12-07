@@ -5,18 +5,20 @@ import SwiftUI
 /// Dragging or tapping jumps instantaneously across user prompt milestones.
 struct ChatTopicScrubberView: View {
     struct PromptMilestone: Identifiable {
-        let id: UUID
+        let message: ChatMessage
         let index: Int
-        let preview: String
+        var id: UUID { message.id }
+
+        var preview: String {
+            var text = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.isEmpty { text = message.attachments.map(\.fileName).joined(separator: ", ") }
+            if text.isEmpty { text = message.assistanceMetadata.quotedExcerpt ?? "" }
+            return String(text.prefix(160))
+        }
 
         static func questions(in messages: [ChatMessage]) -> [Self] {
-            let questions = messages.filter { $0.role == .user && !$0.assistanceMetadata.isContextDivider }
-            return questions.enumerated().map { index, item in
-                var preview = item.content.trimmingCharacters(in: .whitespacesAndNewlines)
-                if preview.isEmpty { preview = item.attachments.map(\.fileName).joined(separator: ", ") }
-                if preview.isEmpty { preview = item.assistanceMetadata.quotedExcerpt ?? "" }
-                return Self(id: item.id, index: index, preview: String(preview.prefix(160)))
-            }
+            messages.filter { $0.role == .user && !$0.assistanceMetadata.isContextDivider }
+                .enumerated().map { Self(message: $0.element, index: $0.offset) }
         }
     }
 

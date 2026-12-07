@@ -90,15 +90,23 @@ struct ModelPricingSheet: View {
         return automaticModel.priceSource
     }
 
+    private static func formatPrice(_ value: Double?) -> String {
+        value.map(String.init(describing:)) ?? ""
+    }
+
+    private func applyAudioRates(_ rates: PracticeAudioRates?) {
+        audioInput = Self.formatPrice(rates?.input)
+        audioOutput = Self.formatPrice(rates?.output)
+        cachedAudio = Self.formatPrice(rates?.cachedInput)
+        minute = Self.formatPrice(rates?.perMinute)
+    }
+
     private func loadFields(_ spec: ModelSpec) {
-        input = spec.inputPricePerMillion.map(String.init(describing:)) ?? ""
-        output = spec.outputPricePerMillion.map(String.init(describing:)) ?? ""
-        cacheRead = spec.cacheReadPricePerMillion.map(String.init(describing:)) ?? ""
-        cacheWrite = spec.cacheWritePricePerMillion.map(String.init(describing:)) ?? ""
-        audioInput = spec.audioRates?.input.map(String.init(describing:)) ?? ""
-        audioOutput = spec.audioRates?.output.map(String.init(describing:)) ?? ""
-        cachedAudio = spec.audioRates?.cachedInput.map(String.init(describing:)) ?? ""
-        minute = spec.audioRates?.perMinute.map(String.init(describing:)) ?? ""
+        input = Self.formatPrice(spec.inputPricePerMillion)
+        output = Self.formatPrice(spec.outputPricePerMillion)
+        cacheRead = Self.formatPrice(spec.cacheReadPricePerMillion)
+        cacheWrite = Self.formatPrice(spec.cacheWritePricePerMillion)
+        applyAudioRates(spec.audioRates)
         currency = spec.priceCurrency ?? "USD"
         automaticModel = spec.priceSource == .manual || spec.priceSource == nil ? nil : spec
     }
@@ -146,12 +154,9 @@ struct ModelPricingSheet: View {
         currency = preset.currency
         input = String(describing: preset.inputPerMillion)
         output = String(describing: preset.outputPerMillion)
-        cacheRead = preset.cacheReadPerMillion.map { String(describing: $0) } ?? ""
-        cacheWrite = preset.cacheWritePerMillion.map { String(describing: $0) } ?? ""
-        audioInput = preset.audioRates?.input.map { String(describing: $0) } ?? ""
-        audioOutput = preset.audioRates?.output.map { String(describing: $0) } ?? ""
-        cachedAudio = preset.audioRates?.cachedInput.map { String(describing: $0) } ?? ""
-        minute = preset.audioRates?.perMinute.map { String(describing: $0) } ?? ""
+        cacheRead = Self.formatPrice(preset.cacheReadPerMillion)
+        cacheWrite = Self.formatPrice(preset.cacheWritePerMillion)
+        applyAudioRates(preset.audioRates)
     }
 
     var body: some View {
@@ -202,31 +207,15 @@ struct ModelPricingSheet: View {
                     Picker("币种", selection: $currency) {
                         ForEach(RequestRecord.currencies, id: \.self) { Text($0).tag($0) }
                     }
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(isTTSModel ? "每百万字符单价" : "每百万输入 Token 单价").font(.caption).foregroundStyle(.secondary)
-                        TextField("未设置", text: $input).keyboardType(.decimalPad)
-                            .accessibilityLabel(isTTSModel ? "每百万字符单价" : "每百万输入 Token 单价")
-                    }
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("每百万输出 Token 单价").font(.caption).foregroundStyle(.secondary)
-                        TextField("未设置", text: $output).keyboardType(.decimalPad)
-                            .accessibilityLabel("每百万输出 Token 单价")
-                    }
+                    tokenPriceField(isTTSModel ? "每百万字符单价" : "每百万输入 Token 单价", placeholder: "未设置", text: $input)
+                    tokenPriceField("每百万输出 Token 单价", placeholder: "未设置", text: $output)
                 } header: {
                     Text("模型计价")
                 }
 
                 Section {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("每百万缓存命中单价（选填）").font(.caption).foregroundStyle(.secondary)
-                        TextField("留空则按普通输入计价", text: $cacheRead).keyboardType(.decimalPad)
-                            .accessibilityLabel("每百万缓存命中单价")
-                    }
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("每百万缓存写入单价（选填）").font(.caption).foregroundStyle(.secondary)
-                        TextField("留空则按普通输入计价", text: $cacheWrite).keyboardType(.decimalPad)
-                            .accessibilityLabel("每百万缓存写入单价")
-                    }
+                    tokenPriceField("每百万缓存命中单价（选填）", placeholder: "留空则按普通输入计价", text: $cacheRead, accessibilityLabel: "每百万缓存命中单价")
+                    tokenPriceField("每百万缓存写入单价（选填）", placeholder: "留空则按普通输入计价", text: $cacheWrite, accessibilityLabel: "每百万缓存写入单价")
                 } header: {
                     Text("Prompt 缓存折扣（选填）")
                 } footer: {
@@ -272,6 +261,13 @@ struct ModelPricingSheet: View {
         }
     }
 
+    private func tokenPriceField(_ title: LocalizedStringKey, placeholder: LocalizedStringKey, text: Binding<String>, accessibilityLabel: LocalizedStringKey? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            TextField(placeholder, text: text).keyboardType(.decimalPad).accessibilityLabel(accessibilityLabel ?? title)
+        }
+    }
+
     private func audioField(_ title: LocalizedStringKey, _ value: Binding<String>) -> some View {
         LabeledContent(title) {
             TextField("未设置", text: value).keyboardType(.decimalPad).multilineTextAlignment(.trailing)
@@ -300,18 +296,10 @@ struct ModelPricingSheet: View {
         models[index].audioRates = audioRates
         models[index].priceCurrency = inVal == nil && audioRates == nil ? nil : currency
         let source = automaticSource ?? .manual
-        let nextLongIn: Double?
-        let nextLongOut: Double?
-        let nextLongCached: Double?
-        if source == .openAIShortContext, inVal != nil, let auto = automaticModel {
-            nextLongIn = auto.longContextInputPricePerMillion
-            nextLongOut = auto.longContextOutputPricePerMillion
-            nextLongCached = auto.longContextCachedInputPricePerMillion
-        } else {
-            nextLongIn = nil
-            nextLongOut = nil
-            nextLongCached = nil
-        }
+        let longContext = (source == .openAIShortContext && inVal != nil) ? automaticModel : nil
+        let nextLongIn = longContext?.longContextInputPricePerMillion
+        let nextLongOut = longContext?.longContextOutputPricePerMillion
+        let nextLongCached = longContext?.longContextCachedInputPricePerMillion
         let modelUnchanged = initialModel.map {
             matchesFields($0)
                 && source == ($0.priceSource ?? .manual)

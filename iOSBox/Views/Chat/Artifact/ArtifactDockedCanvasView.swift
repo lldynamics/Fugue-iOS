@@ -14,12 +14,23 @@ struct DockedArtifactPayload: Equatable, Identifiable {
     }
 }
 
+/// Preview controls observe the docking threshold without invalidating the whole conversation.
+@MainActor @Observable
+final class ArtifactDockAvailability {
+    var fits = false
+}
+
+struct DockedArtifactAction {
+    let availability: ArtifactDockAvailability
+    let open: @MainActor (DockedArtifactPayload) -> Void
+}
+
 struct DetachedArtifactWindowAction {
     let open: @MainActor (DockedArtifactPayload) -> Void
 }
 
 extension EnvironmentValues {
-    @Entry var openDockedArtifact: ((DockedArtifactPayload) -> Void)? = nil
+    @Entry var openDockedArtifact: DockedArtifactAction? = nil
     @Entry var openDetachedArtifactWindow: DetachedArtifactWindowAction? = nil
 }
 
@@ -31,28 +42,16 @@ struct ArtifactDockedCanvasView: View {
     let onClose: () -> Void
 
     @State private var showSource = false
-    @State private var webViewHandle = ArtifactWebViewExportHandle()
-    @State private var snapshotFileURL: URL?
-    @State private var svgExportURL: URL?
-    @State private var svgExportArtifactID: UUID?
-    @State private var exportTask: Task<Void, Never>?
-    @State private var sharePayload: DockedArtifactSharePayload?
-    @State private var isExporting = false
-    @State private var exportError: String?
+    @State private var exporter = ArtifactExportController()
     @State private var showExpandedSheet = false
     @State private var copiedSource = false
     @State private var preferences = AppPreferences.shared
-
-    private struct DockedArtifactSharePayload: Identifiable {
-        let id = UUID()
-        let url: URL
-    }
 
     private var normalizedLang: String {
         artifact.language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
-    private var currentSVG: URL? { svgExportArtifactID == artifact.id ? svgExportURL : nil }
+    private var currentSVG: URL? { exporter.currentSVG(for: artifact.id) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -64,31 +63,13 @@ struct ArtifactDockedCanvasView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.artifactPanel")
         .onChange(of: artifact, initial: true) { oldValue, newValue in
-            if oldValue != newValue {
-                cleanupTempFiles()
-                webViewHandle = ArtifactWebViewExportHandle()
-            }
-            prepareSVGExportIfNeeded(for: newValue)
+            exporter.cleanup(resetWebView: oldValue != newValue)
+            exporter.prepareSVGExport(language: newValue.language, code: newValue.code, artifactID: newValue.id)
         }
-        .onDisappear {
-            cleanupTempFiles()
-        }
-        .sheet(item: $sharePayload) { payload in
-            ReplyActivityShareSheet(items: [payload.url])
-        }
+        .onDisappear { exporter.cleanup() }
+        .artifactExportPresentation(exporter)
         .sheet(isPresented: $showExpandedSheet) {
             ArtifactPreviewSheet(language: artifact.language, code: artifact.code)
-        }
-        .alert(
-            "导出失败",
-            isPresented: Binding(
-                get: { exportError != nil },
-                set: { if !$0 { exportError = nil } }
-            )
-        ) {
-            Button("好", role: .cancel) { exportError = nil }
-        } message: {
-            Text(exportError ?? "")
         }
     }
 
@@ -145,19 +126,15 @@ struct ArtifactDockedCanvasView: View {
 
             Spacer(minLength: 4)
 
-            if webViewHandle.isReady || svgExportURL != nil {
+            if exporter.webViewHandle.isReady || currentSVG != nil {
                 Menu {
-                    if webViewHandle.isReady {
-                        Button {
-                            exportOnDemandPNG()
-                        } label: {
+                    if exporter.webViewHandle.isReady {
+                        Button { exporter.exportPNG() } label: {
                             Label("导出 PNG 图片", systemImage: "photo")
                         }
                     }
-                    if normalizedLang == "mermaid" || svgExportURL != nil {
-                        Button {
-                            exportOnDemandSVG()
-                        } label: {
+                    if normalizedLang == "mermaid" || currentSVG != nil {
+                        Button { exporter.exportSVG(normalizedLang: normalizedLang, artifactID: artifact.id) } label: {
                             Label("导出 SVG 矢量图", systemImage: "doc.richtext")
                         }
                     }
@@ -170,7 +147,7 @@ struct ArtifactDockedCanvasView: View {
                     }
                 } label: {
                     Group {
-                        if isExporting {
+                        if exporter.isExporting {
                             ProgressView().controlSize(.small)
                         } else {
                             Image(systemName: "square.and.arrow.up")
@@ -183,56 +160,46 @@ struct ArtifactDockedCanvasView: View {
                 }
                 .buttonStyle(.plain)
                 .hoverEffect(.highlight)
-                .disabled(isExporting)
+                .disabled(exporter.isExporting)
                 .accessibilityLabel("导出图表")
             }
 
             if !isDetachedWindow, let onPopOutToWindow, UIApplication.shared.supportsMultipleScenes {
-                Button(action: onPopOutToWindow) {
-                    Image(systemName: "uiwindow.split.2x1")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(DS.Surface.inkSecondary)
-                        .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .hoverEffect(.highlight)
-                .accessibilityLabel("在新窗口打开")
-                .accessibilityIdentifier("artifact.docked.popOut")
+                headerIconButton(symbol: "uiwindow.split.2x1", label: "在新窗口打开", id: "artifact.docked.popOut", action: onPopOutToWindow)
             }
 
             if !isDetachedWindow {
-                Button {
+                headerIconButton(symbol: "arrow.up.left.and.arrow.down.right", label: "全屏预览", id: "artifact.docked.expand") {
                     showExpandedSheet = true
-                } label: {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(DS.Surface.inkSecondary)
-                        .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .hoverEffect(.highlight)
-                .accessibilityLabel("全屏预览")
-                .accessibilityIdentifier("artifact.docked.expand")
             }
 
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(DS.Surface.inkSecondary)
-                    .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .hoverEffect(.highlight)
-            .accessibilityLabel("关闭")
-            .accessibilityIdentifier("artifact.docked.close")
+            headerIconButton(symbol: "xmark", font: .caption.weight(.semibold), label: "关闭", id: "artifact.docked.close", action: onClose)
         }
         .padding(.leading, DS.Spacing.md)
         .padding(.trailing, DS.Spacing.xxs)
         .frame(minHeight: 48)
         .background(DS.Surface.grouped)
+    }
+
+    private func headerIconButton(
+        symbol: String,
+        font: Font = .footnote.weight(.semibold),
+        label: LocalizedStringKey,
+        id: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(font)
+                .foregroundStyle(DS.Surface.inkSecondary)
+                .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(id)
     }
 
     @ViewBuilder
@@ -242,19 +209,14 @@ struct ArtifactDockedCanvasView: View {
                 SandboxedArtifactWebView(
                     html: ArtifactDocumentBuilder.htmlDocument(language: artifact.language, code: artifact.code),
                     allowsJavaScript: ArtifactDocumentBuilder.allowsJavaScript(for: artifact.language),
-                    exportHandle: webViewHandle
+                    exportHandle: exporter.webViewHandle
                 )
                 .id(artifact.id)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                if webViewHandle.loadFailed {
-                    ContentUnavailableView {
-                        Label("安全沙箱加载失败", systemImage: "exclamationmark.triangle")
-                    } description: {
-                        Text("无法初始化离线拦截规则，已切换保护模式。你可以查看或复制源码。")
-                    }
-                    .background(DS.Surface.canvas)
-                } else if !webViewHandle.isReady {
+                if exporter.webViewHandle.loadFailed {
+                    ArtifactSandboxFallbackView()
+                } else if !exporter.webViewHandle.isReady {
                     ProgressView()
                         .controlSize(.regular)
                         .allowsHitTesting(false)
@@ -309,84 +271,6 @@ struct ArtifactDockedCanvasView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(DS.Surface.card)
-            }
-        }
-    }
-
-    private func prepareSVGExportIfNeeded(for payload: DockedArtifactPayload) {
-        let lang = payload.language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard lang == "svg",
-              let data = ArtifactDocumentBuilder.sanitizedSVG(payload.code).data(using: .utf8) else {
-            return
-        }
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Fugue-Artifact-\(UUID().uuidString.prefix(8)).svg")
-        if (try? data.write(to: url, options: [.atomic, .completeFileProtection])) != nil {
-            svgExportURL = url
-            svgExportArtifactID = payload.id
-        }
-    }
-
-    private func cleanupTempFiles() {
-        exportTask?.cancel()
-        exportTask = nil
-        isExporting = false
-        sharePayload = nil
-        if let snapshotFileURL {
-            try? FileManager.default.removeItem(at: snapshotFileURL)
-            self.snapshotFileURL = nil
-        }
-        if let svgExportURL {
-            try? FileManager.default.removeItem(at: svgExportURL)
-            self.svgExportURL = nil
-        }
-        svgExportArtifactID = nil
-    }
-
-    private func exportOnDemandPNG() {
-        isExporting = true
-        exportError = nil
-        let handle = webViewHandle
-        exportTask = Task {
-            defer { if !Task.isCancelled { isExporting = false } }
-            if let url = await handle.captureSnapshotPNG() {
-                guard !Task.isCancelled, handle === webViewHandle else {
-                    try? FileManager.default.removeItem(at: url)
-                    return
-                }
-                if let old = snapshotFileURL {
-                    try? FileManager.default.removeItem(at: old)
-                }
-                snapshotFileURL = url
-                sharePayload = DockedArtifactSharePayload(url: url)
-            } else if !Task.isCancelled {
-                exportError = String(localized: "导出 PNG 失败，请确认画布已加载完成后重试。")
-            }
-        }
-    }
-
-    private func exportOnDemandSVG() {
-        exportError = nil
-        if let existing = currentSVG, FileManager.default.fileExists(atPath: existing.path) {
-            sharePayload = DockedArtifactSharePayload(url: existing)
-            return
-        }
-        guard normalizedLang == "mermaid" else { return }
-        isExporting = true
-        let handle = webViewHandle
-        let artifactID = artifact.id
-        exportTask = Task {
-            defer { if !Task.isCancelled { isExporting = false } }
-            if let url = await handle.exportMermaidSVG() {
-                guard !Task.isCancelled, handle === webViewHandle else {
-                    try? FileManager.default.removeItem(at: url)
-                    return
-                }
-                svgExportURL = url
-                svgExportArtifactID = artifactID
-                sharePayload = DockedArtifactSharePayload(url: url)
-            } else if !Task.isCancelled {
-                exportError = String(localized: "导出 SVG 失败，请确认图表已渲染完成后重试。")
             }
         }
     }

@@ -384,34 +384,26 @@ extension ComposerBarView {
         var crossWindowQuoteProviders: [NSItemProvider] = []
         var hitAttachmentLimit = false
 
+        func enqueueAttachment(_ loader: @escaping @MainActor () async -> Result<MessageAttachment, Error>) {
+            if remainingSlots > 0 {
+                remainingSlots -= 1
+                attachmentLoaders.append(loader)
+            } else {
+                hitAttachmentLimit = true
+            }
+        }
+
         for provider in providers.prefix(AttachmentProcessor.maximumAttachmentCount * 2) {
             if provider.hasItemConformingToTypeIdentifier(UTType.json.identifier),
                !provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
                 crossWindowQuoteProviders.append(provider)
             } else if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                if remainingSlots > 0 {
-                    remainingSlots -= 1
-                    attachmentLoaders.append(Self.makeFileDropLoader(provider))
-                } else {
-                    hitAttachmentLimit = true
-                }
+                enqueueAttachment(Self.makeFileDropLoader(provider))
             } else if provider.hasItemConformingToTypeIdentifier(UTType.pdf.identifier) {
-                if remainingSlots > 0 {
-                    remainingSlots -= 1
-                    attachmentLoaders.append(
-                        Self.makeFileRepresentationDropLoader(provider, typeIdentifier: UTType.pdf.identifier)
-                    )
-                } else {
-                    hitAttachmentLimit = true
-                }
+                enqueueAttachment(Self.makeFileRepresentationDropLoader(provider, typeIdentifier: UTType.pdf.identifier))
             } else if provider.canLoadObject(ofClass: UIImage.self)
                 || provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-                if remainingSlots > 0 {
-                    remainingSlots -= 1
-                    attachmentLoaders.append(Self.makeImageDropLoader(provider))
-                } else {
-                    hitAttachmentLimit = true
-                }
+                enqueueAttachment(Self.makeImageDropLoader(provider))
             } else if provider.canLoadObject(ofClass: String.self)
                 || provider.hasItemConformingToTypeIdentifier(UTType.utf8PlainText.identifier)
                 || provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier),
@@ -433,16 +425,7 @@ extension ComposerBarView {
                 for provider in crossWindowQuoteProviders {
                     if let payload = await CrossWindowDragPayload.loadIfPresent(from: provider) {
                         guard targetDraft.isLoaded, !targetDraft.isDeleted else { return }
-                        switch payload {
-                        case .readingCitation(let citation):
-                            try? targetDraft.addReadingCitation(citation)
-                        case .quotedReply(let text, _):
-                            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !trimmed.isEmpty {
-                                targetDraft.quotedText = String(trimmed.prefix(1600))
-                                targetDraft.save()
-                            }
-                        }
+                        payload.apply(to: targetDraft)
                         preferences.triggerLightHaptic()
                         inputFocus.wrappedValue = true
                     } else if let fallback = await Self.makeTextDropLoader(provider)() {
@@ -604,6 +587,22 @@ extension ComposerBarView {
             let typeID = hasUTF8 ? UTType.utf8PlainText.identifier : (hasPlain ? UTType.plainText.identifier : nil)
             guard let typeID else { return nil }
             return try? await ShareInputLoader.loadPlainText(provider, type: typeID)
+        }
+    }
+}
+
+extension CrossWindowDragPayload {
+    @MainActor
+    func apply(to draft: ChatDraftState) {
+        switch self {
+        case .readingCitation(let citation):
+            try? draft.addReadingCitation(citation)
+        case .quotedReply(let text, _):
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                draft.quotedText = String(trimmed.prefix(1600))
+                draft.save()
+            }
         }
     }
 }

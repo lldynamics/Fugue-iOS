@@ -4,6 +4,7 @@ import UIKit
 
 struct ChatDetailView: View {
     @Bindable var conversation: Conversation
+    let expandedReadingWidth: CGFloat?
     let isLandingDraft: Bool
     var onOpenConversation: ((Conversation) -> Void)?
     var onToggleDrawer: (() -> Void)?
@@ -43,7 +44,7 @@ struct ChatDetailView: View {
     @State var focusOnShowingReadingChat = false
     @SceneStorage("iosbox.scene.showPadInspector") var showPadInspector = false
     @SceneStorage("iosbox.scene.padInspectorTab") var padInspectorTab: PadInspectorTab = .overview
-    @State var canFitInspector = false
+    @State var artifactDock = ArtifactDockAvailability()
     @State var activeDockedArtifact: DockedArtifactPayload?
     @State var collapsedArtifactSheet: DockedArtifactPayload?
     @SceneStorage("iosbox.scene.artifactSplitFraction") var artifactSplitFraction: Double = 0.46
@@ -68,7 +69,9 @@ struct ChatDetailView: View {
     @State var sendBlockedReason: SendOutcome?
     @State var sendingInterruption = false
     @State var pendingScrollMessageID: UUID?
-    @State var questionNavigationAnchor: UUID?
+    @State var expandedOpeningPage = false
+    @State var timelinePage: ConversationTimelineSnapshot.Page = .latest
+    @State var timelineReadingPosition = TimelineReadingPosition()
     @State var arenaSearchFocus: MessageSearchFocus?
     @State var isGeneratingTitle = false
     @State var confirmClear = false
@@ -91,8 +94,10 @@ struct ChatDetailView: View {
         isLandingDraft: Bool = false,
         onOpenConversation: ((Conversation) -> Void)? = nil,
         onToggleDrawer: (() -> Void)? = nil,
+        expandedReadingWidth: CGFloat? = nil,
         phoneEntry: PhoneComposeEntry? = nil
     ) {
+        self.expandedReadingWidth = expandedReadingWidth
         self.isLandingDraft = isLandingDraft
         self.conversation = conversation
         self.onOpenConversation = onOpenConversation
@@ -117,9 +122,11 @@ struct ChatDetailView: View {
         chat.sessions.session(for: conversation.id)
     }
 
-    var activeMessages: [ChatMessage] {
-        session.snapshot(for: conversation, hiddenCallIDs: []).activeMessages
+    var timelineSnapshot: ConversationTimelineSnapshot {
+        session.snapshot(for: conversation, hiddenCallIDs: [])
     }
+
+    var activeMessages: [ChatMessage] { timelineSnapshot.activeMessages }
 
     var availableTargets: [ResolvedModelTarget] {
         SendTargetPlanner.availableTargets(from: providers)
@@ -176,7 +183,7 @@ struct ChatDetailView: View {
 
     func prepareDraftModels(chooseInitial: Bool) {
         guard !AppLockController.shared.effectiveIsLocked(),
-              conversation.messages.isEmpty, !conversation.isGroupMode else { return }
+              !conversation.isGroupMode, timelineSnapshot.totalMessageCount == 0 else { return }
         let configured = providers.filter(\.hasConfiguredChatAPI)
         let available = configured.flatMap { provider in provider.enabledModels.map { provider.makeTarget(for: $0) } }
         let legacyIDs = configured.flatMap { provider in
@@ -266,46 +273,35 @@ struct ChatDetailView: View {
         }
         return actions
     }
+    private var isActiveCommandScene: Bool {
+        workspaceNavigation?.isActiveCommandTarget(fallbackScenePhase: scenePhase)
+            ?? WorkspaceNavigation.isFallbackActiveScene(scenePhase: scenePhase)
+    }
+
+    private func presentInspectorOrSheet(tab: PadInspectorTab, fallback: ChatActiveSheet) {
+        if usesDockedInspector { togglePadInspector(tab: tab) } else { presentSheet(fallback) }
+    }
+
     var body: some View {
-        chatWithDraftControls
+        AnyView(chatWithDraftControls)
         .onReceive(NotificationCenter.default.publisher(for: .fugueToggleInspector)) { _ in
-            guard !usesPhoneWorkspace,
-                  workspaceNavigation?.isActiveCommandTarget(fallbackScenePhase: scenePhase)
-                    ?? WorkspaceNavigation.isFallbackActiveScene(scenePhase: scenePhase) else { return }
+            guard !usesPhoneWorkspace, isActiveCommandScene else { return }
             togglePadInspector()
         }
         .onReceive(NotificationCenter.default.publisher(for: .fugueFocusComposer)) { _ in
-            guard workspaceNavigation?.isActiveCommandTarget(fallbackScenePhase: scenePhase)
-                    ?? WorkspaceNavigation.isFallbackActiveScene(scenePhase: scenePhase) else { return }
-            if hasInlineBook && readingSplitLayout == .bookOnly {
-                focusOnShowingReadingChat = true
-                readingSplitLayout = .split
-            } else {
-                inputFocused = true
-            }
+            guard isActiveCommandScene else { return }
+            focusReadingComposer()
         }
         .onReceive(NotificationCenter.default.publisher(for: .fugueFindInConversation)) { _ in
-            guard workspaceNavigation?.isActiveCommandTarget(fallbackScenePhase: scenePhase)
-                    ?? WorkspaceNavigation.isFallbackActiveScene(scenePhase: scenePhase) else { return }
-            if usesDockedInspector {
-                togglePadInspector(tab: .outline)
-            } else {
-                presentSheet(.search)
-            }
+            guard isActiveCommandScene else { return }
+            presentInspectorOrSheet(tab: .outline, fallback: .search)
         }
         .onReceive(NotificationCenter.default.publisher(for: .fugueOpenChatSettings)) { _ in
-            guard workspaceNavigation?.isActiveCommandTarget(fallbackScenePhase: scenePhase)
-                    ?? WorkspaceNavigation.isFallbackActiveScene(scenePhase: scenePhase) else { return }
-            if usesDockedInspector {
-                togglePadInspector(tab: .settings)
-            } else {
-                presentSheet(.settings)
-            }
+            guard isActiveCommandScene else { return }
+            presentInspectorOrSheet(tab: .settings, fallback: .settings)
         }
         .onReceive(NotificationCenter.default.publisher(for: .fugueStopGeneration)) { _ in
-            guard workspaceNavigation?.isActiveCommandTarget(fallbackScenePhase: scenePhase)
-                    ?? WorkspaceNavigation.isFallbackActiveScene(scenePhase: scenePhase),
-                  session.isGenerating else { return }
+            guard isActiveCommandScene, session.isGenerating else { return }
             chat.stop(for: conversation.id)
         }
         .onChange(of: conversation.readingVolumeID) { _, _ in
@@ -315,7 +311,8 @@ struct ChatDetailView: View {
             readingPlace = BookReadingPlace()
         }
         .sheet(item: $sheetHandoff.active, onDismiss: handleActiveSheetDismiss) { sheet in
-            sheetContent(for: sheet)
+            // Resolve the selected sheet’s view type when the sheet opens.
+            AnyView(sheetContent(for: sheet))
         }
         .sheet(item: $collapsedArtifactSheet) { item in
             ArtifactPreviewSheet(language: item.language, code: item.code)
@@ -361,7 +358,7 @@ struct ChatDetailView: View {
         }
         .fullScreenCover(isPresented: $showsShelfReader, onDismiss: handleReaderCoverDismiss) {
             if let id = conversation.readingVolumeID {
-                readerNavigation(for: id) { showsShelfReader = false }
+                AnyView(readerNavigation(for: id) { showsShelfReader = false })
             }
         }
         .onChange(of: conversation.isArenaMode || conversation.isGroupMode) { _, multi in

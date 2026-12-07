@@ -15,27 +15,17 @@ private struct RealtimeConnectivityProbeRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("实时音频握手实测（\(realtimeModelID)）")
-                    if let probeSummary {
-                        Text(probeSummary)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                Spacer()
-                Button(probing ? "停止" : "测试连通") {
-                    if let probeTask {
-                        probeTask.cancel()
-                        return
-                    }
-                    runRealtimeHandshakeProbe()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("实时音频握手实测（\(realtimeModelID)）")
+                if let probeSummary { Text(probeSummary).font(.caption).foregroundStyle(.secondary) }
             }
+            Spacer()
+            Button(probing ? "停止" : "测试连通") {
+                if let probeTask { probeTask.cancel(); return }
+                runRealtimeHandshakeProbe()
+            }
+            .buttonStyle(.bordered).controlSize(.small)
         }
         .onDisappear { probeTask?.cancel() }
     }
@@ -49,19 +39,12 @@ private struct RealtimeConnectivityProbeRow: View {
             probing = true
             probeSummary = String(localized: "正在建立加密语音握手…")
             probeTask = Task {
-                defer {
-                    probing = false
-                    probeTask = nil
-                }
+                defer { probing = false; probeTask = nil }
                 let start = ContinuousClock.now
                 let config = RealtimeSessionConfiguration(model: modelID)
                 var adapter = RealtimeVoiceAdapterFactory.makeAdapter(for: backend)
                 do {
-                    let req = try adapter.makeWebSocketRequest(
-                        apiKey: provider.apiKey,
-                        customHeaders: provider.resolvedCustomHeaders,
-                        config: config
-                    )
+                    let req = try adapter.makeWebSocketRequest(apiKey: provider.apiKey, customHeaders: provider.resolvedCustomHeaders, config: config)
                     let session = URLSession(configuration: .ephemeral, delegate: SameOriginRedirectDelegate.shared, delegateQueue: nil)
                     defer { session.invalidateAndCancel() }
                     let socket = session.webSocketTask(with: req)
@@ -72,19 +55,15 @@ private struct RealtimeConnectivityProbeRow: View {
                         try await socket.send(.string(String(decoding: raw, as: UTF8.self)))
                     }
                     while !Task.isCancelled {
-                        let incoming = try await socket.receive()
                         let data: Data
-                        switch incoming {
+                        switch try await socket.receive() {
                         case .data(let d): data = d
                         case .string(let s): data = Data(s.utf8)
                         @unknown default: continue
                         }
                         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
                         let events = adapter.decodeServerFrame(json, rates: nil)
-                        if let err = events.compactMap({ e -> String? in
-                            if case .serverError(_, _, let msg) = e { return msg }
-                            return nil
-                        }).first {
+                        if let err = events.compactMap({ if case .serverError(_, _, let msg) = $0 { msg } else { nil } }).first {
                             throw ModelTaskError.invalid(err)
                         }
                         if events.contains(.setupCompleted) {
@@ -93,11 +72,7 @@ private struct RealtimeConnectivityProbeRow: View {
                             return
                         }
                     }
-                } catch {
-                    if !Task.isCancelled {
-                        probeSummary = error.localizedDescription
-                    }
-                }
+                } catch { if !Task.isCancelled { probeSummary = error.localizedDescription } }
             }
         }
     }
@@ -113,19 +88,17 @@ struct CapabilityChecks: View {
     var body: some View {
         Section("模型能力实测") {
             ForEach(CapabilityProbe.allCases) { probe in
+                let result = probe.result(model)
                 Toggle(isOn: Binding(get: { selected.contains(probe) }, set: { on in
                     if on { selected.insert(probe) } else { selected.remove(probe) }
                 })) {
                     VStack(alignment: .leading) {
                         Text(probe.title)
-                        if let result = probe.result(model) {
-                            Text(result.summary + " · " + result.date.formatted()).font(.caption)
-                        }
+                        if let result { Text(result.summary + " · " + result.date.formatted()).font(.caption) }
                     }
                 }.disabled(task != nil).id(probe.rawValue + String(revision))
-                if probe.result(model)?.isInconclusive == true {
-                    Button("仅重试\(probe.title)") { run([probe]) }
-                        .disabled(task != nil || !model.spec.isSelectable)
+                if result?.isInconclusive == true {
+                    Button("仅重试\(probe.title)") { run([probe]) }.disabled(task != nil || !model.spec.isSelectable)
                 }
             }
             Text("每项发送一个合成样本，服务商可能计费。").font(.footnote)
@@ -170,12 +143,11 @@ struct SemanticShelfView: View {
     @State private var notice = ""
     @State private var task: Task<Void, Never>?
     var body: some View {
+        let queryIsEmpty = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         List {
             Section("检索范围（最多 12 本）") {
                 ForEach(books) { book in
-                    Toggle(book.title, isOn: Binding(get: { selection.contains(book.id) }, set: { on in
-                        if on && selection.count < 12 { selection.insert(book.id) } else { selection.remove(book.id) }
-                    })).disabled(task != nil || (!selection.contains(book.id) && selection.count >= 12))
+                    BoundedBookToggleRow(title: book.title, bookID: book.id, selection: $selection, isBusy: task != nil)
                 }
             }
             TextField("用自己的话描述要找的内容", text: $query).disabled(task != nil)
@@ -197,11 +169,11 @@ struct SemanticShelfView: View {
             Button(task == nil ? "按意思搜索" : "取消搜索") {
                 if let task { task.cancel(); return }
                 search(using: nil)
-            }.disabled(selection.isEmpty || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }.disabled(selection.isEmpty || queryIsEmpty)
             if let target = KnowledgeEmbeddingConfig.shared.resolveTarget(in: providers) {
                 Button("将查询和所选书目未缓存的正文发送至 \(target.providerName)（\(URL(string: target.baseURL)?.host ?? target.baseURL)）检索") {
                     consent.perform(recipients: [target.providerName]) { search(using: target) }
-                }.disabled(task != nil || selection.isEmpty || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }.disabled(task != nil || selection.isEmpty || queryIsEmpty)
             }
             if !notice.isEmpty { Text(notice) }
             ForEach(hits) { hit in
@@ -310,23 +282,18 @@ struct ClaimCheckSheet: View {
                                 ForEach(record.statements.indices, id: \.self) { index in
                                     let line = record.statements[index]
                                     VStack(alignment: .leading, spacing: 4) {
-                                        Text(line.text)
-                                            .font(.subheadline)
-                                        if let source = line.citation, let quote = line.quote, source.excerpt.contains(quote),
-                                           allowedBook == nil || source.volumeID == allowedBook,
-                                           chapterLimits[source.volumeID].map({ limit in source.chapterIndex.map { $0 >= 0 && $0 <= limit } ?? false }) ?? true {
-                                            if line.verdict == "原文支持" {
+                                        Text(line.text).font(.subheadline)
+                                        if let source = line.citation, let quote = line.quote, isCitationAllowed(source, quote: quote) {
+                                            let supported = line.verdict == "原文支持"
+                                            if supported {
                                                 DSBadge(text: "原文支持", icon: "checkmark.seal.fill", style: .accent(.teal))
                                             } else {
                                                 DSBadge(text: "原文相悖", icon: "exclamationmark.triangle.fill", style: .accent(.vermilion))
                                             }
-                                            Text(quote)
-                                                .font(.callout)
-                                                .foregroundStyle(DS.Surface.inkSecondary)
-                                                .padding(.leading, 8)
+                                            Text(quote).font(.callout).foregroundStyle(DS.Surface.inkSecondary).padding(.leading, 8)
                                                 .overlay(alignment: .leading) {
                                                     RoundedRectangle(cornerRadius: 1)
-                                                        .fill(line.verdict == "原文支持" ? DS.AccentTheme.teal.solidFill : DS.AccentTheme.vermilion.solidFill)
+                                                        .fill((supported ? DS.AccentTheme.teal : DS.AccentTheme.vermilion).solidFill)
                                                         .frame(width: 2)
                                                 }
                                             if let open { Button("查看原文") { dismiss(); open(source) }.font(.caption.weight(.semibold)) }
@@ -344,10 +311,7 @@ struct ClaimCheckSheet: View {
                 Section("待核对的结论") { TextEditor(text: $claim).frame(minHeight: 84) }
                 DisclosureGroup("从书架补充依据") {
                     ForEach(library.filter { allowedBook == nil || allowedBook == $0.id }) { book in
-                        Toggle(book.title, isOn: Binding(get: { scope.contains(book.id) }, set: { on in
-                            if on { scope.insert(book.id) } else { scope.remove(book.id) }
-                            extra = []
-                        })).disabled(task != nil || (!scope.contains(book.id) && scope.count >= 12))
+                        BoundedBookToggleRow(title: book.title, bookID: book.id, selection: $scope, isBusy: task != nil) { extra = [] }
                     }
                     Button("查找相关原文") {
                         let query = claim
@@ -397,6 +361,26 @@ struct ClaimCheckSheet: View {
             .navigationTitle("逐条核对出处").toolbar { Button("完成") { dismiss() } }
         }.aiConsentSheet(consent).onDisappear { task?.cancel() }
         .onChange(of: claim) { extra = []; task?.cancel() }
+    }
+
+    private func isCitationAllowed(_ source: ReadingCitation, quote: String) -> Bool {
+        source.excerpt.contains(quote)
+            && (allowedBook == nil || source.volumeID == allowedBook)
+            && (chapterLimits[source.volumeID].map { limit in source.chapterIndex.map { $0 >= 0 && $0 <= limit } ?? false } ?? true)
+    }
+}
+
+private struct BoundedBookToggleRow: View {
+    let title: String, bookID: UUID
+    @Binding var selection: Set<UUID>
+    let isBusy: Bool
+    var onChange: (() -> Void)? = nil
+
+    var body: some View {
+        Toggle(title, isOn: Binding(get: { selection.contains(bookID) }, set: { on in
+            if on && selection.count < 12 { selection.insert(bookID) } else { selection.remove(bookID) }
+            onChange?()
+        })).disabled(isBusy || (!selection.contains(bookID) && selection.count >= 12))
     }
 }
 

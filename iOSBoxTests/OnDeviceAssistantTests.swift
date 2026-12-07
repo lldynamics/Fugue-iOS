@@ -70,16 +70,14 @@ struct OnDeviceAssistantTests {
         chat.activeLeafMessageID = a.id
         try context.save()
 
-        var cloudCalls = 0
         let engine = ChatRuntime(stream: { _ in
-            cloudCalls += 1
+            Issue.record("This on-device action unexpectedly contacted a cloud provider")
             return AsyncThrowingStream { $0.finish() }
         })
 
         let title = await engine.jobs.generateSmartTitle(for: chat, providers: [provider], context: context)
         #expect(title == "Swift 6 并发实战")
         #expect(chat.title == "Swift 6 并发实战")
-        #expect(cloudCalls == 0)
     }
 
     @Test("Rolling summary uses on-device model with zero cloud requests and omits third-party consent")
@@ -125,9 +123,8 @@ struct OnDeviceAssistantTests {
         chat.activeLeafMessageID = parent
         try context.save()
 
-        var cloudCalls = 0
         let engine = ChatRuntime(stream: { _ in
-            cloudCalls += 1
+            Issue.record("This on-device action unexpectedly contacted a cloud provider")
             return AsyncThrowingStream { $0.finish() }
         })
 
@@ -148,7 +145,6 @@ struct OnDeviceAssistantTests {
         let saved = RollingContextSummaryStore.shared.summary(for: chat.id)
         #expect(saved?.summaryText.contains("S3/R2") == true)
         #expect(saved?.coveredMessageCount == 2)
-        #expect(cloudCalls == 0)
     }
 
     @Test("Friend memory extraction runs locally and applies JSON payload without cloud fallback")
@@ -193,9 +189,8 @@ struct OnDeviceAssistantTests {
         defer { try? FileManager.default.removeItem(at: tempURL) }
         let memoryStore = FriendMemoryStore(fileURL: tempURL)
 
-        var cloudCalls = 0
         let engine = ChatRuntime(stream: { _ in
-            cloudCalls += 1
+            Issue.record("This on-device action unexpectedly contacted a cloud provider")
             return AsyncThrowingStream { $0.finish() }
         })
 
@@ -209,7 +204,6 @@ struct OnDeviceAssistantTests {
         )
 
         #expect(changed == true)
-        #expect(cloudCalls == 0)
         #expect(memoryStore.visibleSummary(for: subject)?.contains("架构重构") == true)
         #expect(memoryStore.visibleEntries(for: subject).map(\.content).contains("用户偏好纯 Swift 零依赖方案"))
     }

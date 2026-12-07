@@ -38,6 +38,48 @@ final class SearchScopeRegressionTests: XCTestCase {
         XCTAssertEqual(newest.first?.isOtherBranch, false)
     }
 
+    func testRebuildAcrossMessageAndChapterPagesRetainsBranchesAndPrunesDeletedRows() async throws {
+        let schema = Schema(versionedSchema: CurrentSchema.self)
+        let container = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true))
+        let context = container.mainContext
+        let chat = Conversation(title: "Forest")
+        context.insert(chat)
+        let root = ChatMessage(role: .user, content: "root", createdAt: Date(timeIntervalSince1970: 0))
+        root.conversation = chat
+        context.insert(root)
+        var leaf: ChatMessage?
+        for n in 1...135 {
+            let node = ChatMessage(role: .user, content: n == 2 ? "inactive" : "branch", createdAt: Date(timeIntervalSince1970: Double(n)))
+            node.parentMessageID = root.id
+            node.conversation = chat
+            context.insert(node)
+            leaf = node
+        }
+        chat.activeLeafMessageID = leaf?.id
+        let chapters = (0..<17).map { BookChapter(title: "Chapter \($0)", text: "lilac \($0)") }
+        let directory = try TestStoreDirectory.make()
+        let store = CASBlobStore(rootDirectory: directory.appendingPathComponent("cas"))
+        let manifest = try BookChapterCASHelper.shardChapters(chapters, into: store)
+        context.insert(BookVolume(id: UUID(), title: "Garden", chapterManifest: manifest))
+        try context.save()
+        let index = SearchIndexRuntime(databaseURL: nil)
+        let search = ConversationHistorySearch(index: index, bookStore: store)
+        let first = try await search.rebuildIndex(in: container)
+        XCTAssertEqual(first.messageCount, 136)
+        XCTAssertEqual(first.bookChunkCount, 17)
+        let branch = try await index.search(query: "inactive", entityTypes: [.message])
+        XCTAssertEqual(branch.first?.isOtherBranch, true)
+        let active = try await index.search(query: "root", entityTypes: [.message])
+        XCTAssertEqual(active.first?.isOtherBranch, false)
+        context.delete(chat)
+        try context.save()
+        let driver = SearchModelDriver(modelContainer: container)
+        try await driver.fullSync(into: index, includeConversations: true, includeBooks: false)
+        let remaining = await index.stats()
+        XCTAssertEqual(remaining.messageCount, 0)
+        XCTAssertEqual(remaining.bookChunkCount, 17)
+    }
+
     func testFullSyncRevalidatesRenamedAndRemovedAttachmentNames() async throws {
         let schema = Schema(versionedSchema: CurrentSchema.self)
         let container = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true))

@@ -29,6 +29,34 @@ extension ChatDetailView {
         else { presentSheet(.modelSetup) }
     }
 
+    private var usesSingleChatTools: Bool {
+        !conversation.isArenaMode && !conversation.isGroupMode && conversation.assistanceSettings.enableAgentTools
+    }
+
+    private func automaticPlan(for answerTargets: [ResolvedModelTarget], omitMemory: Bool, includeAutoTitle: Bool = false) -> AutomaticAIRecipientPlan {
+        SendTargetPlanner.automaticAIRecipientPlan(
+            in: conversation,
+            providers: providers,
+            answerTargets: answerTargets,
+            omitMemory: omitMemory,
+            includeAutoTitle: includeAutoTitle,
+            memoryStore: chat.jobs.friendMemoryStore
+        )
+    }
+
+    private func authorizeReplyAction(for message: ChatMessage, target: ResolvedModelTarget, tools: Bool = false,
+                                      action: @escaping (AutomaticAIRecipientPlan) -> Void) {
+        let backups = SendTargetPlanner.replyFallbacks(for: message, after: target, in: conversation, providers: providers)
+        let targets = [target] + backups
+        let plan = automaticReplyPlan(message, answerTargets: targets)
+        authorize(targets, tools: tools, automaticPlan: plan, isCurrent: {
+            SendTargetPlanner.replyFallbacks(for: message, after: target, in: conversation, providers: providers) == backups &&
+                automaticReplyPlan(message, answerTargets: targets) == plan
+        }) {
+            action(plan)
+        }
+    }
+
     func handleSend(showReview: Bool = true) {
         guard draft.canSend, sendReview == nil, reviewedSend == nil else { return }
         activateLandingDraft()
@@ -54,13 +82,13 @@ extension ChatDetailView {
         guard plan.candidates.contains(where: { $0.contains(where: isReady) }) else { beginModelSetup(); return }
         let targets = disclosureTargets(for: plan)
         let requestOptionsSnapshot = options
-        let automaticPlan = SendTargetPlanner.automaticAIRecipientPlan(
-            in: conversation, providers: providers, answerTargets: plan.candidates.flatMap { $0 }.filter(isReady),
-            omitMemory: options.omitMemory, includeAutoTitle: titleDisclosureTarget(for: plan) != nil,
-            memoryStore: chat.jobs.friendMemoryStore
+        let automaticPlan = self.automaticPlan(
+            for: plan.candidates.flatMap { $0 }.filter(isReady),
+            omitMemory: options.omitMemory,
+            includeAutoTitle: titleDisclosureTarget(for: plan) != nil
         )
         options.authorizedGroupMentions = plan.mentionOnly ? plan.groupMentions : nil
-        let usesTools = !conversation.isArenaMode && !conversation.isGroupMode && conversation.assistanceSettings.enableAgentTools
+        let usesTools = usesSingleChatTools
         let usesSearch = options.searchQuery != nil || (usesTools && WebSearchClient.isConfigured)
         let searchConfigured = WebSearchClient.isConfigured
         let reviewedTurns = ConversationTree.reviewSnapshot(in: conversation)
@@ -84,14 +112,14 @@ extension ChatDetailView {
                   recipientSnapshot == recipientIdentities(for: targets),
                   reviewedTurns == ConversationTree.reviewSnapshot(in: conversation),
                   !usesSearch || WebSearchClient.isConfigured == searchConfigured,
-                  usesTools == (!conversation.isArenaMode && !conversation.isGroupMode && conversation.assistanceSettings.enableAgentTools),
+                  usesTools == usesSingleChatTools,
                   let latest = SendTargetPlanner.sendTargets(text: text, attachments: attachments, in: conversation,
                                                              providers: providers, override: options.overrideTarget,
                                                              pickedMentions: latestOptions.pickedMentions) else { return false }
-            let currentAutomaticPlan = SendTargetPlanner.automaticAIRecipientPlan(
-                in: conversation, providers: providers, answerTargets: latest.candidates.flatMap { $0 }.filter(isReady),
-                omitMemory: options.omitMemory, includeAutoTitle: titleDisclosureTarget(for: latest) != nil,
-                memoryStore: chat.jobs.friendMemoryStore
+            let currentAutomaticPlan = self.automaticPlan(
+                for: latest.candidates.flatMap { $0 }.filter(isReady),
+                omitMemory: options.omitMemory,
+                includeAutoTitle: titleDisclosureTarget(for: latest) != nil
             )
             return automaticPlan == currentAutomaticPlan && disclosureTargets(for: latest) == targets && latest.mentionOnly == plan.mentionOnly
                 && (!plan.mentionOnly || latest.groupMentions == plan.groupMentions)
@@ -130,8 +158,7 @@ extension ChatDetailView {
         let knowledgeCount = knowledgeIDs.count
         let estimateRequests = conversation.isArenaMode || conversation.isGroupMode
         let nativeSearch = !conversation.isGroupMode && conversation.assistanceSettings.enableNativeGrounding
-        let canSearchWithTools = searchConfigured && !conversation.isGroupMode && !conversation.isArenaMode &&
-            conversation.assistanceSettings.enableAgentTools
+        let canSearchWithTools = searchConfigured && usesSingleChatTools
         guard canSearchWithTools || estimateRequests || memories.contains(where: \.included) || knowledgeCount > 0 ||
                 !draft.attachments.isEmpty || options.searchQuery != nil || nativeSearch else { return nil }
 
@@ -279,16 +306,10 @@ extension ChatDetailView {
             return
         }
         let isGroupMsg = message.assistanceMetadata.groupMemberID != nil || conversation.isGroupMode
-        let backups = SendTargetPlanner.replyFallbacks(for: message, after: target, in: conversation, providers: providers)
-        let targets = [target] + backups
-        let automaticPlan = automaticReplyPlan(message, answerTargets: targets)
         let usesTools = message.comparisonGroupID == nil && !isGroupMsg && !message.isSynthesis && conversation.assistanceSettings.enableAgentTools
-        authorize(targets, tools: usesTools, automaticPlan: automaticPlan, isCurrent: {
-            SendTargetPlanner.replyFallbacks(for: message, after: target, in: conversation, providers: providers) == backups &&
-                automaticReplyPlan(message, answerTargets: targets) == automaticPlan
-        }) {
+        authorizeReplyAction(for: message, target: target, tools: usesTools) { plan in
             chat.turns.regenerate(assistantMessage: message, overrideTarget: target, in: conversation, providers: providers,
-                                  context: modelContext, automaticAIPlan: automaticPlan)
+                                  context: modelContext, automaticAIPlan: plan)
         }
     }
 
@@ -297,16 +318,10 @@ extension ChatDetailView {
             sendBlockedReason = .noAvailableModel
             return
         }
-        let backups = SendTargetPlanner.replyFallbacks(for: message, after: target, in: conversation, providers: providers)
-        let targets = [target] + backups
-        let automaticPlan = automaticReplyPlan(message, answerTargets: targets)
-        authorize(targets, automaticPlan: automaticPlan, isCurrent: {
-            SendTargetPlanner.replyFallbacks(for: message, after: target, in: conversation, providers: providers) == backups &&
-                automaticReplyPlan(message, answerTargets: targets) == automaticPlan
-        }) {
+        authorizeReplyAction(for: message, target: target) { plan in
             isPinnedToBottom = true
             chat.turns.continueGeneration(assistantMessage: message, in: conversation, providers: providers,
-                                          context: modelContext, automaticAIPlan: automaticPlan)
+                                          context: modelContext, automaticAIPlan: plan)
         }
     }
 
@@ -315,13 +330,7 @@ extension ChatDetailView {
             return .init(conversationID: conversation.id, entries: [])
         }
         let metadata = SendTargetPlanner.replyMetadata(for: message, prior: Array(activeMessages[..<index]))
-        return SendTargetPlanner.automaticAIRecipientPlan(
-            in: conversation,
-            providers: providers,
-            answerTargets: answerTargets,
-            omitMemory: metadata.omittedMemory,
-            memoryStore: chat.jobs.friendMemoryStore
-        )
+        return automaticPlan(for: answerTargets, omitMemory: metadata.omittedMemory)
     }
 
     func toggleSpeechWithOptionalCloud(for msg: ChatMessage) {
@@ -346,33 +355,23 @@ extension ChatDetailView {
             gate: consent
         ) { [weak msg] template in
             guard msg?.isDeleted != true else { return }
+            let cloudSynthesizer: (@Sendable (String) async throws -> Data)?
             if let tpl = template {
-                SpeechService.shared.toggleSpeaking(
-                    messageID: messageID,
-                    text: messageContent,
-                    personaID: personaID,
-                    cloudSynthesizer: { [tpl] cleanedText in
-                        try await CloudSpeechSynthesizer.synthesize(
-                            CloudTTSRequest(
-                                providerID: tpl.providerID, validateBeforeSending: tpl.validateBeforeSending,
-                                baseURL: tpl.baseURL,
-                                apiKey: tpl.apiKey,
-                                apiKeys: tpl.apiKeys,
-                                customHeaders: tpl.customHeaders,
-                                model: tpl.model,
-                                voice: tpl.voice,
-                                input: cleanedText
-                            )
+                cloudSynthesizer = { [tpl] cleanedText in
+                    try await CloudSpeechSynthesizer.synthesize(
+                        CloudTTSRequest(
+                            providerID: tpl.providerID, validateBeforeSending: tpl.validateBeforeSending,
+                            baseURL: tpl.baseURL, apiKey: tpl.apiKey, apiKeys: tpl.apiKeys,
+                            customHeaders: tpl.customHeaders, model: tpl.model, voice: tpl.voice, input: cleanedText
                         )
-                    }
-                )
+                    )
+                }
             } else {
-                SpeechService.shared.toggleSpeaking(
-                    messageID: messageID,
-                    text: messageContent,
-                    personaID: personaID
-                )
+                cloudSynthesizer = nil
             }
+            SpeechService.shared.toggleSpeaking(
+                messageID: messageID, text: messageContent, personaID: personaID, cloudSynthesizer: cloudSynthesizer
+            )
         }
     }
 
@@ -388,12 +387,7 @@ extension ChatDetailView {
         let omitMemory = message.assistanceMetadata.omittedMemory || previousAnswer?.assistanceMetadata.omittedMemory == true
         let shouldRetitle = !plan.mentionOnly && conversation.assistanceSettings.autoGenerateTitle
             && message.id == activeMessages.first(where: { $0.role == .user })?.id
-        let automaticPlan = SendTargetPlanner.automaticAIRecipientPlan(
-            in: conversation, providers: providers,
-            answerTargets: answerTargets.filter(isReady), omitMemory: omitMemory,
-            includeAutoTitle: shouldRetitle,
-            memoryStore: chat.jobs.friendMemoryStore
-        )
+        let automaticPlan = automaticPlan(for: answerTargets.filter(isReady), omitMemory: omitMemory, includeAutoTitle: shouldRetitle)
         if shouldRetitle, let title = SendTargetPlanner.titleTarget(in: conversation, providers: providers) { targets.append(title) }
         let reviewedTurns = ConversationTree.reviewSnapshot(in: conversation)
         let identities = recipientIdentities(for: targets)
@@ -402,16 +396,9 @@ extension ChatDetailView {
                 && identities == recipientIdentities(for: targets)
                 && (!shouldRetitle || targets.last == SendTargetPlanner.titleTarget(in: conversation, providers: providers))
                 && plan.candidates == SendTargetPlanner.sendTargets(text: text, attachments: message.attachments, in: conversation, providers: providers)?.candidates
-                && automaticPlan == SendTargetPlanner.automaticAIRecipientPlan(
-                    in: conversation, providers: providers,
-                    answerTargets: answerTargets.filter(isReady), omitMemory: omitMemory,
-                    includeAutoTitle: shouldRetitle,
-                    memoryStore: chat.jobs.friendMemoryStore
-                )
+                && automaticPlan == self.automaticPlan(for: answerTargets.filter(isReady), omitMemory: omitMemory, includeAutoTitle: shouldRetitle)
         }
-        authorize(targets, tools: !conversation.isArenaMode && !conversation.isGroupMode && conversation.assistanceSettings.enableAgentTools,
-                  automaticPlan: automaticPlan,
-                  isCurrent: stillCurrent) {
+        authorize(targets, tools: usesSingleChatTools, automaticPlan: automaticPlan, isCurrent: stillCurrent) {
             isPinnedToBottom = true
             Task {
                 let outcome = await chat.turns.editUserMessageAndResend(userMessage: message, newText: text, in: conversation,

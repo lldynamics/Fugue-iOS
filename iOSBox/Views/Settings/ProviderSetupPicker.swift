@@ -1,19 +1,18 @@
 import SwiftUI
 import UIKit
 
+private extension ProviderSetupDraft {
+    var selectedTemplate: ProviderTemplate? { ProviderTemplate.setupChoices.first { $0.id == serviceID } }
+}
+
 struct ProviderSetupPicker: View {
     @Binding var draft: ProviderSetupDraft
 
-    private var selectedTemplate: ProviderTemplate? {
-        ProviderTemplate.setupChoices.first { $0.id == draft.serviceID }
-    }
-
     var body: some View {
+        let selectedTemplate = draft.selectedTemplate
         Section {
             NavigationLink {
-                ProviderTemplateSelectionView(selectedID: draft.serviceID) { template in
-                    draft.select(template)
-                }
+                ProviderTemplateSelectionView(selectedID: draft.serviceID) { draft.select($0) }
             } label: {
                 HStack(spacing: DS.Spacing.sm) {
                     DSIconTile(
@@ -53,10 +52,7 @@ private struct ProviderTemplateSelectionView: View {
                 if !items.isEmpty {
                     Section(category.title) {
                         ForEach(items) { template in
-                            Button {
-                                onSelect(template)
-                                dismiss()
-                            } label: {
+                            Button { onSelect(template); dismiss() } label: {
                                 HStack(alignment: .center, spacing: DS.Spacing.md) {
                                     DSIconTile(
                                         systemImage: template.iconSymbol,
@@ -112,10 +108,6 @@ struct ProviderSetupKeySection: View {
     @State private var isAuthorizingOpenRouter = false
     @State private var oauthErrorMessage: String?
 
-    private var selectedTemplate: ProviderTemplate? {
-        ProviderTemplate.setupChoices.first { $0.id == draft.serviceID }
-    }
-
     var body: some View {
         Section {
             HStack(spacing: 8) {
@@ -134,44 +126,27 @@ struct ProviderSetupKeySection: View {
                 .onSubmit { keyFocused = false }
                 .accessibilityIdentifier("quickSetup.apiKey")
                 .onChange(of: draft.apiKey) { _, newValue in
-                    if ClipboardProviderParser.looksLikeMultiFieldSnippet(newValue),
-                       let candidate = ClipboardProviderParser.parse(newValue) {
-                        keyFocused = false
-                        draft.apply(candidate)
-                        smartPasteNote = candidate.confidenceNote
-                    } else if newValue.isEmpty {
+                    if !applySnippetIfDetected(newValue), newValue.isEmpty {
                         smartPasteNote = nil
                     }
                 }
 
                 if !draft.apiKey.isEmpty {
-                    Button {
+                    keyFieldIconButton("xmark.circle.fill", width: 28, foreground: .tertiary, accessibilityLabel: String(localized: "清除 API Key")) {
                         draft.apiKey = ""
                         smartPasteNote = nil
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.tertiary)
-                            .frame(width: 28, height: DS.TouchTarget.minimum)
-                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("清除 API Key")
                 }
 
-                Button {
+                keyFieldIconButton(
+                    revealAPIKey ? "eye.slash" : "eye",
+                    foreground: .secondary,
+                    accessibilityLabel: revealAPIKey ? String(localized: "隐藏 API Key") : String(localized: "显示 API Key")
+                ) {
                     revealAPIKey.toggle()
-                } label: {
-                    Image(systemName: revealAPIKey ? "eye.slash" : "eye")
-                        .foregroundStyle(.secondary)
-                        .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(revealAPIKey ? String(localized: "隐藏 API Key") : String(localized: "显示 API Key"))
 
-                Button {
-                    pasteFromClipboard()
-                } label: {
+                Button { pasteFromClipboard() } label: {
                     Text("粘贴")
                         .font(.caption.weight(.medium))
                         .padding(.horizontal, 8)
@@ -183,19 +158,13 @@ struct ProviderSetupKeySection: View {
 
             if let smartPasteNote {
                 HStack(spacing: 6) {
-                    Image(systemName: "wand.and.stars")
-                        .font(.caption)
-                        .foregroundStyle(DS.StatusText.success)
-                    Text(smartPasteNote)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                    Image(systemName: "wand.and.stars").font(.caption).foregroundStyle(DS.StatusText.success)
+                    Text(smartPasteNote).font(.footnote).foregroundStyle(.secondary)
                 }
             }
 
             if draft.serviceID == ProviderTemplate.openRouter.id {
-                Button {
-                    Task { await startOpenRouterOAuth() }
-                } label: {
+                Button { Task { await startOpenRouterOAuth() } } label: {
                     HStack(spacing: 6) {
                         if isAuthorizingOpenRouter {
                             ProgressView().controlSize(.small)
@@ -211,9 +180,7 @@ struct ProviderSetupKeySection: View {
             }
 
             if let oauthErrorMessage {
-                Text(oauthErrorMessage)
-                    .font(.footnote)
-                    .foregroundStyle(DS.StatusText.error)
+                Text(oauthErrorMessage).font(.footnote).foregroundStyle(DS.StatusText.error)
             }
 
             if let issuer = ProviderTemplate.mismatchedIssuer(apiKey: draft.apiKey, baseURL: draft.baseURL) {
@@ -235,7 +202,7 @@ struct ProviderSetupKeySection: View {
                 } else if draft.serviceID == "custom_openai" {
                     Text("可直接粘贴含接口地址、协议或模型 ID 的整段配置文本自动填表。")
                 }
-                if let template = selectedTemplate, let url = template.keyConsoleURL {
+                if let template = draft.selectedTemplate, let url = template.keyConsoleURL {
                     if template.id == ProviderTemplate.openAIResponses.id {
                         Link("获取 OpenAI API Key", destination: url)
                     } else {
@@ -246,18 +213,30 @@ struct ProviderSetupKeySection: View {
         }
     }
 
+    private func keyFieldIconButton(_ systemImage: String, width: CGFloat = DS.TouchTarget.minimum, foreground: HierarchicalShapeStyle, accessibilityLabel: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage).foregroundStyle(foreground).frame(width: width, height: DS.TouchTarget.minimum).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel)
+    }
+
+    @discardableResult
+    private func applySnippetIfDetected(_ raw: String) -> Bool {
+        guard ClipboardProviderParser.looksLikeMultiFieldSnippet(raw), let candidate = ClipboardProviderParser.parse(raw) else { return false }
+        keyFocused = false
+        draft.apply(candidate)
+        smartPasteNote = candidate.confidenceNote
+        return true
+    }
+
     private func pasteFromClipboard() {
         guard let raw = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty else { return }
         keyFocused = false
-        if ClipboardProviderParser.looksLikeMultiFieldSnippet(raw),
-           let candidate = ClipboardProviderParser.parse(raw) {
-            draft.apply(candidate)
-            smartPasteNote = candidate.confidenceNote
-            oauthErrorMessage = nil
-        } else {
+        oauthErrorMessage = nil
+        if !applySnippetIfDetected(raw) {
             smartPasteNote = nil
-            oauthErrorMessage = nil
             draft.apiKey = raw
         }
     }

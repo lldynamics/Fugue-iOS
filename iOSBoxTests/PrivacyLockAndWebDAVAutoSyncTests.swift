@@ -933,4 +933,14 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
         XCTAssertTrue(KeychainService.shared.restoreSecretIfMissing("restored-key", account: restoredAccount))
         XCTAssertEqual(fetchAccessibility(account: restoredAccount), kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
     }
+
+    func testPasscodeNotSetErrorDoesNotLockOutWhenAppLockDisabled() async {
+        let controller = AppLockController()
+        let ok = await controller.authenticate(reason: "test") { _ in
+            throw LAError(.passcodeNotSet)
+        }
+        XCTAssertFalse(ok)
+        XCTAssertFalse(controller.isLocked)
+        XCTAssertFalse(controller.isPrivacyShieldVisible)
+    }
 }

@@ -442,36 +442,8 @@ struct ModelWorkshop: View {
                                 }
                             } else {
                                 HStack(spacing: DS.Spacing.sm) {
-                                    Button {
-                                        vote("平局", round: round.id)
-                                    } label: {
-                                        Text("平局")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(.primary)
-                                            .padding(.horizontal, DS.Spacing.md)
-                                            .frame(minHeight: DS.TouchTarget.minimum)
-                                            .background(DS.Surface.subtle, in: Capsule())
-                                            .overlay(Capsule().strokeBorder(DS.Surface.hairline, lineWidth: 1))
-                                            .contentShape(Capsule())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .hoverEffect(.highlight)
-
-                                    Button {
-                                        vote("都不满意", round: round.id)
-                                    } label: {
-                                        Text("都不满意")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(.primary)
-                                            .padding(.horizontal, DS.Spacing.md)
-                                            .frame(minHeight: DS.TouchTarget.minimum)
-                                            .background(DS.Surface.subtle, in: Capsule())
-                                            .overlay(Capsule().strokeBorder(DS.Surface.hairline, lineWidth: 1))
-                                            .contentShape(Capsule())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .hoverEffect(.highlight)
-
+                                    secondaryVoteCapsule("平局", voteValue: "平局", round: round.id)
+                                    secondaryVoteCapsule("都不满意", voteValue: "都不满意", round: round.id)
                                     Spacer(minLength: 0)
                                 }
                             }
@@ -491,6 +463,23 @@ struct ModelWorkshop: View {
                 }
             }
         }
+    }
+
+    private func secondaryVoteCapsule(_ title: LocalizedStringKey, voteValue: String, round: UUID) -> some View {
+        Button {
+            vote(voteValue, round: round)
+        } label: {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, DS.Spacing.md)
+                .frame(minHeight: DS.TouchTarget.minimum)
+                .background(DS.Surface.subtle, in: Capsule())
+                .overlay(Capsule().strokeBorder(DS.Surface.hairline, lineWidth: 1))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
     }
     private func localizedVote(_ vote: String) -> String {
         switch vote {
@@ -913,7 +902,8 @@ struct ModelWorkshop: View {
                 var passage = sources[n - 1]
                 if let range = passage.excerpt.range(of: quote) {
                     let baseOffset = passage.utf16Offset ?? 0
-                    passage.utf16Offset = baseOffset + NSRange(range, in: passage.excerpt).location
+                    let (offset, overflow) = baseOffset.addingReportingOverflow(NSRange(range, in: passage.excerpt).location)
+                    passage.utf16Offset = overflow || offset < 0 ? nil : offset
                     passage.excerpt = quote
                     citation = ReadingCitation(passage)
                 }

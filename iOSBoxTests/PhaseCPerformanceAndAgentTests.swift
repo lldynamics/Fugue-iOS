@@ -94,6 +94,21 @@ final class PhaseCPerformanceAndAgentTests: XCTestCase {
         }
     }
 
+    func testStreamingMarkdownPreservesOriginalCodeBytesAcrossEquivalentUnicodePrefixes() {
+        MarkdownBlockParser.resetStreamingCache()
+        let history = String(repeating: "已读 👩🏽‍🔬。\r\n\r\n", count: 70)
+        let words = ["cafe\u{301}", "caf\u{E9}"]
+        for word in words + words {
+            let source = "```text\n\(word)\n```\n\n" + history + "尾段"
+            let blocks = MarkdownBlockParser.parseStreaming(source)
+            guard case let .codeBlock(_, code)? = blocks.first else {
+                return XCTFail("Missing leading code block")
+            }
+            XCTAssertEqual(Array(code.utf8), Array(word.utf8))
+            XCTAssertEqual(blocks, MarkdownBlockParser.parse(source))
+        }
+    }
+
     func testInlineMarkdownCacheReturnsConsistentAttributedString() {
         InlineMarkdownCache.clear()
         let sample = "支持 **粗体** 与 `code` 以及 [来源](https://example.com)"

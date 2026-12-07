@@ -282,7 +282,7 @@ struct APIConsumptionAuditFixesTests {
         ttsContainer.mainContext.insert(ttsProvider)
         try ttsContainer.mainContext.save()
 
-        let ttsRecord = try #require(AudioTranscriptionService.recordAudioLedgerEntry(
+        let ttsRecord = try #require(AudioLedgerRecorder.recordAudioLedgerEntry(
             baseURL: "https://api.openai.com/v1",
             modelID: "tts-1",
             isSpeechSynthesis: true,

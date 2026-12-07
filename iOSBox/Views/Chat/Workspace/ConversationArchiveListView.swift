@@ -20,17 +20,8 @@ extension ConversationListView {
                 if !isBatchSelecting {
                     Section { studyEntry }
                 }
-                Section(isExpanded: $padWorkspaceExpanded) {
+                PadWorkspaceSection(activeSpace: activePadSpace) {
                     padSpaceSectionRows
-                } header: {
-                    HStack {
-                        Text("工作空间")
-                        if !padWorkspaceExpanded { Text(verbatim: activePadSpace.title) }
-                    }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(DS.Surface.inkSecondary)
-                    .frame(minHeight: DS.TouchTarget.minimum)
-                    .accessibilityIdentifier("pad.space.disclosure")
                 }
             }
 
@@ -491,6 +482,16 @@ extension ConversationListView {
     }
 
     @ViewBuilder
+    private var batchExportMenuItems: some View {
+        Button { exportBatchSelected(asPDF: false) } label: {
+            Label("导出为 Markdown", systemImage: "doc.text")
+        }
+        Button { exportBatchSelected(asPDF: true) } label: {
+            Label("导出为 PDF", systemImage: "doc.richtext")
+        }
+    }
+
+    @ViewBuilder
     private func batchActionBar(compact: Bool) -> some View {
         if compact {
             HStack(spacing: DS.Spacing.sm) {
@@ -498,38 +499,21 @@ extension ConversationListView {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("批量标签") {
-                    batchTagDraft = ""
-                    showBatchTagAlert = true
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(batchSelectedIDs.isEmpty)
+                Button("批量标签") { batchTagDraft = ""; showBatchTagAlert = true }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(batchSelectedIDs.isEmpty)
 
-                Menu("批量导出") {
-                    Button {
-                        exportBatchSelected(asPDF: false)
-                    } label: {
-                        Label("导出为 Markdown", systemImage: "doc.text")
-                    }
+                Menu("批量导出") { batchExportMenuItems }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(batchSelectedIDs.isEmpty)
 
-                    Button {
-                        exportBatchSelected(asPDF: true)
-                    } label: {
-                        Label("导出为 PDF", systemImage: "doc.richtext")
-                    }
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(batchSelectedIDs.isEmpty)
-
-                Button("删除 (\(batchSelectedIDs.count))", role: .destructive) {
-                    showBatchDeleteConfirm = true
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.red)
-                .controlSize(.small)
-                .disabled(batchSelectedIDs.isEmpty)
+                Button("删除 (\(batchSelectedIDs.count))", role: .destructive) { showBatchDeleteConfirm = true }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                    .controlSize(.small)
+                    .disabled(batchSelectedIDs.isEmpty)
             }
             .padding(.horizontal, DS.Spacing.lg)
             .padding(.vertical, DS.Spacing.sm)
@@ -546,11 +530,7 @@ extension ConversationListView {
                         .foregroundStyle(DS.Surface.inkSecondary)
                     Spacer()
                     Button(allSelected ? String(localized: "取消全选") : String(localized: "全选")) {
-                        if allSelected {
-                            batchSelectedIDs.subtract(visibleIDs)
-                        } else {
-                            batchSelectedIDs.formUnion(visibleIDs)
-                        }
+                        if allSelected { batchSelectedIDs.subtract(visibleIDs) } else { batchSelectedIDs.formUnion(visibleIDs) }
                     }
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(theme.readableText)
@@ -562,47 +542,24 @@ extension ConversationListView {
                 .padding(.top, DS.Spacing.xxs)
 
                 HStack(spacing: DS.Spacing.xs) {
-                    Button {
-                        batchTagDraft = ""
-                        showBatchTagAlert = true
-                    } label: {
-                        Label("标签", systemImage: "tag")
-                            .font(.caption.weight(.medium))
-                            .frame(maxWidth: .infinity, minHeight: 34)
+                    Button { batchTagDraft = ""; showBatchTagAlert = true } label: {
+                        Label("标签", systemImage: "tag").font(.caption.weight(.medium)).frame(maxWidth: .infinity, minHeight: 34)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .hoverEffect(.highlight)
                     .disabled(batchSelectedIDs.isEmpty)
 
-                    Menu {
-                        Button {
-                            exportBatchSelected(asPDF: false)
-                        } label: {
-                            Label("导出为 Markdown", systemImage: "doc.text")
-                        }
-
-                        Button {
-                            exportBatchSelected(asPDF: true)
-                        } label: {
-                            Label("导出为 PDF", systemImage: "doc.richtext")
-                        }
-                    } label: {
-                        Label("导出", systemImage: "square.and.arrow.up")
-                            .font(.caption.weight(.medium))
-                            .frame(maxWidth: .infinity, minHeight: 34)
+                    Menu { batchExportMenuItems } label: {
+                        Label("导出", systemImage: "square.and.arrow.up").font(.caption.weight(.medium)).frame(maxWidth: .infinity, minHeight: 34)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .hoverEffect(.highlight)
                     .disabled(batchSelectedIDs.isEmpty)
 
-                    Button(role: .destructive) {
-                        showBatchDeleteConfirm = true
-                    } label: {
-                        Label("删除", systemImage: "trash")
-                            .font(.caption.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 34)
+                    Button(role: .destructive) { showBatchDeleteConfirm = true } label: {
+                        Label("删除", systemImage: "trash").font(.caption.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 34)
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.red)
@@ -639,5 +596,26 @@ extension ConversationListView {
         isBatchSelecting = false
         batchSelectedIDs.removeAll()
         deleteConversations(targets, allowUndo: allowUndo)
+    }
+}
+
+private struct PadWorkspaceSection<Rows: View>: View {
+    let activeSpace: WorkspaceNavigation.PadSpace
+    @ViewBuilder let rows: () -> Rows
+    @AppStorage("iosbox.pad.workspaceExpanded") private var isExpanded = true
+
+    var body: some View {
+        Section(isExpanded: $isExpanded) {
+            rows()
+        } header: {
+            HStack {
+                Text("工作空间")
+                if !isExpanded { Text(verbatim: activeSpace.title) }
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(DS.Surface.inkSecondary)
+            .frame(minHeight: DS.TouchTarget.minimum)
+            .accessibilityIdentifier("pad.space.disclosure")
+        }
     }
 }

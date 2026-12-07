@@ -69,15 +69,20 @@ struct RealtimeModelDiscoveryPicker: View {
         selectedProvider.flatMap(LiveVoicePolicy.backend)
     }
 
+    private static func normalizedModel(_ raw: String?, fallback: String) -> String {
+        let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? fallback : trimmed
+    }
+
+    private static func backendIcon(_ backend: RealtimeVoiceBackend?) -> String {
+        backend == .gemini ? "wand.and.stars" : "bolt.horizontal.circle"
+    }
+
     var activeModelID: String {
         guard let backend = activeBackend else { return "" }
         switch backend {
-        case .openAI:
-            let trimmed = openAIModel.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? RealtimeVoiceHostPolicy.defaultOpenAIModel : trimmed
-        case .gemini:
-            let trimmed = geminiModel.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? RealtimeVoiceHostPolicy.defaultGeminiModel : trimmed
+        case .openAI: return Self.normalizedModel(openAIModel, fallback: RealtimeVoiceHostPolicy.defaultOpenAIModel)
+        case .gemini: return Self.normalizedModel(geminiModel, fallback: RealtimeVoiceHostPolicy.defaultGeminiModel)
         }
     }
 
@@ -101,7 +106,7 @@ struct RealtimeModelDiscoveryPicker: View {
                                     selectedProviderID = provider.id
                                 } label: {
                                     HStack(spacing: 6) {
-                                        Image(systemName: backend == .gemini ? "wand.and.stars" : "bolt.horizontal.circle")
+                                        Image(systemName: Self.backendIcon(backend))
                                             .font(.caption.weight(.semibold))
                                         Text(provider.name)
                                             .font(.caption.weight(.semibold))
@@ -121,7 +126,7 @@ struct RealtimeModelDiscoveryPicker: View {
                 }
             } else if let single = selectedProvider, let backend = activeBackend {
                 HStack {
-                    Label(single.name, systemImage: backend == .gemini ? "wand.and.stars" : "bolt.horizontal.circle")
+                    Label(single.name, systemImage: Self.backendIcon(backend))
                         .font(.subheadline.weight(.semibold))
                     Spacer()
                     DSBadge(text: backend.displayName, style: .accent(theme))
@@ -210,12 +215,8 @@ struct RealtimeModelDiscoveryPicker: View {
     static func resolvedModelID(for provider: ProviderConfig) -> String {
         let defaults = UserDefaults.standard
         switch LiveVoicePolicy.backend(for: provider) {
-        case .gemini:
-            let stored = (defaults.string(forKey: "model.liveVoiceID") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return stored.isEmpty ? RealtimeVoiceHostPolicy.defaultGeminiModel : stored
-        case .openAI, .none:
-            let stored = (defaults.string(forKey: "model.openAIRealtimeID") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return stored.isEmpty ? RealtimeVoiceHostPolicy.defaultOpenAIModel : stored
+        case .gemini: return normalizedModel(defaults.string(forKey: "model.liveVoiceID"), fallback: RealtimeVoiceHostPolicy.defaultGeminiModel)
+        case .openAI, .none: return normalizedModel(defaults.string(forKey: "model.openAIRealtimeID"), fallback: RealtimeVoiceHostPolicy.defaultOpenAIModel)
         }
     }
 
@@ -361,23 +362,16 @@ struct RealtimeVoiceCallControlBar: View {
             if state.isRunning && state.usesTapTurns {
                 Button {
                     Task {
-                        if state.manualTurn == .recording {
-                            await voice.submitManualTurn()
-                        } else {
-                            await voice.beginManualTurn()
-                        }
+                        if state.manualTurn == .recording { await voice.submitManualTurn() }
+                        else { await voice.beginManualTurn() }
                     }
                 } label: {
-                    Label(
+                    controlBarLabel(
                         state.manualTurn == .recording ? String(localized: "说完了 · 立即发送") : String(localized: "我来说（打断并开口）"),
-                        systemImage: state.manualTurn == .recording ? "checkmark.circle.fill" : "mic.circle.fill"
-                    )
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(theme.solidForeground)
-                    .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
-                    .background(
-                        state.manualTurn == .recording ? DS.AccentTheme.teal.solidFill : theme.solidFill,
-                        in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                        systemImage: state.manualTurn == .recording ? "checkmark.circle.fill" : "mic.circle.fill",
+                        font: .subheadline.weight(.bold),
+                        foreground: theme.solidForeground,
+                        fill: state.manualTurn == .recording ? DS.AccentTheme.teal.solidFill : theme.solidFill
                     )
                 }
                 .buttonStyle(.plain)
@@ -387,50 +381,23 @@ struct RealtimeVoiceCallControlBar: View {
 
             HStack(spacing: DS.Spacing.sm) {
                 if state.isRunning {
-                    Button {
-                        voice.toggleMuted()
-                    } label: {
-                        Label(
+                    Button { voice.toggleMuted() } label: {
+                        controlBarLabel(
                             state.muted ? String(localized: "取消静音") : String(localized: "静音"),
-                            systemImage: state.muted ? "mic.slash.fill" : "mic.fill"
+                            systemImage: state.muted ? "mic.slash.fill" : "mic.fill",
+                            foreground: state.muted ? DS.StatusText.error : .primary
                         )
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(state.muted ? DS.StatusText.error : .primary)
-                        .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
-                        .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
                     }
                     .buttonStyle(.plain)
                     .disabled(state.isFinishing)
 
                     if state.isReadyForSpeech && hasVisionInput {
                         Menu {
-                            if let onCaptureCamera {
-                                Button {
-                                    onCaptureCamera()
-                                } label: {
-                                    Label("拍照 / 拍书页", systemImage: "camera")
-                                }
-                            }
-                            if let onPickPhoto {
-                                Button {
-                                    onPickPhoto()
-                                } label: {
-                                    Label("从相册发图", systemImage: "photo.on.rectangle")
-                                }
-                            }
-                            if let onShareBookPage {
-                                Button {
-                                    onShareBookPage()
-                                } label: {
-                                    Label("发送本书 PDF 页", systemImage: "doc.richtext")
-                                }
-                            }
+                            if let onCaptureCamera { Button(action: onCaptureCamera) { Label("拍照 / 拍书页", systemImage: "camera") } }
+                            if let onPickPhoto { Button(action: onPickPhoto) { Label("从相册发图", systemImage: "photo.on.rectangle") } }
+                            if let onShareBookPage { Button(action: onShareBookPage) { Label("发送本书 PDF 页", systemImage: "doc.richtext") } }
                         } label: {
-                            Label("发画面", systemImage: "camera.viewfinder")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.primary)
-                                .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
-                                .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                            controlBarLabel(String(localized: "发画面"), systemImage: "camera.viewfinder")
                         }
                         .disabled(state.isFinishing)
                         .accessibilityIdentifier("chatLive.sendFrame")
@@ -439,21 +406,14 @@ struct RealtimeVoiceCallControlBar: View {
                     if state.isReadyForSpeech && !state.speakerRequiresTapTurns {
                         Button {
                             Task {
-                                if state.usesTapTurns {
-                                    await voice.switchToAutomaticTurns()
-                                } else {
-                                    await voice.switchToTapTurns()
-                                }
+                                if state.usesTapTurns { await voice.switchToAutomaticTurns() }
+                                else { await voice.switchToTapTurns() }
                             }
                         } label: {
-                            Label(
+                            controlBarLabel(
                                 state.usesTapTurns ? String(localized: "改自动插话") : String(localized: "改点按发言"),
                                 systemImage: state.usesTapTurns ? "waveform.badge.mic" : "hand.tap"
                             )
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
-                            .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
                         }
                         .buttonStyle(.plain)
                         .disabled(state.changingTurnMode || state.isFinishing || state.manualTurn == .recording)
@@ -461,27 +421,20 @@ struct RealtimeVoiceCallControlBar: View {
                     }
                 } else if let onResumeInterrupted {
                     Button(action: onResumeInterrupted) {
-                        Label("一键续接通话", systemImage: "play.fill")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(theme.solidForeground)
-                            .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
-                            .background(theme.solidFill, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                        controlBarLabel(String(localized: "一键续接通话"), systemImage: "play.fill",
+                                        font: .caption.weight(.bold), foreground: theme.solidForeground, fill: theme.solidFill)
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("chatLive.resume")
                 }
 
                 Button(action: onEndCall) {
-                    Label(
+                    controlBarLabel(
                         endButtonTitle,
-                        systemImage: state.isRunning ? "phone.down.fill" : "checkmark.circle"
-                    )
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(state.isRunning ? Color.white : .primary)
-                    .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
-                    .background(
-                        state.isRunning ? DS.StatusText.error : DS.Surface.subtle,
-                        in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                        systemImage: state.isRunning ? "phone.down.fill" : "checkmark.circle",
+                        font: .caption.weight(.bold),
+                        foreground: state.isRunning ? Color.white : .primary,
+                        fill: state.isRunning ? DS.StatusText.error : DS.Surface.subtle
                     )
                 }
                 .buttonStyle(.plain)
@@ -491,5 +444,12 @@ struct RealtimeVoiceCallControlBar: View {
         }
         .padding(DS.Spacing.md)
         .dsFloatingIsland(cornerRadius: DS.Radius.island)
+    }
+
+    private func controlBarLabel(_ title: String, systemImage: String, font: Font = .caption.weight(.semibold),
+                                 foreground: Color = .primary, fill: Color = DS.Surface.subtle) -> some View {
+        Label(title, systemImage: systemImage).font(font).foregroundStyle(foreground)
+            .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
+            .background(fill, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
     }
 }

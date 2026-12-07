@@ -34,17 +34,14 @@ extension MessageRowView {
             }
         }
 
-        if let onToggleBookmark = actions.onToggleBookmark {
-            Button {
-                onToggleBookmark()
-            } label: {
-                Label(
-                    meta.isBookmarked ? String(localized: "取消收藏") : String(localized: "收藏消息"),
-                    systemImage: meta.isBookmarked ? "bookmark.slash" : "bookmark"
-                )
-            }
-        }
+        userBookmarkMenuButton(meta: meta)
+        toggleExcludeContextMenuButton(meta: meta)
+        forkConversationMenuButton()
+        userDeleteMenuButton()
+    }
 
+    @ViewBuilder
+    private func toggleExcludeContextMenuButton(meta: AssistanceMetadata) -> some View {
         if let onToggleExcludeFromContext = actions.onToggleExcludeFromContext {
             Button {
                 onToggleExcludeFromContext()
@@ -55,7 +52,10 @@ extension MessageRowView {
                 )
             }
         }
+    }
 
+    @ViewBuilder
+    private func forkConversationMenuButton() -> some View {
         if let onForkConversation = actions.onForkConversation {
             Button {
                 onForkConversation()
@@ -63,7 +63,24 @@ extension MessageRowView {
                 Label("从此处分叉新对话", systemImage: "arrow.triangle.branch")
             }
         }
+    }
 
+    @ViewBuilder
+    private func userBookmarkMenuButton(meta: AssistanceMetadata) -> some View {
+        if let onToggleBookmark = actions.onToggleBookmark {
+            Button {
+                onToggleBookmark()
+            } label: {
+                Label(
+                    meta.isBookmarked ? String(localized: "取消收藏") : String(localized: "收藏消息"),
+                    systemImage: meta.isBookmarked ? "bookmark.slash" : "bookmark"
+                )
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func userDeleteMenuButton() -> some View {
         if let onDeleteMessage = actions.onDeleteMessage {
             Divider()
             Button(role: .destructive) {
@@ -100,24 +117,8 @@ extension MessageRowView {
                         Label("引用追问", systemImage: "quote.opening")
                     }
                 }
-                if let onToggleBookmark = actions.onToggleBookmark {
-                    Button {
-                        onToggleBookmark()
-                    } label: {
-                        Label(
-                            meta.isBookmarked ? String(localized: "取消收藏") : String(localized: "收藏消息"),
-                            systemImage: meta.isBookmarked ? "bookmark.slash" : "bookmark"
-                        )
-                    }
-                }
-                if let onDeleteMessage = actions.onDeleteMessage {
-                    Divider()
-                    Button(role: .destructive) {
-                        onDeleteMessage()
-                    } label: {
-                        Label("删除此条消息", systemImage: "trash")
-                    }
-                }
+                userBookmarkMenuButton(meta: meta)
+                userDeleteMenuButton()
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.caption2)
@@ -286,23 +287,8 @@ extension MessageRowView {
                         }
 
                         Section {
-                            if let onForkConversation = actions.onForkConversation {
-                                Button {
-                                    onForkConversation()
-                                } label: {
-                                    Label("从此处分叉新对话", systemImage: "arrow.triangle.branch")
-                                }
-                            }
-                            if let onToggleExcludeFromContext = actions.onToggleExcludeFromContext {
-                                Button {
-                                    onToggleExcludeFromContext()
-                                } label: {
-                                    Label(
-                                        meta.isExcludedFromContext ? String(localized: "恢复携带上下文") : String(localized: "移出上下文"),
-                                        systemImage: meta.isExcludedFromContext ? "eye" : "eye.slash"
-                                    )
-                                }
-                            }
+                            forkConversationMenuButton()
+                            toggleExcludeContextMenuButton(meta: meta)
                         }
 
                         if let onDeleteMessage = actions.onDeleteMessage {

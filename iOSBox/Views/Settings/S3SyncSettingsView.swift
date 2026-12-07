@@ -22,6 +22,15 @@ struct S3SyncSettingsView: View {
         case minio = "自托管 MinIO"
 
         var id: String { rawValue }
+
+        var defaults: (endpoint: String, region: String) {
+            switch self {
+            case .r2: ("https://<account-id>.r2.cloudflarestorage.com", "auto")
+            case .s3: ("https://s3.us-east-1.amazonaws.com", "us-east-1")
+            case .b2: ("https://s3.us-west-004.backblazeb2.com", "us-west-004")
+            case .minio: ("http://192.168.1.100:9000", "us-east-1")
+            }
+        }
     }
 
     var body: some View {
@@ -84,15 +93,9 @@ struct S3SyncSettingsView: View {
 
             Section("密钥与端到端加密密码") {
                 Group {
-                    if showSecrets {
-                        TextField("Access Key ID", text: $accessKey)
-                        TextField("Secret Access Key", text: $secretKey)
-                        TextField("端到端同步加密密码（至少 8 位）", text: $passphrase)
-                    } else {
-                        SecureField("Access Key ID", text: $accessKey)
-                        SecureField("Secret Access Key", text: $secretKey)
-                        SecureField("端到端同步加密密码（至少 8 位）", text: $passphrase)
-                    }
+                    secretField("Access Key ID", text: $accessKey)
+                    secretField("Secret Access Key", text: $secretKey)
+                    secretField("端到端同步加密密码（至少 8 位）", text: $passphrase)
                 }
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -104,34 +107,12 @@ struct S3SyncSettingsView: View {
                 Button("保存配置") {
                     saveAll()
                 }
-
-                Button {
-                    Task { await runTest() }
-                } label: {
-                    if isTesting {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text("正在验证连接…")
-                        }
-                    } else {
-                        Label("测试 S3 / R2 连接", systemImage: "network")
-                    }
+                asyncActionButton("测试 S3 / R2 连接", systemImage: "network", busyTitle: "正在验证连接…", isBusy: isTesting) {
+                    await runTest()
                 }
-                .disabled(isTesting || coordinator.isSyncing)
-
-                Button {
-                    Task { await runSmartSync() }
-                } label: {
-                    if coordinator.isSyncing {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text("正在加密同步…")
-                        }
-                    } else {
-                        Label("立即智能同步（拉取合并并上传）", systemImage: "arrow.triangle.2.circlepath.circle.fill")
-                    }
+                asyncActionButton("立即智能同步（拉取合并并上传）", systemImage: "arrow.triangle.2.circlepath.circle.fill", busyTitle: "正在加密同步…", isBusy: coordinator.isSyncing) {
+                    await runSmartSync()
                 }
-                .disabled(isTesting || coordinator.isSyncing)
             }
 
             if let statusText {
@@ -165,25 +146,30 @@ struct S3SyncSettingsView: View {
         }
     }
 
-    private func applyPreset(_ preset: Preset) {
-        switch preset {
-        case .r2:
-            config.endpointURL = "https://<account-id>.r2.cloudflarestorage.com"
-            config.region = "auto"
-            config.usePathStyle = true
-        case .s3:
-            config.endpointURL = "https://s3.us-east-1.amazonaws.com"
-            config.region = "us-east-1"
-            config.usePathStyle = true
-        case .b2:
-            config.endpointURL = "https://s3.us-west-004.backblazeb2.com"
-            config.region = "us-west-004"
-            config.usePathStyle = true
-        case .minio:
-            config.endpointURL = "http://192.168.1.100:9000"
-            config.region = "us-east-1"
-            config.usePathStyle = true
+    @ViewBuilder
+    private func secretField(_ title: LocalizedStringKey, text: Binding<String>) -> some View {
+        if showSecrets { TextField(title, text: text) } else { SecureField(title, text: text) }
+    }
+
+    private func asyncActionButton(_ title: LocalizedStringKey, systemImage: String, busyTitle: LocalizedStringKey, isBusy: Bool, action: @escaping () async -> Void) -> some View {
+        Button { Task { await action() } } label: {
+            if isBusy {
+                HStack(spacing: 8) { ProgressView().controlSize(.small); Text(busyTitle) }
+            } else {
+                Label(title, systemImage: systemImage)
+            }
         }
+        .disabled(isTesting || coordinator.isSyncing)
+    }
+
+    private func applyPreset(_ preset: Preset) {
+        (config.endpointURL, config.region) = preset.defaults
+        config.usePathStyle = true
+    }
+
+    private func setStatus(_ message: String, isError: Bool) {
+        statusIsError = isError
+        statusText = message
     }
 
     private func saveAll() {
@@ -191,11 +177,9 @@ struct S3SyncSettingsView: View {
             _ = try config.validatedEndpointURL()
             S3SyncCredentialsStore.saveConfig(config)
             let ok = S3SyncCredentialsStore.saveCredentials(accessKey: accessKey, secretKey: secretKey, passphrase: passphrase)
-            statusIsError = !ok
-            statusText = ok ? String(localized: "已保存 S3 / R2 同步配置到钥匙串。") : String(localized: "无法写入系统钥匙串，请重试。")
+            setStatus(ok ? String(localized: "已保存 S3 / R2 同步配置到钥匙串。") : String(localized: "无法写入系统钥匙串，请重试。"), isError: !ok)
         } catch {
-            statusIsError = true
-            statusText = error.localizedDescription
+            setStatus(error.localizedDescription, isError: true)
         }
     }
 
@@ -205,13 +189,11 @@ struct S3SyncSettingsView: View {
         defer { isTesting = false }
         do {
             let exists = try await coordinator.testConnection(config: config, accessKey: accessKey, secretKey: secretKey)
-            statusIsError = false
-            statusText = exists
+            setStatus(exists
                 ? String(localized: "连接成功，已检测到远端加密快照清单。")
-                : String(localized: "连接成功，桶中尚无快照，可直接开始首次同步。")
+                : String(localized: "连接成功，桶中尚无快照，可直接开始首次同步。"), isError: false)
         } catch {
-            statusIsError = true
-            statusText = error.localizedDescription
+            setStatus(error.localizedDescription, isError: true)
         }
     }
 
@@ -227,11 +209,9 @@ struct S3SyncSettingsView: View {
                 passphrase: passphrase,
                 in: modelContext
             )
-            statusIsError = false
-            statusText = summary
+            setStatus(summary, isError: false)
         } catch {
-            statusIsError = true
-            statusText = error.localizedDescription
+            setStatus(error.localizedDescription, isError: true)
         }
     }
 }

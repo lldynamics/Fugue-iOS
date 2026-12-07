@@ -37,11 +37,10 @@ struct ArenaComparisonGroupView: View {
     @State private var availableWidth: CGFloat = 0
 
     private var currentActiveMessage: ChatMessage? {
-        let pool = messages
-        if let activeTabID, let found = pool.first(where: { $0.id == activeTabID }) {
+        if let activeTabID, let found = messages.first(where: { $0.id == activeTabID }) {
             return found
         }
-        return pool.first(where: \.isSelectedInGroup) ?? pool.first
+        return messages.first(where: \.isSelectedInGroup) ?? messages.first
     }
 
     private func displayName(for msg: ChatMessage) -> String {
@@ -55,10 +54,27 @@ struct ArenaComparisonGroupView: View {
         !usesPhoneWorkspace && horizontalSizeClass == .regular && (availableWidth == 0 || availableWidth >= 560)
     }
 
+    private func toggleSyncedReasoning() {
+        DS.Motion.withAccessibleAnimation(.snappy(duration: 0.25)) {
+            let current = syncedReasoningExpanded ?? !preferences.autoCollapseReasoning
+            syncedReasoningExpanded = !current
+        }
+    }
+
+    private func headerChipButton(systemImage: String, title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) { Image(systemName: systemImage); Text(title) }
+                .font(.caption2.weight(.medium)).foregroundStyle(.secondary)
+                .padding(.horizontal, DS.Spacing.sm).padding(.vertical, DS.Spacing.xxs)
+                .background(DS.Surface.neutralChipFill, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+    }
+
     var body: some View {
-        let pool = messages
         let completeCount = ArenaSynthesis.eligibleSources(in: messages, groupID: groupID).count
-        let completedReasoningCount = pool.filter { !$0.reasoningContent.isEmpty && !$0.isStreaming }.count
+        let completedReasoningCount = messages.filter { !$0.reasoningContent.isEmpty && !$0.isStreaming }.count
         let effectiveReasoningExpanded = syncedReasoningExpanded ?? !preferences.autoCollapseReasoning
         let theme = preferences.accentTheme
 
@@ -76,45 +92,22 @@ struct ArenaComparisonGroupView: View {
                 Spacer()
 
                 if sideBySideLayout && completedReasoningCount >= 2 {
-                    Button {
-                        DS.Motion.withAccessibleAnimation(.snappy(duration: 0.25)) {
-                            syncedReasoningExpanded = !effectiveReasoningExpanded
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: effectiveReasoningExpanded ? "chevron.up.circle" : "chevron.down.circle")
-                            Text(effectiveReasoningExpanded ? String(localized: "收起全部思考") : String(localized: "展开全部思考"))
-                        }
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, DS.Spacing.sm)
-                        .padding(.vertical, DS.Spacing.xxs)
-                        .background(DS.Surface.neutralChipFill, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .hoverEffect(.highlight)
+                    headerChipButton(
+                        systemImage: effectiveReasoningExpanded ? "chevron.up.circle" : "chevron.down.circle",
+                        title: effectiveReasoningExpanded ? String(localized: "收起全部思考") : String(localized: "展开全部思考"),
+                        action: toggleSyncedReasoning
+                    )
                 }
 
-                Button {
+                headerChipButton(
+                    systemImage: sideBySideLayout ? "rectangle.stack" : "rectangle.split.2x1",
+                    title: sideBySideLayout
+                        ? String(localized: "标签视图")
+                        : (usesPadGridLayout ? String(localized: "并排对比") : String(localized: "并排横滑"))
+                ) {
                     userOverrodeLayout = true
-                    DS.Motion.withAccessibleAnimation(.snappy(duration: 0.25)) {
-                        sideBySideLayout.toggle()
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: sideBySideLayout ? "rectangle.stack" : "rectangle.split.2x1")
-                        Text(sideBySideLayout
-                             ? String(localized: "标签视图")
-                             : (usesPadGridLayout ? String(localized: "并排对比") : String(localized: "并排横滑")))
-                    }
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, DS.Spacing.sm)
-                    .padding(.vertical, DS.Spacing.xxs)
-                    .background(DS.Surface.neutralChipFill, in: Capsule())
+                    DS.Motion.withAccessibleAnimation(.snappy(duration: 0.25)) { sideBySideLayout.toggle() }
                 }
-                .buttonStyle(.plain)
-                .hoverEffect(.highlight)
             }
 
             // Answer-First Content Stage
@@ -122,12 +115,12 @@ struct ArenaComparisonGroupView: View {
                 if usesPadGridLayout {
                     let measured = availableWidth > 0 ? availableWidth : 900
                     let maxCols: Int = measured >= 1000 ? 4 : (measured >= 840 ? 3 : 2)
-                    let gridSpacing = (maxCols == 4 && pool.count >= 4) ? DS.Spacing.sm : DS.Spacing.md
+                    let gridSpacing = (maxCols == 4 && messages.count >= 4) ? DS.Spacing.sm : DS.Spacing.md
                     let minColWidth: CGFloat = maxCols == 4 ? 240 : 272
-                    let colCount = max(1, min(pool.count, maxCols, Int((measured + gridSpacing) / (minColWidth + gridSpacing))))
+                    let colCount = max(1, min(messages.count, maxCols, Int((measured + gridSpacing) / (minColWidth + gridSpacing))))
                     let cols = Array(repeating: GridItem(.flexible(minimum: 0), spacing: gridSpacing, alignment: .top), count: colCount)
                     LazyVGrid(columns: cols, alignment: .leading, spacing: gridSpacing) {
-                        ForEach(pool) { msg in
+                        ForEach(messages) { msg in
                             singleModelCard(msg, compactPadding: colCount >= 4)
                         }
                     }
@@ -135,7 +128,7 @@ struct ArenaComparisonGroupView: View {
                     let cardWidth = max(240, min((availableWidth > 0 ? availableWidth : 360) - 28, 360))
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(alignment: .top, spacing: DS.Spacing.md) {
-                            ForEach(pool) { msg in
+                            ForEach(messages) { msg in
                                 singleModelCard(msg)
                                     .frame(width: cardWidth)
                             }
@@ -145,11 +138,12 @@ struct ArenaComparisonGroupView: View {
                     .scrollTargetBehavior(.viewAligned)
                 }
             } else {
+                let active = currentActiveMessage
                 // Sleek model tab strip directly above the answer card
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: DS.Spacing.xs) {
-                        ForEach(pool) { msg in
-                            let isSelectedTab = (currentActiveMessage?.id == msg.id)
+                        ForEach(messages) { msg in
+                            let isSelectedTab = (active?.id == msg.id)
                             Button {
                                 DS.Motion.withAccessibleAnimation(.easeInOut(duration: 0.18)) {
                                     activeTabID = msg.id
@@ -197,7 +191,7 @@ struct ArenaComparisonGroupView: View {
                     }
                 }
 
-                if let active = currentActiveMessage {
+                if let active {
                     singleModelCard(active)
                 }
             }
@@ -255,42 +249,26 @@ struct ArenaComparisonGroupView: View {
 
     private func cardActions(for msg: ChatMessage) -> MessageRowActions {
         var actions = MessageRowActions()
-        if let onOpenCitation {
-            actions.onOpenCitation = onOpenCitation
-        }
-        if let onToggleSpeak {
-            actions.onToggleSpeak = { onToggleSpeak(msg) }
-        }
-        if let onSelectRevision {
-            actions.onSelectRevision = { idx in onSelectRevision(msg, idx) }
-        }
-        actions.onRegenerate = {
-            if msg.isSynthesis { onSynthesize() } else { onRegenerateSingle(msg) }
-        }
+        actions.onOpenCitation = onOpenCitation
+        if let onToggleSpeak { actions.onToggleSpeak = { onToggleSpeak(msg) } }
+        if let onSelectRevision { actions.onSelectRevision = { idx in onSelectRevision(msg, idx) } }
+        actions.onRegenerate = { if msg.isSynthesis { onSynthesize() } else { onRegenerateSingle(msg) } }
         if let onRegenerateWithOverride, !msg.isSynthesis {
             actions.onRegenerateWithOverride = { target in onRegenerateWithOverride(msg, target) }
         }
-        if let onContinueSingle {
-            actions.onContinueGeneration = { onContinueSingle(msg) }
-        }
+        if let onContinueSingle { actions.onContinueGeneration = { onContinueSingle(msg) } }
         actions.onQuote = onQuote
-        if let onToggleBookmark {
-            actions.onToggleBookmark = { onToggleBookmark(msg) }
-        }
-        if let onForkConversation {
-            actions.onForkConversation = { onForkConversation(msg) }
-        }
-        if let onDeleteMessage {
-            actions.onDeleteMessage = { onDeleteMessage(msg) }
-        }
+        if let onToggleBookmark { actions.onToggleBookmark = { onToggleBookmark(msg) } }
+        if let onForkConversation { actions.onForkConversation = { onForkConversation(msg) } }
+        if let onDeleteMessage { actions.onDeleteMessage = { onDeleteMessage(msg) } }
         return actions
     }
 
-    @ViewBuilder
     private func singleModelCard(_ msg: ChatMessage, compactPadding: Bool = false) -> some View {
         let theme = preferences.accentTheme
+        let isOutdatedSynthesis = msg.isSynthesis && !ArenaSynthesis.isCurrent(msg, in: messages)
 
-        VStack(alignment: .leading, spacing: DS.Spacing.sm) {
+        return VStack(alignment: .leading, spacing: DS.Spacing.sm) {
             // Identity header
             HStack(spacing: DS.Spacing.xs) {
                 Circle()
@@ -314,7 +292,7 @@ struct ArenaComparisonGroupView: View {
                 }
             }
 
-            if msg.isSynthesis, !ArenaSynthesis.isCurrent(msg, in: messages) {
+            if isOutdatedSynthesis {
                 Text("原答案已更新，此汇总已过期，不会用于后续上下文。请重新汇总。")
                     .font(.caption)
                     .foregroundStyle(DS.StatusText.warning)
@@ -328,12 +306,7 @@ struct ArenaComparisonGroupView: View {
                 actions: cardActions(for: msg)
             )
             .environment(\.arenaReasoningExpanded, sideBySideLayout ? syncedReasoningExpanded : nil)
-            .environment(\.onToggleArenaReasoning, sideBySideLayout && syncedReasoningExpanded != nil ? {
-                DS.Motion.withAccessibleAnimation(.snappy(duration: 0.25)) {
-                    let current = syncedReasoningExpanded ?? !preferences.autoCollapseReasoning
-                    syncedReasoningExpanded = !current
-                }
-            } : nil)
+            .environment(\.onToggleArenaReasoning, sideBySideLayout && syncedReasoningExpanded != nil ? { toggleSyncedReasoning() } : nil)
 
             Divider().opacity(0.45)
 
@@ -350,7 +323,7 @@ struct ArenaComparisonGroupView: View {
             .buttonStyle(.bordered)
             .controlSize(.small)
             .fixedSize(horizontal: true, vertical: false)
-            .disabled(isGenerating || (msg.isSynthesis && (!ArenaSynthesis.isComplete(msg) || !ArenaSynthesis.isCurrent(msg, in: messages))))
+            .disabled(isGenerating || (msg.isSynthesis && (!ArenaSynthesis.isComplete(msg) || isOutdatedSynthesis)))
 
             if msg.isSelectedInGroup, ArenaSynthesis.isComplete(msg) {
                 let rationaleButton = Button("记录采纳理由") { decision = ArenaDecision.capture(selected: msg, peers: messages) }

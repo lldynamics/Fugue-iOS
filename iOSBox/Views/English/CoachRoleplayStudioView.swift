@@ -79,10 +79,7 @@ struct CoachRoleplayStudioView: View {
             .sheet(isPresented: $controller.showQuickKeySetup) {
                 QuickKeySetupSheet()
             }
-            .alert(
-                "操作提示",
-                isPresented: Binding(get: { controller.errorMessage != nil }, set: { if !$0 { controller.errorMessage = nil } })
-            ) {
+            .alert("操作提示", isPresented: isPresent(\.errorMessage)) {
                 Button("好", role: .cancel) { controller.errorMessage = nil }
             } message: {
                 Text(controller.errorMessage ?? "")
@@ -108,14 +105,7 @@ struct CoachRoleplayStudioView: View {
             .onDisappear {
                 controller.handleDisappear()
             }
-            .alert(
-                "AI 复盘未完成",
-                isPresented: Binding(
-                    get: { controller.reviewFailurePrompt != nil },
-                    set: { if !$0 { controller.reviewFailurePrompt = nil } }
-                ),
-                presenting: controller.reviewFailurePrompt
-            ) { failure in
+            .alert("AI 复盘未完成", isPresented: isPresent(\.reviewFailurePrompt), presenting: controller.reviewFailurePrompt) { failure in
                 Button("重试复盘") {
                     controller.reviewFailurePrompt = nil
                     controller.finishPractice(archive: failure.archiveAfterReview, in: modelContext) { dismiss() }
@@ -182,20 +172,10 @@ struct CoachRoleplayStudioView: View {
                         HStack(spacing: 6) {
                             ForEach(lesson.chunks) { chunk in
                                 let used = lesson.activatedPhrases.contains { $0.caseInsensitiveCompare(chunk.phrase) == .orderedSame }
-                                Button {
-                                    controller.speakText(chunk.phrase)
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: used ? "checkmark.circle.fill" : "circle.dashed")
-                                            .font(.caption2)
-                                        Text(chunk.phrase)
-                                            .font(.caption.weight(.semibold))
-                                    }
-                                    .foregroundStyle(used ? DS.AccentTheme.teal.readableText : .primary)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(used ? DS.AccentTheme.teal.softFill : DS.Surface.card, in: Capsule())
-                                    .overlay(Capsule().strokeBorder(DS.Surface.hairline, lineWidth: 1))
+                                Button { controller.speakText(chunk.phrase) } label: {
+                                    phraseChip(icon: used ? "checkmark.circle.fill" : "circle.dashed", text: chunk.phrase,
+                                               foreground: used ? DS.AccentTheme.teal.readableText : .primary,
+                                               fill: used ? DS.AccentTheme.teal.softFill : DS.Surface.card, bordered: true)
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -225,16 +205,12 @@ struct CoachRoleplayStudioView: View {
                                     }
                                 }
                             } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: outcome.recalled == true ? "checkmark.circle.fill" : "sparkles")
-                                        .font(.caption2)
-                                    Text(outcome.expression)
-                                        .font(.caption.weight(.semibold))
-                                }
-                                .foregroundStyle(outcome.recalled == true ? DS.AccentTheme.teal.readableText : controller.theme.readableText)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(outcome.recalled == true ? DS.AccentTheme.teal.softFill : controller.theme.softFill, in: Capsule())
+                                phraseChip(
+                                    icon: outcome.recalled == true ? "checkmark.circle.fill" : "sparkles",
+                                    text: outcome.expression,
+                                    foreground: outcome.recalled == true ? DS.AccentTheme.teal.readableText : controller.theme.readableText,
+                                    fill: outcome.recalled == true ? DS.AccentTheme.teal.softFill : controller.theme.softFill
+                                )
                             }
                         }
                     }
@@ -444,115 +420,92 @@ struct CoachRoleplayStudioView: View {
             .padding(.horizontal, DS.Spacing.md)
             .padding(.bottom, DS.Spacing.xs)
         } else if controller.realtimeProviders.isEmpty {
-            VStack(alignment: .leading, spacing: DS.Spacing.sm) {
+            floatingDeckCard {
                 Text("未检测到支持实时音频的 OpenAI 或 Google Gemini 官方账号。你可以先切到「回合精练」用任意文本模型对话，或连接官方账号。")
-                    .font(.caption)
-                    .foregroundStyle(DS.Surface.inkSecondary)
+                    .font(.caption).foregroundStyle(DS.Surface.inkSecondary)
                 HStack(spacing: DS.Spacing.sm) {
-                    Button {
-                        controller.mode = .turnBased
-                    } label: {
-                        Text("改用回合精练")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.primary)
-                            .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
-                            .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        controller.showQuickKeySetup = true
-                    } label: {
-                        Text("连接语音账号")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(controller.theme.solidForeground)
-                            .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
-                            .background(controller.theme.solidFill, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
+                    deckCTAButton(foreground: .primary, fill: DS.Surface.subtle) { controller.mode = .turnBased } label: { Text("改用回合精练") }
+                    deckCTAButton(foreground: controller.theme.solidForeground, fill: controller.theme.solidFill) { controller.showQuickKeySetup = true } label: { Text("连接语音账号") }
                 }
             }
-            .padding(DS.Spacing.md)
-            .dsFloatingIsland(cornerRadius: DS.Radius.island)
-            .padding(.horizontal, DS.Spacing.md)
-            .padding(.bottom, DS.Spacing.xs)
         } else {
-            VStack(alignment: .leading, spacing: DS.Spacing.sm) {
+            floatingDeckCard {
                 RealtimeModelDiscoveryPicker(providers: controller.providers, selectedProviderID: $controller.realtimeProviderID)
                 if let provider = controller.selectedRealtimeProvider {
                     let chosenModel = RealtimeModelDiscoveryPicker.resolvedModelID(for: provider)
-                    Button {
+                    deckCTAButton(font: .subheadline.weight(.bold), foreground: controller.theme.solidForeground, fill: controller.theme.solidFill, minHeight: 46) {
                         controller.startRealtimeCall(provider: provider)
-                    } label: {
-                        Label("发起实时语音陪练", systemImage: "waveform.and.mic")
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(controller.theme.solidForeground)
-                            .frame(maxWidth: .infinity, minHeight: 46)
-                            .background(controller.theme.solidFill, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(chosenModel.isEmpty)
-                    .accessibilityIdentifier("practice.start")
+                    } label: { Label("发起实时语音陪练", systemImage: "waveform.and.mic") }
+                        .disabled(chosenModel.isEmpty)
+                        .accessibilityIdentifier("practice.start")
                 }
             }
-            .padding(DS.Spacing.md)
-            .dsFloatingIsland(cornerRadius: DS.Radius.island)
-            .padding(.horizontal, DS.Spacing.md)
-            .padding(.bottom, DS.Spacing.xs)
         }
     }
 
     private var turnBasedComposer: some View {
         VStack(spacing: 6) {
             if let err = controller.speech.speechError {
-                Text(err)
-                    .font(.caption2)
-                    .foregroundStyle(DS.StatusText.warning)
+                Text(err).font(.caption2).foregroundStyle(DS.StatusText.warning)
             }
             if controller.pendingTurn != nil && !controller.isSending {
-                Button("重试上一轮回复") {
-                    controller.sendTurnBasedUtterance(in: modelContext)
-                }
-                .buttonStyle(.bordered)
+                Button("重试上一轮回复") { controller.sendTurnBasedUtterance(in: modelContext) }
+                    .buttonStyle(.bordered)
             }
             HStack(alignment: .bottom, spacing: DS.Spacing.sm) {
-                Button {
-                    controller.toggleTurnRecording()
-                } label: {
-                    Image(systemName: controller.speech.isRecording ? "stop.circle.fill" : "mic.circle.fill")
-                        .font(.system(size: 32))
-                        .foregroundStyle(controller.speech.isRecording ? Color.red : controller.theme.solidFill)
-                        .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
-                }
-                .buttonStyle(.plain)
-                .disabled(controller.isSending || controller.pendingTurn != nil)
-                .accessibilityLabel(controller.speech.isRecording ? String(localized: "停止录音") : String(localized: "开口回答"))
+                composerCircleButton(
+                    systemImage: controller.speech.isRecording ? "stop.circle.fill" : "mic.circle.fill", size: 32,
+                    tint: controller.speech.isRecording ? Color.red : controller.theme.solidFill,
+                    disabled: controller.isSending || controller.pendingTurn != nil,
+                    accessibilityLabel: controller.speech.isRecording ? String(localized: "停止录音") : String(localized: "开口回答")
+                ) { controller.toggleTurnRecording() }
 
                 TextField("开口说或输入外语回答…", text: $controller.draftInput, axis: .vertical)
                     .disabled(controller.pendingTurn != nil)
-                    .textInputAutocapitalization(.sentences)
-                    .lineLimit(1...4)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
+                    .textInputAutocapitalization(.sentences).lineLimit(1...4)
+                    .padding(.horizontal, 12).padding(.vertical, 9)
                     .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
 
-                Button {
-                    controller.sendTurnBasedUtterance(in: modelContext)
-                } label: {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 31))
-                        .foregroundStyle(controller.canSendTurn ? controller.theme.solidFill : Color.secondary.opacity(0.32))
-                        .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
-                }
-                .buttonStyle(.plain)
-                .disabled(!controller.canSendTurn)
-                .accessibilityLabel("发送回答")
+                composerCircleButton(
+                    systemImage: "arrow.up.circle.fill", size: 31,
+                    tint: controller.canSendTurn ? controller.theme.solidFill : Color.secondary.opacity(0.32),
+                    disabled: !controller.canSendTurn, accessibilityLabel: String(localized: "发送回答")
+                ) { controller.sendTurnBasedUtterance(in: modelContext) }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 10).padding(.vertical, 6)
             .dsFloatingIsland(cornerRadius: DS.Radius.island)
-            .padding(.horizontal, DS.Spacing.md)
-            .padding(.bottom, DS.Spacing.xs)
+            .padding(.horizontal, DS.Spacing.md).padding(.bottom, DS.Spacing.xs)
         }
+    }
+
+    private func isPresent<T>(_ keyPath: ReferenceWritableKeyPath<CoachRoleplayController, T?>) -> Binding<Bool> {
+        Binding(get: { controller[keyPath: keyPath] != nil }, set: { if !$0 { controller[keyPath: keyPath] = nil } })
+    }
+
+    private func phraseChip(icon: String, text: String, foreground: Color, fill: Color, bordered: Bool = false) -> some View {
+        HStack(spacing: 4) { Image(systemName: icon).font(.caption2); Text(text).font(.caption.weight(.semibold)) }
+            .foregroundStyle(foreground).padding(.horizontal, 10).padding(.vertical, 5).background(fill, in: Capsule())
+            .overlay { if bordered { Capsule().strokeBorder(DS.Surface.hairline, lineWidth: 1) } }
+    }
+
+    private func deckCTAButton<Label: View>(font: Font = .caption.weight(.bold), foreground: Color, fill: Color, minHeight: CGFloat = DS.TouchTarget.minimum,
+                                            action: @escaping () -> Void, @ViewBuilder label: () -> Label) -> some View {
+        Button(action: action) {
+            label().font(font).foregroundStyle(foreground).frame(maxWidth: .infinity, minHeight: minHeight)
+                .background(fill, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+        }.buttonStyle(.plain)
+    }
+
+    private func floatingDeckCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: DS.Spacing.sm, content: content)
+            .padding(DS.Spacing.md).dsFloatingIsland(cornerRadius: DS.Radius.island)
+            .padding(.horizontal, DS.Spacing.md).padding(.bottom, DS.Spacing.xs)
+    }
+
+    private func composerCircleButton(systemImage: String, size: CGFloat, tint: Color, disabled: Bool, accessibilityLabel: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage).font(.system(size: size)).foregroundStyle(tint)
+                .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+        }.buttonStyle(.plain).disabled(disabled).accessibilityLabel(accessibilityLabel)
     }
 }

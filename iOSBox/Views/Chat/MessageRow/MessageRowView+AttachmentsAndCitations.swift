@@ -35,36 +35,11 @@ extension MessageRowView {
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(theme.readableText)
 
-                                if meta.isExcludedFromContext {
-                                    Text("· 已移出上下文")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-
-                                if meta.isBookmarked {
-                                    Image(systemName: "bookmark.fill")
-                                        .font(.caption2)
-                                        .foregroundStyle(DS.StatusText.warning)
-                                }
+                                userStatusBadges(meta: meta, showsDotPrefix: true)
 
                                 Spacer(minLength: 4)
 
-                                if branchSiblings.count > 1, let onSwitchBranch = actions.onSwitchBranch {
-                                    branchPager(
-                                        current: currentBranchIdx,
-                                        total: branchSiblings.count,
-                                        onPrev: {
-                                            if currentBranchIdx > 0 {
-                                                onSwitchBranch(branchSiblings[currentBranchIdx - 1])
-                                            }
-                                        },
-                                        onNext: {
-                                            if currentBranchIdx + 1 < branchSiblings.count {
-                                                onSwitchBranch(branchSiblings[currentBranchIdx + 1])
-                                            }
-                                        }
-                                    )
-                                }
+                                userBranchPager(branchSiblings: branchSiblings, currentBranchIdx: currentBranchIdx)
                             }
 
                             if !message.content.isEmpty {
@@ -165,35 +140,8 @@ extension MessageRowView {
                         }
 
                         HStack(spacing: DS.Spacing.sm) {
-                            if meta.isExcludedFromContext {
-                                Text("已移出上下文")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-
-                            if meta.isBookmarked {
-                                Image(systemName: "bookmark.fill")
-                                    .font(.caption2)
-                                    .foregroundStyle(DS.StatusText.warning)
-                            }
-
-                            if branchSiblings.count > 1, let onSwitchBranch = actions.onSwitchBranch {
-                                branchPager(
-                                    current: currentBranchIdx,
-                                    total: branchSiblings.count,
-                                    onPrev: {
-                                        if currentBranchIdx > 0 {
-                                            onSwitchBranch(branchSiblings[currentBranchIdx - 1])
-                                        }
-                                    },
-                                    onNext: {
-                                        if currentBranchIdx + 1 < branchSiblings.count {
-                                            onSwitchBranch(branchSiblings[currentBranchIdx + 1])
-                                        }
-                                    }
-                                )
-                            }
-
+                            userStatusBadges(meta: meta, showsDotPrefix: false)
+                            userBranchPager(branchSiblings: branchSiblings, currentBranchIdx: currentBranchIdx)
                             if showsPromptActions {
                                 userActionButtons(meta: meta, attachments: attachments)
                             }
@@ -385,6 +333,36 @@ extension MessageRowView {
                 .hoverEffect(.highlight)
                 .accessibilityLabel(String(localized: "预览文档 \(doc.fileName)"))
             }
+        }
+    }
+
+    @ViewBuilder
+    private func userStatusBadges(meta: AssistanceMetadata, showsDotPrefix: Bool) -> some View {
+        if meta.isExcludedFromContext {
+            (showsDotPrefix ? Text("· 已移出上下文") : Text("已移出上下文"))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        if meta.isBookmarked {
+            Image(systemName: "bookmark.fill")
+                .font(.caption2)
+                .foregroundStyle(DS.StatusText.warning)
+        }
+    }
+
+    @ViewBuilder
+    private func userBranchPager(branchSiblings: [ChatMessage], currentBranchIdx: Int) -> some View {
+        if branchSiblings.count > 1, let onSwitchBranch = actions.onSwitchBranch {
+            branchPager(
+                current: currentBranchIdx,
+                total: branchSiblings.count,
+                onPrev: {
+                    if currentBranchIdx > 0 { onSwitchBranch(branchSiblings[currentBranchIdx - 1]) }
+                },
+                onNext: {
+                    if currentBranchIdx + 1 < branchSiblings.count { onSwitchBranch(branchSiblings[currentBranchIdx + 1]) }
+                }
+            )
         }
     }
 }

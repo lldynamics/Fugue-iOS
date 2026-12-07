@@ -237,11 +237,7 @@ extension ProviderDetailView {
                 ForEach(provider.customHeaders) { header in
                     HStack(spacing: 10) {
                         Button {
-                            editingHeaderID = header.id
-                            newHeaderKey = header.key
-                            newHeaderValue = header.isSecret ? "" : header.value
-                            newHeaderIsSecret = header.isSecret
-                            showHeaderEditorSheet = true
+                            openHeaderEditor(header)
                         } label: {
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 4) {
@@ -291,11 +287,7 @@ extension ProviderDetailView {
                 }
 
                 Button {
-                    editingHeaderID = nil
-                    newHeaderKey = ""
-                    newHeaderValue = ""
-                    newHeaderIsSecret = false
-                    showHeaderEditorSheet = true
+                    openHeaderEditor()
                 } label: {
                     Label("添加自定义 HTTP Header", systemImage: "plus.circle")
                         .font(.footnote)
@@ -487,11 +479,7 @@ extension ProviderDetailView {
             let _ = cooldownTick
             if onVerifiedModel == nil, !apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 let primaryLabel = ProviderConnectionSettingsStore.shared.keyLabel(for: apiKeyInput, providerID: provider.id)
-                let primaryCooling = APIKeyPoolRouter.shared.remainingCooldownSeconds(
-                    key: apiKeyInput,
-                    protocolType: provider.protocolType,
-                    baseURL: provider.baseURL
-                )
+                let primaryCooling = cooldownSeconds(for: apiKeyInput)
                 if primaryLabel != nil || primaryCooling != nil {
                     HStack(spacing: 8) {
                         if let primaryLabel {
@@ -503,12 +491,7 @@ extension ProviderDetailView {
                                 .foregroundStyle(.orange)
                             Spacer()
                             Button("解除冷却") {
-                                APIKeyPoolRouter.shared.markHealthy(
-                                    key: apiKeyInput,
-                                    protocolType: provider.protocolType,
-                                    baseURL: provider.baseURL
-                                )
-                                cooldownTick &+= 1
+                                clearCooldown(for: apiKeyInput)
                             }
                             .font(.caption2)
                             .buttonStyle(.borderless)
@@ -521,11 +504,7 @@ extension ProviderDetailView {
                 ForEach(Array(extraAPIKeys.enumerated()), id: \.offset) { idx, extraKey in
                     let digest = ProviderConnectionSettingsStore.keyDigest(for: extraKey)
                     let customLabel = ProviderConnectionSettingsStore.shared.keyLabel(for: extraKey, providerID: provider.id)
-                    let coolingSecs = APIKeyPoolRouter.shared.remainingCooldownSeconds(
-                        key: extraKey,
-                        protocolType: provider.protocolType,
-                        baseURL: provider.baseURL
-                    )
+                    let coolingSecs = cooldownSeconds(for: extraKey)
                     HStack(spacing: 8) {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
@@ -550,16 +529,9 @@ extension ProviderDetailView {
                             ProgressView().controlSize(.mini)
                         }
                         if coolingSecs != nil {
-                            Button("恢复") {
-                                APIKeyPoolRouter.shared.markHealthy(
-                                    key: extraKey,
-                                    protocolType: provider.protocolType,
-                                    baseURL: provider.baseURL
-                                )
-                                cooldownTick &+= 1
-                            }
-                            .font(.caption2)
-                            .buttonStyle(.borderless)
+                            Button("恢复") { clearCooldown(for: extraKey) }
+                                .font(.caption2)
+                                .buttonStyle(.borderless)
                         }
                         Menu {
                             if activeProbeSpec != nil {
@@ -570,8 +542,7 @@ extension ProviderDetailView {
                                 }
                             }
                             Button {
-                                keyLabelDraft = customLabel ?? ""
-                                editingLabelKeyRaw = extraKey
+                                openKeyLabelEditor(for: extraKey, existingLabel: customLabel)
                             } label: {
                                 Label("设置备注标签…", systemImage: "tag")
                             }
@@ -581,14 +552,7 @@ extension ProviderDetailView {
                                 Label("提升为主 Key", systemImage: "arrow.up.circle")
                             }
                             if coolingSecs != nil {
-                                Button {
-                                    APIKeyPoolRouter.shared.markHealthy(
-                                        key: extraKey,
-                                        protocolType: provider.protocolType,
-                                        baseURL: provider.baseURL
-                                    )
-                                    cooldownTick &+= 1
-                                } label: {
+                                Button { clearCooldown(for: extraKey) } label: {
                                     Label("解除限流冷却", systemImage: "flame")
                                 }
                             }
@@ -621,8 +585,10 @@ extension ProviderDetailView {
                     if !apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         Spacer()
                         Button {
-                            keyLabelDraft = ProviderConnectionSettingsStore.shared.keyLabel(for: apiKeyInput, providerID: provider.id) ?? ""
-                            editingLabelKeyRaw = apiKeyInput
+                            openKeyLabelEditor(
+                                for: apiKeyInput,
+                                existingLabel: ProviderConnectionSettingsStore.shared.keyLabel(for: apiKeyInput, providerID: provider.id)
+                            )
                         } label: {
                             Text("主 Key 备注")
                                 .font(.caption)
@@ -664,5 +630,27 @@ extension ProviderDetailView {
                 Text("支持随时修改；若使用末尾带 # 的自定义网关地址可跳过自动拼接 /v1。")
             }
         }
+    }
+
+    private func cooldownSeconds(for key: String) -> Int? {
+        APIKeyPoolRouter.shared.remainingCooldownSeconds(key: key, protocolType: provider.protocolType, baseURL: provider.baseURL)
+    }
+
+    private func clearCooldown(for key: String) {
+        APIKeyPoolRouter.shared.markHealthy(key: key, protocolType: provider.protocolType, baseURL: provider.baseURL)
+        cooldownTick &+= 1
+    }
+
+    private func openHeaderEditor(_ header: CustomHeader? = nil) {
+        editingHeaderID = header?.id
+        newHeaderKey = header?.key ?? ""
+        newHeaderValue = header.map { $0.isSecret ? "" : $0.value } ?? ""
+        newHeaderIsSecret = header?.isSecret ?? false
+        showHeaderEditorSheet = true
+    }
+
+    private func openKeyLabelEditor(for key: String, existingLabel: String?) {
+        keyLabelDraft = existingLabel ?? ""
+        editingLabelKeyRaw = key
     }
 }

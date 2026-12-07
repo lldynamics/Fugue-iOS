@@ -306,52 +306,37 @@ struct PadCommandPaletteSheet: View {
                             Section("最近对话") {
                                 ForEach(filteredConversations) { chat in
                                     let chatItem = PaletteItem.conversation(chat.id)
-                                    let isHighlighted = activeItem == chatItem
-                                    Button {
-                                        execute(chatItem)
-                                    } label: {
-                                        HStack(spacing: DS.Spacing.sm) {
-                                            AssistantEmojiIcon(emoji: chat.assistantEmoji, font: .subheadline)
-                                                .frame(width: 28, height: 28)
-                                                .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                Text(verbatim: ChatDraftStore.shared.previews[chat.id]?.heading(for: chat) ?? chat.title)
-                                                    .font(.subheadline.weight(.medium))
-                                                    .foregroundStyle(.primary)
-                                                    .lineLimit(1)
-                                                if ChatDraftStore.shared.previews[chat.id]?.summary != nil {
-                                                    Text("草稿")
-                                                        .font(.caption)
-                                                        .foregroundStyle(.secondary)
-                                                }
-                                                if let tag = chat.folderTag, !tag.isEmpty {
-                                                    Text(verbatim: tag)
-                                                        .font(.caption2)
-                                                        .foregroundStyle(.secondary)
-                                                }
-                                            }
-                                            Spacer()
-                                            Text(chat.updatedAt, style: .relative)
+                                    paletteItemRow(
+                                        chatItem,
+                                        title: ChatDraftStore.shared.previews[chat.id]?.heading(for: chat) ?? chat.title
+                                    ) {
+                                        AssistantEmojiIcon(emoji: chat.assistantEmoji, font: .subheadline)
+                                            .frame(width: 28, height: 28)
+                                            .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
+                                    } subtitle: {
+                                        if ChatDraftStore.shared.previews[chat.id]?.summary != nil {
+                                            Text("草稿")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        if let tag = chat.folderTag, !tag.isEmpty {
+                                            Text(verbatim: tag)
                                                 .font(.caption2)
                                                 .foregroundStyle(.secondary)
                                         }
-                                        .frame(minHeight: DS.TouchTarget.minimum)
-                                        .contentShape(Rectangle())
+                                    } trailing: {
+                                        Text(chat.updatedAt, style: .relative)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
                                     }
-                                    .buttonStyle(.plain)
-                                    .hoverEffect(.highlight)
                                     .contextMenu {
                                         if UIApplication.shared.supportsMultipleScenes {
-                                            Button {
-                                                openInNewWindow(chatItem)
-                                            } label: {
+                                            Button { openInNewWindow(chatItem) } label: {
                                                 Label("在新窗口中打开", systemImage: "uiwindow.split.2x1")
                                             }
                                         }
                                     }
-                                    .listRowBackground(isHighlighted ? theme.softFill : DS.Surface.card)
                                     .accessibilityIdentifier("commandPalette.conversation.\(chat.id)")
-                                    .id(chatItem.id)
                                 }
                             }
                         }
@@ -360,42 +345,24 @@ struct PadCommandPaletteSheet: View {
                             Section("书架") {
                                 ForEach(filteredBooks) { book in
                                     let bookItem = PaletteItem.book(book.id)
-                                    let isHighlighted = activeItem == bookItem
-                                    Button {
-                                        execute(bookItem)
-                                    } label: {
-                                        HStack(spacing: DS.Spacing.sm) {
-                                            DSIconTile(systemImage: "text.book.closed.fill", tint: theme.readableText, size: 28, cornerRadius: DS.Radius.xs)
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                Text(verbatim: book.title)
-                                                    .font(.subheadline.weight(.medium))
-                                                    .foregroundStyle(.primary)
-                                                    .lineLimit(1)
-                                                Text("共 \(book.chapterTitles.count) 节")
-                                                    .font(.caption2)
-                                                    .foregroundStyle(.secondary)
-                                            }
-                                            Spacer()
-                                            Text("继续阅读")
-                                                .font(.caption.weight(.medium))
-                                                .foregroundStyle(theme.readableText)
-                                        }
-                                        .frame(minHeight: DS.TouchTarget.minimum)
-                                        .contentShape(Rectangle())
+                                    paletteItemRow(bookItem, title: book.title) {
+                                        DSIconTile(systemImage: "text.book.closed.fill", tint: theme.readableText, size: 28, cornerRadius: DS.Radius.xs)
+                                    } subtitle: {
+                                        Text("共 \(book.chapterTitles.count) 节")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    } trailing: {
+                                        Text("继续阅读")
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(theme.readableText)
                                     }
-                                    .buttonStyle(.plain)
-                                    .hoverEffect(.highlight)
                                     .contextMenu {
                                         if UIApplication.shared.supportsMultipleScenes {
-                                            Button {
-                                                _ = openInNewWindow(bookItem)
-                                            } label: {
+                                            Button { _ = openInNewWindow(bookItem) } label: {
                                                 Label("在新窗口中打开阅读", systemImage: "uiwindow.split.2x1")
                                             }
                                         }
                                     }
-                                    .listRowBackground(isHighlighted ? theme.softFill : DS.Surface.card)
-                                    .id(bookItem.id)
                                 }
                             }
                         }
@@ -403,39 +370,22 @@ struct PadCommandPaletteSheet: View {
                         if !filteredPresets.isEmpty {
                             Section("助手预设") {
                                 ForEach(filteredPresets) { preset in
-                                    let presetItem = PaletteItem.preset(preset.id)
-                                    let isHighlighted = activeItem == presetItem
-                                    Button {
-                                        execute(presetItem)
-                                    } label: {
-                                        HStack(spacing: DS.Spacing.sm) {
-                                            AssistantEmojiIcon(emoji: preset.iconEmoji, font: .subheadline)
-                                                .frame(width: 28, height: 28)
-                                                .background(theme.softFill, in: RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                Text(verbatim: preset.name)
-                                                    .font(.subheadline.weight(.medium))
-                                                    .foregroundStyle(.primary)
-                                                    .lineLimit(1)
-                                                if !preset.subtitle.isEmpty {
-                                                    Text(verbatim: preset.subtitle)
-                                                        .font(.caption2)
-                                                        .foregroundStyle(.secondary)
-                                                        .lineLimit(1)
-                                                }
-                                            }
-                                            Spacer()
-                                            Text("对话")
-                                                .font(.caption.weight(.medium))
-                                                .foregroundStyle(theme.readableText)
+                                    paletteItemRow(PaletteItem.preset(preset.id), title: preset.name) {
+                                        AssistantEmojiIcon(emoji: preset.iconEmoji, font: .subheadline)
+                                            .frame(width: 28, height: 28)
+                                            .background(theme.softFill, in: RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
+                                    } subtitle: {
+                                        if !preset.subtitle.isEmpty {
+                                            Text(verbatim: preset.subtitle)
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
                                         }
-                                        .frame(minHeight: DS.TouchTarget.minimum)
-                                        .contentShape(Rectangle())
+                                    } trailing: {
+                                        Text("对话")
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(theme.readableText)
                                     }
-                                    .buttonStyle(.plain)
-                                    .hoverEffect(.highlight)
-                                    .listRowBackground(isHighlighted ? theme.softFill : DS.Surface.card)
-                                    .id(presetItem.id)
                                 }
                             }
                         }
@@ -443,42 +393,25 @@ struct PadCommandPaletteSheet: View {
                         if !filteredPersonas.isEmpty {
                             Section("好友") {
                                 ForEach(filteredPersonas) { profile in
-                                    let personaItem = PaletteItem.persona(profile.id)
-                                    let isHighlighted = activeItem == personaItem
                                     let member = try? profile.member()
-                                    Button {
-                                        execute(personaItem)
-                                    } label: {
-                                        HStack(spacing: DS.Spacing.sm) {
-                                            if let member {
-                                                PersonaAvatar(identity: PersonaByline(member), size: 28)
-                                            } else {
-                                                DSIconTile(systemImage: "person.fill", tint: theme.readableText, size: 28, cornerRadius: DS.Radius.xs)
-                                            }
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                Text(verbatim: profile.name)
-                                                    .font(.subheadline.weight(.medium))
-                                                    .foregroundStyle(.primary)
-                                                    .lineLimit(1)
-                                                if let title = member?.title, !title.isEmpty {
-                                                    Text(verbatim: title)
-                                                        .font(.caption2)
-                                                        .foregroundStyle(.secondary)
-                                                        .lineLimit(1)
-                                                }
-                                            }
-                                            Spacer()
-                                            Text("私聊")
-                                                .font(.caption.weight(.medium))
-                                                .foregroundStyle(theme.readableText)
+                                    paletteItemRow(PaletteItem.persona(profile.id), title: profile.name) {
+                                        if let member {
+                                            PersonaAvatar(identity: PersonaByline(member), size: 28)
+                                        } else {
+                                            DSIconTile(systemImage: "person.fill", tint: theme.readableText, size: 28, cornerRadius: DS.Radius.xs)
                                         }
-                                        .frame(minHeight: DS.TouchTarget.minimum)
-                                        .contentShape(Rectangle())
+                                    } subtitle: {
+                                        if let title = member?.title, !title.isEmpty {
+                                            Text(verbatim: title)
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                    } trailing: {
+                                        Text("私聊")
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(theme.readableText)
                                     }
-                                    .buttonStyle(.plain)
-                                    .hoverEffect(.highlight)
-                                    .listRowBackground(isHighlighted ? theme.softFill : DS.Surface.card)
-                                    .id(personaItem.id)
                                 }
                             }
                         }
@@ -674,6 +607,37 @@ struct PadCommandPaletteSheet: View {
         case .usage: return "⌘5"
         case .settings: return "⌘,"
         }
+    }
+
+    private func paletteItemRow<Leading: View, Subtitle: View, Trailing: View>(
+        _ item: PaletteItem,
+        title: String,
+        @ViewBuilder leading: () -> Leading,
+        @ViewBuilder subtitle: () -> Subtitle,
+        @ViewBuilder trailing: () -> Trailing
+    ) -> some View {
+        Button {
+            execute(item)
+        } label: {
+            HStack(spacing: DS.Spacing.sm) {
+                leading()
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: title)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    subtitle()
+                }
+                Spacer()
+                trailing()
+            }
+            .frame(minHeight: DS.TouchTarget.minimum)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .listRowBackground(activeItem == item ? theme.softFill : DS.Surface.card)
+        .id(item.id)
     }
 
     private func commandRow(

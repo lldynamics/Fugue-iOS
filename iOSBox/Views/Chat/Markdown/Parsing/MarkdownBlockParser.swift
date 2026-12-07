@@ -37,12 +37,13 @@ enum MarkdownBlockParser {
     /// the exact same `[MarkdownBlock]` output as `parse(_:)`.
     static func parseStreaming(_ source: String) -> [MarkdownBlock] {
         guard !source.isEmpty else { return [] }
-        guard source.count >= streamingIncrementalThreshold else {
+        guard source.index(source.startIndex, offsetBy: streamingIncrementalThreshold, limitedBy: source.endIndex) != nil else {
             return parse(source)
         }
 
         if let cached = streamingCache.matchLongestPrefix(for: source) {
-            let tailStart = source.index(source.startIndex, offsetBy: cached.committedPrefix.count)
+            // The cache matches the original UTF-8 bytes, and every checkpoint ends after a newline.
+            let tailStart = source.utf8.index(source.utf8.startIndex, offsetBy: cached.committedPrefix.utf8.count)
             let tail = String(source[tailStart...])
             let result = parseWithCheckpoint(tail, initialRemainingTableCells: cached.remainingTableCells)
             if let cpEnd = result.checkpointEndIndex, cpEnd > tail.startIndex {

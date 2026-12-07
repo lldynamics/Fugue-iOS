@@ -259,7 +259,7 @@ final class PhaseOneTests: XCTestCase {
     func testBackupRoundTripsSynthesisAndIndependentLedgerWithoutDuplicates() async throws {
         let p = provider(), c = conversation(provider: p), engine = successfulEngine()
         let (gid, _) = arena(c)
-        engine.arena.synthesize(groupID: gid, target: c.primaryTarget!, in: c, providers: [p], context: context)
+        _ = engine.arena.synthesize(groupID: gid, target: c.primaryTarget!, in: c, providers: [p], context: context)
         try await waitForCompletion(engine, c)
         let archive = try BackupService.decode(BackupService.encode(BackupService.makeArchive(context: context)))
         let schema = Schema(versionedSchema: CurrentSchema.self)

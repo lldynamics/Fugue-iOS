@@ -86,6 +86,25 @@ final class PadWorkspaceLayoutTests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any)["chat.inspectorPanel"].exists)
     }
 
+    func testReadingCodePreviewUsesCurrentWidthAfterRotation() {
+        launch(["-ui-test-reading-code-preview"])
+        openChat("山路手记")
+        let preview = app.buttons["预览"].firstMatch
+        let dockedClose = app.buttons["artifact.docked.close"]
+        let sheetClose = app.navigationBars["HTML"].buttons["关闭"]
+        for orientation in [UIDeviceOrientation.landscapeLeft, .portrait, .landscapeLeft] {
+            XCUIDevice.shared.orientation = orientation
+            XCTAssertTrue(preview.wait(for: \.isHittable, toEqual: true, timeout: 8))
+            let stage = app.navigationBars["山路手记"]
+            XCTAssertTrue(stage.exists)
+            let close = stage.frame.width >= 880 ? dockedClose : sheetClose
+            preview.tap()
+            XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 6))
+            close.tap()
+            XCTAssertTrue(close.waitForNonExistence(timeout: 6))
+        }
+    }
+
     func testAppearanceSurvivesRotation() {
         launch()
         app.openWorkspaceSettings()
@@ -147,18 +166,30 @@ final class PadWorkspaceLayoutTests: XCTestCase {
         menu.tap()
         app.buttons["沉浸阅读"].firstMatch.tap()
         XCTAssertTrue(input.waitForNonExistence(timeout: 5))
+        let modelButtons = app.buttons.matching(identifier: "chatComposer.model")
+        XCTAssertEqual(modelButtons.count, 1)
+        XCTAssertTrue(modelButtons.element.isHittable)
     }
 
     func testDockedInspectorSwitchesOverviewOutlineAndSettingsTabs() {
         launch(["-ui-test-source-layout", "-iosbox.pref.simpleDailyMode", "NO"])
         openChat("山路手记")
 
-        let inspectorToggle = app.buttons["chat.inspector"]
+        let navigationBar = app.navigationBars["山路手记"]
+        let inspectorToggle = navigationBar.buttons["chat.inspector"]
+        let more = navigationBar.buttons["更多操作"]
         XCTAssertTrue(inspectorToggle.waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertTrue(more.isHittable)
+        for button in [inspectorToggle, more] {
+            XCTAssertGreaterThanOrEqual(button.frame.width, 43.5)
+            XCTAssertGreaterThanOrEqual(button.frame.height, 43.5)
+        }
+        XCTAssertLessThanOrEqual(inspectorToggle.frame.maxX, more.frame.minX + 0.5)
         inspectorToggle.tap()
 
         let panel = app.descendants(matching: .any)["chat.inspectorPanel"]
         XCTAssertTrue(panel.waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertTrue(inspectorToggle.isSelected)
 
         // Default tab is Overview
         let outlineTab = panel.buttons["目录"]
@@ -195,6 +226,7 @@ final class PadWorkspaceLayoutTests: XCTestCase {
         // Close docked inspector
         panel.buttons["关闭"].tap()
         XCTAssertTrue(panel.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(inspectorToggle.isSelected)
     }
 
     func testSettingsDirectorySearchAndScopedToolbarActions() {

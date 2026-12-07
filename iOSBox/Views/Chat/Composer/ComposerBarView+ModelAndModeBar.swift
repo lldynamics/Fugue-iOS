@@ -57,9 +57,7 @@ struct ChatStartModeMenu: View {
                 if preferences.showsGroupChat, let onOpenGroup {
                     Button(action: onOpenGroup) { Label("圆桌群聊", systemImage: "person.3") }
                 }
-                if !preferences.simpleDailyMode {
-                    Button(action: onOpenOptions) { Label("请求选项", systemImage: "slider.horizontal.3") }
-                }
+                Button(action: onOpenOptions) { Label("请求选项", systemImage: "slider.horizontal.3") }
             } label: {
                 HStack(spacing: DS.Spacing.xs) {
                     Text("单聊")
@@ -162,12 +160,8 @@ extension ComposerBarView {
             let joined = names.joined(separator: String(localized: "、"))
             return String(localized: "\(joined) 未标记支持识图，图片可能被忽略或导致报错。")
         }
-        if let temp = temporaryTarget {
-            guard !temp.supportsVision else { return nil }
-            return String(localized: "当前模型「\(temp.modelDisplayName)」未标记支持识图，图片可能被忽略或导致报错（可在服务商页修改「识图」标记）。")
-        }
-        if conversation.assistanceSettings.automaticRouting { return nil }
-        guard let target = conversation.primaryTarget, !target.supportsVision else { return nil }
+        let singleTarget = temporaryTarget ?? (conversation.assistanceSettings.automaticRouting ? nil : conversation.primaryTarget)
+        guard let target = singleTarget, !target.supportsVision else { return nil }
         return String(localized: "当前模型「\(target.modelDisplayName)」未标记支持识图，图片可能被忽略或导致报错（可在服务商页修改「识图」标记）。")
     }
 
@@ -189,21 +183,20 @@ extension ComposerBarView {
         case off, search
     }
 
+    var usesNativeGrounding: Bool {
+        !conversation.isGroupMode && conversation.assistanceSettings.enableNativeGrounding
+    }
+
     var webMode: WebMode {
-        if requestOptions.useSearch || (!conversation.isGroupMode && conversation.assistanceSettings.enableNativeGrounding) {
-            return .search
-        }
-        return .off
+        requestOptions.useSearch || usesNativeGrounding ? .search : .off
     }
 
     var webModeTitle: String {
-        if requestOptions.useSearch && !conversation.isGroupMode && conversation.assistanceSettings.enableNativeGrounding {
+        if requestOptions.useSearch && usesNativeGrounding {
             return String(localized: "联网搜索 · 本次 + 原生联网 · 本会话")
         }
         if requestOptions.useSearch { return String(localized: "联网搜索 · 本次") }
-        if !conversation.isGroupMode && conversation.assistanceSettings.enableNativeGrounding {
-            return String(localized: "原生联网 · 本会话")
-        }
+        if usesNativeGrounding { return String(localized: "原生联网 · 本会话") }
         return String(localized: "联网")
     }
 
@@ -215,12 +208,20 @@ extension ComposerBarView {
         !conversation.isGroupMode && (!usesPhoneSingleComposer || (!needsModel && effectiveTarget != nil))
     }
 
+    var showsThinkingChip: Bool {
+        showSessionStatusChips && canShowThinkingControl && conversation.enableThinking
+    }
+
+    var showsAgentToolsChip: Bool {
+        showSessionStatusChips && !conversation.isArenaMode && !conversation.isGroupMode && conversation.assistanceSettings.enableAgentTools
+    }
+
     var hasActiveStatusChips: Bool {
         (!conversation.isGroupMode && requestOptions.temporaryTarget != nil)
             || (!isCapabilityDrawerOpen && webMode != .off)
-            || (showSessionStatusChips && canShowThinkingControl && conversation.enableThinking)
-            || (showSessionStatusChips && !conversation.isArenaMode && !conversation.isGroupMode && conversation.assistanceSettings.enableAgentTools)
-            || (requestOptions.omitMemory && conversation.assistanceSettings.usePersonalMemory)
+            || showsThinkingChip
+            || showsAgentToolsChip
+            || skippingMemory
             || routingUnavailable
             || (routedTarget != nil && routedTarget?.id != conversation.primaryTarget?.id)
             || (conversation.isGroupMode && !conversation.activeGroupMembers.isEmpty)
@@ -241,6 +242,11 @@ extension ComposerBarView {
         .padding(.horizontal, DS.Spacing.md)
     }
 
+    private func passiveStatusChip(_ text: LocalizedStringKey, foreground: Color, fill: Color) -> some View {
+        Text(text).font(.caption2.weight(.medium)).foregroundStyle(foreground)
+            .padding(.horizontal, DS.Spacing.sm).padding(.vertical, 4).background(fill, in: Capsule())
+    }
+
     @ViewBuilder
     var statusChips: some View {
                     if !conversation.isGroupMode, let temp = requestOptions.temporaryTarget {
@@ -254,19 +260,9 @@ extension ComposerBarView {
                     }
 
                     if routingUnavailable {
-                        Text("路由模型不可用")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(DS.StatusText.warning)
-                            .padding(.horizontal, DS.Spacing.sm)
-                            .padding(.vertical, 4)
-                            .background(Color.orange.opacity(0.12), in: Capsule())
+                        passiveStatusChip("路由模型不可用", foreground: DS.StatusText.warning, fill: Color.orange.opacity(0.12))
                     } else if let target = routedTarget, target.id != conversation.primaryTarget?.id {
-                        Text("本次模型：\(target.modelDisplayName)")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, DS.Spacing.sm)
-                            .padding(.vertical, 4)
-                            .background(DS.Surface.subtle, in: Capsule())
+                        passiveStatusChip("本次模型：\(target.modelDisplayName)", foreground: .secondary, fill: DS.Surface.subtle)
                     }
 
                     if webMode != .off && !isCapabilityDrawerOpen {
@@ -280,7 +276,7 @@ extension ComposerBarView {
                         .disabled(isGenerating)
                     }
 
-                    if showSessionStatusChips && canShowThinkingControl && conversation.enableThinking {
+                    if showsThinkingChip {
                         Menu {
                             thinkingMenuItems
                         } label: {
@@ -303,7 +299,7 @@ extension ComposerBarView {
                         .disabled(isGenerating)
                     }
 
-                    if showSessionStatusChips && !conversation.isArenaMode && !conversation.isGroupMode && conversation.assistanceSettings.enableAgentTools {
+                    if showsAgentToolsChip {
                         removableChip(
                             title: String(localized: "工具"),
                             systemImage: "wrench.and.screwdriver",
@@ -354,6 +350,7 @@ extension ComposerBarView {
 
     /// Estimated context use. Neutral until it is worth a warning, so the accent color never reads as an alert.
     var tokenMeter: some View {
+        let target = effectiveTarget
         let textForEstimate = draft.text.count <= 96 ? draft.text : (debouncedEstimateText.isEmpty ? draft.text : debouncedEstimateText)
         let estimate = TokenEstimator.estimateUpcomingInput(
             conversation: conversation,
@@ -361,11 +358,12 @@ extension ComposerBarView {
             draftText: textForEstimate,
             attachments: draft.attachments,
             quotedText: draft.quotedText,
-            target: effectiveTarget,
+            target: target,
             omitMemory: skippingMemory, omitKnowledge: requestOptions.omitKnowledge
         )
-        let windowLimit = ContextWindowCatalog.contextLimit(for: effectiveTarget?.modelID)
-        let fillRatio = ContextWindowCatalog.fillRatio(inputTokens: estimate.inputTokens, modelID: effectiveTarget?.modelID)
+        let windowLimit = ContextWindowCatalog.contextLimit(for: target?.modelID)
+        let formattedWindow = ContextWindowCatalog.formattedWindow(windowLimit)
+        let fillRatio = ContextWindowCatalog.fillRatio(inputTokens: estimate.inputTokens, modelID: target?.modelID)
         let levelColor: Color = fillRatio >= 0.85 ? DS.StatusText.error
             : (fillRatio >= 0.65 ? DS.StatusText.warning : DS.Surface.inkSecondary)
 
@@ -381,7 +379,7 @@ extension ComposerBarView {
             .accessibilityHidden(true)
 
             HStack(spacing: 3) {
-                Text(verbatim: "~\(estimate.inputTokens) / \(ContextWindowCatalog.formattedWindow(windowLimit))")
+                Text(verbatim: "~\(estimate.inputTokens) / \(formattedWindow)")
                 if let cost = estimate.estimatedCostText {
                     Text("· \(cost)")
                 }
@@ -391,7 +389,7 @@ extension ComposerBarView {
         .foregroundStyle(fillRatio >= 0.65 ? levelColor : Color.secondary)
         .fixedSize()
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(String(localized: "上下文占用约 \(estimate.inputTokens) Token，窗口上限 \(ContextWindowCatalog.formattedWindow(windowLimit))"))
+        .accessibilityLabel(String(localized: "上下文占用约 \(estimate.inputTokens) Token，窗口上限 \(formattedWindow)"))
     }
     // MARK: - Subcomponents & Menus
 

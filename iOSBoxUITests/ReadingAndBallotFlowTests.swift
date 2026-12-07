@@ -308,7 +308,7 @@ final class ReadingAndBallotFlowTests: XCTestCase {
 
     func testBeforeSendingShowsBoundBookAndAllowsSkippingIt() {
         let app = launch(personas: true)
-        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "山路手记")).firstMatch.tap()
+        openReadingConversation(in: app)
         let sources = app.buttons["composer.knowledge"]
         XCTAssertTrue(sources.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(sources.label.contains("山路手记"), sources.label)
@@ -351,17 +351,122 @@ final class ReadingAndBallotFlowTests: XCTestCase {
     }
 
     func testLongChatOpensAtLastReplyAndReturnsToItAfterScrolling() {
-        let app = openLongTimeline()
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        let app = openLongTimeline(extra: isPad ? ["-ui-test-large-timeline"] : [])
         let timeline = app.scrollViews["chat.timeline"]
-        let last = output("第16轮回复：已记录溪水与石阶的变化。", in: timeline)
-        expectVisible(last)
+        let last = output("第\(isPad ? 500 : 16)轮回复：已记录溪水与石阶的变化。", in: timeline)
+        let composer = app.descendants(matching: .any).matching(identifier: "chatComposer.input").firstMatch
+        // The iPad text view exposes separate accessibility elements for its paragraph and text.
+        // Check the actual text bounds within the unobscured viewport.
+        let visible = NSPredicate { _, _ in
+            guard last.exists, composer.exists else { return false }
+            let frame = last.frame
+            return !frame.isEmpty && timeline.frame.contains(frame) && frame.maxY <= composer.frame.minY
+        }
+        wait(for: [XCTNSPredicateExpectation(predicate: visible, object: nil)], timeout: 8)
         let latest = app.buttons["chat.latest"]
         XCTAssertFalse(latest.exists)
-        scrollToHistory(in: timeline, awayFrom: last)
+        if isPad {
+            let from = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.4))
+            let to = from.withOffset(CGVector(dx: 0, dy: 72))
+            from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.25)
+            let previous = output("第499轮回复", in: timeline)
+            XCTAssertTrue(previous.exists && timeline.frame.contains(previous.frame),
+                          "A short first drag should stay within the last two turns")
+        }
+        for _ in 0..<4 where visible.evaluate(with: nil) { timeline.swipeDown(velocity: .slow) }
+        XCTAssertFalse(visible.evaluate(with: nil))
         XCTAssertTrue(latest.waitForExistence(timeout: 5))
+        if isPad {
+            let earlier = timeline.buttons["chat.earlierPage"]
+            for _ in 0..<16 {
+                if earlier.exists && earlier.isHittable { break }
+                timeline.swipeDown(velocity: .fast)
+            }
+            expectVisible(earlier)
+            earlier.tap()
+            expectVisible(output("第471次现场记录", in: timeline))
+        }
         latest.tap()
-        expectVisible(last)
+        wait(for: [XCTNSPredicateExpectation(predicate: visible, object: nil)], timeout: 8)
         XCTAssertFalse(latest.exists)
+    }
+
+    func testOpeningPageFillsTallViewportWithEarlierCompactRows() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        let app = openLongTimeline(extra: ["-ui-test-compact-timeline"])
+        let timeline = app.scrollViews["chat.timeline"]
+        // The seventh row from the end only appears after extending the six-row opening page.
+        let earlier = timeline.staticTexts["短记录 74"]
+        let last = timeline.staticTexts["短记录 80"]
+        for row in [earlier, last] {
+            expectVisible(row)
+            XCTAssertTrue(timeline.frame.contains(row.frame))
+        }
+    }
+
+    func testLongChatCanJumpOutsideTheLoadedPageAndReturnToLatest() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        let app = openLongTimeline(extra: ["-ui-test-large-timeline"])
+        let timeline = app.scrollViews["chat.timeline"]
+        let tail = output("第500轮回复", in: timeline)
+        expectVisible(tail)
+        app.buttons["更多操作"].tap()
+        app.buttons["chat.questionDirectory"].tap()
+        let firstQuestion = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "作者怎样写出雨后的变化")).firstMatch
+        XCTAssertTrue(firstQuestion.waitForExistence(timeout: 5))
+        firstQuestion.tap()
+        expectVisible(output("作者怎样写出雨后的变化", in: timeline))
+        let laterPage = timeline.buttons["chat.laterPage"]
+        for _ in 0..<15 {
+            if laterPage.exists && laterPage.isHittable { break }
+            timeline.swipeUp(velocity: .fast)
+        }
+        expectVisible(laterPage)
+        XCTAssertTrue(app.buttons["chat.latest"].isHittable)
+        laterPage.tap()
+        expectVisible(output("第30次现场记录", in: timeline))
+        let earlierPage = timeline.buttons["chat.earlierPage"]
+        if !earlierPage.isHittable { timeline.swipeDown(velocity: .slow) }
+        expectVisible(earlierPage)
+        earlierPage.tap()
+        expectVisible(output("第29轮回复", in: timeline))
+        app.buttons["chat.latest"].tap()
+        expectVisible(tail)
+    }
+
+    func testLargeTimelineOpeningScrollingAndStreamingPerformance() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-ui-test-workspaces", "-ui-test-personas", "-ui-test-long-timeline",
+                               "-ui-test-large-timeline", "-ui-test-stream-output", "-AppleLanguages", "(zh-Hans)",
+                               "-AppleLocale", "zh_CN"]
+        let options = XCTMeasureOptions()
+        options.iterationCount = 3
+        options.invocationOptions = [.manuallyStart, .manuallyStop]
+        var metrics: [XCTMetric] = [XCTClockMetric(), XCTCPUMetric(application: app)]
+        #if compiler(>=6.2)
+        if #available(iOS 26, *) { metrics.append(XCTHitchMetric(application: app)) }
+        #endif
+        measure(metrics: metrics, options: options) {
+            app.launch()
+            app.openWorkspaceDrawerIfNeeded()
+            let chat = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "山路手记")).firstMatch
+            XCTAssertTrue(chat.waitForExistence(timeout: 10))
+            let timeline = app.scrollViews["chat.timeline"]
+            startMeasuring()
+            chat.tap()
+            expectVisible(output("第500轮回复", in: timeline))
+            app.buttons["fixture.advanceOutput"].tap()
+            let tail = output("Batch 1, observation 8.", in: timeline)
+            expectVisible(tail)
+            scrollToHistory(in: timeline, awayFrom: tail)
+            app.buttons["chat.latest"].tap()
+            expectVisible(tail)
+            stopMeasuring()
+            app.terminate()
+        }
     }
 
     func testStreamingReplyFollowsUntilReadingHistoryAndResumesAtLatest() throws {
@@ -375,8 +480,27 @@ final class ReadingAndBallotFlowTests: XCTestCase {
     private func openLongTimeline(extra: [String] = []) -> XCUIApplication {
         continueAfterFailure = false
         let app = launch(personas: true, extraArguments: ["-ui-test-long-timeline"] + extra)
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "山路手记")).firstMatch.tap()
+        openReadingConversation(in: app)
         return app
+    }
+
+    private func openReadingConversation(in app: XCUIApplication) {
+        let list = app.collectionViews["chat.history.list"]
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        let buttons = isPad ? list.buttons : app.buttons
+        let chat = buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "山路手记")).firstMatch
+        if isPad {
+            XCTAssertTrue(list.waitForExistence(timeout: 8))
+            for _ in 0..<4 {
+                if chat.exists {
+                    let frame = chat.frame
+                    if !frame.isEmpty && list.frame.contains(CGPoint(x: frame.midX, y: frame.midY)) { break }
+                }
+                list.swipeUp()
+            }
+        }
+        expectVisible(chat)
+        chat.tap()
     }
 
     private func output(_ text: String, in timeline: XCUIElement) -> XCUIElement {
@@ -386,7 +510,17 @@ final class ReadingAndBallotFlowTests: XCTestCase {
     }
 
     private func expectVisible(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertTrue(element.wait(for: \.isHittable, toEqual: true, timeout: 6), element.description, file: file, line: line)
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            XCTAssertTrue(element.wait(for: \.isHittable, toEqual: true, timeout: 6), element.description, file: file, line: line)
+            return
+        }
+        let visible = NSPredicate { candidate, _ in
+            guard let element = candidate as? XCUIElement, element.exists else { return false }
+            let frame = element.frame
+            return !frame.isEmpty && frame.minX.isFinite && frame.minY.isFinite && element.isHittable
+        }
+        let wait = XCTNSPredicateExpectation(predicate: visible, object: element)
+        XCTAssertEqual(XCTWaiter.wait(for: [wait], timeout: 8), .completed, element.description, file: file, line: line)
     }
 
     private func scrollToHistory(in timeline: XCUIElement, awayFrom last: XCUIElement) {

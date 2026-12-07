@@ -44,6 +44,11 @@ struct SelectableReplyText: UIViewRepresentable {
         view.backgroundColor = .clear
         view.isEditable = false
         view.isScrollEnabled = false
+        // The timeline scrolls this paragraph and supplies its safe-area insets.
+        view.showsVerticalScrollIndicator = false
+        view.showsHorizontalScrollIndicator = false
+        view.automaticallyAdjustsScrollIndicatorInsets = false
+        view.contentInsetAdjustmentBehavior = .never
         view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
         view.adjustsFontForContentSizeCategory = false

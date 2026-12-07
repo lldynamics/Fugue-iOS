@@ -24,7 +24,6 @@ struct ChatInspectorOutlineContent: View {
     let onJumpToMessage: (UUID) -> Void
     let onOpenQuestionDirectory: () -> Void
 
-    @Environment(\.modelContext) private var context
     @State private var query = ""
     @State private var onlyBookmarked = false
     @State private var matches: [MessageSearchText.Match] = []
@@ -347,43 +346,50 @@ struct ChatContextInspectorContent: View {
 
     private var theme: DS.AccentTheme { preferences.accentTheme }
 
-    private var activeMessages: [ChatMessage] {
-        ConversationTree.activeMessages(in: conversation)
-    }
-
-    private var boundBooks: [BookVolume] {
-        let ids = Set(conversation.assistanceSettings.knowledgeVolumeIDs)
-        return books.filter { ids.contains($0.id) }
-    }
-
-    private var latestSources: [ReadingCitation] {
-        guard let last = activeMessages.last(where: { $0.role == .assistant && !$0.isStreaming }) else { return [] }
+    private func latestSources(in messages: [ChatMessage]) -> [ReadingCitation] {
+        guard let last = messages.last(where: { $0.role == .assistant && !$0.isStreaming }) else { return [] }
         return ReadingReferences(knowledge: last.assistanceMetadata.knowledgeEvidence,
                                  book: last.assistanceMetadata.bookReply,
                                  friend: conversation.activeBookFriend,
                                  limits: conversation.readingChapterLimits).sources
     }
 
-    private var totalPromptTokens: Int {
-        activeMessages.compactMap(\.promptTokens).reduce(0) { LLMUsage.saturatedSum($0, $1) }
+    private func tokenTotals(in messages: [ChatMessage]) -> (prompt: Int, completion: Int, cached: Int) {
+        messages.reduce(into: (0, 0, 0)) { acc, msg in
+            if let p = msg.promptTokens { acc.0 = LLMUsage.saturatedSum(acc.0, p) }
+            if let c = msg.completionTokens { acc.1 = LLMUsage.saturatedSum(acc.1, c) }
+            if let k = msg.cachedTokens { acc.2 = LLMUsage.saturatedSum(acc.2, k) }
+        }
     }
 
-    private var totalCompletionTokens: Int {
-        activeMessages.compactMap(\.completionTokens).reduce(0) { LLMUsage.saturatedSum($0, $1) }
+    private func modalAction(_ action: @escaping () -> Void) {
+        onDismissIfModal?()
+        action()
     }
 
-    private var totalCachedTokens: Int {
-        activeMessages.compactMap(\.cachedTokens).reduce(0) { LLMUsage.saturatedSum($0, $1) }
+    private func modelPickerRow(title: LocalizedStringKey, systemImage: String, detail: String, detailColor: Color) -> some View {
+        Button { modalAction(onOpenModelPicker) } label: {
+            HStack {
+                Label(title, systemImage: systemImage)
+                Spacer()
+                Text(detail).foregroundStyle(detailColor)
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+            }
+        }
+        .foregroundStyle(.primary)
     }
 
     var body: some View {
+        let messages = ConversationTree.activeMessages(in: conversation)
+        let sources = latestSources(in: messages)
+        let tokens = tokenTotals(in: messages)
+
         List {
-            if !latestSources.isEmpty {
+            if !sources.isEmpty {
                 Section("最近回答实际使用的资料") {
-                    ForEach(latestSources, id: \.number) { source in
+                    ForEach(sources, id: \.number) { source in
                         ReadingCitationButton(citation: source) { citation in
-                            onDismissIfModal?()
-                            onOpenCitation(citation)
+                            modalAction { onOpenCitation(citation) }
                         }
                     }
                 }
@@ -393,43 +399,26 @@ struct ChatContextInspectorContent: View {
                 if conversation.isGroupMode {
                     LabeledContent("会话模式", value: String(localized: "圆桌群聊 (\(conversation.activeGroupMembers.count) 人)"))
                 } else if conversation.isArenaMode {
-                    Button {
-                        onDismissIfModal?()
-                        onOpenModelPicker()
-                    } label: {
-                        HStack {
-                            Label("并发对比模型", systemImage: "square.split.2x1")
-                            Spacer()
-                            Text("\(conversation.arenaTargets.count) 个模型")
-                                .foregroundStyle(.secondary)
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-                    .foregroundStyle(.primary)
+                    modelPickerRow(
+                        title: "并发对比模型",
+                        systemImage: "square.split.2x1",
+                        detail: String(localized: "\(conversation.arenaTargets.count) 个模型"),
+                        detailColor: .secondary
+                    )
                 } else {
-                    Button {
-                        onDismissIfModal?()
-                        onOpenModelPicker()
-                    } label: {
-                        HStack {
-                            Label("主回答模型", systemImage: "cpu")
-                            Spacer()
-                            Text(conversation.primaryTarget?.modelDisplayName ?? String(localized: "未选择"))
-                                .foregroundStyle(theme.readableText)
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-                    .foregroundStyle(.primary)
-
+                    modelPickerRow(
+                        title: "主回答模型",
+                        systemImage: "cpu",
+                        detail: conversation.primaryTarget?.modelDisplayName ?? String(localized: "未选择"),
+                        detailColor: theme.readableText
+                    )
                     ModelRoutingLink(conversation: conversation)
                 }
             }
 
             if conversation.activeBookFriend == nil {
+                let boundIDs = Set(conversation.assistanceSettings.knowledgeVolumeIDs)
+                let boundBooks = books.filter { boundIDs.contains($0.id) }
                 Section("挂载参考知识库") {
                     if boundBooks.isEmpty {
                         Text("暂未绑定本地书架文档")
@@ -444,10 +433,7 @@ struct ChatContextInspectorContent: View {
                         Toggle("下一条提问临时跳过知识库", isOn: $omitKnowledgeOnce)
                     }
 
-                    Button {
-                        onDismissIfModal?()
-                        onOpenKnowledgePicker()
-                    } label: {
+                    Button { modalAction(onOpenKnowledgePicker) } label: {
                         Label("管理绑定书目 (\(boundBooks.count))", systemImage: "books.vertical")
                             .fontWeight(.medium)
                     }
@@ -466,14 +452,14 @@ struct ChatContextInspectorContent: View {
             }
 
             Section("本会话脉络与 Token 统计") {
-                LabeledContent("当前分支消息数", value: "\(activeMessages.count)")
-                if conversation.messages.count > activeMessages.count {
+                LabeledContent("当前分支消息数", value: "\(messages.count)")
+                if conversation.messages.count > messages.count {
                     LabeledContent("全部分支总节点", value: "\(conversation.messages.count)")
                 }
-                LabeledContent("累计输入 Token", value: totalPromptTokens.formatted())
-                LabeledContent("累计输出 Token", value: totalCompletionTokens.formatted())
-                if totalCachedTokens > 0 {
-                    LabeledContent("累计缓存命中", value: totalCachedTokens.formatted())
+                LabeledContent("累计输入 Token", value: tokens.prompt.formatted())
+                LabeledContent("累计输出 Token", value: tokens.completion.formatted())
+                if tokens.cached > 0 {
+                    LabeledContent("累计缓存命中", value: tokens.cached.formatted())
                 }
                 if !conversationRecords.isEmpty {
                     LabeledContent("累计发起请求数", value: "\(conversationRecords.count)")
@@ -505,10 +491,7 @@ struct ChatContextInspectorContent: View {
             }
 
             Section {
-                Button {
-                    onDismissIfModal?()
-                    onOpenFullSettings()
-                } label: {
+                Button { modalAction(onOpenFullSettings) } label: {
                     Label("打开完整系统提示词与采样参数…", systemImage: "slider.horizontal.3")
                 }
             }

@@ -60,11 +60,8 @@ extension ProviderDetailView {
             }
             .onDelete { offsets in
                 MainActor.assumeIsolated {
-                    let idsToDelete = offsets.map { filteredModels[$0].id }
-                    var updated = provider.models
-                    updated.removeAll { idsToDelete.contains($0.id) }
-                    provider.models = updated
-                    try? modelContext.save()
+                    let idsToDelete = Set(offsets.map { filteredModels[$0].id })
+                    mutateModels { $0.removeAll { idsToDelete.contains($0.id) } }
                 }
             }
             .onMove(perform: canReorderModels ? { offsets, dest in
@@ -209,22 +206,8 @@ extension ProviderDetailView {
                 }
                 Divider()
             }
-            Button("全部启用") {
-                provider.models = provider.models.map {
-                    var m = $0
-                    m.isEnabled = true
-                    return m
-                }
-                try? modelContext.save()
-            }
-            Button("全部停用") {
-                provider.models = provider.models.map {
-                    var m = $0
-                    m.isEnabled = false
-                    return m
-                }
-                try? modelContext.save()
-            }
+            Button("全部启用") { setAllModelsEnabled(true) }
+            Button("全部停用") { setAllModelsEnabled(false) }
             Divider()
             Button("自动匹配主流参考单价") {
                 var matchedCount = 0
@@ -287,19 +270,14 @@ extension ProviderDetailView {
     }
 
     func moveModels(from source: IndexSet, to destination: Int) {
-        var updated = provider.models
-        updated.move(fromOffsets: source, toOffset: destination)
-        provider.models = updated
-        try? modelContext.save()
+        mutateModels { $0.move(fromOffsets: source, toOffset: destination) }
     }
 
     func moveModelToTop(id: String) {
-        var updated = provider.models
-        guard let idx = updated.firstIndex(where: { $0.id == id }), idx > 0 else { return }
-        let item = updated.remove(at: idx)
-        updated.insert(item, at: 0)
-        provider.models = updated
-        try? modelContext.save()
+        mutateModels { updated in
+            guard let idx = updated.firstIndex(where: { $0.id == id }), idx > 0 else { return }
+            updated.insert(updated.remove(at: idx), at: 0)
+        }
     }
 
     @ViewBuilder
@@ -393,12 +371,29 @@ extension ProviderDetailView {
             }
             Divider()
             Button(role: .destructive) {
-                provider.models = provider.models.filter { $0.id != spec.id }
-                try? modelContext.save()
+                mutateModels { $0.removeAll { $0.id == spec.id } }
             } label: {
                 Label("删除模型", systemImage: "trash")
             }
         }
+    }
+
+    private func modelActionPill<Label: View>(
+        tint: Color?,
+        action: @escaping () -> Void,
+        @ViewBuilder label: () -> Label
+    ) -> some View {
+        Button(action: action) {
+            label()
+                .fixedSize(horizontal: !dynamicTypeSize.isAccessibilitySize, vertical: dynamicTypeSize.isAccessibilitySize)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .frame(minWidth: DS.TouchTarget.minimum + 2, minHeight: DS.TouchTarget.minimum + 2)
+                .background((tint ?? Color.secondary).opacity(tint == nil ? 0.08 : 0.12), in: Capsule())
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder
@@ -407,58 +402,57 @@ extension ProviderDetailView {
         let price = rates.map {
             "\($0.currency) \(ModelPricingDisplay.rateText($0.input))/\(ModelPricingDisplay.rateText($0.output))"
         } ?? ModelPricingDisplay.label(for: spec)
-        Button { pricingModel = spec } label: {
+        modelActionPill(tint: rates == nil ? nil : .green) {
+            pricingModel = spec
+        } label: {
             Label(price, systemImage: "creditcard")
                 .labelStyle(.titleAndIcon)
-                .fixedSize(horizontal: !dynamicTypeSize.isAccessibilitySize, vertical: dynamicTypeSize.isAccessibilitySize)
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 8).padding(.vertical, 3)
-                .frame(minWidth: DS.TouchTarget.minimum + 2, minHeight: DS.TouchTarget.minimum + 2)
-                .background(rates == nil ? Color.secondary.opacity(0.08) : Color.green.opacity(0.12), in: Capsule())
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
         .accessibilityLabel(Text("\(spec.displayName) 的单价：\(price)"))
 
-        Button { updateModel(id: spec.id) { $0.supportsVision.toggle() } } label: {
+        modelActionPill(tint: spec.supportsVision ? .blue : nil) {
+            updateModel(id: spec.id) { $0.supportsVision.toggle() }
+        } label: {
             Label("识图", systemImage: spec.supportsVision ? "eye.fill" : "eye.slash")
                 .labelStyle(.titleAndIcon)
-                .fixedSize(horizontal: !dynamicTypeSize.isAccessibilitySize, vertical: dynamicTypeSize.isAccessibilitySize)
-                .font(.caption2.weight(.medium)).foregroundStyle(.primary)
-                .padding(.horizontal, 8).padding(.vertical, 3)
-                .frame(minWidth: DS.TouchTarget.minimum + 2, minHeight: DS.TouchTarget.minimum + 2)
-                .background(spec.supportsVision ? Color.blue.opacity(0.12) : Color.secondary.opacity(0.08), in: Capsule())
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
         .accessibilityLabel(Text("\(spec.displayName) 的识图能力"))
         .accessibilityValue(spec.supportsVision ? Text("已开启") : Text("已关闭"))
 
-        Button { updateModel(id: spec.id) { $0.supportsReasoning.toggle() } } label: {
+        modelActionPill(tint: spec.supportsReasoning ? .purple : nil) {
+            updateModel(id: spec.id) { $0.supportsReasoning.toggle() }
+        } label: {
             HStack(spacing: 4) {
                 Label("思考链", systemImage: "brain")
                     .labelStyle(.titleAndIcon)
                 Image(systemName: spec.supportsReasoning ? "checkmark.circle.fill" : "circle")
                     .accessibilityHidden(true)
             }
-            .fixedSize(horizontal: !dynamicTypeSize.isAccessibilitySize, vertical: dynamicTypeSize.isAccessibilitySize)
-            .font(.caption2.weight(.medium)).foregroundStyle(.primary)
-            .padding(.horizontal, 8).padding(.vertical, 3)
-            .frame(minWidth: DS.TouchTarget.minimum + 2, minHeight: DS.TouchTarget.minimum + 2)
-            .background(spec.supportsReasoning ? Color.purple.opacity(0.12) : Color.secondary.opacity(0.08), in: Capsule())
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
         .accessibilityLabel(Text("\(spec.displayName) 的思考能力"))
         .accessibilityValue(spec.supportsReasoning ? Text("已开启") : Text("已关闭"))
     }
-    func updateModel(id: String, mutate: (inout ModelSpec) -> Void) {
+
+    private func setAllModelsEnabled(_ enabled: Bool) {
+        mutateModels { models in
+            for idx in models.indices {
+                models[idx].isEnabled = enabled
+            }
+        }
+    }
+
+    private func mutateModels(_ transform: (inout [ModelSpec]) -> Void) {
         var copy = provider.models
-        guard let idx = copy.firstIndex(where: { $0.id == id }) else { return }
-        mutate(&copy[idx])
+        transform(&copy)
         provider.models = copy
         try? modelContext.save()
+    }
+
+    func updateModel(id: String, mutate: (inout ModelSpec) -> Void) {
+        mutateModels { copy in
+            guard let idx = copy.firstIndex(where: { $0.id == id }) else { return }
+            mutate(&copy[idx])
+        }
     }
 
     func chooseSetupModel(_ model: ModelSpec) {

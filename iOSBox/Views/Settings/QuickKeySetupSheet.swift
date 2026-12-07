@@ -45,11 +45,7 @@ struct QuickKeySetupSheet: View {
                 ProviderSetupPicker(draft: $draft)
                 if draft.serviceID == "custom_openai" || draft.serviceID == "ollama" {
                     Section {
-                        TextField("Base URL（如 https://api.example.com/v1）", text: $draft.baseURL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .keyboardType(.URL)
-                        InsecureHTTPWarningView(baseURL: draft.baseURL)
+                        baseURLField("Base URL（如 https://api.example.com/v1）")
                     } header: {
                         Text("接口地址")
                     } footer: {
@@ -96,11 +92,7 @@ struct QuickKeySetupSheet: View {
                     DisclosureGroup("高级设置", isExpanded: $showAdvancedSettings) {
                         TextField("服务商名称", text: $draft.name)
                         ProviderSetupProtocolPicker(draft: $draft)
-                        TextField("Base URL", text: $draft.baseURL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .keyboardType(.URL)
-                        InsecureHTTPWarningView(baseURL: draft.baseURL)
+                        baseURLField("Base URL")
                         TextField("指定测试模型 ID（留空则自动拉取优选）", text: $draft.manualModelID)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
@@ -156,19 +148,41 @@ struct QuickKeySetupSheet: View {
             .sheet(isPresented: $showingQRScanner) {
                 QRCodeImportSheet { raw in
                     guard let candidate = ClipboardProviderParser.parse(raw) else { return false }
-                    draft.apply(candidate)
-                    showingImport = false
-                    parseNote = nil
-                    statusBanner = (true, candidate.confidenceNote)
+                    applyParsedCandidate(candidate, banner: candidate.confidenceNote)
                     return true
                 }
             }
         }
     }
 
-    private var showsImportInToolbar: Bool {
-        horizontalSizeClass == .compact && pasteInputFocused
+    @ViewBuilder
+    private func baseURLField(_ placeholder: LocalizedStringKey) -> some View {
+        TextField(placeholder, text: $draft.baseURL).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+        InsecureHTTPWarningView(baseURL: draft.baseURL)
     }
+
+    private static func isValidEndpointURL(_ cleanURL: String) -> Bool {
+        !cleanURL.isEmpty && !cleanURL.localizedCaseInsensitiveContains("api.example.com") && !NetworkLocation.isInsecureServiceURL(cleanURL)
+    }
+
+    private static func trimmedInputs(from draft: ProviderSetupDraft) -> (name: String, url: String, key: String, manual: String) {
+        (draft.name.trimmingCharacters(in: .whitespacesAndNewlines), draft.baseURL.trimmingCharacters(in: .whitespacesAndNewlines),
+         LLMHTTPPolicy.sanitizedAPIKey(draft.apiKey), draft.manualModelID.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    private func recommendedExtraIDs(from pool: [ModelSpec], primaryID: String, limit: Int) -> Set<String> {
+        Set(ClipboardProviderParser.pickRecommendedStarterModels(from: pool, primaryID: primaryID, protocolType: draft.protocolType, limit: limit).map(\.id))
+            .subtracting([primaryID])
+    }
+
+    private func applyParsedCandidate(_ candidate: ClipboardProviderCandidate, banner: String? = nil, clearPaste: Bool = false) {
+        draft.apply(candidate)
+        if clearPaste { pasteInputFocused = false; pasteInput = "" }
+        showingImport = false; parseNote = nil
+        statusBanner = banner.map { (true, $0) }
+    }
+
+    private var showsImportInToolbar: Bool { horizontalSizeClass == .compact && pasteInputFocused }
 
     private var recognizeImportButton: some View {
         Button("识别") { applyParsedInput(pasteInput) }
@@ -177,15 +191,10 @@ struct QuickKeySetupSheet: View {
     }
 
     private var canSaveWithoutVerification: Bool {
-        let cleanName = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanURL = draft.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanName.isEmpty, !cleanURL.isEmpty,
-              !cleanURL.localizedCaseInsensitiveContains("api.example.com"),
-              !NetworkLocation.isInsecureServiceURL(cleanURL),
-              ProviderTemplate.mismatchedIssuer(apiKey: draft.apiKey, baseURL: draft.baseURL) == nil else {
-            return false
-        }
-        return (try? EndpointResolver.chatEndpoint(baseURL: cleanURL, protocolType: draft.protocolType)) != nil
+        let inputs = Self.trimmedInputs(from: draft)
+        guard !inputs.name.isEmpty, Self.isValidEndpointURL(inputs.url),
+              ProviderTemplate.mismatchedIssuer(apiKey: draft.apiKey, baseURL: draft.baseURL) == nil else { return false }
+        return (try? EndpointResolver.chatEndpoint(baseURL: inputs.url, protocolType: draft.protocolType)) != nil
     }
 
     private var verificationSection: some View {
@@ -257,16 +266,11 @@ struct QuickKeySetupSheet: View {
                         .buttonStyle(.borderless)
                     } else {
                         Button("推荐组合") {
-                            let recommended = ClipboardProviderParser.pickRecommendedStarterModels(
-                                from: [currentVerified.chosenModel] + pool,
-                                primaryID: currentVerified.chosenModel.id,
-                                protocolType: draft.protocolType,
-                                limit: 4
+                            verified?.additionalEnabledModelIDs = recommendedExtraIDs(
+                                from: [currentVerified.chosenModel] + pool, primaryID: currentVerified.chosenModel.id, limit: 4
                             )
-                            verified?.additionalEnabledModelIDs = Set(recommended.map(\.id)).subtracting([currentVerified.chosenModel.id])
                         }
-                        .font(.caption)
-                        .buttonStyle(.borderless)
+                        .font(.caption).buttonStyle(.borderless)
                     }
                 }
 
@@ -326,10 +330,8 @@ struct QuickKeySetupSheet: View {
     }
 
     private func saveWithoutVerification() {
-        let cleanName = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanURL = draft.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanKey = LLMHTTPPolicy.sanitizedAPIKey(draft.apiKey)
-        let manual = draft.manualModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let inputs = Self.trimmedInputs(from: draft)
+        let cleanName = inputs.name, cleanURL = inputs.url, cleanKey = inputs.key, manual = inputs.manual
 
         var models = draft.suggestedModels
         if !manual.isEmpty {
@@ -370,8 +372,7 @@ struct QuickKeySetupSheet: View {
             statusBanner = (false, error.localizedDescription)
             return
         }
-        let fallbackSpec = provider.enabledModels.first ?? (!manual.isEmpty ? ModelSpec(id: manual) : nil)
-        if let fallbackSpec {
+        if let fallbackSpec = provider.enabledModels.first ?? (!manual.isEmpty ? ModelSpec(id: manual) : nil) {
             let target = provider.makeTarget(for: fallbackSpec)
             if setDefault { AppPreferences.shared.defaultTargetID = target.id }
             dismiss()
@@ -415,11 +416,7 @@ struct QuickKeySetupSheet: View {
             parseNote = String(localized: "未识别到连接信息。请选择服务商并手动填写密钥或接口地址。")
             return
         }
-        draft.apply(candidate)
-        pasteInputFocused = false
-        pasteInput = ""
-        showingImport = false
-        parseNote = nil
+        applyParsedCandidate(candidate, clearPaste: true)
     }
 
     private var matchingAccounts: [ProviderConfig] {
@@ -431,17 +428,14 @@ struct QuickKeySetupSheet: View {
         guard !Task.isCancelled else { return }
         let draft = self.draft
         let updateAccountID = self.updateAccountID
-        let cleanName = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanURL = draft.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let inputs = Self.trimmedInputs(from: draft)
+        let cleanURL = inputs.url, cleanKey = inputs.key, cleanManual = inputs.manual
+        let providerTitle = inputs.name.isEmpty ? "Provider" : inputs.name
         let account = matchingAccounts.first { $0.id == updateAccountID }
         guard account?.id == updateAccountID else { return }
         let previous = account.map(SystemIntegration.connection)
-        let cleanKey = LLMHTTPPolicy.sanitizedAPIKey(draft.apiKey)
-        let cleanManual = draft.manualModelID.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        guard !cleanURL.isEmpty,
-              !cleanURL.localizedCaseInsensitiveContains("api.example.com"),
-              !NetworkLocation.isInsecureServiceURL(cleanURL) else {
+        guard Self.isValidEndpointURL(cleanURL) else {
             showAdvancedSettings = true
             statusBanner = (false, String(localized: "请填写有效的 HTTPS 接口地址或本机回环地址。"))
             return
@@ -465,61 +459,39 @@ struct QuickKeySetupSheet: View {
             var fetchError: Error?
             do {
                 fetched = try await LLMTransportRuntime.shared.fetchModels(
-                    providerName: cleanName.isEmpty ? "Provider" : cleanName,
-                    protocolType: draft.protocolType,
-                    baseURL: cleanURL,
-                    apiKey: cleanKey,
-                    apiKeys: [],
-                    customHeaders: previous?.headers ?? []
+                    providerName: providerTitle, protocolType: draft.protocolType, baseURL: cleanURL,
+                    apiKey: cleanKey, apiKeys: [], customHeaders: previous?.headers ?? []
                 )
-            } catch is CancellationError {
-                return
-            } catch {
+            } catch is CancellationError { return } catch {
                 guard !Task.isCancelled else { return }
                 fetchError = error
             }
             try Task.checkCancellation()
 
             let fallbackCatalog = draft.suggestedModels
-
-            let picked: ModelSpec? = {
-                if !cleanManual.isEmpty {
-                    return ModelSpec(
-                        id: cleanManual,
-                        displayName: cleanManual,
-                        supportsVision: ModelSpec.inferVisionSupport(modelID: cleanManual),
-                        supportsReasoning: ModelSpec.inferReasoningSupport(modelID: cleanManual)
-                    )
-                }
-                let pool = fetched.isEmpty ? fallbackCatalog : fetched
-                return ClipboardProviderParser.pickBestStarterModel(from: pool, protocolType: draft.protocolType)
-            }()
+            let picked: ModelSpec? = if !cleanManual.isEmpty {
+                ModelSpec(id: cleanManual, displayName: cleanManual,
+                          supportsVision: ModelSpec.inferVisionSupport(modelID: cleanManual),
+                          supportsReasoning: ModelSpec.inferReasoningSupport(modelID: cleanManual))
+            } else {
+                ClipboardProviderParser.pickBestStarterModel(from: fetched.isEmpty ? fallbackCatalog : fetched, protocolType: draft.protocolType)
+            }
 
             guard let chosenModel = picked else {
-                if let fetchError {
-                    throw fetchError
-                }
+                if let fetchError { throw fetchError }
                 showAdvancedSettings = true
                 statusBanner = (false, String(localized: "未从接口获取到可用模型，请填写“指定测试模型 ID”后重试。"))
                 return
             }
 
-            let providerTitle = cleanName.isEmpty ? "Provider" : cleanName
             let ping: LLMPingResult
             do {
                 ping = try await LLMTransportRuntime.shared.pingModel(
-                    providerName: providerTitle,
-                    protocolType: draft.protocolType,
-                    baseURL: cleanURL,
-                    apiKey: cleanKey,
-                    apiKeys: [],
-                    customHeaders: previous?.headers ?? [],
-                    modelID: chosenModel.id,
-                    supportsReasoning: chosenModel.supportsReasoning
+                    providerName: providerTitle, protocolType: draft.protocolType, baseURL: cleanURL,
+                    apiKey: cleanKey, apiKeys: [], customHeaders: previous?.headers ?? [],
+                    modelID: chosenModel.id, supportsReasoning: chosenModel.supportsReasoning
                 )
-            } catch is CancellationError {
-                return
-            } catch {
+            } catch is CancellationError { return } catch {
                 guard !Task.isCancelled else { return }
                 showAdvancedSettings = true
                 statusBanner = (false, "[\(chosenModel.id)] \(ModelSetup.verificationAdvice(for: error, checkingModel: true))")
@@ -529,13 +501,7 @@ struct QuickKeySetupSheet: View {
 
             guard self.draft == draft, self.updateAccountID == updateAccountID else { return }
             let candidatePool = fetched.isEmpty ? fallbackCatalog : fetched
-            let recommended = ClipboardProviderParser.pickRecommendedStarterModels(
-                from: candidatePool,
-                primaryID: chosenModel.id,
-                protocolType: draft.protocolType,
-                limit: 3
-            )
-            let extras = Set(recommended.map(\.id)).subtracting([chosenModel.id])
+            let extras = recommendedExtraIDs(from: candidatePool, primaryID: chosenModel.id, limit: 3)
             verified = VerifiedProviderConnection(draft: draft, chosenModel: chosenModel, fetched: fetched,
                                                   updateAccountID: updateAccountID, previousConnection: previous,
                                                   additionalEnabledModelIDs: extras)

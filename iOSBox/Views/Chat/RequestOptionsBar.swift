@@ -10,7 +10,8 @@ struct BoundKnowledgeMenu: View {
     @Query private var books: [BookVolume]
 
     var body: some View {
-        let titles = ids.map { id in books.first { $0.id == id }?.title ?? String(localized: "书籍不可用") }
+        let titlesByID = Dictionary(books.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
+        let titles = ids.map { titlesByID[$0] ?? String(localized: "书籍不可用") }
         Menu {
             ForEach(Array(titles.enumerated()), id: \.offset) { _, title in Text(verbatim: title) }
             Divider()
@@ -53,16 +54,23 @@ struct ComposerOptionsSheet: View {
         !conversation.isArenaMode && !conversation.isGroupMode && !targets.isEmpty
     }
 
+    private func settingBinding(_ keyPath: WritableKeyPath<AssistanceSettings, Bool>) -> Binding<Bool> {
+        Binding(
+            get: { conversation.assistanceSettings[keyPath: keyPath] },
+            set: { conversation.assistanceSettings[keyPath: keyPath] = $0 }
+        )
+    }
+
     var body: some View {
+        let settings = conversation.assistanceSettings
         NavigationStack {
             Form {
-                if !conversation.assistanceSettings.knowledgeVolumeIDs.isEmpty ||
-                    conversation.assistanceSettings.usePersonalMemory || canSelectTemporaryTarget {
+                if !settings.knowledgeVolumeIDs.isEmpty || settings.usePersonalMemory || canSelectTemporaryTarget {
                     Section("仅本条消息") {
-                        if !conversation.assistanceSettings.knowledgeVolumeIDs.isEmpty {
+                        if !settings.knowledgeVolumeIDs.isEmpty {
                             Toggle("本次不使用知识库", isOn: $options.omitKnowledge)
                         }
-                        if conversation.assistanceSettings.usePersonalMemory {
+                        if settings.usePersonalMemory {
                             Toggle("本次不使用记忆", isOn: $options.omitMemory)
                         }
                         if canSelectTemporaryTarget {
@@ -77,21 +85,13 @@ struct ComposerOptionsSheet: View {
                 }
                 Section("本会话") {
                     if !conversation.isGroupMode {
-                        Toggle(
-                            "服务商原生联网 (Gemini / Claude / OpenAI)",
-                            isOn: Binding(
-                                get: { conversation.assistanceSettings.enableNativeGrounding },
-                                set: { conversation.assistanceSettings.enableNativeGrounding = $0 }
-                            )
-                        )
+                        Toggle("服务商原生联网 (Gemini / Claude / OpenAI)", isOn: settingBinding(\.enableNativeGrounding))
                     }
                     if !conversation.isGroupMode && !conversation.isArenaMode {
-                        Toggle("本会话允许工具", isOn: Binding(get: { conversation.assistanceSettings.enableAgentTools },
-                                                         set: { conversation.assistanceSettings.enableAgentTools = $0 }))
-                        if conversation.assistanceSettings.enableNativeGrounding && conversation.assistanceSettings.enableAgentTools {
+                        Toggle("本会话允许工具", isOn: settingBinding(\.enableAgentTools))
+                        if settings.enableNativeGrounding && settings.enableAgentTools {
                             Text("同时开启时，Gemini 将优先使用自定义工具，Anthropic 若已配置 Tavily 将优先使用 Tavily 搜索。")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                                .font(.caption2).foregroundStyle(.secondary)
                         }
                     }
                     if conversation.isArenaMode {
@@ -141,18 +141,12 @@ struct AssistanceEvidenceView: View {
                                     .foregroundStyle(call.succeeded ? .green : .orange)
                                     .padding(.top, 2)
                                 VStack(alignment: .leading, spacing: 1) {
-                                    Text(call.name)
-                                        .font(.caption.monospaced().weight(.semibold))
+                                    Text(call.name).font(.caption.monospaced().weight(.semibold))
                                     if !call.argumentsSummary.isEmpty {
-                                        Text(call.argumentsSummary)
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(2)
+                                        Text(call.argumentsSummary).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
                                     }
                                     if !call.resultSummary.isEmpty {
-                                        Text(call.resultSummary)
-                                            .font(.caption2)
-                                            .foregroundStyle(.tertiary)
+                                        Text(call.resultSummary).font(.caption2).foregroundStyle(.tertiary)
                                     }
                                 }
                             }
@@ -160,8 +154,7 @@ struct AssistanceEvidenceView: View {
                     }
                     .padding(.top, 4)
                 } label: {
-                    Label("工具调用 · \(metadata.toolCalls.count)", systemImage: "wrench.and.screwdriver")
-                        .font(.caption)
+                    Label("工具调用 · \(metadata.toolCalls.count)", systemImage: "wrench.and.screwdriver").font(.caption)
                 }
             }
             if let search = metadata.search {
@@ -193,57 +186,40 @@ struct AssistanceEvidenceView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(kb.passages) { passage in
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("[\(passage.id)] \(passage.citationLabel)")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.teal)
-                                Text(verbatim: passage.excerpt)
-                                    .font(.caption2)
-                                    .foregroundStyle(.primary)
-                                    .textSelection(.enabled)
+                                Text("[\(passage.id)] \(passage.citationLabel)").font(.caption.weight(.semibold)).foregroundStyle(.teal)
+                                Text(verbatim: passage.excerpt).font(.caption2).foregroundStyle(.primary).textSelection(.enabled)
                             }
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
                 } label: {
-                    Label("找到 \(kb.passages.count) 段相关原文", systemImage: "books.vertical.fill")
-                        .font(.caption)
-                        .foregroundStyle(.teal)
+                    Label("找到 \(kb.passages.count) 段相关原文", systemImage: "books.vertical.fill").font(.caption).foregroundStyle(.teal)
                 }
             } else if metadata.knowledgeEvidence?.passages.isEmpty == true {
-                Label("未找到相关原文", systemImage: "books.vertical")
-                    .font(.caption).foregroundStyle(.secondary)
+                Label("未找到相关原文", systemImage: "books.vertical").font(.caption).foregroundStyle(.secondary)
             }
 
             if let message, !metadata.proposedMemories.isEmpty {
+                let mutations = (injectedAppEnvironment ?? .shared).chat.mutations
                 ForEach(metadata.proposedMemories, id: \.self) { fact in
                     VStack(alignment: .leading, spacing: 6) {
-                        Label("记忆建议", systemImage: "brain.head.profile")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.purple)
-                        Text(fact)
-                            .font(.caption)
-                            .foregroundStyle(.primary)
+                        Label("记忆建议", systemImage: "brain.head.profile").font(.caption2.weight(.semibold)).foregroundStyle(.purple)
+                        Text(fact).font(.caption).foregroundStyle(.primary)
                         HStack(spacing: 8) {
                             Button("存入记忆") {
-                                if !(injectedAppEnvironment ?? .shared).chat.mutations.acceptMemoryProposal(fact, on: message, context: modelContext) {
+                                if !mutations.acceptMemoryProposal(fact, on: message, context: modelContext) {
                                     memoryLimitError = String(localized: "个人长期记忆已达到上限（\(PersonalMemory.maximumCount) 条），请先在「设置 → 个人长期记忆」清理后再保存。")
                                 }
                             }
-                            .font(.caption2.weight(.semibold))
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.mini)
+                            .font(.caption2.weight(.semibold)).buttonStyle(.borderedProminent).controlSize(.mini)
 
                             Button("忽略") {
-                                (injectedAppEnvironment ?? .shared).chat.mutations.dismissMemoryProposal(fact, on: message, context: modelContext)
+                                mutations.dismissMemoryProposal(fact, on: message, context: modelContext)
                             }
-                            .font(.caption2)
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
+                            .font(.caption2).buttonStyle(.bordered).controlSize(.mini)
                         }
                     }
-                    .padding(9)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(9).frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.purple.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
             }

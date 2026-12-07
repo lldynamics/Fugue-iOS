@@ -100,6 +100,7 @@ struct CloudSyncArchitectureTests {
 
         tracker.withRemoteMergeSuppressed {
             #expect(tracker.isApplyingRemoteMerge)
+            tracker.withRemoteMergeSuppressed { tracker.markLocalChanged() }
             tracker.markLocalChanged()
         }
 
@@ -413,5 +414,18 @@ struct CloudSyncArchitectureTests {
         #expect(!casStore.contains(digest: orphanDigest))
         #expect(casStore.contains(digest: messageDigest))
         #expect(casStore.contains(digest: draftDigest))
+    }
+
+    @Test("WebDAVObjectTransport resolves paths and conforms to SyncObjectTransport")
+    func webDAVObjectTransportConformance() {
+        let transport: any SyncObjectTransport = WebDAVObjectTransport(
+            serverURL: "https://dav.example.com",
+            root: "/Fugue/v2/",
+            username: "user",
+            password: "secret"
+        )
+        let webdav = transport as! WebDAVObjectTransport
+        #expect(webdav.fullPath(for: "/blobs/abc") == "Fugue/v2/blobs/abc")
+        #expect(webdav.fullPath(for: "manifest.enc") == "Fugue/v2/manifest.enc")
     }
 }

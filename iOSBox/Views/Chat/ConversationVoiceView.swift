@@ -68,6 +68,10 @@ struct ConversationVoiceView<Timeline: View>: View {
         !omitMemory && chat.assistanceSettings.usePersonalMemory
     }
 
+    private var hasShareablePDFBook: Bool {
+        boundVolumeIDs.contains { BookPDFSourceStore.shared.hasOriginalPDF(for: $0) && (try? BookLibrary.find($0, in: context)) != nil }
+    }
+
     private var shareablePDFBooks: [(id: UUID, title: String, pdfURL: URL)] {
         boundVolumeIDs.compactMap { id in
             guard BookPDFSourceStore.shared.hasOriginalPDF(for: id),
@@ -208,16 +212,9 @@ struct ConversationVoiceView<Timeline: View>: View {
                         Text("实时通话支持 OpenAI 官方（Responses API）与 Google Gemini 官方账号。")
                             .font(.subheadline)
                             .foregroundStyle(DS.Surface.inkSecondary)
-                        Button {
+                        primaryActionButton("连接实时语音账号", systemImage: "bolt.horizontal.circle.fill") {
                             connectingAccount = true
-                        } label: {
-                            Label("连接实时语音账号", systemImage: "bolt.horizontal.circle.fill")
-                                .font(.subheadline.weight(.bold))
-                                .foregroundStyle(theme.solidForeground)
-                                .frame(maxWidth: .infinity, minHeight: 46)
-                                .background(theme.solidFill, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
                         }
-                        .buttonStyle(.plain)
                         .hoverEffect(.highlight)
                     }
                     .dsCard(cornerRadius: DS.Radius.lg, fill: DS.Surface.card, padding: DS.Spacing.lg)
@@ -279,16 +276,9 @@ struct ConversationVoiceView<Timeline: View>: View {
 
                         if let provider = selectedAccount {
                             let chosenModel = RealtimeModelDiscoveryPicker.resolvedModelID(for: provider)
-                            Button {
+                            primaryActionButton("开始实时通话", systemImage: "waveform.and.mic", minHeight: 48) {
                                 start(provider, modelID: chosenModel)
-                            } label: {
-                                Label("开始实时通话", systemImage: "waveform.and.mic")
-                                    .font(.subheadline.weight(.bold))
-                                    .foregroundStyle(theme.solidForeground)
-                                    .frame(maxWidth: .infinity, minHeight: 48)
-                                    .background(theme.solidFill, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
                             }
-                            .buttonStyle(.plain)
                             .hoverEffect(.highlight)
                             .disabled(chosenModel.isEmpty)
                             .accessibilityIdentifier("chatLive.start")
@@ -374,7 +364,7 @@ struct ConversationVoiceView<Timeline: View>: View {
                     endButtonAccessibilityID: "chatLive.end",
                     onCaptureCamera: { showCameraPicker = true },
                     onPickPhoto: { showPhotoPicker = true },
-                    onShareBookPage: shareablePDFBooks.isEmpty ? nil : { showBookPagePicker = true },
+                    onShareBookPage: hasShareablePDFBook ? { showBookPagePicker = true } : nil,
                     onResumeInterrupted: (!voice.state.isRunning && selectedAccount != nil) ? {
                         if let account = selectedAccount {
                             resumeInSameBranch(account)
@@ -512,6 +502,16 @@ struct ConversationVoiceView<Timeline: View>: View {
         }
     }
 
+    private func primaryActionButton(_ title: LocalizedStringKey, systemImage: String, minHeight: CGFloat = 46,
+                                     action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage).font(.subheadline.weight(.bold)).foregroundStyle(theme.solidForeground)
+                .frame(maxWidth: .infinity, minHeight: minHeight)
+                .background(theme.solidFill, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
     private func stopImmediately() {
         startTask?.cancel()
         startTask = nil
@@ -570,28 +570,10 @@ private struct LiveCallBookPDFPageSheet: View {
                 .padding(.horizontal, DS.Spacing.md)
 
                 HStack(spacing: DS.Spacing.md) {
-                    Button {
-                        if pageIndex > 0 { pageIndex -= 1 }
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .frame(width: 44, height: 44)
-                            .background(DS.Surface.subtle, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(pageIndex <= 0)
-
+                    pageStepButton("chevron.left", disabled: pageIndex <= 0, step: -1)
                     Text("第 \(pageIndex + 1) / \(max(1, pageCount)) 页")
                         .font(.subheadline.monospacedDigit().weight(.semibold))
-
-                    Button {
-                        if pageIndex + 1 < pageCount { pageIndex += 1 }
-                    } label: {
-                        Image(systemName: "chevron.right")
-                            .frame(width: 44, height: 44)
-                            .background(DS.Surface.subtle, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(pageIndex + 1 >= pageCount)
+                    pageStepButton("chevron.right", disabled: pageIndex + 1 >= pageCount, step: 1)
                 }
 
                 Button {
@@ -624,6 +606,14 @@ private struct LiveCallBookPDFPageSheet: View {
             .onChange(of: selectedBookIndex) { _, _ in reloadBook(resetPage: true) }
             .onChange(of: pageIndex) { _, _ in reloadBook(resetPage: false) }
         }
+    }
+
+    private func pageStepButton(_ systemImage: String, disabled: Bool, step: Int) -> some View {
+        Button { pageIndex += step } label: {
+            Image(systemName: systemImage).frame(width: 44, height: 44).background(DS.Surface.subtle, in: Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
     }
 
     private func reloadBook(resetPage: Bool) {

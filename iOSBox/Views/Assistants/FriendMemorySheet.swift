@@ -313,100 +313,78 @@ struct FriendMemorySheet: View {
         }
     }
 
+    @ViewBuilder
+    private func identified<Content: View>(_ id: String?, @ViewBuilder content: () -> Content) -> some View {
+        if let id { content().accessibilityIdentifier(id) } else { content() }
+    }
+
+    private func textEditorSheet<Footer: View, Extra: View>(
+        title: LocalizedStringKey, sectionTitle: LocalizedStringKey, placeholder: LocalizedStringKey,
+        text: Binding<String>, lineLimit: ClosedRange<Int>, inputAccessibilityID: String? = nil,
+        confirmTitle: LocalizedStringKey, confirmAccessibilityID: String? = nil, confirmDisabled: Bool = false,
+        detents: Set<PresentationDetent> = [.medium], onCancel: @escaping () -> Void, onConfirm: @escaping () -> Void,
+        @ViewBuilder footer: () -> Footer = { EmptyView() }, @ViewBuilder extra: () -> Extra = { EmptyView() }
+    ) -> some View {
+        NavigationStack {
+            Form {
+                Section {
+                    identified(inputAccessibilityID) { TextField(placeholder, text: text, axis: .vertical).lineLimit(lineLimit) }
+                } header: { Text(sectionTitle) } footer: { footer() }
+                extra()
+            }
+            .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消", action: onCancel) }
+                ToolbarItem(placement: .confirmationAction) {
+                    identified(confirmAccessibilityID) { Button(confirmTitle, action: onConfirm).disabled(confirmDisabled) }
+                }
+            }
+        }
+        .presentationDetents(detents)
+    }
+
     private func summaryEditorSheet(for subject: FriendMemorySubject) -> some View {
         let record = store.record(for: subject)
         let hasHiddenFutureSummary = !record.relationshipSummary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && store.visibleSummary(for: subject) == nil
-        return NavigationStack {
-            Form {
-                Section {
-                    TextField("例如：常一起讨论产品设计与读书心得，近期正在筹备新项目…", text: $editingSummaryText, axis: .vertical)
-                        .lineLimit(3...8)
-                        .accessibilityIdentifier("friendMemory.summaryInput")
-                } header: {
-                    Text("关系与近况小结")
-                } footer: {
-                    if hasHiddenFutureSummary {
-                        Text("提示：存在一段后续阅读进度生成的关系小结当前已按防剧透范围隐藏；在此保存将更新为当前进度下的小结。")
-                    }
-                }
-                if !editingSummaryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Section {
-                        Button("清空小结", role: .destructive) {
-                            editingSummaryText = ""
-                        }
-                    }
-                }
+        return textEditorSheet(
+            title: "编辑关系小结", sectionTitle: "关系与近况小结",
+            placeholder: "例如：常一起讨论产品设计与读书心得，近期正在筹备新项目…",
+            text: $editingSummaryText, lineLimit: 3...8, inputAccessibilityID: "friendMemory.summaryInput",
+            confirmTitle: "保存", detents: [.medium, .large],
+            onCancel: { showingSummaryEditor = false },
+            onConfirm: { store.updateRelationshipSummary(editingSummaryText, for: subject); showingSummaryEditor = false }
+        ) {
+            if hasHiddenFutureSummary {
+                Text("提示：存在一段后续阅读进度生成的关系小结当前已按防剧透范围隐藏；在此保存将更新为当前进度下的小结。")
             }
-            .navigationTitle("编辑关系小结")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { showingSummaryEditor = false }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
-                        store.updateRelationshipSummary(editingSummaryText, for: subject)
-                        showingSummaryEditor = false
-                    }
-                }
+        } extra: {
+            if !editingSummaryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Section { Button("清空小结", role: .destructive) { editingSummaryText = "" } }
             }
         }
-        .presentationDetents([.medium, .large])
     }
 
     private func addEntrySheet(for subject: FriendMemorySubject) -> some View {
-        NavigationStack {
-            Form {
-                Section("新增共同记忆") {
-                    TextField("记录希望这位好友一直记住的共同经历、你的近况或约定…", text: $addingEntryText, axis: .vertical)
-                        .lineLimit(2...6)
-                        .accessibilityIdentifier("friendMemory.newEntryInput")
-                }
-            }
-            .navigationTitle("添加共同记忆")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { showingAddEntry = false }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("添加") {
-                        _ = store.addEntry(addingEntryText, for: subject)
-                        showingAddEntry = false
-                    }
-                    .disabled(addingEntryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .accessibilityIdentifier("friendMemory.confirmAddEntry")
-                }
-            }
-        }
-        .presentationDetents([.medium])
+        textEditorSheet(
+            title: "添加共同记忆", sectionTitle: "新增共同记忆",
+            placeholder: "记录希望这位好友一直记住的共同经历、你的近况或约定…",
+            text: $addingEntryText, lineLimit: 2...6, inputAccessibilityID: "friendMemory.newEntryInput",
+            confirmTitle: "添加", confirmAccessibilityID: "friendMemory.confirmAddEntry",
+            confirmDisabled: addingEntryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            onCancel: { showingAddEntry = false },
+            onConfirm: { _ = store.addEntry(addingEntryText, for: subject); showingAddEntry = false }
+        )
     }
 
     private func editEntrySheet(_ entry: FriendMemoryEntry, for subject: FriendMemorySubject) -> some View {
-        NavigationStack {
-            Form {
-                Section("编辑共同记忆") {
-                    TextField("记忆内容", text: $editingEntryText, axis: .vertical)
-                        .lineLimit(2...6)
-                }
-            }
-            .navigationTitle("编辑记忆")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { editingEntry = nil }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
-                        store.updateEntry(id: entry.id, content: editingEntryText, for: subject)
-                        editingEntry = nil
-                    }
-                    .disabled(editingEntryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-        }
-        .presentationDetents([.medium])
+        textEditorSheet(
+            title: "编辑记忆", sectionTitle: "编辑共同记忆", placeholder: "记忆内容",
+            text: $editingEntryText, lineLimit: 2...6, confirmTitle: "保存",
+            confirmDisabled: editingEntryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            onCancel: { editingEntry = nil },
+            onConfirm: { store.updateEntry(id: entry.id, content: editingEntryText, for: subject); editingEntry = nil }
+        )
     }
 
     private func subtitleText(for subject: FriendMemorySubject) -> String {

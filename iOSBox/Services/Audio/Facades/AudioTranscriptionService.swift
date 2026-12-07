@@ -4,9 +4,6 @@ import SwiftData
 /// Public facade orchestrating cloud audio transcription across endpoint routing, multipart encoding,
 /// key-rotated HTTP transport, response parsing, and ledger recording.
 enum AudioTranscriptionService {
-    typealias AudioCapabilityKind = iOSBox.AudioCapabilityKind
-
-    static let maxAudioBytes = AudioMultipartCodec.maxAudioBytes
     static let maxResponseBytes = 4 * 1024 * 1024
 
     static let presetModels = [
@@ -25,87 +22,6 @@ enum AudioTranscriptionService {
         ]
     }
 
-    static func supportsOpenAIAudioTranscriptions(baseURL: String) -> Bool {
-        AudioEndpointPolicy.supportsOpenAIAudioTranscriptions(baseURL: baseURL)
-    }
-
-    static func supportsOpenAIAudioSpeech(baseURL: String) -> Bool {
-        AudioEndpointPolicy.supportsOpenAIAudioSpeech(baseURL: baseURL)
-    }
-
-    @MainActor
-    static func resolveAudioProvider(
-        in providers: [ProviderConfig],
-        preferredID: UUID?,
-        capability: AudioCapabilityKind = .transcription
-    ) -> ProviderConfig? {
-        AudioEndpointPolicy.resolveAudioProvider(in: providers, preferredID: preferredID, capability: capability)
-    }
-
-    @MainActor
-    @discardableResult
-    static func recordAudioLedgerEntry(
-        providerID: UUID? = nil,
-        baseURL: String,
-        modelID: String,
-        isSpeechSynthesis: Bool,
-        status: RequestStatus,
-        httpStatus: Int? = nil,
-        elapsedMs: Int,
-        usage: [String: Any]? = nil,
-        durationSeconds: Double? = nil,
-        characterCount: Int? = nil,
-        context suppliedContext: ModelContext? = nil
-    ) -> RequestRecord? {
-        AudioLedgerRecorder.recordAudioLedgerEntry(
-            providerID: providerID,
-            baseURL: baseURL,
-            modelID: modelID,
-            isSpeechSynthesis: isSpeechSynthesis,
-            status: status,
-            httpStatus: httpStatus,
-            elapsedMs: elapsedMs,
-            usage: usage,
-            durationSeconds: durationSeconds,
-            characterCount: characterCount,
-            context: suppliedContext
-        )
-    }
-
-    static func sanitizeFileName(_ raw: String) -> String {
-        AudioMultipartCodec.sanitizeFileName(raw)
-    }
-
-    static func mimeType(forFileName fileName: String) -> String {
-        AudioMultipartCodec.mimeType(forFileName: fileName)
-    }
-
-    static func readBoundedAudioData(from url: URL, maxBytes: Int = maxAudioBytes) throws -> Data {
-        try AudioMultipartCodec.readBoundedAudioData(from: url, maxBytes: maxBytes)
-    }
-
-    static func buildMultipartBody(
-        boundary: String,
-        fileName: String,
-        mimeType: String,
-        audioData: Data,
-        model: String,
-        language: String
-    ) -> Data {
-        AudioMultipartCodec.buildMultipartBody(
-            boundary: boundary,
-            fileName: fileName,
-            mimeType: mimeType,
-            audioData: audioData,
-            model: model,
-            language: language
-        )
-    }
-
-    static func parseTranscriptionResponse(data: Data, contentType: String? = nil) throws -> String {
-        try AudioTranscriptionResponseParser.parseText(data: data, contentType: contentType)
-    }
-
     static func transcribe(
         _ request: AudioTranscriptionRequest,
         keyRouter: APIKeyPoolRouter = .shared,
@@ -116,7 +32,7 @@ enum AudioTranscriptionService {
         guard !request.audioData.isEmpty else {
             throw LLMError.apiError(String(localized: "音频内容为空，无法转写。"))
         }
-        guard request.audioData.count <= maxAudioBytes else {
+        guard request.audioData.count <= AudioMultipartCodec.maxAudioBytes else {
             throw LLMError.apiError(String(localized: "音频文件超过 25 MB 上限，请剪辑后分段转写。"))
         }
 
@@ -145,22 +61,19 @@ enum AudioTranscriptionService {
                 consentDefaults: consentDefaults,
                 validateBeforeSending: request.validateBeforeSending
             ) { activeKey in
-                var req = URLRequest(url: endpoint)
-                req.httpMethod = "POST"
-                req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-                req.setValue("application/json, text/plain", forHTTPHeaderField: "Accept")
-                if !activeKey.isEmpty {
-                    req.setValue("Bearer \(activeKey)", forHTTPHeaderField: "Authorization")
-                }
-                LLMHTTPPolicy.applyCustomHeaders(request.customHeaders, to: &req)
-                req.httpBody = body
-                return req
+                AudioHTTPExecutor.makeAuthorizedPOSTRequest(
+                    url: endpoint,
+                    contentType: "multipart/form-data; boundary=\(boundary)",
+                    accept: "application/json, text/plain",
+                    apiKey: activeKey,
+                    customHeaders: request.customHeaders,
+                    body: body
+                )
             }
             let payload = try AudioTranscriptionResponseParser.parsePayload(data: data, contentType: contentType)
             let resolvedDuration = payload.durationSeconds ?? AudioTranscriptionResponseParser.measureAudioDurationSeconds(request.audioData)
             if shouldRecordLedger {
-                let d = startInstant.duration(to: .now)
-                let elapsedMs = Int(d.components.seconds * 1000) + Int(d.components.attoseconds / 1_000_000_000_000_000)
+                let elapsedMs = AudioLedgerRecorder.elapsedMilliseconds(since: startInstant)
                 let usageSnapshot = payload.usage
                 await MainActor.run {
                     _ = AudioLedgerRecorder.recordAudioLedgerEntry(
@@ -178,26 +91,16 @@ enum AudioTranscriptionService {
             }
             return payload.text
         } catch {
-            if shouldRecordLedger, !(error is AppCompliance.ConsentRequired) {
-                let d = startInstant.duration(to: .now)
-                let elapsedMs = Int(d.components.seconds * 1000) + Int(d.components.attoseconds / 1_000_000_000_000_000)
-                let status: RequestStatus = (error is CancellationError) ? .cancelled : .failed
-                let httpCode: Int? = {
-                    if case let LLMError.httpError(code, _) = error { return code }
-                    return nil
-                }()
-                await MainActor.run {
-                    _ = AudioLedgerRecorder.recordAudioLedgerEntry(
-                        providerID: request.providerID, baseURL: request.baseURL,
-                        modelID: request.model,
-                        isSpeechSynthesis: false,
-                        status: status,
-                        httpStatus: httpCode,
-                        elapsedMs: elapsedMs,
-                        context: ledgerContainer?.mainContext
-                    )
-                }
-            }
+            await AudioLedgerRecorder.recordFailureIfNeeded(
+                shouldRecord: shouldRecordLedger,
+                error: error,
+                providerID: request.providerID,
+                baseURL: request.baseURL,
+                modelID: request.model,
+                isSpeechSynthesis: false,
+                startInstant: startInstant,
+                ledgerContainer: ledgerContainer
+            )
             throw error
         }
     }

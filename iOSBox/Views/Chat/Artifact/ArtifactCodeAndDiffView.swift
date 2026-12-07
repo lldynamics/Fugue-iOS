@@ -45,23 +45,26 @@ enum ArtifactDocumentBuilder {
         SVGSafeAllowlistSanitizer.sanitize(rawSVG)
     }
 
+    private static let svgTagRegex = try! NSRegularExpression(pattern: #"<svg\b[^>]*>"#, options: [.caseInsensitive])
+    private static let widthAttrRegex = try! NSRegularExpression(pattern: #"\bwidth\s*="#, options: [.caseInsensitive])
+    private static let viewBoxRegex = try! NSRegularExpression(
+        pattern: #"\bviewBox\s*=\s*["']\s*[-+0-9.eE]+\s*(?:,|\s)\s*[-+0-9.eE]+\s*(?:,|\s)\s*([0-9.eE]+)\s*(?:,|\s)\s*([0-9.eE]+)\s*["']"#,
+        options: [.caseInsensitive]
+    )
+    private static let leadingCommentsRegex = try! NSRegularExpression(pattern: #"^\s*(?:<!--[\s\S]*?-->\s*)+"#)
+    private static let doctypeRegex = try! NSRegularExpression(pattern: #"^\s*<!doctype\b[^>]*>"#, options: [.caseInsensitive])
+
     /// Ensures viewBox-only SVGs carry explicit `width` and `height` attributes on the root `<svg>`
     /// element so WebKit `<img>` data-URI rendering never collapses intrinsic dimensions to 0x0.
     static func withIntrinsicDimensionsIfNeeded(_ svg: String) -> String {
-        guard let svgTagRegex = try? NSRegularExpression(pattern: #"<svg\b[^>]*>"#, options: [.caseInsensitive]),
-              let tagMatch = svgTagRegex.firstMatch(in: svg, range: NSRange(svg.startIndex..., in: svg)),
+        guard let tagMatch = svgTagRegex.firstMatch(in: svg, range: NSRange(svg.startIndex..., in: svg)),
               let tagRange = Range(tagMatch.range, in: svg) else {
             return svg
         }
         let openTag = String(svg[tagRange])
-        let hasWidth = (try? NSRegularExpression(pattern: #"\bwidth\s*="#, options: [.caseInsensitive]))?
-            .firstMatch(in: openTag, range: NSRange(openTag.startIndex..., in: openTag)) != nil
+        let hasWidth = widthAttrRegex.firstMatch(in: openTag, range: NSRange(openTag.startIndex..., in: openTag)) != nil
         guard !hasWidth,
-              let vbRegex = try? NSRegularExpression(
-                  pattern: #"\bviewBox\s*=\s*["']\s*[-+0-9.eE]+\s*(?:,|\s)\s*[-+0-9.eE]+\s*(?:,|\s)\s*([0-9.eE]+)\s*(?:,|\s)\s*([0-9.eE]+)\s*["']"#,
-                  options: [.caseInsensitive]
-              ),
-              let vbMatch = vbRegex.firstMatch(in: openTag, range: NSRange(openTag.startIndex..., in: openTag)),
+              let vbMatch = viewBoxRegex.firstMatch(in: openTag, range: NSRange(openTag.startIndex..., in: openTag)),
               let wRange = Range(vbMatch.range(at: 1), in: openTag),
               let hRange = Range(vbMatch.range(at: 2), in: openTag) else {
             return svg
@@ -86,13 +89,11 @@ enum ArtifactDocumentBuilder {
     /// tags can ever bypass or precede CSP and WebRTC lockdown.
     private static func injectHeadPolicy(_ rawHTML: String, policy: String) -> String {
         var remainder = rawHTML
-        if let leadingComments = try? NSRegularExpression(pattern: #"^\s*(?:<!--[\s\S]*?-->\s*)+"#),
-           let match = leadingComments.firstMatch(in: remainder, range: NSRange(remainder.startIndex..., in: remainder)),
+        if let match = leadingCommentsRegex.firstMatch(in: remainder, range: NSRange(remainder.startIndex..., in: remainder)),
            let range = Range(match.range, in: remainder) {
             remainder.removeSubrange(range)
         }
-        if let doctype = try? NSRegularExpression(pattern: #"^\s*<!doctype\b[^>]*>"#, options: [.caseInsensitive]),
-           let match = doctype.firstMatch(in: remainder, range: NSRange(remainder.startIndex..., in: remainder)),
+        if let match = doctypeRegex.firstMatch(in: remainder, range: NSRange(remainder.startIndex..., in: remainder)),
            let range = Range(match.range, in: remainder) {
             let afterDoctype = String(remainder[range.upperBound...])
             return "<!doctype html><head>\(policy)</head>" + afterDoctype

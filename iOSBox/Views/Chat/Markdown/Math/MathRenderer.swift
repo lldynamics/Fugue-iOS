@@ -67,7 +67,6 @@ enum MathRenderer {
     private static let maximumCanvasArea: CGFloat = 2_000_000
     private static let cache = CacheStore()
     private static let fontManagerMutex = Mutex<MTFontManager>(MTFontManager())
-    private static let sharedColorSpace = CGColorSpaceCreateDeviceRGB()
 
     /// Prewarms any `$...$` / `$$...$$` / `\(...\)` formulas inside newly closed markdown blocks on
     /// a background utility task without touching the main actor.
@@ -93,17 +92,19 @@ enum MathRenderer {
         }
     }
 
-    private static func cacheKey(
-        trimmed: String,
+    private static func prepareKey(
+        latex: String,
         fontSize: CGFloat,
         colorScheme: ColorScheme,
         displayStyle: Bool,
         displayScale: CGFloat
-    ) -> String {
+    ) -> (trimmed: String, roundedSize: CGFloat, key: String)? {
+        let trimmed = latex.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= maximumInputCharacters else { return nil }
         let safeScale = max(1.0, min(displayScale, 3.0))
         let roundedSize = (fontSize * 2).rounded() / 2
-        let isDark = colorScheme == .dark
-        return "\(displayStyle ? "D" : "T")|\(roundedSize)|\(safeScale)|\(isDark ? "dark" : "light")|\(trimmed)"
+        let key = "\(displayStyle ? "D" : "T")|\(roundedSize)|\(safeScale)|\(colorScheme == .dark ? "dark" : "light")|\(trimmed)"
+        return (trimmed, roundedSize, key)
     }
 
     /// Synchronous lock-protected cache lookup that never rasterizes on the calling thread.
@@ -115,16 +116,11 @@ enum MathRenderer {
         displayStyle: Bool,
         displayScale: CGFloat = 3.0
     ) -> Rendered?? {
-        let trimmed = latex.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.count <= maximumInputCharacters else { return .some(nil) }
-        let key = cacheKey(
-            trimmed: trimmed,
-            fontSize: fontSize,
-            colorScheme: colorScheme,
-            displayStyle: displayStyle,
-            displayScale: displayScale
-        )
-        return cache.value(forKey: key)
+        guard let prepared = prepareKey(
+            latex: latex, fontSize: fontSize, colorScheme: colorScheme,
+            displayStyle: displayStyle, displayScale: displayScale
+        ) else { return .some(nil) }
+        return cache.value(forKey: prepared.key)
     }
 
     /// Renders a formula off the main actor, returning immediately on cache hit.
@@ -136,21 +132,15 @@ enum MathRenderer {
         displayScale: CGFloat = 3.0
     ) async -> Rendered? {
         if let hit = cached(
-            latex: latex,
-            fontSize: fontSize,
-            colorScheme: colorScheme,
-            displayStyle: displayStyle,
-            displayScale: displayScale
+            latex: latex, fontSize: fontSize, colorScheme: colorScheme,
+            displayStyle: displayStyle, displayScale: displayScale
         ) {
             return hit
         }
         return await Task.detached(priority: .userInitiated) {
             render(
-                latex: latex,
-                fontSize: fontSize,
-                colorScheme: colorScheme,
-                displayStyle: displayStyle,
-                displayScale: displayScale
+                latex: latex, fontSize: fontSize, colorScheme: colorScheme,
+                displayStyle: displayStyle, displayScale: displayScale
             )
         }.value
     }
@@ -163,70 +153,36 @@ enum MathRenderer {
         displayStyle: Bool,
         displayScale: CGFloat = 3.0
     ) -> Rendered? {
-        let trimmed = latex.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.count <= maximumInputCharacters else { return nil }
+        guard let (trimmed, roundedSize, key) = prepareKey(
+            latex: latex, fontSize: fontSize, colorScheme: colorScheme,
+            displayStyle: displayStyle, displayScale: displayScale
+        ) else { return nil }
+        if let hit = cache.value(forKey: key) { return hit }
 
-        let safeScale = max(1.0, min(displayScale, 3.0))
-        let roundedSize = (fontSize * 2).rounded() / 2
-        let isDark = colorScheme == .dark
-        let key = cacheKey(
-            trimmed: trimmed,
-            fontSize: roundedSize,
-            colorScheme: colorScheme,
-            displayStyle: displayStyle,
-            displayScale: safeScale
-        )
-        if let hit = cache.value(forKey: key) {
-            return hit
-        }
-
-        let font = fontManagerMutex.withLock { manager -> MTFont? in
-            manager.latinModernFont(withSize: roundedSize)
-        }
-        guard let font else {
-            cache.insert(nil, costBytes: 64, forKey: key)
-            return nil
-        }
-
-        var error: NSError?
-        guard MTMathListBuilder.build(fromString: trimmed, error: &error) != nil, error == nil else {
-            cache.insert(nil, costBytes: 64, forKey: key)
-            return nil
-        }
-
-        let textColor = isDark
-            ? UIColor.label.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark))
-            : UIColor.label.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
-        let mathImage = MTMathImage(
-            latex: trimmed,
-            fontSize: fontSize,
-            textColor: textColor,
-            labelMode: displayStyle ? .display : .text,
-            textAlignment: .left
-        )
-        mathImage.font = font
-        let (renderError, uiImage) = mathImage.asImage()
-        guard renderError == nil, let image = uiImage else {
-            cache.insert(nil, costBytes: 64, forKey: key)
-            return nil
-        }
-
-        let size = image.size
         var rendered: Rendered?
         var byteCost = 64
-
-        if size.width > 0, size.height > 0,
-           size.width.isFinite, size.height.isFinite,
-           size.width <= maximumCanvasWidth,
-           size.height <= maximumCanvasHeight,
-           size.width * size.height <= maximumCanvasArea {
-            let pixelWidth = max(1, Int(ceil(size.width * image.scale)))
-            let pixelHeight = max(1, Int(ceil(size.height * image.scale)))
-            let estimatedDescent = max(0, size.height / 2.0 - fontSize * 0.25)
-            rendered = Rendered(image: image, descent: estimatedDescent)
-            byteCost = max(64, pixelWidth * pixelHeight * 4)
+        var parseError: NSError?
+        if let font = fontManagerMutex.withLock({ $0.latinModernFont(withSize: roundedSize) }),
+           MTMathListBuilder.build(fromString: trimmed, error: &parseError) != nil, parseError == nil {
+            let textColor = UIColor.label.resolvedColor(with: UITraitCollection(userInterfaceStyle: colorScheme == .dark ? .dark : .light))
+            let mathImage = MTMathImage(
+                latex: trimmed, fontSize: fontSize, textColor: textColor,
+                labelMode: displayStyle ? .display : .text, textAlignment: .left
+            )
+            mathImage.font = font
+            let (renderError, uiImage) = mathImage.asImage()
+            if renderError == nil, let image = uiImage {
+                let size = image.size
+                if size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite,
+                   size.width <= maximumCanvasWidth, size.height <= maximumCanvasHeight,
+                   size.width * size.height <= maximumCanvasArea {
+                    let pixelWidth = max(1, Int(ceil(size.width * image.scale)))
+                    let pixelHeight = max(1, Int(ceil(size.height * image.scale)))
+                    rendered = Rendered(image: image, descent: max(0, size.height / 2.0 - fontSize * 0.25))
+                    byteCost = max(64, pixelWidth * pixelHeight * 4)
+                }
+            }
         }
-
         cache.insert(rendered, costBytes: byteCost, forKey: key)
         return rendered
     }

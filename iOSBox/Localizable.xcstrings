@@ -23961,6 +23961,40 @@
         }
       }
     },
+    "加载更晚的 %lld 条消息": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Load Later Messages (%lld remaining)"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Load Later Messages (%lld remaining)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "後のメッセージを読み込む（残り %lld 件）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加载更晚的 %lld 条消息"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "載入更晚的 %lld 則訊息"
+          }
+        }
+      }
+    },
     "助手": {
       "localizations": {
         "en": {

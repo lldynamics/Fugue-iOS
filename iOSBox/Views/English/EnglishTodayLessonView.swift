@@ -75,13 +75,7 @@ struct EnglishTodayLessonView: View {
                         .frame(maxWidth: .infinity, alignment: .topLeading)
 
                         VStack(alignment: .leading, spacing: DS.Spacing.lg) {
-                            EnglishShadowingSectionView(
-                                drills: lesson.drills,
-                                accent: store.profile.accent,
-                                coachingDrillID: coachingDrillID,
-                                onEvaluateDrill: onEvaluateDrill,
-                                onRequestAICoach: onRequestDrillCoach
-                            )
+                            shadowingSection(lesson)
                             roleplayAndArchiveCard(lesson)
                         }
                         .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -89,13 +83,7 @@ struct EnglishTodayLessonView: View {
                 } else {
                     scenarioHeroCard(lesson)
                     chunksSection(lesson)
-                    EnglishShadowingSectionView(
-                        drills: lesson.drills,
-                        accent: store.profile.accent,
-                        coachingDrillID: coachingDrillID,
-                        onEvaluateDrill: onEvaluateDrill,
-                        onRequestAICoach: onRequestDrillCoach
-                    )
+                    shadowingSection(lesson)
                     roleplayAndArchiveCard(lesson)
                 }
             } else {
@@ -194,39 +182,21 @@ struct EnglishTodayLessonView: View {
                     .background(theme.softFill, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
             }
 
-            Button {
+            cardActionButton(font: .subheadline.weight(.bold), foreground: theme.solidForeground, fill: theme.solidFill, minHeight: 46) {
                 onGenerateLesson(nil)
             } label: {
                 Label("AI 动态生成今日微课", systemImage: "sparkles")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(theme.solidForeground)
-                    .frame(maxWidth: .infinity, minHeight: 46)
-                    .background(theme.solidFill, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
             }
-            .buttonStyle(.plain)
-            .hoverEffect(.highlight)
 
             HStack(spacing: DS.Spacing.sm) {
-                Button(action: onLoadSample) {
+                cardActionButton(action: onLoadSample) {
                     Label("体验示例微课", systemImage: "play.circle")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
-                        .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
                 }
-                .buttonStyle(.plain)
-                .hoverEffect(.highlight)
 
                 if !hasReadyModel {
-                    Button(action: onShowQuickKeySetup) {
+                    cardActionButton(foreground: theme.readableText, fill: theme.softFill, action: onShowQuickKeySetup) {
                         Label("连接模型", systemImage: "plus.circle")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(theme.readableText)
-                            .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
-                            .background(theme.softFill, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
                     }
-                    .buttonStyle(.plain)
-                    .hoverEffect(.highlight)
                 }
             }
         }
@@ -317,49 +287,30 @@ struct EnglishTodayLessonView: View {
                 }
                 Spacer()
                 HStack(spacing: 4) {
-                    Button {
-                        preferences.triggerSelectionHaptic()
-                        speechCoach.speakWithPreferences(
-                            chunk.phrase,
-                            localeIdentifier: store.profile.accent.localeIdentifier,
-                            slow: false,
-                            providers: providers,
-                            gate: consent
-                        )
-                    } label: {
-                        Image(systemName: "speaker.wave.2.fill")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(theme.readableText)
-                            .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
-                            .background(theme.softFill, in: Circle())
-                            .contentShape(Circle())
+                    chunkCircleButton(
+                        systemImage: "speaker.wave.2.fill",
+                        foreground: theme.readableText,
+                        fill: theme.softFill,
+                        label: String(localized: "朗读短语 \(chunk.phrase)")
+                    ) {
+                        speakChunk(chunk.phrase)
                     }
-                    .buttonStyle(.plain)
-                    .hoverEffect(.highlight)
-                    .accessibilityLabel("朗读短语 \(chunk.phrase)")
 
-                    Button {
-                        preferences.triggerSelectionHaptic()
-                        speechCoach.speakWithPreferences(
-                            chunk.phrase,
-                            localeIdentifier: store.profile.accent.localeIdentifier,
-                            slow: true,
-                            providers: providers,
-                            gate: consent
-                        )
-                    } label: {
-                        Image(systemName: "tortoise.fill")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
-                            .background(DS.Surface.subtle, in: Circle())
-                            .contentShape(Circle())
+                    chunkCircleButton(
+                        systemImage: "tortoise.fill",
+                        foreground: .primary,
+                        fill: DS.Surface.subtle,
+                        label: String(localized: "慢速朗读短语 \(chunk.phrase)")
+                    ) {
+                        speakChunk(chunk.phrase, slow: true)
                     }
-                    .buttonStyle(.plain)
-                    .hoverEffect(.highlight)
-                    .accessibilityLabel("慢速朗读短语 \(chunk.phrase)")
 
-                    Button {
+                    chunkCircleButton(
+                        systemImage: inSRS ? "bookmark.fill" : "bookmark",
+                        foreground: inSRS ? DS.AccentTheme.teal.readableText : .primary,
+                        fill: inSRS ? DS.AccentTheme.teal.softFill : DS.Surface.subtle,
+                        label: inSRS ? String(localized: "移出间隔复习 \(chunk.phrase)") : String(localized: "加入间隔复习 \(chunk.phrase)")
+                    ) {
                         preferences.triggerSelectionHaptic()
                         if let existing = store.reviewCards.first(where: { $0.expression.caseInsensitiveCompare(chunk.phrase) == .orderedSame }) {
                             store.removeReviewCard(id: existing.id)
@@ -368,17 +319,7 @@ struct EnglishTodayLessonView: View {
                             store.promoteChunkToReviewCard(chunk)
                             onToast(String(localized: "已加入间隔复习池"))
                         }
-                    } label: {
-                        Image(systemName: inSRS ? "bookmark.fill" : "bookmark")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(inSRS ? DS.AccentTheme.teal.readableText : .primary)
-                            .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
-                            .background(inSRS ? DS.AccentTheme.teal.softFill : DS.Surface.subtle, in: Circle())
-                            .contentShape(Circle())
                     }
-                    .buttonStyle(.plain)
-                    .hoverEffect(.highlight)
-                    .accessibilityLabel(inSRS ? String(localized: "移出间隔复习 \(chunk.phrase)") : String(localized: "加入间隔复习 \(chunk.phrase)"))
                 }
             }
 
@@ -400,14 +341,7 @@ struct EnglishTodayLessonView: View {
 
             if !chunk.nativeExample.isEmpty {
                 Button {
-                    preferences.triggerSelectionHaptic()
-                    speechCoach.speakWithPreferences(
-                        chunk.nativeExample,
-                        localeIdentifier: store.profile.accent.localeIdentifier,
-                        slow: false,
-                        providers: providers,
-                        gate: consent
-                    )
+                    speakChunk(chunk.nativeExample)
                 } label: {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 5) {
@@ -451,61 +385,90 @@ struct EnglishTodayLessonView: View {
             }
 
             HStack(spacing: DS.Spacing.sm) {
-                Button {
+                cardActionButton(font: .subheadline.weight(.bold), foreground: theme.solidForeground, fill: theme.solidFill, minHeight: 48) {
                     preferences.triggerSelectionHaptic()
                     onOpenStudio(supportsRealtime ? .realtime : .turnBased)
                 } label: {
-                    Label(
-                        supportsRealtime ? String(localized: "实时语音实战") : String(localized: "进入情景实战"),
-                        systemImage: "waveform.and.mic"
-                    )
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(theme.solidForeground)
-                    .frame(maxWidth: .infinity, minHeight: 48)
-                    .background(theme.solidFill, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
-                    .contentShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                    Label(supportsRealtime ? String(localized: "实时语音实战") : String(localized: "进入情景实战"), systemImage: "waveform.and.mic")
                 }
-                .buttonStyle(.plain)
-                .hoverEffect(.highlight)
 
                 if supportsRealtime {
-                    Button {
+                    cardActionButton(font: .subheadline.weight(.semibold), minHeight: 48) {
                         preferences.triggerSelectionHaptic()
                         onOpenStudio(.turnBased)
                     } label: {
                         Label("回合精练", systemImage: "text.bubble")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .frame(maxWidth: .infinity, minHeight: 48)
-                            .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
-                            .contentShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
                     }
-                    .buttonStyle(.plain)
-                    .hoverEffect(.highlight)
                 }
             }
 
-            Button {
+            cardActionButton {
                 onArchiveLesson(lesson)
             } label: {
                 HStack(spacing: 6) {
-                    if isArchivingLesson {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Image(systemName: "book.closed.fill")
-                    }
+                    if isArchivingLesson { ProgressView().controlSize(.small) }
+                    else { Image(systemName: "book.closed.fill") }
                     Text(lesson.isCompleted ? String(localized: "更新本课日志摘要") : String(localized: "完成今日训练并记入学习日志"))
                 }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.primary)
-                .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
-                .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
-                .contentShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
             }
-            .buttonStyle(.plain)
-            .hoverEffect(.highlight)
             .disabled(isArchivingLesson)
         }
         .dsCard(cornerRadius: DS.Radius.lg, fill: DS.Surface.card, padding: DS.Spacing.lg)
+    }
+
+    private func speakChunk(_ text: String, slow: Bool = false) {
+        preferences.triggerSelectionHaptic()
+        speechCoach.speakWithPreferences(
+            text,
+            localeIdentifier: store.profile.accent.localeIdentifier,
+            slow: slow,
+            providers: providers,
+            gate: consent
+        )
+    }
+
+    private func shadowingSection(_ lesson: EnglishDailyLesson) -> some View {
+        EnglishShadowingSectionView(
+            drills: lesson.drills,
+            accent: store.profile.accent,
+            coachingDrillID: coachingDrillID,
+            onEvaluateDrill: onEvaluateDrill,
+            onRequestAICoach: onRequestDrillCoach
+        )
+    }
+
+    private func cardActionButton<Label: View>(font: Font = .caption.weight(.semibold), foreground: Color = .primary,
+                                              fill: Color = DS.Surface.subtle, minHeight: CGFloat = DS.TouchTarget.minimum,
+                                              action: @escaping () -> Void, @ViewBuilder label: () -> Label) -> some View {
+        Button(action: action) {
+            label()
+                .font(font)
+                .foregroundStyle(foreground)
+                .frame(maxWidth: .infinity, minHeight: minHeight)
+                .background(fill, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+    }
+
+    private func chunkCircleButton(
+        systemImage: String,
+        foreground: Color,
+        fill: Color,
+        label: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(foreground)
+                .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
+                .background(fill, in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .accessibilityLabel(label)
     }
 }

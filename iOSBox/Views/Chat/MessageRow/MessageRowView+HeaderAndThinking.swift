@@ -378,86 +378,30 @@ extension MessageRowView {
         let reasoning = displayReasoning
         if !reasoning.isEmpty {
             let activelyThinking = message.isStreaming && displayContent.isEmpty
-            if let syncedExpanded = arenaReasoningExpanded, !activelyThinking {
-                syncedArenaReasoningView(
-                    reasoning: reasoning,
-                    isExpanded: syncedExpanded,
-                    durationMs: displayThinkingDurationMs
-                )
-            } else {
-                ReasoningCardView(reasoning: reasoning,
-                                  isActivelyThinking: activelyThinking,
-                                  durationMs: displayThinkingDurationMs)
-            }
+            ReasoningCardView(
+                reasoning: reasoning,
+                isActivelyThinking: activelyThinking,
+                durationMs: displayThinkingDurationMs,
+                externalExpanded: activelyThinking ? nil : arenaReasoningExpanded,
+                onExternalToggle: activelyThinking ? nil : onToggleArenaReasoning
+            )
         }
     }
 
-    private func syncedArenaReasoningView(reasoning: String, isExpanded: Bool, durationMs: Int?) -> some View {
-        let theme = preferences.accentTheme
-        let headerTitle: String = {
-            if let ms = durationMs, ms > 0 {
-                let seconds = Double(ms) / 1000.0
-                return String(localized: "已深度思考（\(seconds, format: .number.precision(.fractionLength(1))) 秒）")
-            }
-            return String(localized: "已深度思考")
-        }()
-        return VStack(alignment: .leading, spacing: DS.Spacing.sm) {
-            Button {
-                onToggleArenaReasoning?()
-            } label: {
-                HStack(spacing: DS.Spacing.xs) {
-                    Image(systemName: "sparkle")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(theme.readableText)
-                        .accessibilityHidden(true)
-
-                    Text(headerTitle)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-
-                    Spacer(minLength: 0)
-
-                    Text(isExpanded ? String(localized: "收起批注") : String(localized: "展开批注"))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                        .accessibilityHidden(true)
-                }
-                .padding(.horizontal, DS.Spacing.md)
-                .padding(.vertical, 9)
-                .frame(minHeight: DS.TouchTarget.minimum)
-                .background(DS.Surface.subtle.opacity(0.82), in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
-                        .strokeBorder(DS.Surface.hairline, lineWidth: 1)
-                )
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .hoverEffect(.highlight)
-
-            if isExpanded {
-                Text(reasoning)
-                    .font(DS.Typography.prose(.subheadline, serif: preferences.literarySerifBody))
-                    .foregroundStyle(.secondary)
-                    .lineSpacing(4.5)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, DS.Spacing.sm + 2)
-                    .overlay(alignment: .leading) {
-                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                            .fill(theme.solidFill.opacity(0.55))
-                            .frame(width: 2)
-                    }
-                    .padding(.leading, DS.Spacing.sm)
-                    .padding(.vertical, 2)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-            }
+    @ViewBuilder
+    private func assistantHeaderTrailing(meta: AssistanceMetadata) -> some View {
+        if meta.isExcludedFromContext {
+            DSBadge(text: String(localized: "已移出上下文"), style: .neutral)
+        }
+        Spacer()
+        if meta.isBookmarked {
+            Image(systemName: "bookmark.fill")
+                .font(.caption)
+                .foregroundStyle(DS.StatusText.warning)
+        }
+        if message.isStreaming {
+            ProgressView()
+                .controlSize(.mini)
         }
     }
 
@@ -487,22 +431,7 @@ extension MessageRowView {
                     DSBadge(text: badge, icon: intent.badgeIcon, style: .tinted(Color(hex: message.accentHex)))
                 }
 
-                if meta.isExcludedFromContext {
-                    DSBadge(text: String(localized: "已移出上下文"), style: .neutral)
-                }
-
-                Spacer()
-
-                if meta.isBookmarked {
-                    Image(systemName: "bookmark.fill")
-                        .font(.caption)
-                        .foregroundStyle(DS.StatusText.warning)
-                }
-
-                if message.isStreaming {
-                    ProgressView()
-                        .controlSize(.mini)
-                }
+                assistantHeaderTrailing(meta: meta)
             }
         } else {
             HStack(spacing: DS.Spacing.xs) {
@@ -524,22 +453,7 @@ extension MessageRowView {
                         .lineLimit(1)
                 }
 
-                if meta.isExcludedFromContext {
-                    DSBadge(text: String(localized: "已移出上下文"), style: .neutral)
-                }
-
-                Spacer()
-
-                if meta.isBookmarked {
-                    Image(systemName: "bookmark.fill")
-                        .font(.caption)
-                        .foregroundStyle(DS.StatusText.warning)
-                }
-
-                if message.isStreaming {
-                    ProgressView()
-                        .controlSize(.mini)
-                }
+                assistantHeaderTrailing(meta: meta)
             }
         }
     }

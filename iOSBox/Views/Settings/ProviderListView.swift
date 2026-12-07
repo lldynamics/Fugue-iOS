@@ -129,67 +129,13 @@ struct ProviderListView: View {
                 }
 
                 Section {
-                    HStack(spacing: 10) {
-                        Image(systemName: "lock.shield.fill")
-                            .foregroundStyle(DS.StatusText.success)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("纯客户端本地直连")
-                                .font(.footnote.weight(.semibold))
-                            Text("API Key 加密存储于 iOS 系统 Keychain，所有请求由手机直接发往你配置的 API 地址。")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    Button {
-                        Task { await workspace.exportBackup(in: modelContext) }
-                    } label: {
-                        if workspace.isExporting {
-                            HStack(spacing: 8) {
-                                ProgressView().controlSize(.small)
-                                Text("正在生成备份…")
-                            }
-                            .font(.subheadline)
-                        } else {
-                            Label("导出普通备份 (.fuguebackup)", systemImage: "square.and.arrow.up")
-                                .font(.subheadline)
-                        }
-                    }
-                    .disabled(workspace.isExporting || !PersistenceController.canCommitUserData(in: modelContext))
-
-                    Toggle("加密换机备份包含未发送草稿", isOn: $workspace.includeDraftsInBackup)
-                    Button {
-                        workspace.exportPassword = ""
-                        workspace.showExportPasswordAlert = true
-                    } label: {
-                        Label("导出密码加密备份 (含 API Key)", systemImage: "lock.doc.fill")
-                            .font(.subheadline)
-                    }
-                    .disabled(workspace.isExporting || !PersistenceController.canCommitUserData(in: modelContext))
-
-                    if let url = workspace.exportedBackupURL {
-                        ShareLink(item: url) {
-                            Label("点击分享或保存导出的备份文件", systemImage: "arrow.up.doc.fill")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(Color.accentColor)
-                        }
-                    }
-
-                    Button {
-                        workspace.showImporter = true
-                    } label: {
-                        if workspace.isImporting {
-                            HStack(spacing: 8) {
-                                ProgressView().controlSize(.small)
-                                Text("正在导入…")
-                            }
-                            .font(.subheadline)
-                        } else {
-                            Label("从备份文件导入", systemImage: "square.and.arrow.down")
-                                .font(.subheadline)
-                        }
-                    }
-                    .disabled(workspace.isImporting)
+                    SettingsBackupActionRows(
+                        workspace: workspace,
+                        modelContext: modelContext,
+                        directConnectSubtitle: "API Key 加密存储于 iOS 系统 Keychain，所有请求由手机直接发往你配置的 API 地址。",
+                        shareTint: .accentColor,
+                        rowFont: .subheadline
+                    )
 
                     NavigationLink {
                         WebDAVSyncView()

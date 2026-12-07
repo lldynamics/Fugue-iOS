@@ -34,6 +34,16 @@ struct PhoneLibraryView: View {
             case .resume(let id): return "resume-\(id.uuidString)"
             }
         }
+
+        var initialTab: EnglishCoachHubView.CoachTab {
+            if case .resume = self { return .freePractice }
+            return .today
+        }
+
+        var resumeSessionID: UUID? {
+            if case .resume(let id) = self { return id }
+            return nil
+        }
     }
 
     @State private var preferences = AppPreferences.shared
@@ -99,19 +109,13 @@ struct PhoneLibraryView: View {
         return readingAnnotations[day % readingAnnotations.count]
     }
 
-    private func coverColor(for book: BookVolume) -> Color {
-        BookshelfReadingMetrics.coverColor(for: book)
-    }
-
     var body: some View {
         let counts = metadataCounts
         ScrollView {
             VStack(alignment: .leading, spacing: DS.Spacing.xl) {
                 searchButton
 
-                if !ocrQueue.orderedJobs.isEmpty {
-                    ocrJobsSection
-                }
+                BookshelfOCRJobsSection(queue: ocrQueue, theme: theme)
 
                 if readingSession != nil || pausedPracticeSession != nil {
                     VStack(alignment: .leading, spacing: DS.Spacing.sm) {
@@ -185,62 +189,28 @@ struct PhoneLibraryView: View {
                 .accessibilityIdentifier("workspace.settings")
             }
         }
-        .sheet(isPresented: $showingReadingNotes, onDismiss: routeCreatedLibraryChatIfNeeded) {
-            ShelfReadingNotesSheet { citation in
-                do {
-                    guard let book = try BookLibrary.find(citation.volumeID, in: modelContext) else { throw BookImportError.unavailable }
-                    let target = preferences.initialTarget(from: ProviderConfig.readyTargets(in: providers))
-                    let chat = try BookLibrary.companion(for: book, newDiscussion: false, target: target, in: modelContext)
-                    try ChatDraftStore.shared.state(for: chat.id).addReadingCitation(citation)
-                    createdLibraryChat = chat
-                    showingReadingNotes = false
-                } catch {
-                    bookError = error.localizedDescription
-                }
-            }
-        }
-        .sheet(isPresented: $startingLibraryDiscussion, onDismiss: routeCreatedLibraryChatIfNeeded) {
-            LibraryDiscussionSheet { chat in
-                createdLibraryChat = chat
-                startingLibraryDiscussion = false
-            }
-        }
+        .bookshelfSharedModals(
+            showingReadingNotes: $showingReadingNotes,
+            startingLibraryDiscussion: $startingLibraryDiscussion,
+            pickingBookFile: $pickingBookFile,
+            bookError: $bookError,
+            providers: providers,
+            preferences: preferences,
+            modelContext: modelContext,
+            onCreatedChat: { createdLibraryChat = $0 },
+            onDismissCreatedChat: routeCreatedLibraryChatIfNeeded,
+            onImportBookURL: importBookToShelf
+        )
         .sheet(item: $coachSheetRoute, onDismiss: routeCreatedLibraryChatIfNeeded) { route in
-            switch route {
-            case .hub:
-                EnglishCoachHubView(
-                    onClose: { coachSheetRoute = nil },
-                    onOpenConversation: { chat in createdLibraryChat = chat }
-                )
-            case .resume(let sessionID):
-                EnglishCoachHubView(
-                    onClose: { coachSheetRoute = nil },
-                    initialTab: .freePractice,
-                    initialFreeSessionID: sessionID,
-                    onOpenConversation: { chat in createdLibraryChat = chat }
-                )
-            }
+            EnglishCoachHubView(
+                onClose: { coachSheetRoute = nil },
+                initialTab: route.initialTab,
+                initialFreeSessionID: route.resumeSessionID,
+                onOpenConversation: { createdLibraryChat = $0 }
+            )
         }
         .onAppear {
             coachStore.absorbLegacyVoicePracticeIfNeeded(in: modelContext)
-        }
-        .fileImporter(
-            isPresented: $pickingBookFile,
-            allowedContentTypes: [.plainText, .pdf] + ["epub", "docx", "xlsx", "pptx", "md", "markdown"].compactMap { UTType(filenameExtension: $0) }
-        ) { result in
-            switch result {
-            case .success(let url):
-                importBookToShelf(url)
-            case .failure(let failure):
-                if (failure as NSError).code != NSUserCancelledError {
-                    bookError = failure.localizedDescription
-                }
-            }
-        }
-        .alert("书籍提示", isPresented: Binding(get: { bookError != nil }, set: { if !$0 { bookError = nil } })) {
-            Button("好", role: .cancel) { bookError = nil }
-        } message: {
-            Text(verbatim: bookError ?? "")
         }
     }
 
@@ -267,23 +237,12 @@ struct PhoneLibraryView: View {
         .accessibilityIdentifier("library.search")
     }
 
-    // MARK: - OCR Banner
-
-    private var ocrJobsSection: some View {
-        VStack(alignment: .leading, spacing: DS.Spacing.sm) {
-            ForEach(ocrQueue.orderedJobs) { job in
-                PDFOCRJobRow(job: job, queue: ocrQueue, theme: theme)
-                    .dsCard(cornerRadius: DS.Radius.md, fill: DS.Surface.card)
-            }
-        }
-    }
-
     // MARK: - Continue Activity
 
     private func continueReadingCard(_ session: (book: BookVolume, chat: Conversation, chapterTitle: String?, chapterIndex: Int)) -> some View {
         let total = max(session.book.chapterTitles.count, 1)
         let progress = Double(min(session.chapterIndex + 1, total)) / Double(total)
-        let spineColor = coverColor(for: session.book)
+        let spineColor = BookshelfReadingMetrics.coverColor(for: session.book)
         let large = dynamicTypeSize.isAccessibilitySize
 
         return Button {
@@ -294,7 +253,14 @@ struct PhoneLibraryView: View {
                 : AnyLayout(HStackLayout(alignment: .center, spacing: DS.Spacing.md))
             layout {
                 HStack(alignment: .center, spacing: DS.Spacing.md) {
-                    miniBookCover(title: session.book.title, color: spineColor, width: 50, height: 68)
+                    BookshelfBookCover(
+                        title: session.book.title,
+                        color: spineColor,
+                        width: 50,
+                        height: 68,
+                        cornerRadius: DS.Radius.xs,
+                        titlePadding: EdgeInsets(top: 0, leading: 10, bottom: 6, trailing: 6)
+                    )
 
                     VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
                         Text("继续阅读")
@@ -444,19 +410,22 @@ struct PhoneLibraryView: View {
     }
 
     private func shelfPreviewCard(_ book: BookVolume) -> some View {
-        let total = max(book.chapterTitles.count, 1)
-        let saved = savedChapterMap[book.id]
-        let currentIndex = saved.map { min(max(0, $0), total - 1) }
-        let progress = currentIndex.map { Double($0 + 1) / Double(total) } ?? 0
-        let spineColor = coverColor(for: book)
+        let (_, _, progress) = BookshelfReadingMetrics.chapterProgress(for: book, savedChapter: savedChapterMap[book.id])
+        let spineColor = BookshelfReadingMetrics.coverColor(for: book)
         let cardWidth: CGFloat = dynamicTypeSize.isAccessibilitySize ? 156 : 112
 
         return Button {
             startKnowledgeChat(with: book)
         } label: {
             VStack(alignment: .leading, spacing: DS.Spacing.xs) {
-                miniBookCover(title: book.title, color: spineColor, width: nil, height: 82)
-                    .frame(maxWidth: .infinity)
+                BookshelfBookCover(
+                    title: book.title,
+                    color: spineColor,
+                    height: 82,
+                    cornerRadius: DS.Radius.xs,
+                    titlePadding: EdgeInsets(top: 0, leading: 10, bottom: 6, trailing: 6)
+                )
+                .frame(maxWidth: .infinity)
 
                 Text(verbatim: book.title)
                     .font(.caption.weight(.semibold))
@@ -482,29 +451,7 @@ struct PhoneLibraryView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(saved == nil ? Text("开始阅读《\(book.title)》") : Text("继续阅读《\(book.title)》"))
-    }
-
-    private func miniBookCover(title: String, color: Color, width: CGFloat?, height: CGFloat) -> some View {
-        ZStack(alignment: .bottomLeading) {
-            RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous)
-                .fill(color)
-                .frame(width: width, height: height)
-                .overlay(alignment: .leading) {
-                    Rectangle()
-                        .fill(Color.black.opacity(0.16))
-                        .frame(width: 6)
-                        .clipShape(RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
-                }
-            Text(verbatim: title)
-                .font(.system(.caption2, design: .serif).weight(.bold))
-                .foregroundStyle(.white)
-                .lineLimit(2)
-                .padding(.leading, 10)
-                .padding(.trailing, 6)
-                .padding(.bottom, 6)
-        }
-        .accessibilityHidden(true)
+        .accessibilityLabel(savedChapterMap[book.id] == nil ? Text("开始阅读《\(book.title)》") : Text("继续阅读《\(book.title)》"))
     }
 
     // MARK: - Knowledge Assets Grid
@@ -522,47 +469,46 @@ struct PhoneLibraryView: View {
                 .accessibilityAddTraits(.isHeader)
 
             LazyVGrid(columns: columns, spacing: DS.Spacing.sm) {
-                Button {
+                statButtonTile(title: "阅读笔记", count: readingAnnotations.count, symbol: "book.and.pencil", id: "library.tile.notes") {
                     showingReadingNotes = true
-                } label: {
-                    statTileContent(title: "阅读笔记", count: readingAnnotations.count, symbol: "book.and.pencil")
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("library.tile.notes")
-
-                Button(action: onOpenBookmarks) {
-                    statTileContent(title: "跨会话收藏", count: counts.bookmarks, symbol: "bookmark")
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("library.tile.bookmarks")
-
-                NavigationLink {
+                statButtonTile(title: "跨会话收藏", count: counts.bookmarks, symbol: "bookmark", id: "library.tile.bookmarks", action: onOpenBookmarks)
+                statLinkTile(title: "个人记忆", count: enabledMemoryCount, symbol: "brain.head.profile", id: "library.tile.memory") {
                     PersonalMemoryView()
-                } label: {
-                    statTileContent(title: "个人记忆", count: enabledMemoryCount, symbol: "brain.head.profile")
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("library.tile.memory")
-
                 if preferences.showsArena {
-                    NavigationLink {
+                    statLinkTile(title: "模型对比", count: counts.arenaDecisions, symbol: "checkmark.bubble", id: "library.tile.arena") {
                         ArenaDecisionLibrary()
-                    } label: {
-                        statTileContent(title: "模型对比", count: counts.arenaDecisions, symbol: "checkmark.bubble")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("library.tile.arena")
                 } else {
-                    NavigationLink {
+                    statLinkTile(title: "语义检索", count: books.count, symbol: "sparkle.magnifyingglass", id: "library.tile.semantic") {
                         SemanticShelfView()
-                    } label: {
-                        statTileContent(title: "语义检索", count: books.count, symbol: "sparkle.magnifyingglass")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("library.tile.semantic")
                 }
             }
         }
+    }
+
+    private func statButtonTile(title: LocalizedStringKey, count: Int, symbol: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            statTileContent(title: title, count: count, symbol: symbol)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
+    }
+
+    private func statLinkTile<Destination: View>(
+        title: LocalizedStringKey,
+        count: Int,
+        symbol: String,
+        id: String,
+        @ViewBuilder destination: () -> Destination
+    ) -> some View {
+        NavigationLink(destination: destination) {
+            statTileContent(title: title, count: count, symbol: symbol)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
     }
 
     private func statTileContent(title: LocalizedStringKey, count: Int, symbol: String) -> some View {
@@ -611,22 +557,22 @@ struct PhoneLibraryView: View {
                 }
 
                 if showsSemanticRow {
-                    Divider().overlay(DS.Surface.hairline).padding(.leading, 48)
+                    sectionRowDivider
                 }
                 shortcutRow(.presets, title: "助手预设", countText: "\(presets.count)", symbol: "sparkles")
 
                 if preferences.showsBookFriends {
-                    Divider().overlay(DS.Surface.hairline).padding(.leading, 48)
+                    sectionRowDivider
                     shortcutRow(.friends, title: "好友", countText: friendCount > 0 ? "\(friendCount)" : nil, symbol: "person.2")
                 }
 
                 if preferences.showsGroupChat {
-                    Divider().overlay(DS.Surface.hairline).padding(.leading, 48)
+                    sectionRowDivider
                     shortcutRow(.roundtables, title: "圆桌沙龙", countText: "\(roundtableCount)", symbol: "person.3")
                 }
 
                 if preferences.showsEnglishCoach {
-                    Divider().overlay(DS.Surface.hairline).padding(.leading, 48)
+                    sectionRowDivider
                     let dueCount = coachStore.dueReviewCards(limit: 99).count
                     Button {
                         coachSheetRoute = .hub
@@ -647,6 +593,10 @@ struct PhoneLibraryView: View {
                     .strokeBorder(DS.Surface.hairline, lineWidth: 1)
             )
         }
+    }
+
+    private var sectionRowDivider: some View {
+        Divider().overlay(DS.Surface.hairline).padding(.leading, 48)
     }
 
     private func shortcutRow(
@@ -745,8 +695,12 @@ struct PhoneLibraryView: View {
 
     private func startKnowledgeChat(with book: BookVolume) {
         do {
-            let target = preferences.initialTarget(from: ProviderConfig.readyTargets(in: providers))
-            let chat = try BookLibrary.companion(for: book, newDiscussion: false, target: target, in: modelContext)
+            let chat = try BookshelfReadingMetrics.startKnowledgeChat(
+                with: book,
+                providers: providers,
+                preferences: preferences,
+                in: modelContext
+            )
             SystemEntryRouter.shared.openOriginalForChatID = chat.id
             onOpenConversation(chat)
         } catch {

@@ -52,26 +52,15 @@ struct CoachReviewAndMemoryView: View {
         Group {
             if usesTwoColumnDesk {
                 HStack(alignment: .top, spacing: DS.Spacing.xl) {
-                    VStack(alignment: .leading, spacing: DS.Spacing.lg) {
-                        srsReviewSection
-                    }
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-
-                    VStack(alignment: .leading, spacing: DS.Spacing.lg) {
-                        profileOverviewCard
-                        tutorNotesCard
-                        weakWordsCard
-                        grammarBlindspotsCard
-                    }
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    VStack(alignment: .leading, spacing: DS.Spacing.lg) { srsReviewSection }
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                    VStack(alignment: .leading, spacing: DS.Spacing.lg) { memoryCardsColumn }
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
             } else {
                 VStack(alignment: .leading, spacing: DS.Spacing.lg) {
                     srsReviewSection
-                    profileOverviewCard
-                    tutorNotesCard
-                    weakWordsCard
-                    grammarBlindspotsCard
+                    memoryCardsColumn
                 }
             }
         }
@@ -95,10 +84,41 @@ struct CoachReviewAndMemoryView: View {
         }
     }
 
+    @ViewBuilder
+    private var memoryCardsColumn: some View {
+        profileOverviewCard
+        tutorNotesCard
+        weakWordsCard
+        grammarBlindspotsCard
+    }
+
+    private func capsuleButton<Label: View>(font: Font = .caption.weight(.semibold), foreground: Color = .primary,
+                                            fill: Color = DS.Surface.subtle, horizontalPadding: CGFloat = 12,
+                                            action: @escaping () -> Void, @ViewBuilder label: () -> Label) -> some View {
+        Button(action: action) {
+            label().font(font).foregroundStyle(foreground).padding(.horizontal, horizontalPadding)
+                .frame(minHeight: DS.TouchTarget.minimum).background(fill, in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func iconTouchButton(_ systemImage: String, font: Font = .caption, foreground: Color = DS.Surface.inkSecondary,
+                                 fill: Color? = nil, accessibilityLabel: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage).font(font).foregroundStyle(foreground)
+                .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
+                .background { if let fill { Circle().fill(fill) } }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel)
+    }
+
     // MARK: - 1. Cross-Provider Multi-Language SRS Review Pool
 
     private var srsReviewSection: some View {
         let dueNow = store.dueReviewCards(forLanguage: selectedLanguageFilter == "all" ? nil : selectedLanguageFilter, limit: 50)
+        let languages = availableCardLanguages
+        let cards = filteredCards
         return VStack(alignment: .leading, spacing: DS.Spacing.sm) {
             HStack {
                 Label("跨账号间隔复习池 (\(store.reviewCards.count))", systemImage: "rectangle.stack.badge.play")
@@ -109,23 +129,23 @@ struct CoachReviewAndMemoryView: View {
                 }
             }
 
-            if availableCardLanguages.count > 1 {
+            if languages.count > 1 {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: DS.Spacing.xs) {
                         filterPill(code: "all", title: String(localized: "全部语种"))
-                        ForEach(availableCardLanguages, id: \.self) { code in
+                        ForEach(languages, id: \.self) { code in
                             filterPill(code: code, title: Locale.current.localizedString(forIdentifier: code) ?? code)
                         }
                     }
                 }
             }
 
-            if filteredCards.isEmpty {
+            if cards.isEmpty {
                 Text("微课中收藏的地道语块与自由陪练复盘提取的表达都会汇集于此，按 1 / 3 / 7 / 14 / 30 天科学间隔跨账号通用复习。")
                     .font(.caption)
                     .foregroundStyle(DS.Surface.inkSecondary)
             } else {
-                ForEach(filteredCards) { card in
+                ForEach(cards) { card in
                     reviewCardRow(card)
                 }
             }
@@ -135,17 +155,11 @@ struct CoachReviewAndMemoryView: View {
 
     private func filterPill(code: String, title: String) -> some View {
         let active = selectedLanguageFilter == code
-        return Button {
+        return capsuleButton(foreground: active ? theme.solidForeground : .primary, fill: active ? theme.solidFill : DS.Surface.subtle) {
             selectedLanguageFilter = code
         } label: {
             Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(active ? theme.solidForeground : .primary)
-                .padding(.horizontal, 12)
-                .frame(minHeight: DS.TouchTarget.minimum)
-                .background(active ? theme.solidFill : DS.Surface.subtle, in: Capsule())
         }
-        .buttonStyle(.plain)
     }
 
     private func reviewCardRow(_ card: CoachReviewCard) -> some View {
@@ -178,22 +192,11 @@ struct CoachReviewAndMemoryView: View {
                         .foregroundStyle(.primary)
                 }
                 Spacer()
-                Button {
+                iconTouchButton("speaker.wave.2.fill", foreground: theme.readableText, accessibilityLabel: String(localized: "朗读复习表达 \(card.expression)")) {
                     speechCoach.speakWithPreferences(
-                        card.expression,
-                        localeIdentifier: locale,
-                        slow: false,
-                        providers: providers,
-                        gate: consent
+                        card.expression, localeIdentifier: locale, slow: false, providers: providers, gate: consent
                     )
-                } label: {
-                    Image(systemName: "speaker.wave.2.fill")
-                        .font(.caption)
-                        .foregroundStyle(theme.readableText)
-                        .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("朗读复习表达 \(card.expression)")
             }
 
             if !card.note.isEmpty {
@@ -217,20 +220,14 @@ struct CoachReviewAndMemoryView: View {
 
             HStack(spacing: DS.Spacing.xs) {
                 if isDue {
-                    Button {
+                    capsuleButton(font: .caption2.weight(.semibold), foreground: DS.AccentTheme.teal.readableText, fill: DS.AccentTheme.teal.softFill) {
                         if justRequeuedCardID == card.id { justRequeuedCardID = nil }
                         store.rateReviewCard(cardID: card.id, recalled: true)
                     } label: {
                         Label("已掌握 · 推迟", systemImage: "checkmark.circle.fill")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(DS.AccentTheme.teal.readableText)
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: DS.TouchTarget.minimum)
-                            .background(DS.AccentTheme.teal.softFill, in: Capsule())
                     }
-                    .buttonStyle(.plain)
 
-                    Button {
+                    capsuleButton(font: .caption2.weight(.semibold), fill: DS.Surface.card) {
                         store.rateReviewCard(cardID: card.id, recalled: false)
                         justRequeuedCardID = card.id
                         let targetID = card.id
@@ -242,40 +239,25 @@ struct CoachReviewAndMemoryView: View {
                         }
                     } label: {
                         Text("再巩固")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: DS.TouchTarget.minimum)
-                            .background(DS.Surface.card, in: Capsule())
                     }
-                    .buttonStyle(.plain)
                 } else {
-                    Button {
+                    capsuleButton(
+                        font: .caption2.weight(.semibold),
+                        foreground: isScheduled ? DS.Surface.inkSecondary : theme.readableText,
+                        fill: isScheduled ? DS.Surface.card : theme.softFill
+                    ) {
                         store.setReviewCardScheduled(!isScheduled, cardID: card.id)
                     } label: {
                         Text(isScheduled ? String(localized: "暂停复习") : String(localized: "加入复习计划"))
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(isScheduled ? DS.Surface.inkSecondary : theme.readableText)
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: DS.TouchTarget.minimum)
-                            .background(isScheduled ? DS.Surface.card : theme.softFill, in: Capsule())
                     }
-                    .buttonStyle(.plain)
                     .accessibilityIdentifier("practice.schedule")
                 }
 
                 Spacer()
 
-                Button {
+                iconTouchButton("trash", accessibilityLabel: String(localized: "移除复习卡 \(card.expression)")) {
                     cardPendingDeletion = card
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.caption)
-                        .foregroundStyle(DS.Surface.inkSecondary)
-                        .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("移除复习卡 \(card.expression)")
             }
         }
         .padding(10)
@@ -290,15 +272,9 @@ struct CoachReviewAndMemoryView: View {
                 Label("英语微课学习档案", systemImage: "person.text.rectangle")
                     .font(.subheadline.weight(.bold))
                 Spacer()
-                Button(action: onEditProfile) {
+                capsuleButton(foreground: theme.readableText, fill: theme.softFill, action: onEditProfile) {
                     Text("编辑偏好")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(theme.readableText)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: DS.TouchTarget.minimum)
-                        .background(theme.softFill, in: Capsule())
                 }
-                .buttonStyle(.plain)
             }
 
             Text("\(store.profile.level.title) · \(store.profile.goal.title) · \(store.profile.accent.title) · 每日 \(store.profile.dailyMinutes) 分钟")
@@ -320,15 +296,9 @@ struct CoachReviewAndMemoryView: View {
                 Label("外教学情长期画像", systemImage: "brain.head.profile")
                     .font(.subheadline.weight(.bold))
                 Spacer()
-                Button(action: onEditTutorNotes) {
+                capsuleButton(action: onEditTutorNotes) {
                     Text("编辑备注")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: DS.TouchTarget.minimum)
-                        .background(DS.Surface.subtle, in: Capsule())
                 }
-                .buttonStyle(.plain)
             }
 
             Text(
@@ -349,15 +319,9 @@ struct CoachReviewAndMemoryView: View {
                 Label("跟读练习词本 (\(store.memory.weakWords.count))", systemImage: "ear.badge.waveform")
                     .font(.subheadline.weight(.bold))
                 Spacer()
-                Button(action: onAddWeakWord) {
+                capsuleButton(foreground: theme.readableText, fill: theme.softFill, horizontalPadding: 10, action: onAddWeakWord) {
                     Label("添加", systemImage: "plus")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(theme.readableText)
-                        .padding(.horizontal, 10)
-                        .frame(minHeight: DS.TouchTarget.minimum)
-                        .background(theme.softFill, in: Capsule())
                 }
-                .buttonStyle(.plain)
             }
 
             if store.memory.weakWords.isEmpty {
@@ -381,34 +345,15 @@ struct CoachReviewAndMemoryView: View {
                             }
                         }
                         Spacer()
-                        Button {
+                        iconTouchButton("tortoise.fill", foreground: theme.readableText, fill: theme.softFill, accessibilityLabel: String(localized: "慢速示范 \(item.word)")) {
                             speechCoach.speakWithPreferences(
-                                item.word,
-                                localeIdentifier: store.profile.accent.localeIdentifier,
-                                slow: true,
-                                providers: providers,
-                                gate: consent
+                                item.word, localeIdentifier: store.profile.accent.localeIdentifier, slow: true, providers: providers, gate: consent
                             )
-                        } label: {
-                            Image(systemName: "tortoise.fill")
-                                .font(.caption)
-                                .foregroundStyle(theme.readableText)
-                                .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
-                                .background(theme.softFill, in: Circle())
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("慢速示范 \(item.word)")
 
-                        Button {
+                        iconTouchButton("checkmark.circle", font: .subheadline, accessibilityLabel: String(localized: "标记已掌握并移除 \(item.word)")) {
                             store.removeWeakWord(id: item.id)
-                        } label: {
-                            Image(systemName: "checkmark.circle")
-                                .font(.subheadline)
-                                .foregroundStyle(DS.Surface.inkSecondary)
-                                .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("标记已掌握并移除 \(item.word)")
                     }
                     .padding(.vertical, 4)
                 }
@@ -437,16 +382,9 @@ struct CoachReviewAndMemoryView: View {
                                     .foregroundStyle(DS.Surface.inkSecondary)
                             }
                             Spacer()
-                            Button {
+                            iconTouchButton("trash", accessibilityLabel: String(localized: "移除盲区 \(spot.pattern)")) {
                                 store.removeGrammarBlindspot(id: spot.id)
-                            } label: {
-                                Image(systemName: "trash")
-                                    .font(.caption)
-                                    .foregroundStyle(DS.Surface.inkSecondary)
-                                    .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("移除盲区 \(spot.pattern)")
                         }
                         Text("原句：\(spot.userExample)")
                             .font(.caption)

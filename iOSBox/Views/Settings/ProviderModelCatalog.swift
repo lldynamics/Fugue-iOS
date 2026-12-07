@@ -89,7 +89,7 @@ final class ProviderModelCatalog {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         guard let data = try? encoder.encode(copy) else { return nil }
-        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return SHA256.hash(data: data).lowercaseHexString()
     }
 
     /// Saved order is the account's preference order. Discovery refreshes availability and provider-managed rates.

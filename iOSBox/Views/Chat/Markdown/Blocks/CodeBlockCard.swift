@@ -6,12 +6,17 @@ struct CodeBlockCard: View {
     let code: String
     var cacheable: Bool = true
 
-    @Environment(\.openDockedArtifact) private var openDockedArtifact
+    @Environment(\.openDockedArtifact) private var dockAction
     @Environment(\.openDetachedArtifactWindow) private var openDetachedArtifactWindow
     @State private var showLineNumbers = AppPreferences.shared.codeDefaultLineNumbers
     @State private var isExpanded = false
     @State private var showArtifactPreview = false
     @State private var showInlinePreview = false
+
+    private var openDockedArtifact: (@MainActor (DockedArtifactPayload) -> Void)? {
+        guard let dockAction, dockAction.availability.fits else { return nil }
+        return dockAction.open
+    }
 
     private var lines: [String] {
         code.components(separatedBy: "\n")

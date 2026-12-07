@@ -1,6 +1,5 @@
 import SwiftUI
 import SwiftData
-import UniformTypeIdentifiers
 
 struct AssistantListView: View {
     enum WorkshopSection: String, CaseIterable, Identifiable {
@@ -100,20 +99,11 @@ struct AssistantListView: View {
             Group {
                 if activeSection == .study && preferences.showsEnglishCoach {
                     VStack(spacing: 0) {
-                        Group {
-                            if dynamicTypeSize.isAccessibilitySize {
-                                sectionPicker.pickerStyle(.menu)
-                            } else {
-                                ViewThatFits(in: .horizontal) {
-                                    sectionPicker.pickerStyle(.segmented).fixedSize(horizontal: true, vertical: false)
-                                    sectionPicker.pickerStyle(.menu)
-                                }
-                            }
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.horizontal, DS.Spacing.lg)
-                        .padding(.vertical, DS.Spacing.xs)
-                        .background(DS.Surface.grouped)
+                        adaptiveSectionPicker
+                            .frame(maxWidth: .infinity)
+                            .padding(.horizontal, DS.Spacing.lg)
+                            .padding(.vertical, DS.Spacing.xs)
+                            .background(DS.Surface.grouped)
 
                         EnglishCoachHubView(
                             embeddedInSplitWorkspace: true,
@@ -129,19 +119,10 @@ struct AssistantListView: View {
                 } else {
                     List {
                         Section {
-                            Group {
-                                if dynamicTypeSize.isAccessibilitySize {
-                                    sectionPicker.pickerStyle(.menu)
-                                } else {
-                                    ViewThatFits(in: .horizontal) {
-                                        sectionPicker.pickerStyle(.segmented).fixedSize(horizontal: true, vertical: false)
-                                        sectionPicker.pickerStyle(.menu)
-                                    }
-                                }
-                            }
-                            .frame(maxWidth: .infinity)
-                            .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-                            .listRowBackground(Color.clear)
+                            adaptiveSectionPicker
+                                .frame(maxWidth: .infinity)
+                                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                                .listRowBackground(Color.clear)
                         }
 
                         if preferences.showsArena && onOpenSpace == nil {
@@ -224,89 +205,39 @@ struct AssistantListView: View {
                 }
             }
             .environment(\.editMode, effectiveEditMode)
-            .sheet(isPresented: $showingReadingNotes, onDismiss: routeCreatedLibraryChatIfNeeded) {
-                ShelfReadingNotesSheet { citation in
-                    do {
-                        guard let book = try BookLibrary.find(citation.volumeID, in: modelContext) else { throw BookImportError.unavailable }
-                        let target = preferences.initialTarget(from: ProviderConfig.readyTargets(in: providers))
-                        let chat = try BookLibrary.companion(for: book, newDiscussion: false, target: target, in: modelContext)
-                        try ChatDraftStore.shared.state(for: chat.id).addReadingCitation(citation)
-                        createdLibraryChatID = chat.id
-                        showingReadingNotes = false
-                    } catch { bookError = error.localizedDescription }
-                }
-            }
-            .sheet(isPresented: $showBookFriends, onDismiss: routeCreatedLibraryChatIfNeeded) {
-                BookFriendSetupSheet(initialBookID: preselectedBookID) { chat in
-                    createdLibraryChatID = chat.id
-                    showBookFriends = false
-                }
-            }
-            .sheet(isPresented: $showGroupSetup, onDismiss: routeCreatedLibraryChatIfNeeded) {
-                GroupCreationFlow(providers: providers, presets: presets) { created in
-                    createdLibraryChatID = created.id
-                    showGroupSetup = false
-                }
-            }
-            .sheet(item: $invitedProfile) { PersonaInvitationView(member: $0) }
-            .sheet(item: $activeMemorySubject) { subject in FriendMemorySheet(subjects: [subject]) }
-            .sheet(item: $inviting, onDismiss: routeCreatedLibraryChatIfNeeded) { chat in
-                if let friend = chat.activeBookFriend {
-                    BookInvitationSheet(friend: friend) { opened in
-                        createdLibraryChatID = opened.id
-                        inviting = nil
-                    }
-                }
-            }
+            .bookshelfSharedModals(
+                showingReadingNotes: $showingReadingNotes,
+                startingLibraryDiscussion: $startingLibraryDiscussion,
+                pickingBookFile: $pickingBookFile,
+                bookToRemove: $bookToRemove,
+                bookError: $bookError,
+                providers: providers,
+                preferences: preferences,
+                modelContext: modelContext,
+                onCreatedChat: { createdLibraryChatID = $0.id },
+                onDismissCreatedChat: routeCreatedLibraryChatIfNeeded,
+                onImportBookURL: importBookToShelf
+            )
+            .friendsSharedSheets(
+                showBookFriends: $showBookFriends,
+                preselectedBookID: preselectedBookID,
+                invitedProfile: $invitedProfile,
+                activeMemorySubject: $activeMemorySubject,
+                invitingBookChat: $inviting,
+                showGroupSetup: $showGroupSetup,
+                providers: providers,
+                presets: presets,
+                onCreatedChat: { createdLibraryChatID = $0.id },
+                onDismissCreatedChat: routeCreatedLibraryChatIfNeeded
+            )
             .sheet(item: $editingPreset) { preset in
                 AssistantEditorSheet(preset: preset)
             }
             .sheet(isPresented: $showCreateSheet) {
                 AssistantEditorSheet(preset: nil)
             }
-            .sheet(isPresented: $startingLibraryDiscussion, onDismiss: routeCreatedLibraryChatIfNeeded) {
-                LibraryDiscussionSheet { chat in
-                    createdLibraryChatID = chat.id
-                    startingLibraryDiscussion = false
-                }
-            }
             .sheet(isPresented: $showEnglishCoach) {
                 EnglishCoachHubView(onClose: { showEnglishCoach = false })
-            }
-            .confirmationDialog(
-                "从书架移除这本书？",
-                isPresented: Binding(get: { bookToRemove != nil }, set: { if !$0 { bookToRemove = nil } }),
-                presenting: bookToRemove
-            ) { volume in
-                Button("从书架移除", role: .destructive) {
-                    do {
-                        try BookLibrary.remove(volume, in: modelContext)
-                    } catch {
-                        bookError = error.localizedDescription
-                    }
-                    bookToRemove = nil
-                }
-                Button("取消", role: .cancel) { bookToRemove = nil }
-            } message: { _ in
-                Text("已有聊天记录和引用会保留。继续与这本书的好友聊天时，需要重新导入同一版本。")
-            }
-            .fileImporter(
-                isPresented: $pickingBookFile,
-                allowedContentTypes: [.plainText, .pdf] + ["epub", "docx", "xlsx", "pptx", "md", "markdown"].compactMap { UTType(filenameExtension: $0) }
-            ) { result in
-                switch result {
-                case .success(let url):
-                    importBookToShelf(url)
-                case .failure(let failure):
-                    if (failure as NSError).code != NSUserCancelledError {
-                        bookError = failure.localizedDescription
-                    }
-                }
-            }
-            .alert("书籍提示", isPresented: Binding(get: { bookError != nil }, set: { if !$0 { bookError = nil } })) {
-                Button("好", role: .cancel) { bookError = nil }
-            } message: {
-                Text(verbatim: bookError ?? "")
             }
         }
     }
@@ -343,6 +274,58 @@ struct AssistantListView: View {
         }
     }
 
+    @ViewBuilder
+    private var adaptiveSectionPicker: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            sectionPicker.pickerStyle(.menu)
+        } else {
+            ViewThatFits(in: .horizontal) {
+                sectionPicker.pickerStyle(.segmented).fixedSize(horizontal: true, vertical: false)
+                sectionPicker.pickerStyle(.menu)
+            }
+        }
+    }
+
+    private func emojiTile(_ emoji: String, fontSize: CGFloat, size: CGFloat) -> some View {
+        AssistantEmojiIcon(emoji: emoji, font: .system(size: fontSize))
+            .frame(width: size, height: size)
+            .background(theme.softFill, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+    }
+
+    @ViewBuilder
+    private func defaultAssistantButton(for preset: AssistantPreset, showsIcon: Bool) -> some View {
+        let isDefault = preferences.defaultAssistantID == preset.id
+        Button {
+            preferences.defaultAssistantID = isDefault ? nil : preset.id
+        } label: {
+            if showsIcon {
+                if isDefault {
+                    Label("取消默认助手", systemImage: "star.slash")
+                } else {
+                    Label("设为默认助手", systemImage: "star")
+                }
+            } else {
+                Text(isDefault ? String(localized: "取消默认助手") : String(localized: "设为默认助手"))
+            }
+        }
+    }
+
+    private func deleteCustomTemplateButton(_ template: GroupRoomTemplate) -> some View {
+        Button(role: .destructive) {
+            preferences.removeCustomGroupTemplate(id: template.id)
+        } label: {
+            Label("删除", systemImage: "trash")
+        }
+    }
+
+    private func newBookDiscussionButton(for book: BookVolume) -> some View {
+        Button {
+            startKnowledgeChat(with: book, newDiscussion: true)
+        } label: {
+            Label("新开讨论", systemImage: "square.and.pencil")
+        }
+    }
+
     // MARK: - iPad Editorial Card Stage
 
     private var padWorkshopStage: some View {
@@ -350,10 +333,7 @@ struct AssistantListView: View {
             VStack(alignment: .leading, spacing: DS.Spacing.xl) {
                 HStack {
                     Spacer(minLength: 0)
-                    ViewThatFits(in: .horizontal) {
-                        sectionPicker.pickerStyle(.segmented).fixedSize(horizontal: true, vertical: false)
-                        sectionPicker.pickerStyle(.menu)
-                    }
+                    adaptiveSectionPicker
                     Spacer(minLength: 0)
                 }
                 .padding(.top, DS.Spacing.xs)
@@ -375,22 +355,59 @@ struct AssistantListView: View {
     }
 
     @ViewBuilder
-    private var padPresetsStage: some View {
-        if presets.isEmpty {
-            VStack(alignment: .leading, spacing: DS.Spacing.sm) {
-                Label("暂无助手预设", systemImage: "sparkles")
-                    .font(.headline)
-                Text("创建助手预设后，可以从这里开始对话。")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+    private func emptyPresetsContent(prominentButton: Bool) -> some View {
+        VStack(alignment: .leading, spacing: DS.Spacing.sm) {
+            Label("暂无助手预设", systemImage: "sparkles")
+                .font(.headline)
+            Text("创建助手预设后，可以从这里开始对话。")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            if prominentButton {
                 Button("新建助手") { showCreateSheet = true }
                     .buttonStyle(.borderedProminent)
                     .tint(theme.solidFill)
                     .hoverEffect(.highlight)
+            } else {
+                Button("新建助手") { showCreateSheet = true }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .dsCard(cornerRadius: DS.Radius.lg, fill: DS.Surface.card, padding: DS.Spacing.xl)
-            .accessibilityIdentifier("assistants.emptyPresets")
+        }
+        .accessibilityIdentifier("assistants.emptyPresets")
+    }
+
+    private func workshopPillButton(
+        title: LocalizedStringKey,
+        systemImage: String? = nil,
+        verticalPadding: CGFloat = 7,
+        useCapsuleHitShape: Bool = false,
+        accessibilityLabel: Text,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                if let systemImage {
+                    Image(systemName: systemImage)
+                        .font(.caption2)
+                }
+                Text(title)
+                    .font(.caption.weight(.semibold))
+            }
+            .padding(.horizontal, DS.Spacing.md)
+            .padding(.vertical, verticalPadding)
+            .foregroundStyle(.primary)
+            .background(theme.softFill, in: Capsule())
+            .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+            .modifier(CapsuleOrRectContentShape(useCapsule: useCapsuleHitShape))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel)
+    }
+
+    @ViewBuilder
+    private var padPresetsStage: some View {
+        if presets.isEmpty {
+            emptyPresetsContent(prominentButton: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .dsCard(cornerRadius: DS.Radius.lg, fill: DS.Surface.card, padding: DS.Spacing.xl)
         } else {
             VStack(alignment: .leading, spacing: DS.Spacing.md) {
                 Text("点击卡片可编辑提示词与采样参数，点击「对话」立即创建专属会话")
@@ -421,9 +438,7 @@ struct AssistantListView: View {
             } label: {
                 VStack(alignment: .leading, spacing: DS.Spacing.md) {
                     HStack(alignment: .top, spacing: DS.Spacing.md) {
-                        AssistantEmojiIcon(emoji: preset.iconEmoji, font: .system(size: 28))
-                            .frame(width: 48, height: 48)
-                            .background(theme.softFill, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                        emojiTile(preset.iconEmoji, fontSize: 28, size: 48)
 
                         VStack(alignment: .leading, spacing: DS.Spacing.xs) {
                             Text(preset.name)
@@ -472,25 +487,16 @@ struct AssistantListView: View {
 
                 Spacer(minLength: 0)
 
-                Button {
+                workshopPillButton(
+                    title: "对话",
+                    systemImage: "bubble.left.and.bubble.right.fill",
+                    verticalPadding: 8,
+                    useCapsuleHitShape: true,
+                    accessibilityLabel: Text("与\(preset.name)对话")
+                ) {
                     onStartChatWithPreset(preset)
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "bubble.left.and.bubble.right.fill")
-                            .font(.caption2)
-                        Text("对话")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .padding(.horizontal, DS.Spacing.md)
-                    .padding(.vertical, 8)
-                    .foregroundStyle(.primary)
-                    .background(theme.softFill, in: Capsule())
-                    .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
-                    .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
                 .hoverEffect(.highlight)
-                .accessibilityLabel(Text("与\(preset.name)对话"))
             }
         }
         .dsCard(
@@ -505,19 +511,7 @@ struct AssistantListView: View {
             } label: {
                 Label("编辑", systemImage: "slider.horizontal.3")
             }
-            if isDefault {
-                Button {
-                    preferences.defaultAssistantID = nil
-                } label: {
-                    Label("取消默认助手", systemImage: "star.slash")
-                }
-            } else {
-                Button {
-                    preferences.defaultAssistantID = preset.id
-                } label: {
-                    Label("设为默认助手", systemImage: "star")
-                }
-            }
+            defaultAssistantButton(for: preset, showsIcon: true)
             Divider()
             Button(role: .destructive) {
                 deletePreset(preset)
@@ -539,11 +533,7 @@ struct AssistantListView: View {
                     ForEach(preferences.customGroupTemplates) { template in
                         padRoundtableCard(template)
                             .contextMenu {
-                                Button(role: .destructive) {
-                                    preferences.removeCustomGroupTemplate(id: template.id)
-                                } label: {
-                                    Label("删除", systemImage: "trash")
-                                }
+                                deleteCustomTemplateButton(template)
                             }
                     }
                 }
@@ -571,9 +561,7 @@ struct AssistantListView: View {
     private func padRoundtableCard(_ template: GroupRoomTemplate) -> some View {
         VStack(alignment: .leading, spacing: DS.Spacing.md) {
             HStack(alignment: .top, spacing: DS.Spacing.md) {
-                AssistantEmojiIcon(emoji: template.roomEmoji, font: .system(size: 28))
-                    .frame(width: 48, height: 48)
-                    .background(theme.softFill, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                emojiTile(template.roomEmoji, fontSize: 28, size: 48)
 
                 VStack(alignment: .leading, spacing: DS.Spacing.xs) {
                     Text(template.roomTitle)
@@ -622,25 +610,16 @@ struct AssistantListView: View {
 
                 Spacer(minLength: 0)
 
-                Button {
+                workshopPillButton(
+                    title: "开聊",
+                    systemImage: "person.3.fill",
+                    verticalPadding: 8,
+                    useCapsuleHitShape: true,
+                    accessibilityLabel: Text("开始 \(template.roomTitle) 圆桌对话")
+                ) {
                     startGroupChat(from: template)
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "person.3.fill")
-                            .font(.caption2)
-                        Text("开聊")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .padding(.horizontal, DS.Spacing.md)
-                    .padding(.vertical, 8)
-                    .foregroundStyle(.primary)
-                    .background(theme.softFill, in: Capsule())
-                    .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
-                    .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
                 .hoverEffect(.highlight)
-                .accessibilityLabel(Text("开始 \(template.roomTitle) 圆桌对话"))
             }
         }
         .dsCard(cornerRadius: DS.Radius.lg, fill: DS.Surface.card, padding: DS.Spacing.lg)
@@ -669,16 +648,8 @@ struct AssistantListView: View {
     private var presetsSection: some View {
         Section {
             if presets.isEmpty {
-                VStack(alignment: .leading, spacing: DS.Spacing.sm) {
-                    Label("暂无助手预设", systemImage: "sparkles")
-                        .font(.headline)
-                    Text("创建助手预设后，可以从这里开始对话。")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    Button("新建助手") { showCreateSheet = true }
-                }
-                .padding(.vertical, DS.Spacing.sm)
-                .accessibilityIdentifier("assistants.emptyPresets")
+                emptyPresetsContent(prominentButton: false)
+                    .padding(.vertical, DS.Spacing.sm)
             }
             ForEach(presets) { preset in
                 HStack(spacing: DS.Spacing.md) {
@@ -686,9 +657,7 @@ struct AssistantListView: View {
                         editingPreset = preset
                     } label: {
                         HStack(spacing: DS.Spacing.md) {
-                            AssistantEmojiIcon(emoji: preset.iconEmoji, font: .system(size: 26))
-                                .frame(width: 44, height: 44)
-                                .background(theme.softFill, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                            emojiTile(preset.iconEmoji, fontSize: 26, size: 44)
 
                             VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
                                 HStack(spacing: DS.Spacing.xs) {
@@ -713,28 +682,16 @@ struct AssistantListView: View {
                     .buttonStyle(.plain)
                     .accessibilityHint(Text("编辑角色"))
 
-                    Button {
+                    workshopPillButton(
+                        title: "对话",
+                        accessibilityLabel: Text("与\(preset.name)对话")
+                    ) {
                         onStartChatWithPreset(preset)
-                    } label: {
-                        Text("对话")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, DS.Spacing.md)
-                            .padding(.vertical, 7)
-                            .foregroundStyle(.primary)
-                            .background(theme.softFill, in: Capsule())
-                            .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
-                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text("与\(preset.name)对话"))
                 }
                 .padding(.vertical, 3)
                 .contextMenu {
-                    if preferences.defaultAssistantID == preset.id {
-                        Button("取消默认助手") { preferences.defaultAssistantID = nil }
-                    } else {
-                        Button("设为默认助手") { preferences.defaultAssistantID = preset.id }
-                    }
+                    defaultAssistantButton(for: preset, showsIcon: false)
                 }
                 .swipeActions(edge: .trailing) {
                     Button(role: .destructive) {
@@ -768,11 +725,7 @@ struct AssistantListView: View {
                 ForEach(preferences.customGroupTemplates) { template in
                     roundtableRow(template)
                         .swipeActions(edge: .trailing) {
-                            Button(role: .destructive) {
-                                preferences.removeCustomGroupTemplate(id: template.id)
-                            } label: {
-                                Label("删除", systemImage: "trash")
-                            }
+                            deleteCustomTemplateButton(template)
                         }
                 }
             }
@@ -794,9 +747,7 @@ struct AssistantListView: View {
         let layout = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: DS.Spacing.md))
         return layout {
             HStack(alignment: .top, spacing: DS.Spacing.md) {
-                AssistantEmojiIcon(emoji: template.roomEmoji, font: .system(size: 26))
-                    .frame(width: 44, height: 44)
-                    .background(theme.softFill, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                emojiTile(template.roomEmoji, fontSize: 26, size: 44)
 
                 VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
                     if large {
@@ -820,20 +771,12 @@ struct AssistantListView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            Button {
+            workshopPillButton(
+                title: "开聊",
+                accessibilityLabel: Text("开始 \(template.roomTitle) 圆桌对话")
+            ) {
                 startGroupChat(from: template)
-            } label: {
-                Text("开聊")
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, DS.Spacing.md)
-                    .padding(.vertical, 7)
-                    .foregroundStyle(.primary)
-                    .background(theme.softFill, in: Capsule())
-                    .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text("开始 \(template.roomTitle) 圆桌对话"))
         }
         .padding(.vertical, 3)
     }
@@ -904,18 +847,12 @@ struct AssistantListView: View {
                     .padding(.vertical, 4)
             }
 
-            let positions = Dictionary(readingStates.map { ($0.bookID, $0.chapter) }, uniquingKeysWith: { first, _ in first })
+            let positions = BookshelfReadingMetrics.savedChapterMap(from: readingStates)
             ForEach(books) { book in
                 shelfRow(book, savedChapter: positions[book.id])
                 .padding(.vertical, 2)
-                .contextMenu {
-                    Button { startKnowledgeChat(with: book, newDiscussion: true) } label: {
-                        Label("新开讨论", systemImage: "square.and.pencil")
-                    }
-                }
-                .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                    Button { startKnowledgeChat(with: book, newDiscussion: true) } label: { Label("新开讨论", systemImage: "square.and.pencil") }
-                }
+                .contextMenu { newBookDiscussionButton(for: book) }
+                .swipeActions(edge: .leading, allowsFullSwipe: false) { newBookDiscussionButton(for: book) }
                 .swipeActions(edge: .trailing) {
                     Button(role: .destructive) {
                         bookToRemove = book
@@ -969,9 +906,7 @@ struct AssistantListView: View {
 
     private func shelfMenu(_ book: BookVolume) -> some View {
         Menu {
-            Button { startKnowledgeChat(with: book, newDiscussion: true) } label: {
-                Label("新开讨论", systemImage: "square.and.pencil")
-            }
+            newBookDiscussionButton(for: book)
             Button {
                 preselectedBookID = book.id
                 showBookFriends = true
@@ -983,12 +918,7 @@ struct AssistantListView: View {
     }
 
     private func openConversationInCurrentWindow(_ id: UUID, openOriginal: Bool = false) {
-        if let workspaceNavigation {
-            workspaceNavigation.openConversation(id: id, openOriginal: openOriginal)
-        } else {
-            if openOriginal { SystemEntryRouter.shared.openOriginalForChatID = id }
-            SystemEntryRouter.shared.conversationID = id
-        }
+        BookshelfReadingMetrics.openConversationInCurrentWindow(id, openOriginal: openOriginal, navigation: workspaceNavigation)
     }
 
     private func routeCreatedLibraryChatIfNeeded() {
@@ -1000,8 +930,13 @@ struct AssistantListView: View {
 
     private func startKnowledgeChat(with book: BookVolume, newDiscussion: Bool = false) {
         do {
-            let target = preferences.initialTarget(from: ProviderConfig.readyTargets(in: providers))
-            let chat = try BookLibrary.companion(for: book, newDiscussion: newDiscussion, target: target, in: modelContext)
+            let chat = try BookshelfReadingMetrics.startKnowledgeChat(
+                with: book,
+                newDiscussion: newDiscussion,
+                providers: providers,
+                preferences: preferences,
+                in: modelContext
+            )
             onClose?()
             openConversationInCurrentWindow(chat.id, openOriginal: !newDiscussion)
         } catch { bookError = error.localizedDescription }
@@ -1027,5 +962,17 @@ struct AssistantListView: View {
             preset.sortOrder = index
         }
         try? modelContext.save()
+    }
+}
+
+private struct CapsuleOrRectContentShape: ViewModifier {
+    let useCapsule: Bool
+
+    func body(content: Content) -> some View {
+        if useCapsule {
+            content.contentShape(Capsule())
+        } else {
+            content.contentShape(Rectangle())
+        }
     }
 }

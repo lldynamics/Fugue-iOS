@@ -4,19 +4,11 @@ import UIKit
 
 struct ProviderDetailView: View {
     enum ModelListFilter: String, CaseIterable, Identifiable {
-        case all
-        case enabled
-        case vision
-        case reasoning
-        case free
-        case unlisted
-
+        case all, enabled, vision, reasoning, free, unlisted
         var id: String { rawValue }
     }
 
-    struct InspectedModelID: Identifiable {
-        let id: String
-    }
+    struct InspectedModelID: Identifiable { let id: String }
 
     static let iconOptions: [String] = [
         "server.rack", "bolt.horizontal.circle", "arrow.triangle.branch", "brain.head.profile",
@@ -89,13 +81,7 @@ struct ProviderDetailView: View {
     @State var keyLabelDraft: String = ""
 
     var activePoolKeyCount: Int {
-        var seen = Set<String>()
-        let all = [apiKeyInput] + extraAPIKeys
-        for raw in all {
-            let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !t.isEmpty { seen.insert(t) }
-        }
-        return seen.count
+        Set(([apiKeyInput] + extraAPIKeys).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }).count
     }
 
     var mismatchedIssuer: ProviderTemplate? {
@@ -117,10 +103,7 @@ struct ProviderDetailView: View {
 
     var activeProbeSpec: ModelSpec? {
         let enabled = provider.enabledModels
-        if let selectedProbeModelID, let hit = enabled.first(where: { $0.id == selectedProbeModelID }) {
-            return hit
-        }
-        return enabled.first
+        return selectedProbeModelID.flatMap { id in enabled.first { $0.id == id } } ?? enabled.first
     }
 
     var isReadyWithDraftKey: Bool {
@@ -132,13 +115,8 @@ struct ProviderDetailView: View {
         return activePoolKeyCount > 0
     }
 
-    var unlistedCount: Int {
-        provider.models.filter { $0.catalogStatus == .unlisted }.count
-    }
-
-    var freeModelCount: Int {
-        provider.models.filter { Self.isFreeModel($0) }.count
-    }
+    var unlistedCount: Int { provider.models.filter { $0.catalogStatus == .unlisted }.count }
+    var freeModelCount: Int { provider.models.filter { Self.isFreeModel($0) }.count }
 
     static func isFreeModel(_ spec: ModelSpec) -> Bool {
         if spec.id.lowercased().hasSuffix(":free") { return true }
@@ -153,29 +131,22 @@ struct ProviderDetailView: View {
     var filteredModels: [ModelSpec] {
         let q = modelSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return provider.models.filter { spec in
-            let matchesFilter: Bool = {
-                switch modelFilter {
-                case .all: return true
-                case .enabled: return spec.isSelectable
-                case .vision: return spec.supportsVision && spec.catalogStatus != .unlisted
-                case .reasoning: return spec.supportsReasoning && spec.catalogStatus != .unlisted
-                case .free: return Self.isFreeModel(spec)
-                case .unlisted: return spec.catalogStatus == .unlisted
-                }
-            }()
+            let matchesFilter: Bool = switch modelFilter {
+            case .all: true
+            case .enabled: spec.isSelectable
+            case .vision: spec.supportsVision && spec.catalogStatus != .unlisted
+            case .reasoning: spec.supportsReasoning && spec.catalogStatus != .unlisted
+            case .free: Self.isFreeModel(spec)
+            case .unlisted: spec.catalogStatus == .unlisted
+            }
             guard matchesFilter else { return false }
-            guard !q.isEmpty else { return true }
-            return spec.id.lowercased().contains(q) || spec.displayName.lowercased().contains(q)
+            return q.isEmpty || spec.id.lowercased().contains(q) || spec.displayName.lowercased().contains(q)
         }
     }
 
     var body: some View {
         Form {
-            if onVerifiedModel != nil {
-                firstSetupSections
-            } else {
-                fullSettingsSections
-            }
+            if onVerifiedModel != nil { firstSetupSections } else { fullSettingsSections }
         }
         .accessibilityIdentifier("provider.detail.form")
         .environment(\.editMode, .constant(isReorderingModels && canReorderModels ? .active : .inactive))
@@ -212,43 +183,21 @@ struct ProviderDetailView: View {
         .onChange(of: SystemIntegration.destinationDigest(for: provider)) {
             shareAccessEnabled = SystemIntegration.shared.isEnabled(provider)
         }
-        .sheet(isPresented: $showAddModelSheet) {
-            addModelSheet
-        }
-        .sheet(isPresented: $showHeaderEditorSheet) {
-            headerEditorSheet
-        }
-        .sheet(isPresented: $showAddExtraKeySheet) {
-            addExtraKeySheet
-        }
-        .sheet(isPresented: $showAppearanceSheet) {
-            appearanceEditorSheet
-        }
-        .sheet(item: $pricingModel) { spec in
-            ModelPricingSheet(provider: provider, modelID: spec.id)
-        }
-        .sheet(item: $inspectedModel) { item in
-            ModelInspectorSheet(provider: provider, modelID: item.id)
-        }
-        .alert(
-            "设置 Key 备注标签",
-            isPresented: Binding(
-                get: { editingLabelKeyRaw != nil },
-                set: { if !$0 { editingLabelKeyRaw = nil; keyLabelDraft = "" } }
-            )
-        ) {
+        .sheet(isPresented: $showAddModelSheet) { addModelSheet }
+        .sheet(isPresented: $showHeaderEditorSheet) { headerEditorSheet }
+        .sheet(isPresented: $showAddExtraKeySheet) { addExtraKeySheet }
+        .sheet(isPresented: $showAppearanceSheet) { appearanceEditorSheet }
+        .sheet(item: $pricingModel) { ModelPricingSheet(provider: provider, modelID: $0.id) }
+        .sheet(item: $inspectedModel) { ModelInspectorSheet(provider: provider, modelID: $0.id) }
+        .alert("设置 Key 备注标签", isPresented: Binding(get: { editingLabelKeyRaw != nil }, set: { if !$0 { clearKeyLabelDraft() } })) {
             TextField("例如：主力按量号、免费号 B", text: $keyLabelDraft)
-            Button("取消", role: .cancel) {
-                editingLabelKeyRaw = nil
-                keyLabelDraft = ""
-            }
+            Button("取消", role: .cancel) { clearKeyLabelDraft() }
             Button("保存") {
                 if let rawKey = editingLabelKeyRaw {
                     ProviderConnectionSettingsStore.shared.setKeyLabel(keyLabelDraft, for: rawKey, providerID: provider.id)
                     cooldownTick &+= 1
                 }
-                editingLabelKeyRaw = nil
-                keyLabelDraft = ""
+                clearKeyLabelDraft()
             }
         } message: {
             Text("备注仅与密钥摘要关联保存在本机，方便在多 Key 轮询池中区分账号用途。")
@@ -256,17 +205,16 @@ struct ProviderDetailView: View {
         .task(id: "\(provider.id.uuidString)-\(activePoolKeyCount)") {
             while !Task.isCancelled {
                 let cooling = APIKeyPoolRouter.shared.coolingKeyCount(
-                    keys: [apiKeyInput] + extraAPIKeys,
-                    protocolType: provider.protocolType,
-                    baseURL: provider.baseURL
+                    keys: [apiKeyInput] + extraAPIKeys, protocolType: provider.protocolType, baseURL: provider.baseURL
                 )
-                if cooling > 0 {
-                    cooldownTick &+= 1
-                    try? await Task.sleep(for: .seconds(1))
-                } else {
-                    try? await Task.sleep(for: .seconds(3))
-                }
+                if cooling > 0 { cooldownTick &+= 1 }
+                try? await Task.sleep(for: .seconds(cooling > 0 ? 1 : 3))
             }
         }
+    }
+
+    private func clearKeyLabelDraft() {
+        editingLabelKeyRaw = nil
+        keyLabelDraft = ""
     }
 }

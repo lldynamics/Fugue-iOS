@@ -140,7 +140,7 @@ extension ChatDetailView {
         case .search:
             ConversationSearchSheet(
                 conversation: conversation, messages: activeMessages,
-                anchor: isPinnedToBottom ? nil : questionNavigationAnchor
+                anchor: isPinnedToBottom ? nil : timelineReadingPosition.messageID
             ) { messageID in
                 pendingScrollMessageID = messageID
             }
@@ -309,12 +309,12 @@ enum ChatCloudTTSCoordinator {
         in providers: [ProviderConfig],
         preferredID: UUID?
     ) -> ProviderConfig? {
-        guard let provider = AudioTranscriptionService.resolveAudioProvider(
+        guard let provider = AudioEndpointPolicy.resolveAudioProvider(
             in: providers,
             preferredID: preferredID,
             capability: .speech
         ),
-        AudioTranscriptionService.supportsOpenAIAudioSpeech(baseURL: provider.baseURL) else {
+        AudioEndpointPolicy.supportsOpenAIAudioSpeech(baseURL: provider.baseURL) else {
             return nil
         }
         return provider

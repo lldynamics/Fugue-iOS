@@ -22,11 +22,13 @@ struct ConversationExportSheet: View {
         }
     }
 
-    private var selectedIDs: Set<UUID>? {
+    private func activeSelectedIDs(in messages: [ChatMessage]) -> Set<UUID>? {
         selectsMessages ? selected.intersection(messages.map(\.id)) : nil
     }
 
     var body: some View {
+        let exportableMessages = messages
+        let selectedIDs = activeSelectedIDs(in: exportableMessages)
         NavigationStack {
             Form {
                 Section {
@@ -42,31 +44,21 @@ struct ConversationExportSheet: View {
                     }
                     if selectsMessages {
                         HStack(spacing: DS.Spacing.sm) {
-                            Button("全选") {
-                                selected = Set(messages.map(\.id))
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-
-                            Button("仅 AI") {
-                                selected = Set(messages.filter { $0.role == .assistant }.map(\.id))
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-
-                            Button("清空") {
-                                selected.removeAll()
+                            Group {
+                                Button("全选") { selected = Set(exportableMessages.map(\.id)) }
+                                Button("仅 AI") { selected = Set(exportableMessages.filter { $0.role == .assistant }.map(\.id)) }
+                                Button("清空") { selected.removeAll() }
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
 
                             Spacer()
-                            Text("已选 \(selectedIDs?.count ?? 0)/\(messages.count)")
+                            Text("已选 \(selectedIDs?.count ?? 0)/\(exportableMessages.count)")
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(.secondary)
                         }
 
-                        ForEach(messages) { message in
+                        ForEach(exportableMessages) { message in
                             Button {
                                 if !selected.insert(message.id).inserted { selected.remove(message.id) }
                             } label: {
@@ -92,13 +84,7 @@ struct ConversationExportSheet: View {
                         }
                     }
                 } else {
-                    Section("附加内容") {
-                        Toggle("思考过程", isOn: $options.includesReasoning)
-                        Toggle("系统提示词", isOn: $options.includesSystemPrompt)
-                        Toggle("引文与来源", isOn: $options.includesReferences)
-                    Toggle("附件名称", isOn: $options.includesAttachmentNames)
-                    Toggle("表态者姓名", isOn: $options.includesReactionNames)
-                    }
+                    ExportOptionsSection(options: $options)
                 }
                 if let error {
                     Section {
@@ -126,7 +112,7 @@ struct ConversationExportSheet: View {
                         .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(preparing || messages.isEmpty || selectedIDs?.isEmpty == true)
+                    .disabled(preparing || exportableMessages.isEmpty || selectedIDs?.isEmpty == true)
                     .padding(.horizontal, DS.Spacing.lg)
                     .padding(.vertical, DS.Spacing.sm)
                 }
@@ -152,8 +138,9 @@ struct ConversationExportSheet: View {
         preparing = true
         defer { preparing = false }
         error = nil
-        let ids = selectedIDs
-        guard !messages.isEmpty, ids?.isEmpty != true else { return }
+        let exportableMessages = messages
+        let ids = activeSelectedIDs(in: exportableMessages)
+        guard !exportableMessages.isEmpty, ids?.isEmpty != true else { return }
         var selection = options
         selection.messageIDs = ids
         do {
@@ -195,13 +182,7 @@ struct BatchExportPreviewSheet: View {
                     LabeledContent("文件格式", value: selection.asPDF ? "PDF" : "Markdown")
                     Text("共 \(selection.ids.count) 段对话")
                 }
-                Section("附加内容") {
-                    Toggle("思考过程", isOn: $options.includesReasoning)
-                    Toggle("系统提示词", isOn: $options.includesSystemPrompt)
-                    Toggle("引文与来源", isOn: $options.includesReferences)
-                    Toggle("附件名称", isOn: $options.includesAttachmentNames)
-                    Toggle("表态者姓名", isOn: $options.includesReactionNames)
-                }
+                ExportOptionsSection(options: $options)
                 Section {
                     Button { preparing = true } label: {
                         if preparing { ProgressView() } else { Label("预览导出文件", systemImage: "doc.text.magnifyingglass") }
@@ -287,6 +268,20 @@ private struct ConversationExportPreview: View {
             case "png": contents = UIImage(contentsOfFile: url.path).map(Contents.image) ?? .failed
             default: contents = (try? String(contentsOf: url, encoding: .utf8)).map(Contents.markdown) ?? .failed
             }
+        }
+    }
+}
+
+private struct ExportOptionsSection: View {
+    @Binding var options: ConversationExporter.Options
+
+    var body: some View {
+        Section("附加内容") {
+            Toggle("思考过程", isOn: $options.includesReasoning)
+            Toggle("系统提示词", isOn: $options.includesSystemPrompt)
+            Toggle("引文与来源", isOn: $options.includesReferences)
+            Toggle("附件名称", isOn: $options.includesAttachmentNames)
+            Toggle("表态者姓名", isOn: $options.includesReactionNames)
         }
     }
 }

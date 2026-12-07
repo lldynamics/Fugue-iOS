@@ -4,31 +4,10 @@ import SwiftData
 /// Public facade orchestrating cloud TTS synthesis across sentence chunking,
 /// key-rotated HTTP transport, and ledger metering.
 enum CloudSpeechSynthesizer {
-    static let maxInputCharacters = CloudSpeechTextChunker.maxInputCharacters
-    static let maxAudioResponseBytes = 16 * 1024 * 1024
+    private static let maxAudioResponseBytes = 16 * 1024 * 1024
 
     static let presetModels = ["tts-1", "tts-1-hd", "gpt-4o-mini-tts"]
     static let presetVoices = ["alloy", "nova", "shimmer", "echo", "fable", "onyx", "coral", "sage", "ash", "ballad", "verse"]
-
-    static func splitForStreaming(
-        _ cleanedSpeechText: String,
-        firstChunkMax: Int = 520,
-        subsequentMax: Int = 3200
-    ) -> [String] {
-        CloudSpeechTextChunker.splitForStreaming(
-            cleanedSpeechText,
-            firstChunkMax: firstChunkMax,
-            subsequentMax: subsequentMax
-        )
-    }
-
-    static func prepareInputText(_ cleanedSpeechText: String, maxCharacters: Int = maxInputCharacters) -> String {
-        CloudSpeechTextChunker.prepareInputText(cleanedSpeechText, maxCharacters: maxCharacters)
-    }
-
-    static func buildRequestBody(model: String, voice: String, input: String) throws -> Data {
-        try CloudSpeechTextChunker.buildRequestBody(model: model, voice: voice, input: input)
-    }
 
     static func synthesize(
         _ request: CloudTTSRequest,
@@ -57,23 +36,20 @@ enum CloudSpeechSynthesizer {
                 consentDefaults: consentDefaults,
                 validateBeforeSending: request.validateBeforeSending
             ) { activeKey in
-                var req = URLRequest(url: endpoint)
-                req.httpMethod = "POST"
-                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                req.setValue("audio/mpeg, audio/*", forHTTPHeaderField: "Accept")
-                if !activeKey.isEmpty {
-                    req.setValue("Bearer \(activeKey)", forHTTPHeaderField: "Authorization")
-                }
-                LLMHTTPPolicy.applyCustomHeaders(request.customHeaders, to: &req)
-                req.httpBody = body
-                return req
+                AudioHTTPExecutor.makeAuthorizedPOSTRequest(
+                    url: endpoint,
+                    contentType: "application/json",
+                    accept: "audio/mpeg, audio/*",
+                    apiKey: activeKey,
+                    customHeaders: request.customHeaders,
+                    body: body
+                )
             }
             guard !data.isEmpty else {
                 throw LLMError.emptyResponse
             }
             if shouldRecordLedger {
-                let d = startInstant.duration(to: .now)
-                let elapsedMs = Int(d.components.seconds * 1000) + Int(d.components.attoseconds / 1_000_000_000_000_000)
+                let elapsedMs = AudioLedgerRecorder.elapsedMilliseconds(since: startInstant)
                 await MainActor.run {
                     _ = AudioLedgerRecorder.recordAudioLedgerEntry(
                         providerID: request.providerID, baseURL: request.baseURL,
@@ -89,26 +65,16 @@ enum CloudSpeechSynthesizer {
             }
             return data
         } catch {
-            if shouldRecordLedger, !(error is AppCompliance.ConsentRequired) {
-                let d = startInstant.duration(to: .now)
-                let elapsedMs = Int(d.components.seconds * 1000) + Int(d.components.attoseconds / 1_000_000_000_000_000)
-                let status: RequestStatus = (error is CancellationError) ? .cancelled : .failed
-                let httpCode: Int? = {
-                    if case let LLMError.httpError(code, _) = error { return code }
-                    return nil
-                }()
-                await MainActor.run {
-                    _ = AudioLedgerRecorder.recordAudioLedgerEntry(
-                        providerID: request.providerID, baseURL: request.baseURL,
-                        modelID: request.model,
-                        isSpeechSynthesis: true,
-                        status: status,
-                        httpStatus: httpCode,
-                        elapsedMs: elapsedMs,
-                        context: ledgerContainer?.mainContext
-                    )
-                }
-            }
+            await AudioLedgerRecorder.recordFailureIfNeeded(
+                shouldRecord: shouldRecordLedger,
+                error: error,
+                providerID: request.providerID,
+                baseURL: request.baseURL,
+                modelID: request.model,
+                isSpeechSynthesis: true,
+                startInstant: startInstant,
+                ledgerContainer: ledgerContainer
+            )
             throw error
         }
     }

@@ -238,6 +238,8 @@ extension ConversationListView {
                 isLandingDraft: conv.modelContext == nil,
                 onOpenConversation: openConversation,
                 onToggleDrawer: toggleDrawer,
+                expandedReadingWidth: !usesPhoneWorkspace && horizontalSizeClass == .regular && columnVisibility == .detailOnly
+                    ? containerWidth : nil,
                 phoneEntry: phoneComposeEntry
             )
             .id(conv.id)

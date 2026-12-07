@@ -107,6 +107,24 @@ final class TokenSavingsTests: XCTestCase {
         XCTAssertEqual(prefs.historyTextBudget, 0)
     }
 
+    func testLaunchArgumentStringBooleansAndIntChoicesAreParsed() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("YES", forKey: "iosbox.pref.moduleEnglishCoachEnabled")
+        defaults.set("YES", forKey: "iosbox.pref.moduleGroupChatEnabled")
+        defaults.set("NO", forKey: "iosbox.pref.moduleArenaEnabled")
+        defaults.set("8192", forKey: "iosbox.pref.historyTextBudget")
+        defaults.set("bad", forKey: "iosbox.pref.friendMemoryInterval")
+
+        let prefs = AppPreferences(defaults: defaults)
+        XCTAssertTrue(prefs.moduleEnglishCoachEnabled)
+        XCTAssertTrue(prefs.moduleGroupChatEnabled)
+        XCTAssertFalse(prefs.moduleArenaEnabled)
+        XCTAssertEqual(prefs.historyTextBudget, 8192)
+        XCTAssertEqual(prefs.friendMemoryInterval, FriendMemoryStore.autoExtractMinNewMessages)
+    }
+
     func testBudgetProtectsCurrentQuestionAndPendingSummaryMessages() {
         let p = AppPreferences.shared
         let previous = (p.historyTextBudget, p.batchRollingSummaries, p.autoRollingSummaryEnabled)
