@@ -1,0 +1,11 @@
+version,run,tap_to_last_paragraph_ms,last_paragraph_to_visible_ms,tap_to_visible_ms,last_paragraph_to_visible_main_cpu_ms,unique_message_rows_before_visible,row_body_calls_before_visible,thermal_state
+before,1,305.093,315.815,620.908,310.902,20,79,0
+before,2,306.379,315.105,621.484,309.653,20,79,0
+before,3,307.001,315.814,622.815,310.418,20,79,0
+before,4,303.458,325.492,628.950,319.620,20,79,0
+before,5,305.405,316.244,621.649,310.121,20,79,0
+after,1,257.520,196.827,454.347,186.458,8,32,0
+after,2,257.646,196.260,453.906,185.153,8,32,0
+after,3,261.394,189.531,450.925,185.059,8,32,0
+after,4,256.549,189.826,446.375,185.105,8,32,0
+after,5,258.038,190.219,448.257,185.703,8,32,0
