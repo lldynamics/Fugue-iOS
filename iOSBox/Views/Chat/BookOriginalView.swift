@@ -74,125 +74,31 @@ struct BookOriginalView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let book = books.first {
-                HStack {
-                    if let openShelf {
-                        Button(action: openShelf) { Label("书架", systemImage: "book") }
-                            .frame(minHeight: 44)
-                            .hoverEffect(.highlight)
-                            .accessibilityIdentifier("reading.bookshelf")
-                    } else if let onOpenCompanion {
-                        HStack(spacing: DS.Spacing.sm) {
-                            Label(book.title, systemImage: "book.pages")
-                                .font(.subheadline.weight(.semibold))
-                                .lineLimit(1)
-                            Button(action: onOpenCompanion) {
-                                Label("伴读对话", systemImage: "bubble.left.and.bubble.right")
-                                    .font(.caption.weight(.semibold))
-                                    .padding(.horizontal, DS.Spacing.sm)
-                                    .padding(.vertical, 6)
-                                    .background(DS.Surface.neutralChipFill, in: Capsule())
-                            }
-                            .buttonStyle(.plain)
-                            .hoverEffect(.highlight)
-                            .frame(minHeight: 44)
-                            .accessibilityIdentifier("readerWindow.openCompanion")
-                        }
-                    } else {
-                        if page == nil {
-                            Label(book.title, systemImage: "book.pages").lineLimit(1)
-                        } else {
-                            Image(systemName: "book.pages").accessibilityHidden(true)
-                        }
-                    }
-                    Spacer()
-                    if BookPDFSourceStore.shared.hasOriginalPDF(for: volumeID) {
-                        Button {
-                            showOriginalPDFMode.toggle()
-                        } label: {
-                            Label(
-                                showOriginalPDFMode ? String(localized: "文本") : String(localized: "原版 PDF"),
-                                systemImage: showOriginalPDFMode ? "doc.plaintext" : "doc.richtext"
-                            )
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(DS.Surface.neutralChipFill, in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .frame(minHeight: 44)
-                        .accessibilityIdentifier("reading.togglePDFMode")
-                    }
-                    if let onPopOutToWindow, widthClass == .regular, UIApplication.shared.supportsMultipleScenes {
-                        Button(action: onPopOutToWindow) {
-                            Image(systemName: "uiwindow.split.2x1")
-                                .frame(minWidth: 44, minHeight: 48)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .hoverEffect(.highlight)
-                        .accessibilityLabel("弹出到独立窗口")
-                        .accessibilityIdentifier("reading.popOutWindow")
-                    }
-                    Button {
-                        showTypographyPopover = true
-                    } label: {
-                        Image(systemName: "textformat.size")
-                            .frame(minWidth: 44, minHeight: 48)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .hoverEffect(.highlight)
-                    .accessibilityLabel("排版设置")
-                    .accessibilityIdentifier("reading.typography")
-                    .popover(isPresented: $showTypographyPopover, arrowEdge: .top) {
-                        readerTypographyPopover
-                    }
-                    Button { showNotes = true } label: {
-                        Label("阅读笔记", systemImage: "note.text")
-                            .labelStyle(.iconOnly)
-                            .frame(minWidth: 48, minHeight: 48)
-                            .contentShape(Rectangle())
-                    }
-                    .hoverEffect(.highlight)
-                    .accessibilityIdentifier("reading.notes")
-                    if !chapters.isEmpty {
-                        if chapters.count > 8 {
-                            Button {
-                                chapterSearchQuery = ""
-                                showChaptersPopover = true
-                            } label: {
-                                Label("章节", systemImage: "list.bullet")
-                                    .frame(minHeight: 44)
-                                    .contentShape(Rectangle())
-                            }
-                            .hoverEffect(.highlight)
-                            .accessibilityIdentifier("reading.chapters")
-                            .popover(isPresented: $showChaptersPopover, arrowEdge: .top) {
-                                searchableChaptersPopover
-                            }
-                        } else {
-                            Menu {
-                                Picker("章节", selection: Binding(get: { page?.chapterIndex ?? 0 },
-                                                               set: { request = ReadingRequest(chapter: $0) })) {
-                                    ForEach(chapters.indices, id: \.self) { i in Text(verbatim: chapters[i].title).tag(i) }
-                                }
-                            } label: { Label("章节", systemImage: "list.bullet") }
-                            .hoverEffect(.highlight)
-                            .accessibilityIdentifier("reading.chapters")
-                        }
-                    }
+                let currentChapterTitle = page.flatMap { currentPage in
+                    chapters.indices.contains(currentPage.chapterIndex) ? chapters[currentPage.chapterIndex].title : nil
                 }
-                .font(.subheadline.weight(.medium)).padding(.horizontal, 20).frame(minHeight: 48)
-                if let page, chapters.indices.contains(page.chapterIndex) {
-                    Text(verbatim: "\(book.title) · \(chapters[page.chapterIndex].title)")
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 20).padding(.bottom, 8)
-                        .accessibilityIdentifier("reading.location")
-                }
-                Divider()
+                BookReaderHeaderBar(
+                    bookTitle: book.title,
+                    hasOriginalPDF: BookPDFSourceStore.shared.hasOriginalPDF(for: volumeID),
+                    hasPage: page != nil,
+                    currentChapterIndex: page?.chapterIndex,
+                    currentChapterTitle: currentChapterTitle,
+                    chapters: chapters,
+                    widthClass: widthClass,
+                    typeSize: typeSize,
+                    showOriginalPDFMode: $showOriginalPDFMode,
+                    showTypographyPopover: $showTypographyPopover,
+                    showChaptersPopover: $showChaptersPopover,
+                    showNotes: $showNotes,
+                    chapterSearchQuery: $chapterSearchQuery,
+                    readerFontDelta: $readerFontDelta,
+                    readerLineSpacing: $readerLineSpacing,
+                    readerNarrowColumn: $readerNarrowColumn,
+                    openShelf: openShelf,
+                    onOpenCompanion: onOpenCompanion,
+                    onPopOutToWindow: onPopOutToWindow,
+                    onSelectChapter: { request = ReadingRequest(chapter: $0) }
+                )
             }
             if showOriginalPDFMode, BookPDFSourceStore.shared.hasOriginalPDF(for: volumeID), let book = books.first {
                 NativePDFReaderView(
@@ -235,26 +141,7 @@ struct BookOriginalView: View {
                                 Button("上一页") { request = ReadingRequest(chapter: page.chapterIndex, paragraph: first.id - BookReadingPage.pageSize) }
                             }
                             if page.paragraphs.isEmpty, let job = ocrQueue.activeJobs[volumeID], case .running = job.status {
-                                VStack(alignment: .leading, spacing: DS.Spacing.sm) {
-                                    HStack(spacing: DS.Spacing.sm) {
-                                        ProgressView()
-                                            .controlSize(.small)
-                                        Text("本页正在后台识别文字中…")
-                                            .font(.subheadline.weight(.semibold))
-                                    }
-                                    ProgressView(value: job.fractionCompleted)
-                                        .tint(AppPreferences.shared.accentTheme.tintColor)
-                                    Text("后台渐进 OCR：\(job.completedPages)/\(job.totalPages) 页，识别完成后本页正文会自动出现。")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                .padding(DS.Spacing.md)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
-                                        .strokeBorder(DS.Surface.hairline, lineWidth: 1)
-                                )
+                                BookReaderOCRProgressCard(job: job)
                             }
                             ForEach(page.paragraphs) { paragraph in
                                 VStack(alignment: .leading, spacing: 4) {
@@ -354,190 +241,6 @@ struct BookOriginalView: View {
         if let current = page?.chapterIndex, chapters.indices.contains(current + delta) {
             request = ReadingRequest(chapter: current + delta)
         }
-    }
-
-    private func typographyControlButton<Label: View>(
-        disabled: Bool,
-        action: @escaping () -> Void,
-        @ViewBuilder label: () -> Label
-    ) -> some View {
-        Button(action: action) {
-            label()
-                .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
-                .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .hoverEffect(.highlight)
-        .disabled(disabled)
-        .opacity(disabled ? 0.45 : 1)
-    }
-
-    private var readerTypographyPopover: some View {
-        let clampedDelta = clampedFontDelta
-        let clampedSpacing = clampedLineSpacing
-        let isDefault = clampedDelta == 0 && clampedSpacing == 8 && readerNarrowColumn
-
-        return VStack(alignment: .leading, spacing: DS.Spacing.md) {
-            HStack {
-                Text("排版设置")
-                    .font(.subheadline.weight(.semibold))
-                Spacer()
-                if clampedDelta != 0 {
-                    Text(String(format: "%+.0f pt", clampedDelta))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            VStack(alignment: .leading, spacing: DS.Spacing.xs) {
-                Text("字号")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-
-                HStack(spacing: DS.Spacing.xs) {
-                    typographyControlButton(disabled: clampedDelta <= -4) {
-                        readerFontDelta = max(-4, clampedDelta - 1)
-                    } label: {
-                        Text(verbatim: "A−").font(.subheadline.weight(.semibold))
-                    }
-                    .accessibilityLabel("减小字号")
-
-                    typographyControlButton(disabled: isDefault) {
-                        readerFontDelta = 0
-                        readerLineSpacing = 8
-                        readerNarrowColumn = true
-                    } label: {
-                        Text("重置").font(.footnote.weight(.medium))
-                    }
-
-                    typographyControlButton(disabled: clampedDelta >= 8) {
-                        readerFontDelta = min(8, clampedDelta + 1)
-                    } label: {
-                        Text(verbatim: "A+").font(.subheadline.weight(.semibold))
-                    }
-                    .accessibilityLabel("增大字号")
-                }
-            }
-
-            VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
-                HStack {
-                    Text("行距")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text(verbatim: "\(Int(clampedSpacing)) pt")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                Slider(value: $readerLineSpacing, in: 4...16, step: 2)
-                    .accessibilityLabel("行距")
-            }
-
-            Divider()
-
-            Toggle("居中适读栏宽", isOn: $readerNarrowColumn)
-                .font(.subheadline)
-        }
-        .padding(DS.Spacing.lg)
-        .frame(width: 292)
-        .presentationCompactAdaptation(.popover)
-    }
-
-    private var searchableChaptersPopover: some View {
-        let trimmed = chapterSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        let filteredIndices = chapters.indices.filter { idx in
-            guard !trimmed.isEmpty else { return true }
-            return chapters[idx].title.localizedStandardContains(trimmed)
-                || "\(idx + 1)".contains(trimmed)
-        }
-        let currentIdx = page?.chapterIndex ?? 0
-
-        return VStack(spacing: 0) {
-            HStack(spacing: DS.Spacing.xs) {
-                Image(systemName: "magnifyingglass")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                TextField("搜索章节", text: $chapterSearchQuery)
-                    .font(.subheadline)
-                    .textFieldStyle(.plain)
-                if !chapterSearchQuery.isEmpty {
-                    Button {
-                        chapterSearchQuery = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("清除搜索")
-                }
-            }
-            .padding(.horizontal, DS.Spacing.md)
-            .padding(.vertical, 9)
-            .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
-            .padding(DS.Spacing.md)
-
-            Divider()
-
-            if filteredIndices.isEmpty {
-                ContentUnavailableView.search(text: trimmed)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 2) {
-                            ForEach(filteredIndices, id: \.self) { idx in
-                                let isCurrent = (idx == currentIdx)
-                                Button {
-                                    request = ReadingRequest(chapter: idx)
-                                    showChaptersPopover = false
-                                } label: {
-                                    HStack(spacing: DS.Spacing.sm) {
-                                        Text(verbatim: "\(idx + 1).")
-                                            .font(.caption.monospacedDigit())
-                                            .foregroundStyle(.secondary)
-                                            .frame(minWidth: 26, alignment: .trailing)
-
-                                        Text(verbatim: chapters[idx].title)
-                                            .font(.subheadline.weight(isCurrent ? .semibold : .regular))
-                                            .foregroundStyle(.primary)
-                                            .lineLimit(2)
-                                            .multilineTextAlignment(.leading)
-
-                                        Spacer(minLength: 4)
-
-                                        if isCurrent {
-                                            Image(systemName: "checkmark")
-                                                .font(.caption.weight(.bold))
-                                                .foregroundStyle(Color.accentColor)
-                                        }
-                                    }
-                                    .padding(.horizontal, DS.Spacing.md)
-                                    .padding(.vertical, 9)
-                                    .frame(minHeight: DS.TouchTarget.minimum)
-                                    .background(
-                                        isCurrent ? Color.accentColor.opacity(0.10) : Color.clear,
-                                        in: RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous)
-                                    )
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .hoverEffect(.highlight)
-                                .id(idx)
-                            }
-                        }
-                        .padding(DS.Spacing.xs)
-                    }
-                    .onAppear {
-                        if trimmed.isEmpty && chapters.indices.contains(currentIdx) {
-                            proxy.scrollTo(currentIdx, anchor: .center)
-                        }
-                    }
-                }
-            }
-        }
-        .frame(width: 336, height: 420)
-        .presentationCompactAdaptation(.popover)
     }
 
     private func paragraphText(_ paragraph: BookReadingPage.Paragraph, chapter: Int, chapterNotes: [ReadingAnnotation]) -> some View {
@@ -706,30 +409,5 @@ struct BookOriginalView: View {
             }
         }
         return text
-    }
-}
-
-struct ReadingCitationButton: View {
-    let citation: ReadingCitation
-    let open: (ReadingCitation) -> Void
-
-    var body: some View {
-        Button { open(citation) } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "doc.text")
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: "\(citation.documentTitle) · \(citation.chapter) [\(citation.number)]").lineLimit(2)
-                    Text(verbatim: citation.excerpt).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
-                }
-                Spacer(minLength: 4)
-                Image(systemName: "chevron.forward").font(.caption2)
-            }
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(DS.AccentTheme.amber.readableText)
-            .padding(.horizontal, 12).padding(.vertical, 6).frame(minHeight: 44)
-            .background(DS.AccentTheme.amber.softFill, in: RoundedRectangle(cornerRadius: 10))
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("reading.citation.\(citation.number)")
     }
 }
