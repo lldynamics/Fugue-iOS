@@ -4,7 +4,7 @@ import SwiftUI
 /// Full-stage iPad Friends & Roundtables workspace featuring a dual-column directory and rich
 /// character/memory inspector pane when wide, adapting cleanly to stacked list when narrow.
 struct PadFriendsWorkspaceView: View {
-    private enum Selection: Hashable {
+    enum Selection: Hashable {
         case persona(UUID)
         case bookFriend(BookFriendHistory.ID)
         case group(UUID)
@@ -128,7 +128,12 @@ struct PadFriendsWorkspaceView: View {
             ensureSelection()
         }
         .onChange(of: visibleSelections) { ensureSelection() }
-        .sheet(item: $editingMember) { PersonaProfileEditor(draft: $0) }
+        .personaProfileLifecycle(
+            editingMember: $editingMember,
+            removingProfile: $removingProfile,
+            errorMessage: $errorMessage,
+            onDeleted: ensureSelection
+        )
         .friendsSharedSheets(
             showBookFriends: $showBookFriends,
             preselectedBookID: preselectedBookID,
@@ -141,22 +146,6 @@ struct PadFriendsWorkspaceView: View {
             onCreatedChat: { createdChatID = $0.id },
             onDismissCreatedChat: routeCreatedChatIfNeeded
         )
-        .confirmationDialog(
-            "删除人物档案？",
-            isPresented: Binding(get: { removingProfile != nil }, set: { if !$0 { removingProfile = nil } }),
-            presenting: removingProfile
-        ) { profile in
-            Button("删除人物档案", role: .destructive) {
-                deletePersona(profile)
-            }
-        } message: { _ in
-            Text("已有聊天会保留人物资料和历史回答。")
-        }
-        .alert("人物档案", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
-            Button("好", role: .cancel) { errorMessage = nil }
-        } message: {
-            Text(verbatim: errorMessage ?? "")
-        }
     }
 
     private var activeDetailTitle: String {
@@ -198,9 +187,28 @@ struct PadFriendsWorkspaceView: View {
     }
 
     private var detailPane: some View {
-        detailColumn
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .background(DS.Surface.canvas)
+        PadFriendsDetailPane(
+            selection: selection,
+            trimmedQuery: trimmedQuery,
+            filteredProfiles: filteredProfiles,
+            filteredBookFriends: filteredBookFriends,
+            filteredGroups: filteredGroups,
+            books: books,
+            preferences: preferences,
+            memoryStore: memoryStore,
+            onClearSearch: { searchText = "" },
+            onEditPersona: { profile in
+                do { editingMember = try profile.member() } catch { errorMessage = error.localizedDescription }
+            },
+            onDeletePersona: { removingProfile = $0 },
+            onOpenPrivateChat: { openPrivateChat($0) },
+            onInvitePersona: { profile in
+                do { invitedProfile = try profile.member() } catch { errorMessage = error.localizedDescription }
+            },
+            onOpenConversation: { openConversationInCurrentWindow($0) },
+            onInviteBookChat: { invitingBookChat = $0 },
+            onOpenMemory: { activeMemorySubject = $0 }
+        )
     }
 
     @ViewBuilder
@@ -389,360 +397,6 @@ struct PadFriendsWorkspaceView: View {
         .scrollContentBackground(.hidden)
     }
 
-    @ViewBuilder
-    private var detailColumn: some View {
-        switch selection {
-        case .persona(let id):
-            if let profile = filteredProfiles.first(where: { $0.id == id }) {
-                personaDetail(profile)
-            } else {
-                emptyDetailState
-            }
-        case .bookFriend(let id):
-            if let history = filteredBookFriends.first(where: { $0.id == id }) {
-                bookFriendDetail(history)
-            } else {
-                emptyDetailState
-            }
-        case .group(let id):
-            if let group = filteredGroups.first(where: { $0.id == id }) {
-                groupDetail(group)
-            } else {
-                emptyDetailState
-            }
-        case nil:
-            if trimmedQuery.isEmpty {
-                emptyDetailState
-            } else {
-                ContentUnavailableView {
-                    Label("没有匹配的好友", systemImage: "magnifyingglass")
-                } actions: {
-                    Button("清除搜索") {
-                        searchText = ""
-                    }
-                }
-            }
-        }
-    }
-
-    private func detailScrollContainer<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: DS.Spacing.xl) {
-                content()
-            }
-            .frame(maxWidth: 760, alignment: .leading)
-            .frame(maxWidth: .infinity)
-            .padding(DS.Spacing.xl)
-        }
-    }
-
-    private func detailSectionCard<Content: View>(
-        _ title: LocalizedStringKey,
-        spacing: CGFloat = DS.Spacing.sm,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        VStack(alignment: .leading, spacing: spacing) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-            content()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .dsCard(cornerRadius: DS.Radius.lg, fill: DS.Surface.card, padding: DS.Spacing.lg)
-    }
-
-    private func personaDetail(_ profile: PersonaProfile) -> some View {
-        let member = try? profile.member()
-        let subject = FriendMemorySubject.persona(profile)
-        let summary = memoryStore.visibleSummary(for: subject)
-        let entries = memoryStore.visibleEntries(for: subject, includeDisabled: false)
-
-        return detailScrollContainer {
-            HStack(alignment: .top, spacing: DS.Spacing.lg) {
-                if let member {
-                    PersonaAvatar(identity: PersonaByline(member), size: 60)
-                }
-                VStack(alignment: .leading, spacing: DS.Spacing.xs) {
-                    Text(verbatim: profile.name)
-                        .font(.system(.title2, design: .serif).weight(.bold))
-                    if let title = member?.title, !title.isEmpty {
-                        Text(verbatim: title)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    if let model = member?.target {
-                        Text(verbatim: "\(model.providerName) · \(model.modelDisplayName)")
-                            .font(.caption)
-                            .foregroundStyle(theme.readableText)
-                    }
-                }
-                Spacer()
-                Menu {
-                    Button("编辑人物档案") {
-                        do { editingMember = try profile.member() } catch { errorMessage = error.localizedDescription }
-                    }
-                    Button("删除人物档案", role: .destructive) { removingProfile = profile }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.title3)
-                        .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
-                }
-                .hoverEffect(.highlight)
-                .accessibilityLabel(Text("\(profile.name) 的人物操作"))
-            }
-
-            // Action pills
-            friendDetailActionBar(
-                name: profile.name,
-                subject: subject,
-                memoryCount: entries.count,
-                onChat: { openPrivateChat(profile) },
-                onInvite: {
-                    do { invitedProfile = try profile.member() } catch { errorMessage = error.localizedDescription }
-                }
-            )
-
-            if let prompt = member?.rolePrompt, !prompt.isEmpty {
-                detailSectionCard("人物设定与说话风格", spacing: DS.Spacing.xs) {
-                    Text(verbatim: prompt)
-                        .font(.body)
-                        .foregroundStyle(.primary)
-                }
-            }
-
-            memoryOverviewCard(subject: subject, summary: summary, entries: entries, name: profile.name)
-
-            if let persona = member?.persona, !persona.materials.isEmpty {
-                detailSectionCard("人物参考资料") {
-                    ForEach(persona.materials) { material in
-                        Label(material.title, systemImage: "doc.text")
-                            .font(.subheadline)
-                    }
-                }
-            }
-        }
-    }
-
-    private func bookFriendDetail(_ history: BookFriendHistory) -> some View {
-        let chat = history.chats[0]
-        let friend = history.friend
-        let book = books.first { $0.id == friend.bookID }
-        let subject = FriendMemorySubject.bookFriend(friend)
-        let summary = memoryStore.visibleSummary(for: subject)
-        let entries = memoryStore.visibleEntries(for: subject, includeDisabled: false)
-
-        return detailScrollContainer {
-            HStack(alignment: .top, spacing: DS.Spacing.lg) {
-                DSIconTile(systemImage: "book.pages", tint: theme.readableText, size: 58, cornerRadius: DS.Radius.lg)
-                VStack(alignment: .leading, spacing: DS.Spacing.xs) {
-                    Text(verbatim: friend.name)
-                        .font(.system(.title2, design: .serif).weight(.bold))
-                    Text("来自《\(friend.bookTitle)》 · \(friend.progressLabel(in: book))")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
-
-            friendDetailActionBar(
-                name: friend.name,
-                subject: subject,
-                memoryCount: entries.count,
-                inviteIdentifier: "friend.invite.\(chat.id)",
-                onChat: { openConversationInCurrentWindow(chat.id) },
-                onInvite: { invitingBookChat = chat }
-            )
-
-            memoryOverviewCard(subject: subject, summary: summary, entries: entries, name: friend.name)
-
-            if history.chats.count > 1 {
-                detailSectionCard("不同阅读进度的对话") {
-                    ForEach(history.chats) { thread in
-                        if let scope = thread.activeBookFriend {
-                            Button {
-                                openConversationInCurrentWindow(thread.id)
-                            } label: {
-                                HStack {
-                                    Text(verbatim: scope.progressLabel(in: book))
-                                        .font(.subheadline.weight(.medium))
-                                        .foregroundStyle(.primary)
-                                    Spacer()
-                                    Text(thread.updatedAt, format: .dateTime.month().day().hour().minute())
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                .frame(minHeight: DS.TouchTarget.minimum)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .hoverEffect(.highlight)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private func groupDetail(_ group: Conversation) -> some View {
-        detailScrollContainer {
-            HStack(spacing: DS.Spacing.lg) {
-                DSIconTile(systemImage: "person.3.fill", tint: .indigo, size: 58, cornerRadius: DS.Radius.lg)
-                VStack(alignment: .leading, spacing: DS.Spacing.xs) {
-                    Text(verbatim: group.title)
-                        .font(.system(.title2, design: .serif).weight(.bold))
-                    Text("\(group.activeGroupMembers.count) 位活跃成员 · \(group.messageCount) 条消息")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button {
-                    openConversationInCurrentWindow(group.id)
-                } label: {
-                    Text("进入群聊")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(theme.solidForeground)
-                        .padding(.horizontal, DS.Spacing.lg)
-                        .frame(minHeight: DS.TouchTarget.minimum)
-                        .background(theme.solidFill, in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .hoverEffect(.lift)
-            }
-
-            detailSectionCard("群成员阵容") {
-                ForEach(group.groupMembers) { member in
-                    HStack(spacing: DS.Spacing.md) {
-                        Text(member.avatarEmoji)
-                            .font(.title3)
-                            .frame(width: 36, height: 36)
-                            .background(Color(hex: member.accentHex).opacity(0.14), in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: member.displayLabel)
-                                .font(.subheadline.weight(.semibold))
-                            Text(verbatim: "\(member.target.providerName) · \(member.target.modelDisplayName)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func friendDetailActionBar(
-        name: String,
-        subject: FriendMemorySubject,
-        memoryCount: Int,
-        inviteIdentifier: String? = nil,
-        onChat: @escaping () -> Void,
-        onInvite: @escaping () -> Void
-    ) -> some View {
-        HStack(spacing: DS.Spacing.sm) {
-            Button(action: onChat) {
-                Label("私聊", systemImage: "bubble.left.fill")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(theme.solidForeground)
-                    .padding(.horizontal, DS.Spacing.lg)
-                    .frame(minHeight: DS.TouchTarget.minimum)
-                    .background(theme.solidFill, in: Capsule())
-            }
-            .buttonStyle(.plain)
-            .hoverEffect(.lift)
-            .accessibilityLabel(Text("与 \(name) 私聊"))
-
-            Button { activeMemorySubject = subject } label: {
-                FriendActionLabel(
-                    title: memoryCount == 0 ? "记忆" : "记忆 \(memoryCount)",
-                    icon: "brain.head.profile"
-                )
-            }
-            .buttonStyle(.plain)
-            .hoverEffect(.highlight)
-            .accessibilityLabel(Text("\(name) 的好友记忆"))
-
-            if preferences.showsGroupChat {
-                let inviteButton = Button(action: onInvite) {
-                    FriendActionLabel(title: "邀请进群", icon: "person.2.badge.plus")
-                }
-                .buttonStyle(.plain)
-                .hoverEffect(.highlight)
-                .accessibilityLabel(Text("邀请 \(name) 进群"))
-
-                if let inviteIdentifier {
-                    inviteButton.accessibilityIdentifier(inviteIdentifier)
-                } else {
-                    inviteButton
-                }
-            }
-        }
-    }
-
-    private func memoryOverviewCard(subject: FriendMemorySubject, summary: String?, entries: [FriendMemoryEntry], name: String) -> some View {
-        VStack(alignment: .leading, spacing: DS.Spacing.sm) {
-            HStack {
-                Label("好友持续记忆", systemImage: "brain.head.profile")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                Spacer()
-                Button {
-                    activeMemorySubject = subject
-                } label: {
-                    Text("管理记忆")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(theme.readableText)
-                        .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum, alignment: .trailing)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .hoverEffect(.highlight)
-            }
-
-            if let summary, !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text(verbatim: summary)
-                    .font(.subheadline)
-                    .foregroundStyle(.primary)
-                    .padding(DS.Spacing.sm)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
-            }
-
-            if entries.isEmpty {
-                Text("暂无已保存的共同记忆。私聊或群聊中可自动提炼，也可点击「管理记忆」手动添加。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(entries.prefix(5)) { item in
-                    HStack(alignment: .top, spacing: DS.Spacing.xs) {
-                        Circle()
-                            .fill(theme.tintColor)
-                            .frame(width: 5, height: 5)
-                            .padding(.top, 7)
-                        Text(verbatim: item.content)
-                            .font(.footnote)
-                            .foregroundStyle(.primary)
-                    }
-                }
-                if entries.count > 5 {
-                    Text("共 \(entries.count) 条记忆，点击右上角查看全部")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .dsCard(cornerRadius: DS.Radius.lg, fill: DS.Surface.card, padding: DS.Spacing.lg)
-    }
-
-    private var emptyDetailState: some View {
-        ContentUnavailableView {
-            Label("选择一位好友或创建角色", systemImage: "person.2")
-        } description: {
-            Text("创建独立人物档案，或从书架书籍中生成按阅读进度防剧透的书中好友，并支持邀请加入圆桌群聊。")
-        }
-    }
-
     private var visibleSelections: [Selection] {
         filteredProfiles.map { .persona($0.id) }
             + filteredBookFriends.map { .bookFriend($0.id) }
@@ -764,25 +418,6 @@ struct PadFriendsWorkspaceView: View {
             let chatID = try PersonaLibrary.privateChat(with: profile, in: context).id
             openConversationInCurrentWindow(chatID)
         } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func deletePersona(_ profile: PersonaProfile) {
-        do {
-            let deletedProfileID = profile.id
-            let isPersistent = !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly)
-            if isPersistent { try FriendMemoryStore.shared.requireReadable() }
-            try context.save()
-            try PendingSyncDeletions.delete(profile, kind: .personaProfile, id: deletedProfileID, in: context)
-            if isPersistent {
-                try? PendingSyncDeletions.flush(in: context.container, to: .shared)
-                FriendMemoryStore.shared.removeMemoriesForPersona(profileID: deletedProfileID)
-            }
-            removingProfile = nil
-            ensureSelection()
-        } catch {
-            context.rollback()
             errorMessage = error.localizedDescription
         }
     }

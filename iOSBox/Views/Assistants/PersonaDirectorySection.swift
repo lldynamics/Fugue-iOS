@@ -16,14 +16,7 @@ struct PersonaDirectorySection: View {
     @State private var memoryStore = FriendMemoryStore.shared
 
     private var filteredProfiles: [PersonaProfile] {
-        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return profiles }
-        return profiles.filter { profile in
-            let member = try? profile.member()
-            return profile.name.localizedStandardContains(query)
-                || (member?.title.localizedStandardContains(query) ?? false)
-                || (member?.rolePrompt.localizedStandardContains(query) ?? false)
-        }
+        FriendsDirectoryFilter.profiles(profiles, matching: searchQuery)
     }
 
     var body: some View {
@@ -59,26 +52,8 @@ struct PersonaDirectorySection: View {
                 layout { actions(for: profile) }
             }
         }
-        .sheet(item: $editing) { PersonaProfileEditor(draft: $0) }
         .sheet(item: $fallbackMemorySubject) { subject in FriendMemorySheet(subjects: [subject]) }
-        .confirmationDialog("删除人物档案？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { profile in
-            Button("删除人物档案", role: .destructive) {
-                do {
-                    let deletedProfileID = profile.id
-                    let isPersistent = !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly)
-                    if isPersistent { try FriendMemoryStore.shared.requireReadable() }
-                    try context.save()
-                    try PendingSyncDeletions.delete(profile, kind: .personaProfile, id: deletedProfileID, in: context)
-                    if isPersistent {
-                        try? PendingSyncDeletions.flush(in: context.container, to: .shared)
-                        FriendMemoryStore.shared.removeMemoriesForPersona(profileID: deletedProfileID)
-                    }
-                } catch { context.rollback(); self.error = error.localizedDescription }
-            }
-        } message: { _ in Text("已有聊天会保留人物资料和历史回答。") }
-        .alert("人物档案", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
-            Button("好", role: .cancel) {}
-        } message: { Text(verbatim: error ?? "") }
+        .personaProfileLifecycle(editingMember: $editing, removingProfile: $removing, errorMessage: $error)
     }
 
     private func openPrivateChat(_ profile: PersonaProfile) {
@@ -103,38 +78,15 @@ struct PersonaDirectorySection: View {
             FriendActionLabel(title: "私聊", icon: "bubble.left")
         }.buttonStyle(.plain)
         .accessibilityLabel(Text("与 \(profile.name) 私聊"))
-        Button { presentMemory(subject) } label: {
-            FriendActionLabel(
-                title: activeCount > 0 ? "记忆 \(activeCount)" : "记忆",
-                icon: "brain.head.profile"
-            )
-        }.buttonStyle(.plain)
-        .accessibilityLabel(Text("\(profile.name) 的好友记忆"))
-        if allowsGroupInvitations {
-            Button {
+        FriendMemoryAndInviteButtons(
+            name: profile.name,
+            memoryCount: activeCount,
+            allowsGroupInvitations: allowsGroupInvitations,
+            onOpenMemory: { presentMemory(subject) },
+            onInvite: {
                 do { invite(try profile.member()) } catch { self.error = error.localizedDescription }
-            } label: {
-                FriendActionLabel(title: "邀请进群", icon: "person.2.badge.plus")
-            }.buttonStyle(.plain)
-            .accessibilityLabel(Text("邀请 \(profile.name) 进群"))
-        }
-    }
-}
-
-struct FriendActionLabel: View {
-    let title: LocalizedStringKey
-    let icon: String
-
-    var body: some View {
-        let theme = AppPreferences.shared.accentTheme
-        return Label(title, systemImage: icon)
-            .labelStyle(.titleAndIcon)
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(theme.readableText)
-            .padding(.horizontal, 12).padding(.vertical, 6)
-            .background(theme.softFill, in: Capsule())
-            .frame(minHeight: DS.TouchTarget.minimum)
-            .contentShape(Rectangle())
+            }
+        )
     }
 }
 
