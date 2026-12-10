@@ -253,7 +253,7 @@ final class VoiceAudioPipeline {
 
         if pcmInput == nil && voiceProcessing {
             let io = VoiceProcessingAudioIO(
-                bufferMilliseconds: isCoachingMode ? 2_400 : 240,
+                coaching: isCoachingMode,
                 captureMuted: captureMuted
             )
             do {

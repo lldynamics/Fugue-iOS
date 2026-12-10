@@ -240,6 +240,8 @@ public protocol RealtimeVoiceProtocolAdapter: Sendable {
     /// Frames sent to flush an open hands-free VAD turn cleanly (e.g., 1s of silence).
     func flushAutomaticTurnFrames() -> [[String: Any]]
 
+    func flushAutomaticTurnFrames(for config: RealtimeSessionConfiguration) -> [[String: Any]]
+
     /// Frames sent to switch from automatic VAD to manual tap-to-talk in-place (when supported).
     func switchToTapTurnsFrames() -> [[String: Any]]
 
@@ -248,6 +250,8 @@ public protocol RealtimeVoiceProtocolAdapter: Sendable {
 
     /// Frames sent to switch back from manual tap-to-talk to automatic VAD in-place (when supported).
     func switchToAutomaticTurnsFrames(isCoaching: Bool, builtInSpeakerActive: Bool) -> [[String: Any]]
+
+    func switchToAutomaticTurnsFrames(for config: RealtimeSessionConfiguration) -> [[String: Any]]
 
     /// Targeted response cancellation frame, if supported by the protocol.
     func cancelResponseFrame(responseID: String, eventID: String) -> [String: Any]?
@@ -272,6 +276,14 @@ public extension RealtimeVoiceProtocolAdapter {
         // Flush even the longest configured pause when the capture pump stops sending audio.
         let duration = RealtimeSessionConfiguration.silenceDurationMilliseconds(coaching: true) + 200
         return [audioAppendFrame(pcmBytes: Data(repeating: 0, count: inputSampleRate * 2 * duration / 1_000))]
+    }
+
+    func flushAutomaticTurnFrames(for config: RealtimeSessionConfiguration) -> [[String: Any]] {
+        flushAutomaticTurnFrames()
+    }
+
+    func switchToAutomaticTurnsFrames(for config: RealtimeSessionConfiguration) -> [[String: Any]] {
+        switchToAutomaticTurnsFrames(isCoaching: config.isCoaching, builtInSpeakerActive: config.builtInSpeakerActive)
     }
 
     mutating func prepareSwitchToTapTurnsFrames() -> [[String: Any]] {

@@ -79,22 +79,22 @@ private final class PracticeSocketFixture: LiveVoiceSocket, @unchecked Sendable 
     }
 
     func testSpeakerPlaysEveryQueuedSampleAndDiscardsInterruptedTails() {
-        let audio = VoiceProcessingAudioIO(bufferMilliseconds: 120)
+        let audio = VoiceProcessingAudioIO(coaching: true)
         func render(_ count: Int) -> Data {
             var result = Data(count: count)
             result.withUnsafeMutableBytes { audio.render(into: $0.baseAddress!, count: count) }
             return result
         }
         let first = Data(repeating: 1, count: 1_920)
-        let second = Data(repeating: 2, count: 3_840)
+        let second = Data(repeating: 2, count: 5_760)
         audio.beginItem()
         audio.enqueue(first)
         XCTAssertEqual(render(960), Data(repeating: 0, count: 960))
         XCTAssertEqual(audio.renderedFrames, 0)
         audio.enqueue(second)
         XCTAssertEqual(render(2_880), first + second.prefix(960))
-        XCTAssertEqual(render(2_880), second.dropFirst(960))
-        XCTAssertEqual(audio.renderedFrames, 2_880)
+        XCTAssertEqual(render(4_800), second.dropFirst(960))
+        XCTAssertEqual(audio.renderedFrames, 3_840)
         _ = render(2_400)
         let tail = Data(repeating: 3, count: 480)
         audio.enqueue(tail)
@@ -114,6 +114,46 @@ private final class PracticeSocketFixture: LiveVoiceSocket, @unchecked Sendable 
         XCTAssertEqual(audio.longestGapFrames, 0)
     }
 
+    func testPracticePlaybackAdaptsToUnderrunsAndRecoversOnCleanTurns() {
+        let audio = VoiceProcessingAudioIO(coaching: true)
+        func packet(_ milliseconds: Int, _ byte: UInt8 = 1) -> Data {
+            Data(repeating: byte, count: milliseconds * 48)
+        }
+        func render(_ milliseconds: Int) -> Data {
+            var result = packet(milliseconds, 0)
+            result.withUnsafeMutableBytes { audio.render(into: $0.baseAddress!, count: $0.count) }
+            return result
+        }
+        audio.beginItem()
+        audio.enqueue(packet(140))
+        XCTAssertEqual(render(20), packet(20, 0))
+        audio.enqueue(packet(20))
+        XCTAssertEqual(render(160), packet(160))
+        // A packet arriving just in time after an exact drain needs no second prebuffer.
+        audio.enqueue(packet(20, 2))
+        XCTAssertEqual(render(20), packet(20, 2))
+        XCTAssertEqual(render(20), packet(20, 0))
+        audio.enqueue(packet(220, 3))
+        XCTAssertEqual(render(20), packet(20, 0))
+        audio.enqueue(packet(20, 4))
+        XCTAssertEqual(render(240), packet(220, 3) + packet(20, 4))
+        XCTAssertEqual(audio.gapCount, 1)
+        XCTAssertEqual(audio.longestGapFrames, 40 * 24)
+        audio.finishEnqueuing()
+
+        for reserve in [240, 200, 160, 160] {
+            audio.beginItem()
+            audio.enqueue(packet(reserve - 20))
+            XCTAssertEqual(render(20), packet(20, 0))
+            audio.enqueue(packet(20))
+            XCTAssertEqual(render(reserve), packet(reserve))
+            audio.finishEnqueuing()
+            XCTAssertEqual(audio.gapCount, 0)
+            // Hands-free speech start clears speaker state between otherwise clean replies.
+            if reserve == 240 { audio.discardPlayback() }
+        }
+    }
+
     private func container() throws -> ModelContainer {
         let schema = Schema(versionedSchema: CurrentSchema.self)
         return try ModelContainer(for: schema, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
@@ -127,7 +167,7 @@ private final class PracticeSocketFixture: LiveVoiceSocket, @unchecked Sendable 
         XCTAssertTrue(test(), file: file, line: line)
     }
 
-    private func withVoice(tapToTalk: Bool, observeLesson: ((PracticeCall) -> Void)? = nil, _ body: (LiveVoiceRuntime, PracticeSocketFixture, AsyncStream<Data>.Continuation) async throws -> Void) async throws {
+    private func withVoice(tapToTalk: Bool, model: String = "fixture-realtime", observeLesson: ((PracticeCall) -> Void)? = nil, _ body: (LiveVoiceRuntime, PracticeSocketFixture, AsyncStream<Data>.Continuation) async throws -> Void) async throws {
         let db = try container()
         let provider = ProviderConfig(name: "Fixture", protocolType: .openAIResponses, baseURL: "https://api.openai.com/v1")
         db.mainContext.insert(provider)
@@ -147,13 +187,13 @@ private final class PracticeSocketFixture: LiveVoiceSocket, @unchecked Sendable 
         var call: PracticeCall?
         if let observeLesson {
             let plan = PracticeLesson(profile: PracticeProfile(), providerID: provider.id, reviewModelID: "", targets: [])
-            let created = try PracticeCall(provider: provider, model: "fixture-realtime", lesson: plan, resuming: nil, in: db.mainContext)
+            let created = try PracticeCall(provider: provider, model: model, lesson: plan, resuming: nil, in: db.mainContext)
             call = created
             observeLesson(created)
         }
-        let approval = LiveVoicePolicy.microphoneApproval(provider: provider, model: "fixture-realtime", coaching: true)
+        let approval = LiveVoicePolicy.microphoneApproval(provider: provider, model: model, coaching: true)
         AppCompliance.acceptAutomaticRecipients([approval.scope])
-        await voice.start(provider: provider, model: "fixture-realtime", approval: approval, practiceInstructions: instructions, practiceLanguage: "en", tapToTalk: tapToTalk, practiceCall: call)
+        await voice.start(provider: provider, model: model, approval: approval, practiceInstructions: instructions, practiceLanguage: "en", tapToTalk: tapToTalk, practiceCall: call)
         try await eventually { voice.state.isReadyForSpeech && socket.types.contains("response.create") }
         try await body(voice, socket, input.continuation)
     }
@@ -312,7 +352,7 @@ private final class PracticeSocketFixture: LiveVoiceSocket, @unchecked Sendable 
     }
 
     func testSwitchingFromHandsFreeKeepsSessionAndCommitsExactlyOneManualReply() async throws {
-        try await withVoice(tapToTalk: false) { voice, socket, mic in
+        try await withVoice(tapToTalk: false, model: "gpt-realtime") { voice, socket, mic in
             try socket.deliver(["type": "input_audio_buffer.speech_started", "item_id": "automatic"])
             var captured = 0
             voice.observeMicrophone = { _ in captured += 1 }
@@ -331,7 +371,7 @@ private final class PracticeSocketFixture: LiveVoiceSocket, @unchecked Sendable 
             let config = try XCTUnwrap(updates.first?["session"] as? [String: Any])
             let audio = try XCTUnwrap(config["audio"] as? [String: Any])
             let settings = try XCTUnwrap(audio["input"] as? [String: Any])
-            XCTAssertEqual((settings["turn_detection"] as? [String: Any])?["type"] as? String, "server_vad")
+            XCTAssertEqual((settings["turn_detection"] as? [String: Any])?["type"] as? String, "semantic_vad")
             try await eventually { voice.transcript.lines.contains { $0.text == "Hello." } }
             await voice.beginManualTurn()
             try socket.deliver(["type": "response.created", "response": ["id": "late-automatic"]])

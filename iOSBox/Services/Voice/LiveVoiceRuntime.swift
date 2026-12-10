@@ -645,6 +645,7 @@ final class LiveVoiceRuntime {
     /// Switches to manual tap-to-talk while retaining the current conversation.
     func switchToTapTurns() async {
         await turns.switchToTapTurns(
+            config: activeConfig,
             state: state,
             isSessionManagedTurns: coaching || inChat,
             transport: transport,
@@ -662,8 +663,7 @@ final class LiveVoiceRuntime {
         await turns.switchToAutomaticTurns(
             state: state,
             isSessionManagedTurns: coaching || inChat,
-            isCoaching: coaching,
-            builtInSpeakerActive: audioPipeline?.builtInSpeakerActive ?? false,
+            config: activeConfig,
             transport: transport,
             adapter: activeAdapter,
             rotateSocket: { [weak self] tapMode, genID in
@@ -767,7 +767,7 @@ final class LiveVoiceRuntime {
         turns.discardRecordedAudio(state: state)
         state.status = String(localized: "正在保存最后一句…")
         if !state.usesTapTurns, wasReadyForSpeech, let socket = transport.socket {
-            try? await turns.flushAutomaticTurn(adapter: activeAdapter, socket: socket, transport: transport)
+            try? await turns.flushAutomaticTurn(config: activeConfig, adapter: activeAdapter, socket: socket, transport: transport)
         }
         if practiceCall != nil || coaching, let activeResponse, let socket = transport.socket {
             try? await cancelResponse(activeResponse, on: socket)

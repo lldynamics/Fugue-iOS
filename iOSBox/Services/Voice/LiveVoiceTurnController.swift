@@ -139,12 +139,13 @@ final class LiveVoiceTurnController {
         }
     }
 
-    func flushAutomaticTurn(adapter: (any RealtimeVoiceProtocolAdapter)?, socket: any LiveVoiceSocket, transport: LiveVoiceTransport) async throws {
+    func flushAutomaticTurn(config: RealtimeSessionConfiguration, adapter: (any RealtimeVoiceProtocolAdapter)?, socket: any LiveVoiceSocket, transport: LiveVoiceTransport) async throws {
         guard let adapter else { return }
-        try await sendFrames(adapter.flushAutomaticTurnFrames(), to: socket, transport: transport)
+        try await sendFrames(adapter.flushAutomaticTurnFrames(for: config), to: socket, transport: transport)
     }
 
     func switchToTapTurns(
+        config: RealtimeSessionConfiguration,
         state: LiveVoiceCallState,
         isSessionManagedTurns: Bool,
         transport: LiveVoiceTransport,
@@ -167,7 +168,7 @@ final class LiveVoiceTurnController {
         do {
             try transport.validateOutbound()
             if automaticUtterance != nil {
-                try await flushAutomaticTurn(adapter: currentAdapter, socket: socket, transport: transport)
+                try await flushAutomaticTurn(config: config, adapter: currentAdapter, socket: socket, transport: transport)
                 guard try await waitWhile(ticks: 25, generationID: id, state: state, { automaticUtterance != nil }) else { return }
                 guard automaticUtterance == nil else {
                     state.changingTurnMode = false
@@ -196,8 +197,7 @@ final class LiveVoiceTurnController {
     func switchToAutomaticTurns(
         state: LiveVoiceCallState,
         isSessionManagedTurns: Bool,
-        isCoaching: Bool,
-        builtInSpeakerActive: Bool,
+        config: RealtimeSessionConfiguration,
         transport: LiveVoiceTransport,
         adapter: (any RealtimeVoiceProtocolAdapter)?,
         rotateSocket: @MainActor (_ tapToTalk: Bool, _ generationID: UUID) async throws -> Void,
@@ -220,7 +220,7 @@ final class LiveVoiceTurnController {
             try transport.validateOutbound()
             if currentAdapter.supportsInPlaceTurnModeSwitch {
                 try await sendFrames(
-                    currentAdapter.switchToAutomaticTurnsFrames(isCoaching: isCoaching, builtInSpeakerActive: builtInSpeakerActive),
+                    currentAdapter.switchToAutomaticTurnsFrames(for: config),
                     to: socket, transport: transport
                 )
                 state.changingTurnMode = false

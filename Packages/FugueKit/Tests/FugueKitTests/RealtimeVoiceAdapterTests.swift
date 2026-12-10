@@ -139,16 +139,30 @@ struct RealtimeVoiceAdapterTests {
         for coaching in [false, true] {
             let pause = coaching ? 1_200 : 1_000
             for speaker in [false, true] {
-                let config = RealtimeSessionConfiguration(model: "gpt-realtime", isCoaching: coaching,
-                                                          isInChat: !coaching, builtInSpeakerActive: speaker)
-                let connected = try openAIInput(openAI.connectFrames(for: config))
-                let switched = try openAIInput(openAI.switchToAutomaticTurnsFrames(isCoaching: coaching, builtInSpeakerActive: speaker))
-                for input in [connected, switched] {
-                    let vad = try #require(input["turn_detection"] as? [String: Any])
-                    #expect(vad["silence_duration_ms"] as? Int == pause)
-                    #expect(vad["interrupt_response"] as? Bool == true)
-                    #expect(vad["threshold"] as? Double == (speaker ? 0.625 : 0.5))
-                    #expect((input["noise_reduction"] as? [String: String])?["type"] == (speaker ? "far_field" : "near_field"))
+                for model in ["gpt-realtime", "gpt-realtime-mini-2025-10-06", "gpt-4o-realtime-preview", "custom"] {
+                    var config = RealtimeSessionConfiguration(model: model, isCoaching: coaching,
+                                                              isInChat: !coaching, builtInSpeakerActive: speaker)
+                    let connected = try openAIInput(openAI.connectFrames(for: config))
+                    config.usesTapTurns = true
+                    let manual = try openAIInput(openAI.connectFrames(for: config))
+                    #expect(manual["turn_detection"] is NSNull)
+                    let switched = try openAIInput(openAI.switchToAutomaticTurnsFrames(for: config))
+                    for input in [connected, switched] {
+                        let vad = try #require(input["turn_detection"] as? [String: Any])
+                        #expect(vad["interrupt_response"] as? Bool == true)
+                        #expect(vad["create_response"] as? Bool == true)
+                        if model.hasPrefix("gpt-realtime") {
+                            #expect(vad["type"] as? String == "semantic_vad")
+                            #expect(vad["eagerness"] as? String == "medium")
+                            #expect(vad["threshold"] == nil)
+                            #expect(vad["silence_duration_ms"] == nil)
+                        } else {
+                            #expect(vad["type"] as? String == "server_vad")
+                            #expect(vad["silence_duration_ms"] as? Int == pause)
+                            #expect(vad["threshold"] as? Double == (speaker ? 0.625 : 0.5))
+                        }
+                        #expect((input["noise_reduction"] as? [String: String])?["type"] == (speaker ? "far_field" : "near_field"))
+                    }
                 }
             }
             for tap in [false, true] {
@@ -165,8 +179,8 @@ struct RealtimeVoiceAdapterTests {
                 }
             }
         }
-        let flush = try #require(openAI.flushAutomaticTurnFrames().first?["audio"] as? String)
-        #expect((Data(base64Encoded: flush)?.count ?? 0) > openAI.inputSampleRate * 2 * 1_200 / 1_000)
+        let flush = try #require(openAI.flushAutomaticTurnFrames(for: .init(model: "gpt-realtime")).first?["audio"] as? String)
+        #expect((Data(base64Encoded: flush)?.count ?? 0) > openAI.inputSampleRate * 2 * 4)
         let frame = try #require(gemini.flushAutomaticTurnFrames().first?["realtimeInput"] as? [String: Any])
         let audio = try #require(frame["audio"] as? [String: String])
         #expect((Data(base64Encoded: audio["data"] ?? "")?.count ?? 0) > gemini.inputSampleRate * 2 * 1_200 / 1_000)

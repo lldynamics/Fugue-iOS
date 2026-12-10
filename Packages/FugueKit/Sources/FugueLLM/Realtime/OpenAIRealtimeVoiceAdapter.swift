@@ -31,18 +31,35 @@ public struct OpenAIRealtimeVoiceAdapter: RealtimeVoiceProtocolAdapter {
         return request
     }
 
-    private static func inputSettings(tapTurns: Bool, coaching: Bool, speaker: Bool) -> [String: Any] {
-        let vad: [String: Any] = [
-            "type": "server_vad",
-            "create_response": true,
-            "interrupt_response": true,
-            "threshold": speaker ? 0.625 : 0.5,
-            "silence_duration_ms": RealtimeSessionConfiguration.silenceDurationMilliseconds(coaching: coaching)
-        ]
+    private static func usesSemanticDetection(_ model: String) -> Bool {
+        let id = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        // GA speech-to-speech models, including dated snapshots. Keep preview and custom IDs on server VAD.
+        return ["gpt-realtime", "gpt-realtime-mini"].contains { family in
+            id == family || (id.hasPrefix(family + "-") && id.dropFirst(family.count + 1).first?.isNumber == true)
+        }
+    }
+
+    private static func inputSettings(for config: RealtimeSessionConfiguration) -> [String: Any] {
+        var vad: [String: Any] = ["create_response": true, "interrupt_response": true]
+        if usesSemanticDetection(config.model) {
+            vad["type"] = "semantic_vad"
+            vad["eagerness"] = "medium"
+        } else {
+            vad["type"] = "server_vad"
+            vad["threshold"] = config.builtInSpeakerActive ? 0.625 : 0.5
+            vad["silence_duration_ms"] = RealtimeSessionConfiguration.silenceDurationMilliseconds(coaching: config.isCoaching)
+        }
         return [
-            "turn_detection": tapTurns ? NSNull() as Any : vad,
-            "noise_reduction": ["type": speaker ? "far_field" : "near_field"]
+            "turn_detection": config.usesTapTurns ? NSNull() as Any : vad,
+            "noise_reduction": ["type": config.builtInSpeakerActive ? "far_field" : "near_field"]
         ]
+    }
+
+    public func flushAutomaticTurnFrames(for config: RealtimeSessionConfiguration) -> [[String: Any]] {
+        guard Self.usesSemanticDetection(config.model) else { return flushAutomaticTurnFrames() }
+        // Medium eagerness can wait four seconds. Capture is suspended during an explicit flush.
+        let silence = Data(repeating: 0, count: inputSampleRate * 2 * 4_200 / 1_000)
+        return [audioAppendFrame(pcmBytes: silence)]
     }
 
     public func connectFrames(for config: RealtimeSessionConfiguration) -> [[String: Any]] {
@@ -57,8 +74,7 @@ public struct OpenAIRealtimeVoiceAdapter: RealtimeVoiceProtocolAdapter {
             transcription["prompt"] = "This is a spoken \(language) lesson. Transcribe the learner verbatim, including short interruptions, repetitions, grammar mistakes and switches to another language. Preserve the words they actually said."
         }
 
-        var input = Self.inputSettings(tapTurns: config.usesTapTurns, coaching: config.isCoaching,
-                                       speaker: config.builtInSpeakerActive)
+        var input = Self.inputSettings(for: config)
         input["format"] = ["type": "audio/pcm", "rate": 24_000]
         input["transcription"] = transcription
 
@@ -157,7 +173,15 @@ public struct OpenAIRealtimeVoiceAdapter: RealtimeVoiceProtocolAdapter {
     }
 
     public func switchToAutomaticTurnsFrames(isCoaching: Bool, builtInSpeakerActive: Bool) -> [[String: Any]] {
-        let audioInput = Self.inputSettings(tapTurns: false, coaching: isCoaching, speaker: builtInSpeakerActive)
+        switchToAutomaticTurnsFrames(for: RealtimeSessionConfiguration(
+            model: "", isCoaching: isCoaching, builtInSpeakerActive: builtInSpeakerActive
+        ))
+    }
+
+    public func switchToAutomaticTurnsFrames(for config: RealtimeSessionConfiguration) -> [[String: Any]] {
+        var automatic = config
+        automatic.usesTapTurns = false
+        let audioInput = Self.inputSettings(for: automatic)
         return [[
             "type": "session.update",
             "session": ["type": "realtime", "audio": ["input": audioInput]]

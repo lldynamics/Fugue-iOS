@@ -42,6 +42,7 @@ final class VoiceCaptureMute: Sendable {
 /// A single full-duplex audio unit gives the system echo canceller the exact speaker reference.
 final class VoiceProcessingAudioIO: @unchecked Sendable {
     private struct Playback {
+        var reserveBytes: Int
         var readOffset = 0
         var writeOffset = 0
         var queued = 0
@@ -54,9 +55,18 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
         var gaps = 0
         var firstOutputTime: UInt64?
         var lastOutputTime: UInt64 = 0
+
+        func nextReserve(minimum: Int) -> Int {
+            guard complete, queued == 0, hasRendered, gaps == 0, gapFrames == 0 else { return reserveBytes }
+            return max(minimum, reserveBytes - 40 * VoiceProcessingAudioIO.bytesPerMillisecond)
+        }
     }
 
-    private let output = OSAllocatedUnfairLock(initialState: Playback())
+    // 24 kHz mono Int16 playback. Grow once per audible underrun, decay after a clean reply.
+    private static let bytesPerMillisecond = 48
+    private static let maximumReserve = 640 * bytesPerMillisecond
+    private let minimumReserve: Int
+    private let output: OSAllocatedUnfairLock<Playback>
     private let captured = Atomic(0)
     private let captureRead = Atomic(0)
     private let captureWrite = Atomic(0)
@@ -68,7 +78,6 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
     private let sampleCapacity = 8192
     private static let maxQueuedBytes = 24_000 * 2 * 180
     private let input: UnsafeMutablePointer<Int16>
-    private let startupBytes: Int
     private(set) var isRunning = false
     var microphone: AsyncStream<Data> { stream.stream }
     var capturedFrames: Int { captured.load(ordering: .relaxed) }
@@ -82,9 +91,10 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
     }
 
     private let captureMuted: VoiceCaptureMute
-    init(bufferMilliseconds: Int = 240, captureMuted: VoiceCaptureMute = VoiceCaptureMute()) {
+    init(coaching: Bool = false, captureMuted: VoiceCaptureMute = VoiceCaptureMute()) {
         self.captureMuted = captureMuted
-        startupBytes = max(1, bufferMilliseconds) * 48
+        minimumReserve = (coaching ? 160 : 240) * Self.bytesPerMillisecond
+        output = OSAllocatedUnfairLock(initialState: Playback(reserveBytes: minimumReserve))
         input = .allocate(capacity: sampleCapacity)
     }
     deinit { stop(); input.deallocate() }
@@ -201,12 +211,11 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
         destination.initializeMemory(as: UInt8.self, repeating: 0, count: count)
         // A producer copying a packet cannot block CoreAudio. Preserve queued samples for the next callback.
         _ = output.withLockIfAvailableUnchecked { state in
-            if !state.playing { state.playing = state.queued >= startupBytes || (state.complete && state.queued > 0) }
+            if !state.playing { state.playing = state.queued >= state.reserveBytes || (state.complete && state.queued > 0) }
             guard state.playing else {
                 if state.hasRendered && !state.complete { state.gapFrames += count / 2 }
                 return
             }
-            state.hasRendered = true
             if state.gapFrames > 0 { state.gaps += 1 }
             state.longestGapFrames = max(state.longestGapFrames, state.gapFrames)
             state.gapFrames = 0
@@ -216,23 +225,35 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
             state.queued -= written
             state.rendered += Int64(written / 2)
             if written > 0 {
+                state.hasRendered = true
                 state.lastOutputTime = DispatchTime.now().uptimeNanoseconds
                 if state.firstOutputTime == nil { state.firstOutputTime = state.lastOutputTime }
             }
-            if state.queued == 0 {
+            if written < count || (state.complete && state.queued == 0) {
                 state.playing = false
-                if !state.complete { state.gapFrames = (count - written) / 2 }
+                if !state.complete && state.hasRendered {
+                    state.gapFrames = (count - written) / 2
+                    state.reserveBytes = min(Self.maximumReserve, state.reserveBytes + 80 * Self.bytesPerMillisecond)
+                }
             }
         }
     }
 
     func beginItem() {
-        output.withLock { $0.hasRendered = false; $0.gapFrames = 0; $0.longestGapFrames = 0; $0.gaps = 0; $0.firstOutputTime = nil }
+        output.withLock { state in
+            state.reserveBytes = state.nextReserve(minimum: minimumReserve)
+            state.hasRendered = false
+            state.gapFrames = 0
+            state.longestGapFrames = 0
+            state.gaps = 0
+            state.firstOutputTime = nil
+            if state.queued == 0 { state.playing = false }
+        }
     }
     func discardPlayback() {
         output.withLock { state in
             // Discarding queued audio does not remove the echo of the last rendered samples.
-            state = Playback(lastOutputTime: state.lastOutputTime)
+            state = Playback(reserveBytes: state.nextReserve(minimum: minimumReserve), lastOutputTime: state.lastOutputTime)
         }
     }
 
