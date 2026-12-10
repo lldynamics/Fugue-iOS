@@ -438,7 +438,7 @@ final class SlotStreamRunner {
                 privateFriendMemoryBlock,
                 rollingSummaryBlock
             ].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
-            let renderedSystemPrompt = PromptTemplateEngine.render(rawSystemPrompt, target: target)
+            let renderedSystemPrompt = PromptTemplateEngine.renderChatSystemPrompt(rawSystemPrompt, target: target)
             let shouldEnableCache = conversation.assistanceSettings.enablePromptCaching
                 && slot.kind != .synthesis
 

@@ -176,6 +176,20 @@ final class LocalizationTests: XCTestCase {
         }
     }
 
+    func testChatReplyLanguageFollowsAppLocalizationAndPreservesSpecificInstructions() {
+        let task = "Translate the quoted text into French and retain the identifier getUserID()."
+        for identifier in expectedLanguages {
+            let language = AppLanguageSettings.displayName(for: identifier)
+            let prompt = PromptTemplateEngine.renderChatSystemPrompt(task, target: nil, replyLanguage: language)
+            XCTAssertTrue(prompt.contains("By default, reply in \(language),"))
+            XCTAssertTrue(prompt.contains("Follow any specific language or translation request"))
+            XCTAssertTrue(prompt.contains("terms whose translation would be ambiguous in their original form"))
+            XCTAssertTrue(prompt.hasSuffix(task))
+        }
+        let defaultPrompt = PromptTemplateEngine.renderChatSystemPrompt("", target: nil)
+        XCTAssertTrue(defaultPrompt.contains("By default, reply in \(AppLanguageSettings.currentDisplayName()),"))
+    }
+
     func testAppLanguageSettingsShortcutAndDisplayNames() throws {
         XCTAssertNotNil(AppLanguageSettings.systemSettingsURL)
         XCTAssertEqual(AppLanguageSettings.displayName(for: "zh-Hans"), "简体中文")

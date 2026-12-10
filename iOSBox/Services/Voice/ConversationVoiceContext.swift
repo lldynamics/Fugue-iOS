@@ -49,7 +49,7 @@ struct ConversationVoiceContext: Equatable {
         let friendText = !omitMemory && includeFriendMemory ? subject.flatMap { store.promptBlock(for: $0, preferEnglish: english)?.text } : nil
         friendMemoryText = friendText
         if let friendText { blocks.append(friendText) }
-        instructions = PromptTemplateEngine.render(blocks.filter { !$0.isEmpty }.joined(separator: "\n\n"), target: target, now: now)
+        instructions = PromptTemplateEngine.renderChatSystemPrompt(blocks.filter { !$0.isEmpty }.joined(separator: "\n\n"), target: target, now: now)
 
         // Bound the recent text sent when opening the socket. Never forward attachment payloads.
         var remaining = 24_000

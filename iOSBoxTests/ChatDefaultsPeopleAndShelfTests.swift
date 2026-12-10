@@ -271,6 +271,8 @@ final class ChatDefaultsPeopleAndShelfTests: XCTestCase {
         await finish(engine, chat)
         let recorded = requests.withLock { $0 }
         XCTAssertEqual(recorded.count, 4)
+        let languageRule = PromptTemplateEngine.renderChatSystemPrompt("", target: nil)
+        XCTAssertTrue(recorded.allSatisfy { $0.systemPrompt.hasPrefix(languageRule) })
         for request in recorded.prefix(2) {
             XCTAssertTrue(request.messages.map(\.content).joined().contains(sample.excerpt))
             XCTAssertTrue(request.systemPrompt.contains("Ask about birds"))

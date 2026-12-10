@@ -217,7 +217,7 @@ enum GroupPromptBuilder {
                 friendMemoryStore: friendMemoryStore
             )
             let target = step.member.target
-            let systemTokens = TokenEstimator.estimateTokens(for: PromptTemplateEngine.render(system, target: target))
+            let systemTokens = TokenEstimator.estimateTokens(for: PromptTemplateEngine.renderChatSystemPrompt(system, target: target))
             let tokens = messages.reduce(systemTokens) { total, message in
                 total + TokenEstimator.estimateTokens(for: message.content, attachments: message.attachments, api: target.protocolType, role: message.role) + 4
             }

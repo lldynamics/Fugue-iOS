@@ -629,8 +629,9 @@ extension LanguagePracticeTests {
         XCTAssertTrue(seed.instructions.contains(enabled.content))
         XCTAssertFalse(seed.instructions.contains(disabled.content))
         XCTAssertFalse(seed.instructions.contains(outside.content))
-        XCTAssertEqual(ConversationVoiceContext(chat: chat, target: target, omitMemory: true, selectedIDs: nil, context: context).instructions, "Coach")
-        XCTAssertEqual(ConversationVoiceContext(chat: chat, target: target, omitMemory: false, selectedIDs: [], context: context).instructions, "Coach")
+        let coachOnly = PromptTemplateEngine.renderChatSystemPrompt("Coach", target: target)
+        XCTAssertEqual(ConversationVoiceContext(chat: chat, target: target, omitMemory: true, selectedIDs: nil, context: context).instructions, coachOnly)
+        XCTAssertEqual(ConversationVoiceContext(chat: chat, target: target, omitMemory: false, selectedIDs: [], context: context).instructions, coachOnly)
 
         let consent = AppCompliance.hasAcceptedAIDisclosure()
         AppCompliance.setAcceptedAIDisclosure(true)

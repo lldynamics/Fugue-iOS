@@ -158,7 +158,7 @@ enum TokenEstimator {
         let effectiveTarget = target ?? (conversation.isGroupMode ? conversation.activeGroupMembers.first?.target : nil)
             ?? conversation.primaryTarget
         let api = effectiveTarget?.protocolType ?? .openAICompatible
-        let renderedSystem = PromptTemplateEngine.render(conversation.systemPrompt, target: effectiveTarget)
+        let renderedSystem = PromptTemplateEngine.renderChatSystemPrompt(conversation.systemPrompt, target: effectiveTarget)
         var tokens = estimateTokens(for: renderedSystem)
         if let friend = conversation.activeBookFriend {
             tokens += estimateTokens(for: friend.systemInstruction)

@@ -20,6 +20,21 @@ enum PromptTemplateEngine {
         ]
     }
 
+    static func renderChatSystemPrompt(
+        _ template: String,
+        target: ResolvedModelTarget?,
+        now: Date = Date(),
+        replyLanguage: String = AppLanguageSettings.currentDisplayName()
+    ) -> String {
+        let languageRule = """
+        By default, reply in \(replyLanguage), even when the input is in another language. \
+        Follow any specific language or translation request for the task. \
+        Keep code, exact quotations, and terms whose translation would be ambiguous in their original form.
+        """
+        let instructions = render(template, target: target, now: now)
+        return instructions.isEmpty ? languageRule : languageRule + "\n\n" + instructions
+    }
+
     static func render(
         _ template: String,
         target: ResolvedModelTarget?,

@@ -190,7 +190,11 @@ enum ScheduledGroupError: LocalizedError {
         let model = TaskModel(provider: provider, spec: spec)
         let target = provider.makeTarget(for: spec)
         let now = Date()
-        var instruction = PromptTemplateEngine.render(prompt.instruction, target: target, now: now)
+        var instruction = if prompt.destinationConversationID != nil {
+            PromptTemplateEngine.renderChatSystemPrompt(prompt.instruction, target: target, now: now)
+        } else {
+            PromptTemplateEngine.render(prompt.instruction, target: target, now: now)
+        }
         let usesNativeSearch = prompt.nativeSearch == true
         if usesNativeSearch {
             guard prompt.destinationConversationID != nil, ScheduledNativeSearch.isEligible(provider) else {

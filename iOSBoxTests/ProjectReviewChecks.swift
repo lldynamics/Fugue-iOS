@@ -243,13 +243,15 @@ final class ProjectReviewChecks: XCTestCase {
         recent.assistanceMetadata.isExcludedFromContext = true
         XCTAssertEqual(estimate(), original - 5)
         chat.contextMessageLimit = 1
-        XCTAssertEqual(estimate(), TokenEstimator.estimateTokens(for: "next") + 4)
+        let systemTokens = TokenEstimator.estimateTokens(for: PromptTemplateEngine.renderChatSystemPrompt("", target: nil))
+        let inputWithoutHistory = systemTokens + TokenEstimator.estimateTokens(for: "next") + 4
+        XCTAssertEqual(estimate(), inputWithoutHistory)
         chat.contextMessageLimit = 20
         recent.assistanceMetadata.isExcludedFromContext = false
         let divider = ChatMessage(role: .system, content: "", sortIndex: 3)
         divider.assistanceMetadata.isContextDivider = true
         try insert([divider], in: chat, context: ctx)
-        XCTAssertEqual(estimate(), TokenEstimator.estimateTokens(for: "next") + 4)
+        XCTAssertEqual(estimate(), inputWithoutHistory)
     }
 
     func testShareRevocationRemovesOldConnectionWhenManifestCannotBeWritten() throws {
