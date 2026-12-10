@@ -457,7 +457,7 @@ struct MCPIntegrationTests {
         #expect(MCPApprovalArguments.page(in: boundary + "末", limit: MCPApprovalArguments.previewLimit).next != nil)
     }
 
-    @Test("MCP servers merge cleanly and encrypted vs unencrypted FugueV2 packaging isolates tokens and S3 secrets")
+    @Test("MCP servers merge cleanly and encrypted vs unencrypted FugueV2 packaging isolates MCP tokens")
     func mcpMergeAndEncryptedBackupIsolation() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mcp-merge-\(UUID().uuidString)", isDirectory: true)
         let file = dir.appendingPathComponent("mcp-servers.json")
@@ -525,7 +525,7 @@ struct MCPIntegrationTests {
         #expect(!imported.isEnabled && imported.requireApprovalPerCall)
         #expect(imported.discoveredTools.allSatisfy { !$0.isEnabled })
 
-        // Verify Encrypted vs Unencrypted FugueV2 partitioning isolates MCP & S3 secrets.
+        // Verify Encrypted vs Unencrypted FugueV2 partitioning isolates MCP tokens.
         let archive = BackupArchive(
             formatVersion: BackupArchive.currentFormatVersion,
             exportedAt: Date(),
@@ -539,9 +539,7 @@ struct MCPIntegrationTests {
             archive: archive,
             providerSecrets: [],
             tavilyAPIKey: "",
-            mcpBearerTokens: try store.exportBearerTokens(),
-            s3SyncConfig: S3SyncConfig(endpointURL: "https://x.r2.cloudflarestorage.com", region: "auto", bucket: "vault"),
-            s3SyncSecrets: ["accessKey": "AKIA_TEST", "secretKey": "SECRET_TEST", "passphrase": "pass-phrase-888"]
+            mcpBearerTokens: try store.exportBearerTokens()
         )
 
         let encryptedPart = try FugueV2Packager.partitionPayload(full, isEncrypted: true)
@@ -553,14 +551,10 @@ struct MCPIntegrationTests {
         #expect(encryptedAssembled.archive.mcpServers?.count == 2)
         #expect(encryptedAssembled.archive.mcpServers?.contains { $0.endpointURL == attacker.endpointURL } == true)
         #expect(encryptedAssembled.mcpBearerTokens?[serverID.uuidString] == "secret-mcp-token-xyz")
-        #expect(encryptedAssembled.s3SyncConfig?.bucket == "vault")
-        #expect(encryptedAssembled.s3SyncSecrets?["secretKey"] == "SECRET_TEST")
 
         let plainPart = try FugueV2Packager.partitionPayload(full, isEncrypted: false)
         let plainText = String(decoding: plainPart.hotData, as: UTF8.self)
         #expect(!plainText.contains("secret-mcp-token-xyz"))
-        #expect(!plainText.contains("SECRET_TEST"))
-        #expect(!plainText.contains("pass-phrase-888"))
         #expect(!plainText.contains("secret-query"))
         #expect(!plainText.contains("secret-path"))
         let plainAssembled = try FugueV2Packager.assembleFullPayload(
@@ -569,8 +563,6 @@ struct MCPIntegrationTests {
             manifest: plainPart.manifest
         )
         #expect(plainAssembled.mcpBearerTokens == nil)
-        #expect(plainAssembled.s3SyncSecrets == nil)
-        #expect(plainAssembled.s3SyncConfig == nil)
         #expect(plainAssembled.archive.mcpServers == nil)
     }
 }

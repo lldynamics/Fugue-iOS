@@ -24,7 +24,6 @@ struct SettingsDirectory {
         case scheduledTaskGroups
         case backupAndPrivacy
         case webDAV
-        case s3Sync
         case privacyLock
         case about
 
@@ -33,7 +32,7 @@ struct SettingsDirectory {
             (.voice, "voice"), (.usageLedger, "usageLedger"), (.tokenSavings, "tokenSavings"),
             (.webSearch, "webSearch"), (.mcpServers, "mcpServers"), (.personalMemory, "personalMemory"),
             (.knowledgeSearch, "knowledgeSearch"), (.quickEntryGuide, "quickEntryGuide"), (.scheduledTaskGroups, "scheduledTaskGroups"),
-            (.backupAndPrivacy, "backupAndPrivacy"), (.webDAV, "webDAV"), (.s3Sync, "s3Sync"),
+            (.backupAndPrivacy, "backupAndPrivacy"), (.webDAV, "webDAV"),
             (.privacyLock, "privacyLock"), (.about, "about")
         ]
 
@@ -127,7 +126,6 @@ struct SettingsDirectory {
         [
             Item(destination: .backupAndPrivacy, title: String(localized: "导出与恢复备份"), keywords: "备份 导出 恢复 backup export import", symbol: "externaldrive.badge.timemachine"),
             Item(destination: .webDAV, title: String(localized: "WebDAV 加密云同步"), keywords: "webdav 云同步 sync", symbol: "icloud.and.arrow.up"),
-            Item(destination: .s3Sync, title: String(localized: "S3 / R2 加密对象存储同步"), keywords: "s3 r2 b2 minio cloudflare 对象存储 云同步 sync", symbol: "externaldrive.badge.icloud"),
             Item(destination: .privacyLock, title: String(localized: "隐私锁与防窥遮罩"), keywords: "隐私 锁 指纹 面容 touchid faceid privacy lock", symbol: AppLockController.shared.biometryKind.systemImage),
             Item(destination: .about, title: String(localized: "关于与隐私声明"), keywords: "关于 隐私 协议 版本 about privacy", symbol: "info.circle")
         ]
@@ -205,8 +203,6 @@ struct SettingsDetailPanel: View {
             backupPanel
         case .webDAV:
             WebDAVSyncView()
-        case .s3Sync:
-            S3SyncSettingsView()
         case .privacyLock:
             PrivacyLockSettingsView()
         case .about:

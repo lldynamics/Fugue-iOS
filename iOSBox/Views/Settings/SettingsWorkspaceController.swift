@@ -45,7 +45,6 @@ final class SettingsWorkspaceController {
     @ObservationIgnored let preferences: AppPreferences
     @ObservationIgnored let balanceStore: ProviderBalanceStore
     @ObservationIgnored let webDAVCoordinator: WebDAVSyncChannel
-    @ObservationIgnored let s3Coordinator: S3SyncChannel
     @ObservationIgnored let mcpStore: MCPServerStore
 
     init(
@@ -57,7 +56,6 @@ final class SettingsWorkspaceController {
         self.preferences = preferences
         self.balanceStore = balanceStore
         self.webDAVCoordinator = sync.webDAV
-        self.s3Coordinator = sync.s3
         self.mcpStore = mcpStore
     }
 
@@ -77,22 +75,6 @@ final class SettingsWorkspaceController {
         return (preferences.webDAVAutoSyncEnabled ? String(localized: "已开启") : String(localized: "已配置"), .secondary)
     }
 
-    var s3StatusBadge: (text: String, color: Color) {
-        if s3Coordinator.isSyncing {
-            return (String(localized: "同步中…"), .secondary)
-        }
-        if s3Coordinator.lastError != nil {
-            return (String(localized: "同步异常"), DS.StatusText.error)
-        }
-        if !s3Coordinator.isConfigured {
-            return (String(localized: "未配置"), .secondary)
-        }
-        if let lastSync = s3Coordinator.lastSyncAt {
-            return (lastSync.formatted(.relative(presentation: .named)), DS.StatusText.success)
-        }
-        return (s3Coordinator.autoSyncEnabled ? String(localized: "已开启") : String(localized: "已配置"), .secondary)
-    }
-
     var mcpStatusBadge: String {
         let enabledCount = mcpStore.servers.filter(\.isEnabled).count
         if mcpStore.servers.isEmpty {
@@ -104,7 +86,6 @@ final class SettingsWorkspaceController {
     func badge(for dest: SettingsDirectory.Destination) -> (text: String, color: Color)? {
         switch dest {
         case .webDAV: return webDAVStatusBadge
-        case .s3Sync: return s3StatusBadge
         case .mcpServers: return (mcpStatusBadge, .secondary)
         default: return nil
         }

@@ -113,7 +113,7 @@ public enum HTTPDateParser {
 /// Chunked, memory-bounded HTTP response reader backed by `URLSessionDataDelegate`.
 ///
 /// Replaces per-byte `URLSession.AsyncBytes` iteration loops so multi-megabyte responses
-/// (S3 blobs/archives, TTS audio, embeddings, web pages, model catalogs) accumulate in
+/// (TTS audio, embeddings, web pages, model catalogs) accumulate in
 /// native `Data` chunks while enforcing strict byte limits, redirect policies, and task
 /// cancellation.
 public enum BoundedHTTPDataReader {

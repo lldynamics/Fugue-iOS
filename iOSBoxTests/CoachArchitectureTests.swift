@@ -151,7 +151,6 @@ struct CoachArchitectureTests {
         #expect(runtime.loadSampleStarterLesson())
         #expect(runtime.lessons.activeLesson != nil)
         #expect(!sync.webDAV.hasLocalChangesPending)
-        #expect(!sync.s3.hasLocalChangesPending)
 
         // Corrupted file sets loadFailure and refuses mutating in-memory state.
         let corruptURL = tempDir.appendingPathComponent("corrupt-coach.json")

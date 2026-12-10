@@ -425,12 +425,6 @@ struct PadSettingsSplitView: View {
                             tint: .blue
                         )
                         overviewShortcutCard(
-                            dest: .s3Sync,
-                            title: "S3 / R2 加密对象存储同步",
-                            symbol: "externaldrive.badge.icloud",
-                            tint: .indigo
-                        )
-                        overviewShortcutCard(
                             dest: .privacyLock,
                             title: "隐私锁与防窥遮罩",
                             symbol: AppLockController.shared.biometryKind.systemImage,

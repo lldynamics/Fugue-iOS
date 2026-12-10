@@ -32,7 +32,7 @@
 
 - 在「设置」选择「导出普通备份 (.fuguebackup)」，再保存文件。普通备份会省略 API Key，迁移后需要按需重新配置连接。
 - 要连同凭据一起迁移，请选「导出密码加密备份 (含 API Key)」。请妥善保存备份和密码，导入时要使用该密码解密。
-- 在新设备的「设置」选「从备份文件导入」。如使用云同步，在「设置 → WebDAV 加密云同步」检查服务器、路径和加密口令；使用 S3、R2、B2 或 MinIO 时，打开「S3 / R2 加密对象存储同步」，核对端点、存储桶、前缀与密钥。
+- 在新设备的「设置」选「从备份文件导入」。如使用云同步，在「设置 → WebDAV 加密云同步」检查服务器、路径和加密口令。
 
 ### 联系我们
 
@@ -74,7 +74,7 @@ In Settings → About & Privacy, you can withdraw chat sending permission and ma
 
 - In Settings, choose Export Standard Backup (.fuguebackup) and save the file. A standard backup omits API keys. Set up your connections again as needed after moving to a new device.
 - To move credentials with the backup, choose Export Encrypted Backup (Includes API Keys). Keep the file and its password safe. You will need the password to decrypt it on import.
-- On the new device, choose Import from Backup in Settings. For WebDAV, check the server, credentials, path, and passphrase in Settings → Encrypted WebDAV Cloud Sync. For S3, R2, B2, or MinIO, open S3 / R2 sync and check the endpoint, bucket, prefix, and keys.
+- On the new device, choose Import from Backup in Settings. For WebDAV, check the server, credentials, path, and passphrase in Settings → Encrypted WebDAV Cloud Sync.
 
 ### Contact us
 

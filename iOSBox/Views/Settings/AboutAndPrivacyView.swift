@@ -213,7 +213,7 @@ struct BuiltInPrivacyPolicyView: View {
                         detail: String(localized: "所有 API 密钥、备用密钥与敏感自定义请求头均存储在受系统硬件级保护的 iOS Keychain 中；会话、知识库与用量账本保存在沙盒内 SwiftData 数据库。普通备份会自动剥离全部密钥与含私密凭据的端点；加密备份采用 Apple CryptoKit（PBKDF2-HMAC-SHA256 + AES-256-GCM）在本地完成加解密，密码仅由你本人掌握。删除对话、清空历史或移除服务商将同步清理对应本地记录与钥匙串凭据。")
                     )
 
-                    Text("启用 WebDAV 或 S3 兼容同步（R2、B2、MinIO）时，所选主机会保存加密快照并接收连接信息。你可关闭同步，并在该主机删除远程副本。")
+                    Text("启用 WebDAV 同步时，所选主机会保存加密快照并接收连接信息。你可关闭同步，并在该主机删除远程副本。")
                         .font(.subheadline)
 
                     policyBlock(

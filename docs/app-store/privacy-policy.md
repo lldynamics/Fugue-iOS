@@ -39,7 +39,7 @@ Spotlight 对话索引、实时活动中的对话预览，以及桌面小组件�
 
 本机对话、文档、设置等会随应用数据保存。你可以在应用内删除或清空相应内容、移除服务商及其已保存的凭据，或关闭 Spotlight 索引。清空或删除对话后，不含正文和凭据的请求记录可保留在用量账本。
 
-普通 `.fuguebackup` 备份可包含对话、附件、书架及设置等内容，并省略 API 密钥等敏感凭据。密码加密的完整备份可以包含这些凭据和完整接口配置。启用 WebDAV 或 S3 兼容对象存储同步（包括 AWS S3、Cloudflare R2、Backblaze B2 和自托管 MinIO）时，设备会向你配置的主机上传加密快照和附件。同步服务器会处理建立连接所需的账号、网络信息和文件元数据。你可关闭同步。已导出的文件、备份或远端副本需在各自的存储位置或服务中删除。
+普通 `.fuguebackup` 备份可包含对话、附件、书架及设置等内容，并省略 API 密钥等敏感凭据。密码加密的完整备份可以包含这些凭据和完整接口配置。启用 WebDAV 同步时，设备会向你配置的主机上传加密快照和附件。同步服务器会处理建立连接所需的账号、网络信息和文件元数据。你可关闭同步。已导出的文件、备份或远端副本需在各自的存储位置或服务中删除。
 
 在「设置 → 关于与隐私声明」可撤回对话发送授权。撤回会影响后续发送。你也可以关闭联网搜索、语音服务或云同步，并在系统设置中变更权限。
 
@@ -86,7 +86,7 @@ Manage Spotlight indexing, conversation previews in Live Activities, and recent 
 
 Chats, documents, settings, and related records stay with the app’s data on your device. You can delete or clear the relevant items in Fugue, remove a provider and its saved credentials, or turn off Spotlight indexing. Usage records without message contents or credentials can remain in the usage ledger after you clear or delete a chat.
 
-A standard `.fuguebackup` backup can include chats, attachments, bookshelf items, and settings. It omits sensitive credentials such as API keys. A password-encrypted full backup can include those credentials and the complete endpoint settings. With WebDAV or S3-compatible sync enabled, Fugue uploads encrypted snapshots and attachments to the host you choose, including AWS S3, Cloudflare R2, Backblaze B2, or self-hosted MinIO. The server handles the account, network information, and file metadata needed for the connection and storage. You can turn off sync. To delete exports, backups, or remote copies, remove them at the storage location or service that holds them.
+A standard `.fuguebackup` backup can include chats, attachments, bookshelf items, and settings. It omits sensitive credentials such as API keys. A password-encrypted full backup can include those credentials and the complete endpoint settings. With WebDAV sync enabled, Fugue uploads encrypted snapshots and attachments to the host you choose. The server handles the account, network information, and file metadata needed for the connection and storage. You can turn off sync. To delete exports, backups, or remote copies, remove them at the storage location or service that holds them.
 
 In Settings → About & Privacy, you can withdraw chat sending permission. Withdrawal applies to future transfers. You can also disable web search, voice services, or cloud sync and change system permissions in Settings.
 

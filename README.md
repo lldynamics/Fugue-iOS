@@ -64,7 +64,7 @@
    - **流式 `.fuguebackup` 双模备份 + WebDAV `Fugue/v2/` 端到端加密增量同步**：
      - **普通无密备份（`.fuguebackup`，`isEncrypted = false`）**：流式 ZIP 容器（`blobs/` 大对象去重 + 压缩状态清单），包含对话、分支树、附件、书架、摘录、记忆、预设、人物档案与用量账本，强制剥离所有 API Key、敏感请求头与非标准凭据路径（同时兼容导入 JSON 备份归档）。
      - **密码加密完整备份（`.fuguebackup`，`isEncrypted = true`）**：采用 `PBKDF2-HMAC-SHA256`（默认 600,000 次）+ `LZFSE` 压缩 + 逐条目独立随机 Nonce `AES-256-GCM`（绑定 AAD）后台流式打包（峰值堆内存 `< 25 MB`），完整携带数据与钥匙串凭据，可选带走未发送草稿，恢复前可按资料类别预览和选择（同时兼容导入旧版加密备份文件）。
-     - **WebDAV 与 S3 兼容对象存储**支持向自选主机同步端到端加密的快照、去重附件和分片章节，包括 AWS S3、R2、B2 和 MinIO。客户端验证快照沿袭关系，通过条件写入发布新清单。[数据格式与并发规则](docs/data-interoperability.md)
+     - **WebDAV** 支持向自选主机同步端到端加密的快照、去重附件和分片章节。客户端验证快照沿袭关系，通过条件写入发布新清单。[数据格式与并发规则](docs/data-interoperability.md)
 
 ---
 

@@ -5,7 +5,7 @@
 > 权威参考实现位于：
 > - 内容寻址文件仓（CAS）：[CASBlobStore.swift](../Packages/FugueKit/Sources/FugueCore/Storage/CASBlobStore.swift)
 > - `Fugue/v2/` 格式与加密原语：[FugueV2Format.swift](../Packages/FugueKit/Sources/FuguePersistence/Backup/FugueV2Format.swift)
-> - 流式打包与 WebDAV 增量同步引擎：[WebDAV 同步](../iOSBox/Services/Sync/WebDAV/FugueV2WebDAVSyncEngine.swift) 和 [S3 同步](../iOSBox/Services/Sync/S3/FugueV2S3SyncEngine.swift)
+> - 流式打包与 WebDAV 增量同步引擎：[WebDAV 同步](../iOSBox/Services/Sync/WebDAV/FugueV2WebDAVSyncEngine.swift)
 > - 确定性书籍 ID 与分片章节清单：[BookChapterManifest.swift](../Packages/FugueKit/Sources/FuguePersistence/Books/BookChapterManifest.swift)
 
 ---
@@ -68,13 +68,11 @@ Fugue/v2/
 7. 本机加密完整备份通过 `memoryCollections` 保存命名记忆集合，恢复时仅保留仍存在的记忆 ID。WebDAV 自动同步主动省略 `memoryCollections`，集合名称和归组仅在本机管理。
 8. 旧单文件备份需要在高级选项中显式确认恢复。选择可信来源并完成合并后，后续同步可创建新版清单，原单文件继续保留。
 
-### WebDAV 和 S3 上传时如何核对附件
+### WebDAV 上传时如何核对附件
 
 当前快照与远端清单共有至少 8 个使用密钥命名的附件或章节时，iOS 客户端对 `blobs/` 发一次 `Depth: 1` 的 `PROPFIND`。目录响应中明确列为普通文件的直接子项可省去逐个 `HEAD`。目录漏列、拒绝列举或响应超过 4 MiB 时，客户端逐个确认缺项，必要时从本机补传。发布时，客户端按账号和目录在加密清单中保存已通过回读校验的附件强 ETag。普通推送和自动同步发布前会回读本次快照引用的附件。对于复用的文件，客户端验证 AES-GCM 认证与明文 SHA-256。对于本次上传的文件，客户端核对回读的密文。强 ETag 用于对象版本比较和条件请求。WebDAV 日志记录每轮同步的上传和下载正文总字节数。已列出的 2 MiB 内文件最多同时回读四件，较大的文件及上传串行处理。客户端随后回读已发布的清单和密钥派生参数，通过校验后才登记为成功。同一次上传中可以复用已确认的父目录。 [RFC 4918 §9.1](https://www.rfc-editor.org/rfc/rfc4918#section-9.1)
 
-S3/R2 同步通过分批列举或对象元数据检查定位缺失对象。小附件的下载与认证验证有并发上限，大附件串行处理。两种传输的普通推送都会产生已存在附件的下载流量。
-
-已有本机可信检查点时，可以在 WebDAV 的「高级同步操作」或 S3 的「操作」中选择「本次增量推送」。当认证清单与该检查点一致时，客户端会检查快照中已有附件和未变冷归档是否仍存在，省去下载这些文件正文的流量。WebDAV 需要当前强 ETag 与先前回读记录相符，缺少或更换强 ETag 时会重新下载核对。S3 会核对已有附件的密文长度。新增和补传的文件仍须回读，发布的清单及 KDF 也须回读确认。远端如果保留文件名却替换了内容，此次推送可能成功，客户端下载该对象时会检出认证或摘要错误。该选项只作用于本次操作。
+已有本机可信检查点时，可以在 WebDAV 的「高级同步操作」中选择「本次增量推送」。当认证清单与该检查点一致时，客户端会检查快照中已有附件和未变冷归档是否仍存在，省去下载这些文件正文的流量。WebDAV 需要当前强 ETag 与先前回读记录相符，缺少或更换强 ETag 时会重新下载核对。新增和补传的文件仍须回读，发布的清单及 KDF 也须回读确认。远端如果保留文件名却替换了内容，此次推送可能成功，客户端下载该对象时会检出认证或摘要错误。该选项只作用于本次操作。
 
 ### WebDAV 旧修订回收
 

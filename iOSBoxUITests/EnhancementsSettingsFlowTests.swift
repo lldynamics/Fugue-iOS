@@ -25,24 +25,24 @@ final class EnhancementsSettingsFlowTests: XCTestCase {
         element.tap()
     }
 
-    func testPhoneSettingsSearchFiltersAndOpensS3Sync() throws {
+    func testPhoneSettingsSearchFiltersAndOpensWebDAV() throws {
         let app = try launchSettings()
         let search = app.searchFields["搜索设置或服务商"]
         XCTAssertTrue(search.waitForExistence(timeout: 5))
         search.tap()
-        search.typeText("R2")
+        search.typeText("WebDAV")
 
-        let storage = app.buttons["settings.s3Sync"]
+        let storage = app.buttons["settings.webDAV"]
         XCTAssertTrue(storage.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["settings.mcpServers"].exists)
         storage.tap()
-        XCTAssertTrue(app.textFields["s3Sync.endpoint"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.navigationBars["WebDAV 加密云同步"].waitForExistence(timeout: 5), app.debugDescription)
     }
 
-    func testMCPPresetsAndS3AutoSyncSettingsFlow() throws {
+    func testMCPPresetsSettingsFlow() throws {
         let app = try launchSettings()
 
-        // 1. Remote MCP Server presets & custom headers editor
+        // Remote MCP server presets
         let mcpRow = app.buttons["settings.mcpServers"]
         scrollToAndTap(mcpRow, in: app)
         XCTAssertTrue(app.navigationBars["MCP 外部工具服务"].waitForExistence(timeout: 5), app.debugDescription)
@@ -62,30 +62,6 @@ final class EnhancementsSettingsFlowTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["MCP 外部工具服务"].waitForExistence(timeout: 5))
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.navigationBars["服务商与设置"].waitForExistence(timeout: 5))
-
-        // 2. S3 / R2 Encrypted Sync presets & auto-sync controls
-        let s3Row = app.buttons["settings.s3Sync"]
-        scrollToAndTap(s3Row, in: app)
-        XCTAssertTrue(app.navigationBars["S3 / R2 加密对象存储同步"].waitForExistence(timeout: 5), app.debugDescription)
-
-        let r2Button = app.buttons["Cloudflare R2"]
-        XCTAssertTrue(r2Button.waitForExistence(timeout: 4), app.debugDescription)
-        r2Button.tap()
-
-        let s3Endpoint = app.textFields["s3Sync.endpoint"]
-        let s3Region = app.textFields["s3Sync.region"]
-        XCTAssertEqual(s3Endpoint.value as? String, "https://<account-id>.r2.cloudflarestorage.com")
-        XCTAssertEqual(s3Region.value as? String, "auto")
-
-        let autoSyncToggle = app.switches["s3Sync.autoSyncToggle"]
-        for _ in 0..<4 where !autoSyncToggle.exists { app.swipeUp() }
-        XCTAssertTrue(autoSyncToggle.exists, app.debugDescription)
-
-        let incremental = app.buttons["sync.incrementalPush"]
-        for _ in 0..<6 where !incremental.exists { app.swipeUp() }
-        XCTAssertTrue(incremental.exists, app.debugDescription)
-        XCTAssertTrue(incremental.label.contains("本次增量推送"))
-        XCTAssertFalse(incremental.isEnabled, "Choosing a storage preset alone must not enable upload.")
     }
 
     func testMultiSearchKnowledgeEmbeddingAndOnDeviceUtilitySettingsFlow() throws {

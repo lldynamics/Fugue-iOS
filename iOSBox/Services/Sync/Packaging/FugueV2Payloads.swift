@@ -33,15 +33,12 @@ struct FugueV2HotStatePayload: Codable {
     var extraSearchSecrets: [String: String]? = nil
     var searxngBaseURL: String? = nil
     var mcpBearerTokens: [String: String]? = nil
-    var s3SyncConfig: S3SyncConfig? = nil
-    var s3SyncSecrets: [String: String]? = nil
     var drafts: [UUID: ChatDraft]?
 }
 
 struct FugueV2ColdArchivePayload: Codable {
     var formatVersion: Int = FugueV2Constants.formatVersion
     var webDAVRevisionID: UUID? = nil
-    var s3RevisionNamespace: String? = nil
     var conversations: [ConversationBackup]
 }
 

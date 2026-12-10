@@ -97,18 +97,13 @@ struct FugueV2SnapshotLineage: Codable, Equatable, Sendable {
     }
 }
 
-/// Both transports persist the same checkpoint format in separate namespaces.
 struct SyncCheckpointStore {
-    enum Channel: String { case webdav, s3 }
-
-    let channel: Channel
     let defaults: UserDefaults
 
     private func file(for scope: String) throws -> URL? {
         guard defaults === UserDefaults.standard else { return nil }
         guard let base = SyncTombstoneStore.defaultFileURL() else { throw BackupError.storageUnavailable }
-        let directory = channel == .webdav ? "WebDAVCheckpoints" : "S3Checkpoints"
-        return base.deletingLastPathComponent().appendingPathComponent(directory, isDirectory: true)
+        return base.deletingLastPathComponent().appendingPathComponent("WebDAVCheckpoints", isDirectory: true)
             .appendingPathComponent(scope)
     }
 
@@ -117,7 +112,7 @@ struct SyncCheckpointStore {
             do { return try JSONDecoder().decode(UUID.self, from: Data(contentsOf: url)) }
             catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { return nil }
         }
-        guard let value = defaults.string(forKey: "iosbox.\(channel.rawValue).snapshot.\(scope)") else { return nil }
+        guard let value = defaults.string(forKey: "iosbox.webdav.snapshot.\(scope)") else { return nil }
         guard let id = UUID(uuidString: value) else { throw CloudSyncError.snapshotRollback }
         return id
     }
@@ -127,7 +122,7 @@ struct SyncCheckpointStore {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(id).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         } else {
-            defaults.set(id.uuidString, forKey: "iosbox.\(channel.rawValue).snapshot.\(scope)")
+            defaults.set(id.uuidString, forKey: "iosbox.webdav.snapshot.\(scope)")
         }
     }
 }

@@ -3945,40 +3945,6 @@
         }
       }
     },
-    "Access Key ID": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Access Key ID"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Access Key ID"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Access Key ID"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Access Key ID"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Access Key ID"
-          }
-        }
-      }
-    },
     "Anthropic Claude 原生": {
       "localizations": {
         "en": {
@@ -4421,108 +4387,6 @@
         }
       }
     },
-    "Bucket": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bucket"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bucket"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bucket"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bucket"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bucket"
-          }
-        }
-      }
-    },
-    "Bucket 名称": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bucket Name"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bucket Name"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "バケット名"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bucket 名称"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bucket 名稱"
-          }
-        }
-      }
-    },
-    "Bucket 名称无效（需 3–63 位小写字母、数字、点或短横线）。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Invalid bucket name (must be 3–63 lowercase letters, digits, dots, or hyphens)."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Invalid bucket name (must be 3–63 lowercase letters, digits, dots, or hyphens)."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "バケット名が無効です（3〜63文字の小文字英数字・ドット・ハイフンのみ使用可能）。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bucket 名称无效（需 3–63 位小写字母、数字、点或短横线）。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bucket 名稱無效（須為 3–63 個小寫字母、數字、點或連字號）。"
-          }
-        }
-      }
-    },
     "C1 · 母语地道": {
       "localizations": {
         "en": {
@@ -4757,74 +4621,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Embedding 模型 ID"
-          }
-        }
-      }
-    },
-    "Endpoint": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Endpoint"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Endpoint"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Endpoint"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Endpoint"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Endpoint"
-          }
-        }
-      }
-    },
-    "Endpoint（如 https://<id>.r2.cloudflarestorage.com）": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Endpoint (e.g. https://<id>.r2.cloudflarestorage.com)"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Endpoint (e.g. https://<id>.r2.cloudflarestorage.com)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "エンドポイント（例: https://<id>.r2.cloudflarestorage.com）"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Endpoint（如 https://<id>.r2.cloudflarestorage.com）"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Endpoint（如 https://<id>.r2.cloudflarestorage.com）"
           }
         }
       }
@@ -5951,74 +5747,6 @@
         }
       }
     },
-    "Region": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Region"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Region"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Region"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Region"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Region"
-          }
-        }
-      }
-    },
-    "Region（R2 填 auto，S3 填 us-east-1）": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Region (use auto for R2, us-east-1 for S3)"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Region (use auto for R2, us-east-1 for S3)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Region（R2 は auto、S3 は us-east-1）"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Region（R2 填 auto，S3 填 us-east-1）"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Region（R2 填 auto，S3 填 us-east-1）"
-          }
-        }
-      }
-    },
     "Responses API 流式错误": {
       "localizations": {
         "en": {
@@ -6083,142 +5811,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Responses API 請求失敗"
-          }
-        }
-      }
-    },
-    "S3 / R2 加密对象存储同步": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "S3 / R2 Encrypted Sync"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "S3 / R2 Encrypted Sync"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "S3 / R2 暗号化オブジェクトストレージ同期"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "S3 / R2 加密对象存储同步"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "S3 / R2 加密物件儲存同步"
-          }
-        }
-      }
-    },
-    "S3 同步配置或凭据不完整，请在设置中检查。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The S3 sync configuration or credentials are incomplete. Check Settings."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The S3 sync configuration or credentials are incomplete. Check Settings."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "S3 同期の設定または認証情報が不完全です。設定を確認してください。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "S3 同步配置或凭据不完整，请在设置中检查。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "S3 同步設定或憑證不完整，請在設定中檢查。"
-          }
-        }
-      }
-    },
-    "S3 和 SearXNG 连接地址不会自动恢复，请在设置中重新确认连接及所需凭据。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "S3 and SearXNG addresses are not restored automatically. Review the connection and credentials in Settings."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "S3 and SearXNG addresses are not restored automatically. Review the connection and credentials in Settings."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "S3 と SearXNG の接続先は自動復元されません。設定で接続先と資格情報を確認してください。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "S3 和 SearXNG 连接地址不会自动恢复，请在设置中重新确认连接及所需凭据。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "S3 和 SearXNG 連線地址不會自動還原，請在設定中重新確認連線及所需憑證。"
-          }
-        }
-      }
-    },
-    "S3 签名认证失败（401/403），请核对 Access Key、Secret Key 与 Region。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "S3 signature authentication failed (401/403). Check your Access Key, Secret Key, and Region."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "S3 signature authentication failed (401/403). Check your Access Key, Secret Key, and Region."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "S3 署名認証に失敗しました（401/403）。Access Key・Secret Key・Region を確認してください。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "S3 签名认证失败（401/403），请核对 Access Key、Secret Key 与 Region。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "S3 簽章驗證失敗（401/403），請確認 Access Key、Secret Key 與 Region。"
           }
         }
       }
@@ -6321,40 +5913,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "SearXNG 執行個體網址（例如 https://search.example.com）"
-          }
-        }
-      }
-    },
-    "Secret Access Key": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Secret Access Key"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Secret Access Key"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Secret Access Key"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Secret Access Key"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Secret Access Key"
           }
         }
       }
@@ -9147,40 +8705,6 @@
         }
       }
     },
-    "上次成功同步": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Last Successful Sync"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Last Successful Sync"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "前回の同期成功"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "上次成功同步"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "上次成功同步"
-          }
-        }
-      }
-    },
     "上次未通过校验": {
       "localizations": {
         "en": {
@@ -10231,40 +9755,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "與 %@ 私聊"
-          }
-        }
-      }
-    },
-    "与 WebDAV 使用同一套 Fugue/v2 客户端端到端加密格式（PBKDF2 + AES-256-GCM + CAS 去重），对象存储端仅见密文。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Uses the same Fugue/v2 client-side end-to-end encryption format as WebDAV (PBKDF2 + AES-256-GCM + CAS deduplication); object storage only sees ciphertext."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Uses the same Fugue/v2 client-side end-to-end encryption format as WebDAV (PBKDF2 + AES-256-GCM + CAS deduplication); object storage only sees ciphertext."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "WebDAV と同じ Fugue/v2 クライアント側エンドツーエンド暗号化形式（PBKDF2 + AES-256-GCM + CAS 重複排除）を使用し、ストレージ側には暗号文のみ保存されます。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "与 WebDAV 使用同一套 Fugue/v2 客户端端到端加密格式（PBKDF2 + AES-256-GCM + CAS 去重），对象存储端仅见密文。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "與 WebDAV 使用同一套 Fugue/v2 用戶端端對端加密格式（PBKDF2 + AES-256-GCM + CAS 去重複），物件儲存端僅見密文。"
           }
         }
       }
@@ -11731,40 +11221,6 @@
         }
       }
     },
-    "云端与本机已是最新状态。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cloud and device are already up to date."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cloud and device are already up to date."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "クラウドとデバイスはすでに最新です。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "云端与本机已是最新状态。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "雲端與本機已是最新狀態。"
-          }
-        }
-      }
-    },
     "云端修改时间": {
       "localizations": {
         "en": {
@@ -12071,40 +11527,6 @@
         }
       }
     },
-    "云端快照已被其他设备更新，请先拉取合并后再上传。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The cloud snapshot was updated by another device. Pull and merge before uploading."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The cloud snapshot was updated by another device. Pull and merge before uploading."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "クラウドのスナップショットが他のデバイスで更新されました。先に取得してマージしてからアップロードしてください。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "云端快照已被其他设备更新，请先拉取合并后再上传。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "雲端快照已被其他裝置更新，請先拉取合併後再上傳。"
-          }
-        }
-      }
-    },
     "云端快照无法连接到本机已信任的版本，已停止合并。": {
       "localizations": {
         "en": {
@@ -12305,40 +11727,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "雲端朗讀：%@\n傳送所選文字以產生語音。"
-          }
-        }
-      }
-    },
-    "云端桶中尚未找到同步对象。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No sync objects found in the bucket yet."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No sync objects found in the bucket yet."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "バケット内に同期オブジェクトがまだ見つかりません。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "云端桶中尚未找到同步对象。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "雲端 Bucket 中尚未找到同步物件。"
           }
         }
       }
@@ -16559,40 +15947,6 @@
         }
       }
     },
-    "使用 Path-Style 路径（R2 / MinIO 推荐）": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Use Path-Style URLs (Recommended for R2 / MinIO)"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Use Path-Style URLs (Recommended for R2 / MinIO)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Path-Style パスを使用（R2 / MinIO 推奨）"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "使用 Path-Style 路径（R2 / MinIO 推荐）"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "使用 Path-Style 路徑（推薦用於 R2 / MinIO）"
-          }
-        }
-      }
-    },
     "使用 streamGenerateContent 接口，原生支持多模态与思考链": {
       "localizations": {
         "en": {
@@ -17949,74 +17303,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "保留聊天紀錄，但後續請求不再攜帶之前上下文"
-          }
-        }
-      }
-    },
-    "信任并迁移": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Trust and migrate"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Trust and migrate"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "信頼して移行"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "信任并迁移"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "信任並遷移"
-          }
-        }
-      }
-    },
-    "信任此 S3 连接并恢复凭据": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Trust this S3 connection and restore credentials"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Trust this S3 connection and restore credentials"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "この S3 接続を信頼して資格情報を復元"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "信任此 S3 连接并恢复凭据"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "信任此 S3 連線並還原憑證"
           }
         }
       }
@@ -23563,40 +22849,6 @@
         }
       }
     },
-    "前后台自动加密同步": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Automatic Foreground & Background E2EE Sync"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Automatic Foreground & Background E2EE Sync"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "フォアグラウンド／バックグラウンド自動暗号化同期"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "前后台自动加密同步"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "前景與背景自動加密同步"
-          }
-        }
-      }
-    },
     "前往 %@ 获取 API Key": {
       "localizations": {
         "en": {
@@ -27609,40 +26861,6 @@
         }
       }
     },
-    "另一台可信设备的快照代码": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Snapshot code from another trusted device"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Snapshot code from another trusted device"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "別の信頼済み端末のスナップショットコード"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "另一台可信设备的快照代码"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "另一台可信任裝置的快照代碼"
-          }
-        }
-      }
-    },
     "另存原文件并重新建档": {
       "localizations": {
         "en": {
@@ -28935,108 +28153,6 @@
         }
       }
     },
-    "同步前缀": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sync prefix"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sync prefix"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "同期プレフィックス"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "同步前缀"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "同步前綴"
-          }
-        }
-      }
-    },
-    "同步前缀路径无效，不能包含 .. 或非法字符。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Invalid sync prefix path. Must not contain “..” or illegal characters."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Invalid sync prefix path. Must not contain “..” or illegal characters."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "同期プレフィックスパスが無効です。「..」や不正な文字は使用できません。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "同步前缀路径无效，不能包含 .. 或非法字符。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "同步前綴路徑無效，不可包含 .. 或非法字元。"
-          }
-        }
-      }
-    },
-    "同步前缀（默认 Fugue/v2）": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sync Prefix (Default: Fugue/v2)"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sync Prefix (Default: Fugue/v2)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "同期プレフィックス（既定: Fugue/v2）"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "同步前缀（默认 Fugue/v2）"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "同步前綴（預設 Fugue/v2）"
-          }
-        }
-      }
-    },
     "同步加密密码至少需要 8 位字符。": {
       "localizations": {
         "en": {
@@ -29101,40 +28217,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "同步加密密碼（至少 8 位）"
-          }
-        }
-      }
-    },
-    "同步完成：合并 %lld 项，上传 %lld 个新对象（复用 %lld 个）。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sync complete: merged %lld items, uploaded %lld new objects (reused %lld)."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sync complete: merged %lld items, uploaded %lld new objects (reused %lld)."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "同期完了: %lld 件をマージ、%lld 個の新規オブジェクトをアップロード（%lld 個を再利用）。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "同步完成：合并 %lld 项，上传 %lld 个新对象（复用 %lld 个）。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "同步完成：合併 %lld 項，上傳 %lld 個新物件（重用 %lld 個）。"
           }
         }
       }
@@ -29989,36 +29071,36 @@
         }
       }
     },
-    "启用 WebDAV 或 S3 兼容同步（R2、B2、MinIO）时，所选主机会保存加密快照并接收连接信息。你可关闭同步，并在该主机删除远程副本。": {
+    "启用 WebDAV 同步时，所选主机会保存加密快照并接收连接信息。你可关闭同步，并在该主机删除远程副本。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "With WebDAV or S3-compatible sync (R2, B2, MinIO), your chosen host stores encrypted snapshots and receives connection information. You can turn off sync and delete remote copies on that host."
+            "value": "With WebDAV sync, your chosen host stores encrypted snapshots and receives connection information. You can turn off sync and delete remote copies on that host."
           }
         },
         "en-US": {
           "stringUnit": {
             "state": "translated",
-            "value": "With WebDAV or S3-compatible sync (R2, B2, MinIO), your chosen host stores encrypted snapshots and receives connection information. You can turn off sync and delete remote copies on that host."
+            "value": "With WebDAV sync, your chosen host stores encrypted snapshots and receives connection information. You can turn off sync and delete remote copies on that host."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "WebDAV または S3 互換の同期（R2、B2、MinIO）を有効にすると、選択したホストが暗号化スナップショットを保存し、接続情報を受け取ります。同期を停止し、そのホストでリモートコピーを削除できます。"
+            "value": "WebDAV 同期を有効にすると、選択したホストが暗号化スナップショットを保存し、接続情報を受け取ります。同期を停止し、そのホストでリモートコピーを削除できます。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "启用 WebDAV 或 S3 兼容同步（R2、B2、MinIO）时，所选主机会保存加密快照并接收连接信息。你可关闭同步，并在该主机删除远程副本。"
+            "value": "启用 WebDAV 同步时，所选主机会保存加密快照并接收连接信息。你可关闭同步，并在该主机删除远程副本。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "啟用 WebDAV 或 S3 相容同步（R2、B2、MinIO）時，所選主機會儲存加密快照並接收連線資訊。你可關閉同步，並在該主機刪除遠端副本。"
+            "value": "啟用 WebDAV 同步時，所選主機會儲存加密快照並接收連線資訊。你可關閉同步，並在該主機刪除遠端副本。"
           }
         }
       }
@@ -37741,40 +36823,6 @@
         }
       }
     },
-    "密钥与端到端加密密码": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Credentials & E2EE Passphrase"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Credentials & E2EE Passphrase"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "認証キーと E2EE パスフレーズ"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "密钥与端到端加密密码"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "金鑰與端對端加密密碼"
-          }
-        }
-      }
-    },
     "密钥仅存入本机钥匙串，不写入普通备份或分享扩展。「测试搜索」仅验证当前输入框中的配置，不会覆盖已保存的配置；清空后点击「保存」可移除。": {
       "localizations": {
         "en": {
@@ -38349,210 +37397,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "對話訊息樣式"
-          }
-        }
-      }
-    },
-    "对象体积超过安全限制。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Object size exceeded the safety limit."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Object size exceeded the safety limit."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "オブジェクトサイズが安全上限を超えました。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "对象体积超过安全限制。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "物件體積超過安全限制。"
-          }
-        }
-      }
-    },
-    "对象存储 Endpoint 地址无效，请输入完整 URL。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Invalid object storage endpoint URL. Enter a complete URL."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Invalid object storage endpoint URL. Enter a complete URL."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "オブジェクトストレージのエンドポイントURLが無効です。完全なURLを入力してください。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "对象存储 Endpoint 地址无效，请输入完整 URL。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "物件儲存 Endpoint 位址無效，請輸入完整 URL。"
-          }
-        }
-      }
-    },
-    "对象存储必须使用 HTTPS；仅本机回环地址可使用 HTTP。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Object storage requires HTTPS; HTTP is allowed only on loopback."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Object storage requires HTTPS; HTTP is allowed only on loopback."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "オブジェクトストレージには HTTPS が必要です。HTTP はループバックのみ使用できます。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "对象存储必须使用 HTTPS；仅本机回环地址可使用 HTTP。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "物件儲存必須使用 HTTPS；僅本機迴路地址可使用 HTTP。"
-          }
-        }
-      }
-    },
-    "对象存储请求失败（HTTP %lld）。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Object storage request failed (HTTP %lld)."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Object storage request failed (HTTP %lld)."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "オブジェクトストレージのリクエストに失敗しました（HTTP %lld）。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "对象存储请求失败（HTTP %lld）。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "物件儲存請求失敗（HTTP %lld）。"
-          }
-        }
-      }
-    },
-    "对象存储返回了跨源重定向，已拦截以保护凭据。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Object storage returned a cross-origin redirect, which was blocked to protect credentials."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Object storage returned a cross-origin redirect, which was blocked to protect credentials."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "オブジェクトストレージが別オリジンへのリダイレクトを返したため、認証情報保護のためブロックしました。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "对象存储返回了跨源重定向，已拦截以保护凭据。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "物件儲存回傳了跨來源重新導向，已攔截以保護憑證。"
-          }
-        }
-      }
-    },
-    "对象存储连接配置": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Object Storage Connection"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Object Storage Connection"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "オブジェクトストレージ接続設定"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "对象存储连接配置"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "物件儲存連線設定"
           }
         }
       }
@@ -41787,40 +40631,6 @@
         }
       }
     },
-    "已保存 S3 / R2 同步配置到钥匙串。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Saved S3 / R2 sync configuration to Keychain."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Saved S3 / R2 sync configuration to Keychain."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "S3 / R2 同期設定をキーチェーンに保存しました。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已保存 S3 / R2 同步配置到钥匙串。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已將 S3 / R2 同步設定儲存至鑰匙圈。"
-          }
-        }
-      }
-    },
     "已保存为圆桌模板": {
       "localizations": {
         "en": {
@@ -43619,40 +42429,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "已核准的 MCP 工具名稱及參數會傳至設定的伺服器，結果可交給回答模型。啟用 BYOK 向量檢索後，搜尋詞和用來建立索引的書籍片段會傳至所選向量端點。"
-          }
-        }
-      }
-    },
-    "已拉取并合并云端更新（%lld 项）。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Pulled and merged cloud updates (%lld items)."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Pulled and merged cloud updates (%lld items)."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "クラウドの更新を取得してマージしました（%lld 件）。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已拉取并合并云端更新（%lld 项）。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已拉取並合併雲端更新（%lld 項）。"
           }
         }
       }
@@ -46713,40 +45489,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "開啟 %@ App 鎖定"
-          }
-        }
-      }
-    },
-    "开启后将在返回前台或切入后台时自动检测云端 ETag 变化并增量合并；若远端与本机均无变更则跳过上传。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Checks remote ETag changes on foreground/background transitions and merges incrementally; skips upload when both cloud and device are unchanged."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Checks remote ETag changes on foreground/background transitions and merges incrementally; skips upload when both cloud and device are unchanged."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "有効にするとフォアグラウンド復帰時やバックグラウンド移行時にクラウドの ETag 変化を検出し増分マージします。双方に変更がない場合はアップロードを省略します。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "开启后将在返回前台或切入后台时自动检测云端 ETag 变化并增量合并；若远端与本机均无变更则跳过上传。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "開啟後將在返回前景或切入背景時自動偵測雲端 ETag 變化並增量合併；若遠端與本機皆無變更則略過上傳。"
           }
         }
       }
@@ -60317,40 +59059,6 @@
         }
       }
     },
-    "无法解析对象存储返回的数据。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Could not parse the response from object storage."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Could not parse the response from object storage."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "オブジェクトストレージからのレスポンスを解析できませんでした。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法解析对象存储返回的数据。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "無法解析物件儲存回傳的資料。"
-          }
-        }
-      }
-    },
     "无法识别备份密钥派生参数。": {
       "localizations": {
         "en": {
@@ -60483,40 +59191,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "無法辨識此檔案，請選擇由「夜奔」匯出的備份（.fuguebackup 或舊版 JSON）。"
-          }
-        }
-      }
-    },
-    "无法读取 S3 凭据，请解锁设备并重试。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cannot read S3 credentials. Unlock the device and try again."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cannot read S3 credentials. Unlock the device and try again."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "S3 の認証情報を読み取れません。デバイスのロックを解除してから再試行してください。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法读取 S3 凭据，请解锁设备并重试。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "無法讀取 S3 憑證，請解鎖裝置並重試。"
           }
         }
       }
@@ -61065,40 +59739,6 @@
         }
       }
     },
-    "旧版快照无法验证是否被回滚。请先确认存储内容可信，迁移后本机将记录可信快照。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Legacy snapshots cannot be checked for rollback. Confirm the stored content is trusted; this device will record a trusted snapshot after migration."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Legacy snapshots cannot be checked for rollback. Confirm the stored content is trusted; this device will record a trusted snapshot after migration."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "旧形式のスナップショットは巻き戻しを検出できません。保存内容が信頼できることを確認してください。移行後、この端末に信頼済みのスナップショットを記録します。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "旧版快照无法验证是否被回滚。请先确认存储内容可信，迁移后本机将记录可信快照。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "舊版快照無法驗證是否被回復。請先確認儲存內容可信，遷移後本機將記錄可信任快照。"
-          }
-        }
-      }
-    },
     "早期投资人": {
       "localizations": {
         "en": {
@@ -61571,40 +60211,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "顯示金鑰"
-          }
-        }
-      }
-    },
-    "显示密钥明文": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Show Keys in Plain Text"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Show Keys in Plain Text"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "キーを平文で表示"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "显示密钥明文"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "顯示金鑰明文"
           }
         }
       }
@@ -63815,40 +62421,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "最近使用"
-          }
-        }
-      }
-    },
-    "最近同步": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Last Synced"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Last Synced"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "最終同期"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "最近同步"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "最近同步"
           }
         }
       }
@@ -67457,40 +66029,6 @@
         }
       }
     },
-    "本机可信快照代码": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This device’s trusted snapshot code"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This device’s trusted snapshot code"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "この端末の信頼済みスナップショットコード"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "本机可信快照代码"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "本機可信任快照代碼"
-          }
-        }
-      }
-    },
     "本机处理": {
       "localizations": {
         "en": {
@@ -69735,40 +68273,6 @@
         }
       }
     },
-    "查看并确认 S3 连接": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Review and confirm S3 connection"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Review and confirm S3 connection"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "S3 接続を確認"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "查看并确认 S3 连接"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "查看並確認 S3 連線"
-          }
-        }
-      }
-    },
     "查看并确认 SearXNG 连接": {
       "localizations": {
         "en": {
@@ -69833,40 +68337,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "查看支援的 API 協定說明"
-          }
-        }
-      }
-    },
-    "查看旧版或不完整的 S3 配置": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "View legacy or incomplete S3 configuration"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "View legacy or incomplete S3 configuration"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "古い、または不完全な S3 設定を表示"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "查看旧版或不完整的 S3 配置"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "查看舊版或不完整的 S3 設定"
           }
         }
       }
@@ -72183,40 +70653,6 @@
         }
       }
     },
-    "正在加密同步…": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Syncing encrypted backup…"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Syncing encrypted backup…"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "暗号化同期中…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在加密同步…"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在加密同步…"
-          }
-        }
-      }
-    },
     "正在加载文档…": {
       "localizations": {
         "en": {
@@ -72281,40 +70717,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在發言…"
-          }
-        }
-      }
-    },
-    "正在同步中": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Syncing"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Syncing"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "同期中"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在同步中"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在同步中"
           }
         }
       }
@@ -73573,40 +71975,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "此服務商或模型已停用、刪除或變更，請重新選擇模型。"
-          }
-        }
-      }
-    },
-    "此配置不能直接恢复。请复制需要的字段，在同步设置中手动配置安全连接。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This configuration cannot be restored directly. Copy the fields you need and manually configure a secure connection in Sync Settings."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This configuration cannot be restored directly. Copy the fields you need and manually configure a secure connection in Sync Settings."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "この設定は直接復元できません。必要な項目をコピーし、同期設定で安全な接続を手動で設定してください。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此配置不能直接恢复。请复制需要的字段，在同步设置中手动配置安全连接。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此設定無法直接還原。請複製需要的欄位，在同步設定中手動設定安全連線。"
           }
         }
       }
@@ -75069,40 +73437,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "串流閒置逾時"
-          }
-        }
-      }
-    },
-    "测试 S3 / R2 连接": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Test S3 / R2 Connection"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Test S3 / R2 Connection"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "S3 / R2 接続テスト"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "测试 S3 / R2 连接"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "測試 S3 / R2 連線"
           }
         }
       }
@@ -79969,40 +78303,6 @@
         }
       }
     },
-    "确认迁移旧版快照？": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Migrate the legacy snapshot?"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Migrate the legacy snapshot?"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "旧形式のスナップショットを移行しますか？"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "确认迁移旧版快照？"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "確認遷移舊版快照？"
-          }
-        }
-      }
-    },
     "碎片记录变身结果导向汇报与下周计划": {
       "localizations": {
         "en": {
@@ -80989,40 +79289,6 @@
         }
       }
     },
-    "立即智能同步（拉取合并并上传）": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Smart Sync Now (Pull, Merge & Upload)"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Smart Sync Now (Pull, Merge & Upload)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "今すぐスマート同期（取得・マージ・アップロード）"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "立即智能同步（拉取合并并上传）"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "立即智慧同步（拉取合併並上傳）"
-          }
-        }
-      }
-    },
     "立即永久删除": {
       "localizations": {
         "en": {
@@ -81223,74 +79489,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "章節眉批流"
-          }
-        }
-      }
-    },
-    "端到端同步加密密码": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "End-to-end sync encryption password"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "End-to-end sync encryption password"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "エンドツーエンド同期暗号化パスワード"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "端到端同步加密密码"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "端對端同步加密密碼"
-          }
-        }
-      }
-    },
-    "端到端同步加密密码（至少 8 位）": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "E2EE Sync Passphrase (at least 8 chars)"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "E2EE Sync Passphrase (at least 8 chars)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "E2EE 同期パスフレーズ（8文字以上）"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "端到端同步加密密码（至少 8 位）"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "端對端同步加密密碼（至少 8 位）"
           }
         }
       }
@@ -87507,40 +85705,6 @@
         }
       }
     },
-    "自托管 MinIO": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Self-hosted MinIO"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Self-hosted MinIO"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "セルフホストの MinIO"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "自托管 MinIO"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "自架 MinIO"
-          }
-        }
-      }
-    },
     "自由口语练习": {
       "localizations": {
         "en": {
@@ -93355,40 +91519,6 @@
         }
       }
     },
-    "请完整填写 Access Key ID、Secret Access Key 与同步加密密码。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Please fill in Access Key ID, Secret Access Key, and the sync encryption passphrase."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Please fill in Access Key ID, Secret Access Key, and the sync encryption passphrase."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Access Key ID、Secret Access Key、同期暗号化パスフレーズをすべて入力してください。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请完整填写 Access Key ID、Secret Access Key 与同步加密密码。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "請完整填寫 Access Key ID、Secret Access Key 與同步加密密碼。"
-          }
-        }
-      }
-    },
     "请完整填写 WebDAV 账号与密码。": {
       "localizations": {
         "en": {
@@ -98319,40 +96449,6 @@
         }
       }
     },
-    "迁移旧版 S3 快照": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Migrate legacy S3 snapshot"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Migrate legacy S3 snapshot"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "旧形式の S3 スナップショットを移行"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "迁移旧版 S3 快照"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "遷移舊版 S3 快照"
-          }
-        }
-      }
-    },
     "运行 AI 技能": {
       "localizations": {
         "en": {
@@ -99845,74 +97941,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "連線異常"
-          }
-        }
-      }
-    },
-    "连接成功，已检测到远端加密快照清单。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Connected successfully. Found an encrypted remote snapshot manifest."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Connected successfully. Found an encrypted remote snapshot manifest."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "接続に成功しました。リモートの暗号化スナップショットを検出しました。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "连接成功，已检测到远端加密快照清单。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "連線成功，已偵測到遠端加密快照清單。"
-          }
-        }
-      }
-    },
-    "连接成功，桶中尚无快照，可直接开始首次同步。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Connected successfully. The bucket has no snapshots yet and is ready for initial sync."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Connected successfully. The bucket has no snapshots yet and is ready for initial sync."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "接続に成功しました。バケットにスナップショットはまだなく、初回同期を開始できます。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "连接成功，桶中尚无快照，可直接开始首次同步。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "連線成功，Bucket 中尚無快照，可直接開始首次同步。"
           }
         }
       }
@@ -102161,40 +100189,6 @@
         }
       }
     },
-    "配置可能已在其他窗口改变，或钥匙串不可用；请重新载入后重试。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The configuration may have changed in another window, or Keychain may be unavailable. Reload it and try again."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The configuration may have changed in another window, or Keychain may be unavailable. Reload it and try again."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "別のウインドウで設定が変更されたか、キーチェーンを利用できない可能性があります。再読み込みしてから再試行してください。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "配置可能已在其他窗口改变，或钥匙串不可用；请重新载入后重试。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "設定可能已在其他視窗變更，或鑰匙圈無法使用；請重新載入後重試。"
-          }
-        }
-      }
-    },
     "配置圆桌群聊角色": {
       "localizations": {
         "en": {
@@ -102361,40 +100355,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "設定已修改，點選「儲存」後生效。"
-          }
-        }
-      }
-    },
-    "配置已写入，但暂时无法重新读取钥匙串；请解锁设备后重新载入。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The configuration was saved, but Keychain cannot currently be read. Unlock the device and reload it."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The configuration was saved, but Keychain cannot currently be read. Unlock the device and reload it."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "設定は保存されましたが、現在キーチェーンを読み取れません。デバイスのロックを解除し、再読み込みしてください。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "配置已写入，但暂时无法重新读取钥匙串；请解锁设备后重新载入。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "設定已寫入，但暫時無法重新讀取鑰匙圈；請解鎖裝置後重新載入。"
           }
         }
       }

@@ -5,7 +5,6 @@ import Observation
 import SwiftData
 
 /// Independent `@Observable` WebDAV encrypted sync channel (`Fugue/v2` hot/cold + CAS blobs + write locks).
-/// Never reaches into S3 state directly; cross-channel coordination lives solely in `CloudSyncRuntime`.
 @MainActor
 @Observable
 final class WebDAVSyncChannel {
@@ -101,7 +100,7 @@ final class WebDAVSyncChannel {
         }
     }
 
-    private var checkpoints: SyncCheckpointStore { .init(channel: .webdav, defaults: defaults) }
+    private var checkpoints: SyncCheckpointStore { .init(defaults: defaults) }
 
     func trustedSnapshotCode(serverURL: String, remotePath: String, username: String) throws -> UUID? {
         try checkpoints.read(FugueV2WebDAVSyncEngine.snapshotScope(serverURL: serverURL, remotePath: remotePath, username: username))

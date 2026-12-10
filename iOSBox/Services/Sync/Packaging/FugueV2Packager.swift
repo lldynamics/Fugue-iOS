@@ -107,8 +107,7 @@ enum FugueV2Packager {
         casStore: CASBlobStore = .shared,
         previousRemoteRevision: FugueV2Manifest? = nil,
         previousRetention: WebDAVRevisionRetention? = nil,
-        trackWebDAVRevisions: Bool = false,
-        s3RevisionNamespace: String? = nil
+        trackWebDAVRevisions: Bool = false
     ) throws -> (
         manifest: FugueV2Manifest,
         hotData: Data,
@@ -160,8 +159,6 @@ enum FugueV2Packager {
             extraSearchSecrets: isEncrypted ? fullPayload.extraSearchSecrets : nil,
             searxngBaseURL: isEncrypted ? fullPayload.searxngBaseURL : nil,
             mcpBearerTokens: isEncrypted ? fullPayload.mcpBearerTokens : nil,
-            s3SyncConfig: isEncrypted ? fullPayload.s3SyncConfig : nil,
-            s3SyncSecrets: isEncrypted ? fullPayload.s3SyncSecrets : nil,
             drafts: isEncrypted ? mutableDrafts : nil
         )
 
@@ -177,7 +174,6 @@ enum FugueV2Packager {
         } else {
             var coldPayload = FugueV2ColdArchivePayload(
                 formatVersion: FugueV2Constants.formatVersion,
-                s3RevisionNamespace: s3RevisionNamespace,
                 conversations: coldConvs
             )
             var existingData: Data?
@@ -302,8 +298,6 @@ enum FugueV2Packager {
             hot.extraSearchSecrets = nil
             hot.searxngBaseURL = nil
             hot.mcpBearerTokens = nil
-            hot.s3SyncConfig = nil
-            hot.s3SyncSecrets = nil
             hot.drafts = nil
         }
         guard hot.formatVersion <= FugueV2Constants.formatVersion else {
@@ -361,8 +355,6 @@ enum FugueV2Packager {
             extraSearchSecrets: hot.extraSearchSecrets,
             searxngBaseURL: hot.searxngBaseURL,
             mcpBearerTokens: hot.mcpBearerTokens,
-            s3SyncConfig: hot.s3SyncConfig,
-            s3SyncSecrets: hot.s3SyncSecrets,
             drafts: hot.drafts
         )
     }

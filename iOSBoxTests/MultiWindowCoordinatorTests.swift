@@ -214,9 +214,8 @@ struct MultiWindowCoordinatorTests {
 
     @Test("Settings search finds the same provider tools and sync destinations on both devices")
     func settingsDirectorySearchesSharedCatalog() {
-        let s3 = SettingsDirectory(providers: [], searchText: " R2 ")
-        #expect(s3.securityItems.map(\.destination) == [.s3Sync])
-        #expect(s3.hasAnyDirectorySearchMatches)
+        let retired = SettingsDirectory(providers: [], searchText: " R2 ")
+        #expect(!retired.hasAnyDirectorySearchMatches)
         let tools = SettingsDirectory(providers: [], searchText: "MCP")
         #expect(tools.usageAndNetworkItems.map(\.destination) == [.mcpServers])
         let missing = SettingsDirectory(providers: [], searchText: "unmatched-fixture")

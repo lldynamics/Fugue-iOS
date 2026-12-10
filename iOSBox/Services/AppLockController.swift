@@ -52,7 +52,6 @@ final class AppLockController {
             if isLocked && !oldValue {
                 lockGeneration &+= 1
                 NotificationCenter.default.post(name: .iosBoxMCPAuthorizationChanged, object: nil)
-                NotificationCenter.default.post(name: .iosBoxS3AuthorizationChanged, object: nil)
                 NotificationCenter.default.post(name: .iosBoxWebDAVAuthorizationChanged, object: nil)
                 SystemEntryLocation.invalidateAuthorization()
                 KeychainService.shared.clearCache()

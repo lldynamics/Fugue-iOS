@@ -63,14 +63,12 @@ struct EncryptedBackupFullPayload: Codable {
     var extraSearchSecrets: [String: String]? = nil
     var searxngBaseURL: String? = nil
     var mcpBearerTokens: [String: String]? = nil
-    var s3SyncConfig: S3SyncConfig? = nil
-    var s3SyncSecrets: [String: String]? = nil
     var drafts: [UUID: ChatDraft]? = nil
 
     enum CodingKeys: String, CodingKey {
         case archive, versionedArchive, providerSecrets, tavilyAPIKey
         case extraSearchSecrets, searxngBaseURL
-        case mcpBearerTokens, s3SyncConfig, s3SyncSecrets
+        case mcpBearerTokens
         case drafts
     }
 
@@ -81,8 +79,6 @@ struct EncryptedBackupFullPayload: Codable {
         extraSearchSecrets: [String: String]? = nil,
         searxngBaseURL: String? = nil,
         mcpBearerTokens: [String: String]? = nil,
-        s3SyncConfig: S3SyncConfig? = nil,
-        s3SyncSecrets: [String: String]? = nil,
         drafts: [UUID: ChatDraft]? = nil
     ) {
         self.archive = archive
@@ -91,8 +87,6 @@ struct EncryptedBackupFullPayload: Codable {
         self.extraSearchSecrets = extraSearchSecrets
         self.searxngBaseURL = searxngBaseURL
         self.mcpBearerTokens = mcpBearerTokens
-        self.s3SyncConfig = s3SyncConfig
-        self.s3SyncSecrets = s3SyncSecrets
         self.drafts = drafts
     }
 
@@ -108,8 +102,6 @@ struct EncryptedBackupFullPayload: Codable {
         extraSearchSecrets = try values.decodeIfPresent([String: String].self, forKey: .extraSearchSecrets)
         searxngBaseURL = try values.decodeIfPresent(String.self, forKey: .searxngBaseURL)
         mcpBearerTokens = try values.decodeIfPresent([String: String].self, forKey: .mcpBearerTokens)
-        s3SyncConfig = try values.decodeIfPresent(S3SyncConfig.self, forKey: .s3SyncConfig)
-        s3SyncSecrets = try values.decodeIfPresent([String: String].self, forKey: .s3SyncSecrets)
         drafts = try values.decodeIfPresent([UUID: ChatDraft].self, forKey: .drafts)
     }
 
@@ -125,8 +117,6 @@ struct EncryptedBackupFullPayload: Codable {
         try values.encodeIfPresent(extraSearchSecrets, forKey: .extraSearchSecrets)
         try values.encodeIfPresent(searxngBaseURL, forKey: .searxngBaseURL)
         try values.encodeIfPresent(mcpBearerTokens, forKey: .mcpBearerTokens)
-        try values.encodeIfPresent(s3SyncConfig, forKey: .s3SyncConfig)
-        try values.encodeIfPresent(s3SyncSecrets, forKey: .s3SyncSecrets)
         try values.encodeIfPresent(drafts, forKey: .drafts)
     }
 }

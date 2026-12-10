@@ -128,18 +128,13 @@ enum BackupExportBuilder {
         let searxngURL = WebSearchClient.searxngBaseURL()
         let isPersistent = !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly)
         let mcpTokens = isPersistent ? try (mcpTokensSnapshot ?? MCPServerStore.exportBearerTokens(for: archive.mcpServers ?? [])) : [:]
-        let s3Pair = isPersistent ? try S3SyncCredentialsStore.snapshot() : nil
-        let s3Config = s3Pair?.hasBackupConfiguration == true ? s3Pair?.config : nil
-        let s3Secrets = s3Pair?.backupSecrets
         return EncryptedBackupFullPayload(
             archive: archive,
             providerSecrets: bundles,
             tavilyAPIKey: tavilyKey,
             extraSearchSecrets: extraSearch.isEmpty ? nil : extraSearch,
             searxngBaseURL: searxngURL.isEmpty ? nil : searxngURL,
-            mcpBearerTokens: mcpTokens.isEmpty ? nil : mcpTokens,
-            s3SyncConfig: s3Config,
-            s3SyncSecrets: s3Secrets
+            mcpBearerTokens: mcpTokens.isEmpty ? nil : mcpTokens
         )
     }
 
