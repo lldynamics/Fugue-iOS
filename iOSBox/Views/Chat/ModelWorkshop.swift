@@ -4,19 +4,24 @@ import FoundationModels
 import SwiftData
 import SwiftUI
 
+enum LabMode: String, Identifiable, CaseIterable {
+    case extract = "资料提取表", local = "本机摘要与改写"
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .extract: String(localized: "资料提取表")
+        case .local: String(localized: "本机摘要与改写")
+        }
+    }
+}
+
 struct ModelWorkshop: View {
     let mode: LabMode
-    var initialAttachments: [MessageAttachment] = []
     @State var input: String = ""
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
     @Query(sort: \BookVolume.title) private var books: [BookVolume]
     @State private var primary = ""
-    @State private var secondary = ""
     @FocusState private var inputFocused: Bool
-    @State private var rubric = ""
-    @State private var cases: [BlindCase] = []
-    @State private var caseID: UUID?
-    @State private var blindModels = Set<String>()
     @State private var selectedBooks = Set<UUID>()
     private enum LocalAction: String, CaseIterable, Identifiable {
         case summarize = "摘要"
@@ -40,13 +45,7 @@ struct ModelWorkshop: View {
     @State private var extractionProgress: (completed: Int, total: Int)? = nil
     @State private var showsExtractionPreview = false
     @State private var pendingExtractionModel: TaskModel?
-    @State private var casePendingDeletion: BlindCase?
-    @State private var draft = ""
-    @State private var patch: DraftRevision?
-    @State private var accepted = Set<Int>()
-    @State private var critique = ""
     @State private var revision = ""
-    @State private var showsRevisionConflict = false
     @State private var localAction: LocalAction = .summarize
     @State private var issue = ""
     @State private var task: Task<Void, Never>?
@@ -58,7 +57,6 @@ struct ModelWorkshop: View {
 
     private var theme: DS.AccentTheme { preferences.accentTheme }
     private var options: [TaskModel] { TaskModel.options(providers) }
-    private var current: BlindCase? { cases.first { $0.id == caseID } }
     private var columns: [String] {
         fields.components(separatedBy: CharacterSet(charactersIn: ",，")).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
     }
@@ -72,27 +70,23 @@ struct ModelWorkshop: View {
     var body: some View {
         Form {
             Group {
-                if mode == .blind { blindControls }
                 if mode == .extract { extractionControls }
-                if mode == .blind || mode == .review || mode == .local {
-                    Section(mode == .local ? "原文" : "任务") {
+                if mode == .local {
+                    Section("原文") {
                         TextField("输入或粘贴文本", text: $input, axis: .vertical).lineLimit(3...10)
                             .focused($inputFocused).accessibilityIdentifier("modelWorkshop.input")
                     }
-                }
-                if mode == .local {
                     Picker("操作", selection: $localAction) {
                         ForEach(LocalAction.allCases) { action in
                             Text(action.title).tag(action)
                         }
                     }
                 }
-                if mode == .review || mode == .extract {
-                    TaskModelPicker(providers: providers, choice: $primary, title: mode == .review ? "起草与修订" : "提取模型")
-                    if mode == .review { TaskModelPicker(providers: providers, choice: $secondary, title: "审校") }
+                if mode == .extract {
+                    TaskModelPicker(providers: providers, choice: $primary, title: "提取模型")
                 }
             }.disabled(task != nil)
-            if mode == .review || mode == .blind || mode == .extract { pricingPreview }
+            if mode == .extract { pricingPreview }
             if task == nil { Button(action: begin) { Text(runLabel) }.accessibilityIdentifier("modelWorkshop.run") }
             else {
                 Button("停止任务") { task?.cancel() }
@@ -108,64 +102,8 @@ struct ModelWorkshop: View {
                 }
             }
             if !issue.isEmpty { Text(issue).foregroundStyle(.secondary) }
-            if mode == .blind { blindResults }
             if mode == .extract { extractionResults }
-            if horizontalSizeClass == .regular && !draft.isEmpty && !critique.isEmpty {
-                Section {
-                    HStack(alignment: .top, spacing: DS.Spacing.md) {
-                        VStack(alignment: .leading, spacing: DS.Spacing.sm) {
-                            Label("原稿", systemImage: "doc.text")
-                                .font(.subheadline.weight(.bold))
-                                .foregroundStyle(.primary)
-                            Divider().overlay(DS.Surface.hairline)
-                            Text(draft)
-                                .font(.subheadline)
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
-                        .dsCard(cornerRadius: DS.Radius.md, fill: DS.Surface.subtle, padding: DS.Spacing.md)
-
-                        VStack(alignment: .leading, spacing: DS.Spacing.sm) {
-                            Label("审校意见", systemImage: "checklist")
-                                .font(.subheadline.weight(.bold))
-                                .foregroundStyle(theme.readableText)
-                            Divider().overlay(DS.Surface.hairline)
-                            Text(critique)
-                                .font(.subheadline)
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
-                        .dsCard(cornerRadius: DS.Radius.md, fill: DS.Surface.subtle, padding: DS.Spacing.md)
-                    }
-                    .padding(.vertical, DS.Spacing.xxs)
-                }
-            } else {
-                if !draft.isEmpty { Section("原稿") { Text(draft).textSelection(.enabled) } }
-                if !critique.isEmpty { Section("审校意见") { Text(critique).textSelection(.enabled) } }
-            }
-            if !revision.isEmpty || (mode == .review && patch != nil) {
-                if mode == .review, let patch {
-                    Section("逐项采纳修订") {
-                        ForEach(patch.changes.filter(\.changed)) { edit in
-                            Toggle(isOn: Binding(get: { accepted.contains(edit.id) }, set: { on in
-                                guard let result = patch.applying(edit, accept: on, accepted: accepted, to: revision) else {
-                                    showsRevisionConflict = true
-                                    return
-                                }
-                                if on { accepted.insert(edit.id) } else { accepted.remove(edit.id) }
-                                revision = result
-                            })) {
-                                VStack(alignment: .leading) {
-                                    ForEach(edit.before.indices, id: \.self) { Text("− " + edit.before[$0]).foregroundStyle(.red) }
-                                    ForEach(edit.after.indices, id: \.self) { Text("+ " + edit.after[$0]).foregroundStyle(.green) }
-                                }
-                            }
-                            .accessibilityIdentifier("modelWorkshop.revisionToggle.\(edit.id)")
-                        }
-                    }
-                }
+            if !revision.isEmpty {
                 Section("结果（可编辑）") {
                     TextEditor(text: $revision)
                         .frame(minHeight: 120)
@@ -183,28 +121,6 @@ struct ModelWorkshop: View {
             }
         }
         .navigationTitle(mode.title).aiConsentSheet(consent)
-        .alert("请手动合并这处修订", isPresented: $showsRevisionConflict) {
-            Button("好", role: .cancel) {}
-        } message: {
-            Text("当前编辑结果已保留。请对照这处修订，在结果中调整对应文字。")
-        }
-        .confirmationDialog(
-            "确认删除这道盲测题？",
-            isPresented: Binding(get: { casePendingDeletion != nil }, set: { if !$0 { casePendingDeletion = nil } }),
-            titleVisibility: .visible,
-            presenting: casePendingDeletion
-        ) { target in
-            Button("删除题目与历史轮次", role: .destructive) {
-                casePendingDeletion = nil
-                do {
-                    cases = try BlindLibrary.change { $0.removeAll { $0.id == target.id } }
-                    if caseID == target.id { caseID = nil }
-                } catch { issue = error.localizedDescription }
-            }
-            Button("取消", role: .cancel) { casePendingDeletion = nil }
-        } message: { target in
-            Text("「\(String(target.prompt.prefix(40)))」及其所有已记录的盲测结果将被删除。")
-        }
         .sheet(isPresented: $showsExtractionPreview, onDismiss: { pendingExtractionModel = nil }) {
             let batchCount = DocumentBatchExtractor.partitionBatches(from: previewedSources).count
             NavigationStack {
@@ -251,37 +167,11 @@ struct ModelWorkshop: View {
             }
         }
         .onChange(of: rows) { exportURL = nil }
-        .onAppear {
-            if mode == .blind { do { cases = try BlindLibrary.read() } catch { issue = error.localizedDescription } }
-            if mode == .review {
-                if primary.isEmpty, let first = options.first {
-                    primary = first.id
-                }
-                if secondary.isEmpty {
-                    secondary = options.first(where: { $0.id != primary })?.id ?? primary
-                }
-            }
-            #if DEBUG && targetEnvironment(simulator)
-            if mode == .review, patch == nil, ProcessInfo.processInfo.arguments.contains("-ui-test-review-revision") {
-                draft = "Original opening\nBody"
-                revision = "Revised opening\nBody"
-                let edits = DraftRevision(original: draft, revision: revision)
-                patch = edits
-                accepted = Set(edits.changes.filter(\.changed).map(\.id))
-            }
-            #endif
-        }
         .onDisappear { task?.cancel() }.onChange(of: phase) { if phase == .background { task?.cancel() } }
     }
     @ViewBuilder private var pricingPreview: some View {
-        let models: [TaskModel] = switch mode {
-        case .blind: options.filter { blindModels.contains($0.id) }
-        case .review: [primary, secondary, primary].compactMap { key in options.first { $0.id == key } }
-        case .extract, .local: [primary].compactMap { key in options.first { $0.id == key } }
-        }
-        if !models.isEmpty {
+        if let model = options.first(where: { $0.id == primary }) {
             let extractionBytes: Int = {
-                guard mode == .extract else { return 0 }
                 var bytes = 0
                 for book in books where selectedBooks.contains(book.id) {
                     for chapter in book.chapterManifest {
@@ -290,217 +180,30 @@ struct ModelWorkshop: View {
                 }
                 return bytes
             }()
-            let extractionBatches = mode == .extract ? max(1, DocumentBatchExtractor.estimatedBatchCount(forTotalBytes: extractionBytes)) : 1
-            let estimatedBaseTokens: Int = {
-                if mode == .extract {
-                    return TokenEstimator.estimateTokens(for: fields) * extractionBatches + (extractionBytes + 2) / 3
-                }
-                return TokenEstimator.estimateTokens(for: input, attachments: mode == .blind ? current?.attachments ?? initialAttachments : [])
-            }()
-            let totals = models.enumerated().reduce(into: [String: Double]()) { sums, pair in
-                let (step, model) = pair
-                guard let rates = ModelPricingDisplay.configuredRates(for: model.spec) else { return }
-                let context = estimatedBaseTokens + (mode == .review ? step * 2048 : 0)
-                let estOut = mode == .extract ? Double(4096 * extractionBatches) : 2048.0
-                sums[rates.currency, default: 0] += (Double(context) * rates.input + estOut * rates.output) / 1_000_000
-            }
+            let extractionBatches = max(1, DocumentBatchExtractor.estimatedBatchCount(forTotalBytes: extractionBytes))
+            let estimatedInput = TokenEstimator.estimateTokens(for: fields) * extractionBatches + (extractionBytes + 2) / 3
             Section("运行前费用预估") {
-                ForEach(totals.keys.sorted(), id: \.self) { currency in
-                    Text(RequestLedger.costText(totals[currency, default: 0], currency: currency))
+                if let rates = ModelPricingDisplay.configuredRates(for: model.spec) {
+                    let estimate = (Double(estimatedInput) * rates.input + Double(4096 * extractionBatches) * rates.output) / 1_000_000
+                    Text(RequestLedger.costText(estimate, currency: rates.currency))
+                } else {
+                    Text("部分模型单价未知")
                 }
-                if mode == .extract && extractionBatches > 1 {
+                if extractionBatches > 1 {
                     Text("所选资料较大，将自动分 \(extractionBatches) 批依次提取并去重合并。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                if models.contains(where: { ModelPricingDisplay.configuredRates(for: $0.spec) == nil }) {
-                    Text("部分模型单价未知")
-                }
-                Text(mode == .extract
-                     ? "按每批最多 4,096 个输出 Token 估算；服务商实际用量及重试会影响最终费用。"
-                     : "按每步最多 2,048 个输出 Token 估算；服务商实际用量及重试会影响最终费用。")
+                Text("按每批最多 4,096 个输出 Token 估算；服务商实际用量及重试会影响最终费用。")
                     .font(.caption)
             }
         }
     }
     private var runLabel: String {
         switch mode {
-        case .blind: String(localized: "保存并盲测（\(blindModels.count) 次请求）")
         case .extract: String(localized: "发送所选资料并提取")
-        case .review: String(localized: "起草、审校并修订（3 次请求）")
         case .local: String(localized: "在本机运行")
         }
-    }
-    @ViewBuilder private var blindControls: some View {
-        Section("题库") {
-            Picker("题目", selection: $caseID) {
-                Text("新题目").tag(nil as UUID?)
-                ForEach(cases) { Text(String($0.prompt.prefix(45))).tag(Optional($0.id)) }
-            }.onChange(of: caseID) { if let current { input = current.prompt; rubric = current.rubric } }
-            if let current { Button("删除这道题", role: .destructive) {
-                casePendingDeletion = current
-            } }
-            TextField("评分标准", text: $rubric)
-            Button("仅保存题目") {
-                guard !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-                do {
-                    let item = BlindCase(prompt: input, rubric: rubric, attachments: current?.attachments ?? initialAttachments)
-                    cases = try BlindLibrary.change { $0.append(item) }
-                    caseID = item.id
-                } catch { issue = error.localizedDescription }
-            }.disabled(input.isEmpty || (current?.prompt == input && current?.rubric == rubric))
-            let attachments = current?.attachments ?? initialAttachments
-            ForEach(attachments) { Text($0.fileName).font(.caption) }
-        }
-        Section("选择 2–4 个模型") {
-            ForEach(options) { model in
-                Toggle(model.recipient, isOn: Binding(get: { blindModels.contains(model.id) }, set: { on in
-                    if on { if blindModels.count < 4 { blindModels.insert(model.id) } } else { blindModels.remove(model.id) }
-                }))
-            }
-        }
-    }
-    @ViewBuilder private var blindResults: some View {
-        if let current {
-            ForEach(current.rounds.reversed()) { round in
-                Section(round.date.formatted()) {
-                    if horizontalSizeClass == .regular {
-                        VStack(alignment: .leading, spacing: DS.Spacing.md) {
-                            LazyVGrid(
-                                columns: [GridItem(.adaptive(minimum: 260), spacing: DS.Spacing.md, alignment: .top)],
-                                spacing: DS.Spacing.md
-                            ) {
-                                ForEach(Array(round.answers.enumerated()), id: \.element.id) { index, answer in
-                                    let isSelected = round.vote == "回答 \(index + 1)"
-                                    VStack(alignment: .leading, spacing: DS.Spacing.sm) {
-                                        HStack(spacing: DS.Spacing.xs) {
-                                            Text("回答 \(index + 1)")
-                                                .font(.subheadline.weight(.bold))
-                                                .foregroundStyle(.primary)
-                                            if isSelected {
-                                                Image(systemName: "checkmark.circle.fill")
-                                                    .font(.caption.weight(.bold))
-                                                    .foregroundStyle(theme.readableText)
-                                            }
-                                            Spacer(minLength: 0)
-                                        }
-
-                                        if round.vote != nil {
-                                            Text("\(answer.model) · \(answer.seconds.formatted()) s · \(answer.cost)")
-                                                .font(.caption.monospacedDigit())
-                                                .foregroundStyle(DS.Surface.inkSecondary)
-                                                .padding(.horizontal, 8)
-                                                .padding(.vertical, 4)
-                                                .background(DS.Surface.card, in: RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
-                                        }
-
-                                        Text(answer.text)
-                                            .font(.subheadline)
-                                            .foregroundStyle(.primary)
-                                            .textSelection(.enabled)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-
-                                        if round.vote == nil && answer.failed != true {
-                                            Spacer(minLength: 0)
-                                            Button {
-                                                vote("回答 \(index + 1)", round: round.id)
-                                            } label: {
-                                                Text("采纳回答 \(index + 1)")
-                                                    .font(.caption.weight(.semibold))
-                                                    .foregroundStyle(.primary)
-                                                    .padding(.horizontal, DS.Spacing.md)
-                                                    .padding(.vertical, 8)
-                                                    .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
-                                                    .background(theme.softFill, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
-                                                    .contentShape(Rectangle())
-                                            }
-                                            .buttonStyle(.plain)
-                                            .hoverEffect(.highlight)
-                                            .accessibilityIdentifier("modelWorkshop.vote.\(index)")
-                                        }
-                                    }
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                                    .dsCard(
-                                        cornerRadius: DS.Radius.md,
-                                        fill: DS.Surface.subtle,
-                                        borderColor: isSelected ? theme.tintColor.opacity(0.45) : DS.Surface.hairline,
-                                        padding: DS.Spacing.md
-                                    )
-                                }
-                            }
-
-                            Divider().overlay(DS.Surface.hairline)
-
-                            if let selectedVote = round.vote {
-                                HStack(spacing: DS.Spacing.xs) {
-                                    Image(systemName: "checkmark.seal.fill")
-                                        .font(.subheadline)
-                                        .foregroundStyle(theme.readableText)
-                                    Text("选择 · \(localizedVote(selectedVote))")
-                                        .font(.subheadline.weight(.semibold))
-                                        .accessibilityIdentifier("modelWorkshop.selection")
-                                }
-                            } else {
-                                HStack(spacing: DS.Spacing.sm) {
-                                    secondaryVoteCapsule("平局", voteValue: "平局", round: round.id)
-                                    secondaryVoteCapsule("都不满意", voteValue: "都不满意", round: round.id)
-                                    Spacer(minLength: 0)
-                                }
-                            }
-                        }
-                        .padding(.vertical, DS.Spacing.xxs)
-                    } else {
-                        ForEach(Array(round.answers.enumerated()), id: \.element.id) { index, answer in
-                            Text("回答 \(index + 1)").bold()
-                            Text(answer.text).textSelection(.enabled)
-                            if round.vote != nil {
-                                Text("\(answer.model) · \(answer.seconds.formatted()) s · \(answer.cost)").font(.caption)
-                            } else if answer.failed != true { Button("采纳回答 \(index + 1)") { vote("回答 \(index + 1)", round: round.id) }.accessibilityIdentifier("modelWorkshop.vote.\(index)") }
-                        }
-                        if let vote = round.vote { Text("选择 · \(localizedVote(vote))").accessibilityIdentifier("modelWorkshop.selection") }
-                        else { Button("平局") { vote("平局", round: round.id) }; Button("都不满意") { vote("都不满意", round: round.id) } }
-                    }
-                }
-            }
-        }
-    }
-
-    private func secondaryVoteCapsule(_ title: LocalizedStringKey, voteValue: String, round: UUID) -> some View {
-        Button {
-            vote(voteValue, round: round)
-        } label: {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.primary)
-                .padding(.horizontal, DS.Spacing.md)
-                .frame(minHeight: DS.TouchTarget.minimum)
-                .background(DS.Surface.subtle, in: Capsule())
-                .overlay(Capsule().strokeBorder(DS.Surface.hairline, lineWidth: 1))
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .hoverEffect(.highlight)
-    }
-    private func localizedVote(_ vote: String) -> String {
-        switch vote {
-        case "平局": return String(localized: "平局")
-        case "都不满意": return String(localized: "都不满意")
-        case "有效回答不足": return String(localized: "有效回答不足")
-        default:
-            if vote.hasPrefix("回答 "), let number = Int(vote.dropFirst("回答 ".count)) {
-                return String(localized: "回答 \(number)")
-            }
-            return vote
-        }
-    }
-    private func vote(_ value: String, round: UUID) {
-        do {
-            cases = try BlindLibrary.change { saved in
-                guard let i = saved.firstIndex(where: { $0.id == caseID }),
-                      let j = saved[i].rounds.firstIndex(where: { $0.id == round }) else { return }
-                saved[i].rounds[j].vote = value
-            }
-        } catch { issue = error.localizedDescription }
     }
     @ViewBuilder private var extractionControls: some View {
         Section("发送完整正文的资料") {
@@ -698,42 +401,27 @@ struct ModelWorkshop: View {
     private func begin() {
         inputFocused = false
         issue = ""
-        guard mode == .extract || !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { issue = String(localized: "请输入内容"); return }
-        let models: [TaskModel]
         switch mode {
-        case .blind:
-            models = options.filter { blindModels.contains($0.id) }
-            guard (2...4).contains(models.count) else { issue = String(localized: "请选择 2–4 个模型"); return }
-        case .extract, .review:
-            guard let a = options.first(where: { $0.id == primary }) else { issue = String(localized: "请选择模型"); return }
-            if mode == .review {
-                guard let b = options.first(where: { $0.id == secondary }) else { issue = String(localized: "请选择审校模型"); return }
-                models = [a,b]
-            } else { models = [a] }
-        case .local: models = []
-        }
-        let start = { task = Task { @MainActor in
-            defer { task = nil }
-            do {
-                switch mode {
-                case .blind: try await runBlind(models)
-                case .extract: try await extract(models[0])
-                case .review:
-                    draft = ""; critique = ""; revision = ""; patch = nil; accepted = []
-                    draft = try await models[0].run("Write a draft in the user's language.", input: input, enablePromptCaching: true).text
-                    try Task.checkCancellation()
-                    critique = try await models[1].run("Review the draft against the brief. Identify specific corrections.", input: "Brief:\n\(input)\nDraft:\n\(draft)", enablePromptCaching: true).text
-                    try Task.checkCancellation()
-                    revision = try await models[0].run("Revise the draft against the brief, considering the review. Return only the final text.", input: "Brief:\n\(input)\nDraft:\n\(draft)\nReview:\n\(critique)", enablePromptCaching: true).text
-                    let edits = DraftRevision(original: draft, revision: revision)
-                    patch = edits
-                    accepted = Set(edits.changes.filter(\.changed).map(\.id))
-                case .local:
+        case .extract:
+            guard let model = options.first(where: { $0.id == primary }) else {
+                issue = String(localized: "请选择模型")
+                return
+            }
+            runConfirmedExtraction(with: model)
+        case .local:
+            guard !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                issue = String(localized: "请输入内容")
+                return
+            }
+            task = Task { @MainActor in
+                defer { task = nil }
+                do {
                     revision = try await Self.generateLocally(action: localAction.title, input: input)
+                } catch {
+                    issue = Task.isCancelled ? String(localized: "已停止") : error.localizedDescription
                 }
-            } catch { issue = Task.isCancelled ? String(localized: "已停止") : error.localizedDescription }
-        } }
-        if models.isEmpty { start() } else { consent.perform(recipients: models.map(\.recipient), send: start) }
+            }
+        }
     }
     static func generateLocally(action: String, input: String) async throws -> String {
         do {
@@ -743,63 +431,6 @@ struct ModelWorkshop: View {
         }
     }
 
-    private func runBlind(_ models: [TaskModel]) async throws {
-        let attachments = current?.attachments ?? initialAttachments
-        let item = current.flatMap { $0.prompt == input && $0.rubric == rubric ? $0 : nil }
-            ?? BlindCase(prompt: input, rubric: rubric, attachments: attachments)
-        let continuing = caseID == item.id
-        cases = try BlindLibrary.change { saved in
-            if continuing {
-                guard saved.contains(where: { $0.id == item.id }) else { throw ModelTaskError.invalid(String(localized: "题目已删除")) }
-            } else {
-                saved.append(item)
-            }
-        }
-        caseID = item.id
-        let shuffledModels = models.shuffled()
-        var runningTasks: [Task<BlindCase.Answer?, Never>] = []
-        for model in shuffledModels {
-            runningTasks.append(Task { @MainActor in
-                if Task.isCancelled { return nil }
-                let start = Date()
-                do {
-                    let out = try await model.run("", input: input, attachments: attachments)
-                    return BlindCase.Answer(model: model.recipient, text: out.text, cost: out.cost, seconds: Date().timeIntervalSince(start))
-                } catch {
-                    if Task.isCancelled { return nil }
-                    return BlindCase.Answer(
-                        model: model.recipient,
-                        text: String(localized: "本次未获得完整回答"),
-                        cost: String(localized: "费用未知"),
-                        seconds: Date().timeIntervalSince(start),
-                        failed: true
-                    )
-                }
-            })
-        }
-        let childTasks = runningTasks
-        var answers: [BlindCase.Answer] = []
-        await withTaskCancellationHandler {
-            for child in childTasks {
-                if let ans = await child.value {
-                    answers.append(ans)
-                }
-            }
-        } onCancel: {
-            for child in childTasks {
-                child.cancel()
-            }
-        }
-        let interrupted = Task.isCancelled
-        if !answers.isEmpty {
-            cases = try BlindLibrary.change { saved in
-                guard let i = saved.firstIndex(where: { $0.id == item.id }) else { throw ModelTaskError.invalid(String(localized: "题目已删除")) }
-                let enough = answers.filter { $0.failed != true }.count >= 2
-                saved[i].rounds.append(.init(date: Date(), answers: answers.shuffled(), vote: enough ? nil : "有效回答不足"))
-            }
-        }
-        if interrupted { throw CancellationError() }
-    }
     private func runConfirmedExtraction(with model: TaskModel) {
         issue = ""
         let start = {

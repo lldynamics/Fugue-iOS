@@ -332,6 +332,59 @@ struct CoachArchitectureTests {
             sharedTurns: practicedLesson.roleplayTurns
         )
         #expect(continuedPayload.history.count == 2)
+
+        var beginner = EnglishLearnerProfile()
+        beginner.level = .a1
+        let visible = CoachTutorPrompts.beginnerVoiceLines(for: practicedLesson)
+        let payload = CoachTutorPrompts.realtimeRoleplayInstructions(
+            isDailyLesson: true, activeLesson: practicedLesson, freeSession: nil,
+            profile: beginner, memory: EnglishLearnerMemory(), sharedTurns: practicedLesson.roleplayTurns
+        )
+        #expect(visible.map(\.phrase) == ["swap it out for"])
+        #expect(payload.instructions.contains("swap it out for = 换成"))
+        #expect(payload.instructions.contains("Never infer pronunciation from transcripts"))
+        #expect(payload.instructions.contains("Resume from the last saved exchange"))
+        #expect(payload.history.count == 2)
+        #expect(CoachTutorPrompts.beginnerVoiceLines(for: nil).isEmpty)
+    }
+
+    @Test("An encrypted backup restores an unfinished beginner lesson without replacing local work")
+    func beginnerVoiceLessonRestoresAndResumes() throws {
+        let folder = try TestStoreDirectory.make()
+        let source = CoachRuntime(fileURL: folder.appendingPathComponent("source.json"))
+        let target = folder.appendingPathComponent("destination.json")
+        let backup = folder.appendingPathComponent("resume.fuguebackup")
+        var profile = EnglishLearnerProfile()
+        profile.level = .a1
+        var memory = EnglishLearnerMemory()
+        memory.tutorNotes = "先看文字，再开口"
+        memory.tutorNotesUpdatedAt = Date()
+        let spoken = EnglishRoleplayTurn(speaker: .learner, text: "I get up in the morning.")
+        let incoming = makeSampleLesson(title: "Morning routine", turns: [spoken])
+        try source.mergeImported(.init(hasCompletedOnboarding: true, profile: profile, memory: memory, activeLesson: incoming))
+        let archive = BackupArchive(formatVersion: BackupArchive.currentFormatVersion, exportedAt: Date(), appVersion: "",
+                                    providers: [], presets: [], conversations: [], englishCoach: try source.snapshotForBackup())
+        let payload = EncryptedBackupService.FullPayload(archive: archive, providerSecrets: [], tavilyAPIKey: "")
+        try FugueV2Packager.writeStreamingArchiveFile(fullPayload: payload, password: "synthetic-test", to: backup)
+        let decoded = try FugueV2Packager.readStreamingArchiveFile(at: backup, password: "synthetic-test")
+        let saved = try #require(decoded.archive.englishCoach)
+        let destination = CoachRuntime(fileURL: target)
+        let local = makeSampleLesson(title: "Existing local lesson", turns: [.init(speaker: .learner, text: "Keep this.")])
+        try destination.mergeImported(.init(activeLesson: local))
+        try destination.mergeImported(saved)
+        try destination.mergeImported(saved)
+        let reopened = CoachRuntime(fileURL: target)
+        #expect(reopened.loadFailure == nil)
+        #expect(reopened.profile.level == .a1)
+        #expect(reopened.memory.tutorNotes == memory.tutorNotes)
+        #expect(reopened.activeLesson?.id == local.id)
+        let resumed = try #require(reopened.pausedLessons.first { $0.id == incoming.id })
+        #expect(resumed.roleplayTurns.map(\.id) == [spoken.id])
+        let next = CoachTutorPrompts.realtimeRoleplayInstructions(
+            isDailyLesson: true, activeLesson: resumed, freeSession: nil,
+            profile: reopened.profile, memory: reopened.memory, sharedTurns: resumed.roleplayTurns
+        )
+        #expect(next.history.map(\.text) == [spoken.text])
     }
 
     // MARK: - 6. CoachRoleplayController

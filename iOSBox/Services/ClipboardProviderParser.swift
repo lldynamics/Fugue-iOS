@@ -32,7 +32,7 @@ enum ClipboardProviderParser {
         "deepseek-chat", "deepseek-flash", "deepseek-v4",
         "claude-sonnet", "claude-haiku",
         "gemini-2.5-flash", "gemini-3", "gemini-4",
-        "llama-3.3-70b", "qwen", "openrouter/auto"
+        "llama-3.3-70b", "qwen"
     ]
 
     static func parse(_ rawInput: String) -> ClipboardProviderCandidate? {
@@ -64,7 +64,8 @@ enum ClipboardProviderParser {
 
         var candidate: ClipboardProviderCandidate
         if let detectedKey, detectedKey.origin != .genericSK && detectedKey.origin != .labeled {
-            candidate = buildKnownKeyCandidate(detectedKey, extractedURL: extractedURL)
+            guard let known = buildKnownKeyCandidate(detectedKey, extractedURL: extractedURL) else { return nil }
+            candidate = known
         } else if let extractedURL {
             candidate = buildURLMatchedCandidate(url: extractedURL, apiKey: detectedKey?.value ?? "")
         } else {
@@ -270,7 +271,8 @@ enum ClipboardProviderParser {
 
         var baseCandidate: ClipboardProviderCandidate
         if let detected = detectKey(in: cleanKey), detected.origin != .genericSK && detected.origin != .labeled {
-            baseCandidate = buildKnownKeyCandidate(detected, extractedURL: cleanURL)
+            guard let known = buildKnownKeyCandidate(detected, extractedURL: cleanURL) else { return nil }
+            baseCandidate = known
         } else if let cleanURL, !cleanURL.isEmpty {
             baseCandidate = buildURLMatchedCandidate(url: cleanURL, apiKey: cleanKey)
         } else {
@@ -488,7 +490,7 @@ enum ClipboardProviderParser {
     private static func buildKnownKeyCandidate(
         _ key: DetectedKey,
         extractedURL: String?
-    ) -> ClipboardProviderCandidate {
+    ) -> ClipboardProviderCandidate? {
         switch key.origin {
         case .anthropic:
             return makeKnownKeyCandidate(
@@ -510,21 +512,9 @@ enum ClipboardProviderParser {
                 fallbackAccentHex: "#2563EB", fallbackIconSymbol: "wand.and.stars",
                 confidenceNote: String(localized: "已识别 Google Gemini Key (AIza...)")
             )
-        case .openRouter:
-            return makeKnownKeyCandidate(
-                key, extractedURL: extractedURL, template: template(id: "openrouter"),
-                fallbackBaseURL: "https://openrouter.ai/api/v1",
-                officialName: "OpenRouter", relayFallbackName: "OpenRouter Relay",
-                fallbackTemplateID: "openrouter", fallbackAccentHex: "#6366F1", fallbackIconSymbol: "arrow.triangle.branch",
-                confidenceNote: String(localized: "已识别 OpenRouter Key (sk-or-v1-...)")
-            )
-        case .groq:
-            let tpl = ProviderTemplate.groq
-            return makeKnownKeyCandidate(
-                key, extractedURL: extractedURL, template: tpl,
-                fallbackBaseURL: tpl.baseURL, relayFallbackName: "Groq Relay", fallbackTemplateID: tpl.id,
-                confidenceNote: String(localized: "已识别 Groq Key (gsk_...)，同时支持极速对话与 Whisper 转写。")
-            )
+        case .openRouter, .groq:
+            guard let extractedURL, !extractedURL.isEmpty else { return nil }
+            return buildURLMatchedCandidate(url: extractedURL, apiKey: key.value)
         case .xai:
             let tpl = ProviderTemplate.xai
             return makeKnownKeyCandidate(
@@ -552,13 +542,7 @@ enum ClipboardProviderParser {
         let host = normalizedHost(of: url)
         let hostRules: [(domains: [String], exactHost: String?, resolve: () -> ProviderTemplate?)] = [
             (["deepseek.com"], nil, { template(id: "deepseek") }),
-            (["siliconflow.cn", "siliconflow.com"], nil, { template(id: "siliconflow") }),
-            (["dashscope.aliyuncs.com"], nil, { ProviderTemplate.dashScope }),
-            (["groq.com"], "api.groq.com", { ProviderTemplate.groq }),
             (["x.ai"], "api.x.ai", { ProviderTemplate.xai }),
-            (["moonshot.cn", "moonshot.ai"], nil, { ProviderTemplate.moonshot }),
-            (["bigmodel.cn"], nil, { ProviderTemplate.zhipu }),
-            (["openrouter.ai"], nil, { template(id: "openrouter") }),
             (["anthropic.com"], nil, { template(id: "anthropic") }),
             ([], "generativelanguage.googleapis.com", { template(id: "gemini") }),
             (["openai.com"], nil, { template(id: "openai") })

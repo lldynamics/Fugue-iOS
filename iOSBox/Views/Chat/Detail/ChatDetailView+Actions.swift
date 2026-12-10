@@ -7,6 +7,47 @@ extension ChatDetailView {
         infoAlert = ChatAlertItem(title: String(localized: "无法更新对话记录"), message: message)
     }
 
+    var canManageLinkedFriend: Bool {
+        !isLandingDraft && (conversation.canLinkAsFriend || conversation.assistanceSettings.linkedFriendName != nil)
+    }
+
+    var linkedFriendMenuTitle: String {
+        conversation.assistanceSettings.linkedFriendName == nil
+            ? String(localized: "设为好友")
+            : String(localized: "取消好友关联")
+    }
+
+    var linkedFriendMenuSymbol: String {
+        conversation.assistanceSettings.linkedFriendName == nil
+            ? "person.crop.circle.badge.plus" : "person.crop.circle.badge.minus"
+    }
+
+    func editLinkedFriend() {
+        if conversation.assistanceSettings.linkedFriendName != nil {
+            saveLinkedFriendName(nil)
+        } else {
+            friendNameDraft = Conversation.isDefaultTitle(conversation.title) ? "" : conversation.title
+            showLinkFriendAlert = true
+        }
+    }
+
+    func saveLinkedFriendName(_ name: String?) {
+        guard canManageLinkedFriend, conversation.modelContext === modelContext, !conversation.isDeleted,
+              PersistenceController.canCommitUserData(in: modelContext),
+              name == nil || LinkedConversationFriend.normalizedName(name) != nil else { return }
+        let previous = conversation.assistanceSettings
+        let previousUpdate = conversation.updatedAt
+        conversation.setLinkedFriendName(name)
+        guard previous != conversation.assistanceSettings else { return }
+        conversation.updatedAt = .now
+        do { try modelContext.save() }
+        catch {
+            conversation.assistanceSettings = previous
+            conversation.updatedAt = previousUpdate
+            presentHistoryError(error.localizedDescription)
+        }
+    }
+
     func loadDraft() { draft.load() }
 
     func saveDraft() { draft.flushForTransition() }

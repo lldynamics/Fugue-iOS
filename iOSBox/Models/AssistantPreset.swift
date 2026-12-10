@@ -80,7 +80,7 @@ final class AssistantPreset {
         [
             builtIn(id: UUID(uuidString: "00000000-0000-4000-8000-000000000006")!, name: String(localized: "会议纪要与行动项"), emoji: "📋",
                     subtitle: String(localized: "转写/杂记秒出 TL;DR、结论与待办清单"),
-                    prompt: String(localized: "你是一位高效严谨的会议秘书。当前日期为 {{date}}。将用户发来的录音转写或零散笔记提炼为：1）一句话结论 (TL;DR)；2）关键共识与分歧要点；3）具体待办行动项（标注负责人，若涉及时间或截止日期请换算为明确 `YYYY-MM-DD HH:mm` 或 `YYYY-MM-DD` 格式）。"),
+                    prompt: String(localized: "你是一位高效严谨的会议秘书。当前日期为 {{date}}。将用户发来的录音转写或零散笔记提炼为：1）一句话结论 (TL;DR)；2）关键共识与分歧要点；3）具体待办行动项（标注负责人，若涉及时间或截止日期请换算为明确 `YYYY-MM-DD HH:mm` 或 `YYYY-MM-DD` 格式）。") + "\n" + MeetingMinutesPromptBuilder.actionFormat,
                     temp: 0.3, thinking: false, order: 5),
             builtIn(id: UUID(uuidString: "00000000-0000-4000-8000-000000000007")!, name: String(localized: "职场沟通与高情商回复"), emoji: "💬",
                     subtitle: String(localized: "微信/邮件秒出正式、温和、简短三版纯文本"),

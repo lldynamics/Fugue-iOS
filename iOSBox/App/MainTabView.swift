@@ -263,6 +263,7 @@ struct MainTabView: View {
     @State private var modalSettingsDestination: PadSettingsSplitView.Destination = .overview
     @State private var pendingConversationToOpen: Conversation?
     @State private var pendingMessageRouteToOpen: ConversationMessageRoute?
+    @State private var sourceChatMissing = false
     @State private var showStartupNotice = false
     @State private var hasSyncedSpotlightOnLaunch = false
     @State private var didRestoreScenePadSpace = false
@@ -455,6 +456,9 @@ struct MainTabView: View {
                       entryRouter.pendingQuickAction = action
                   }, secondaryButton: .cancel())
         }
+        .alert("这台设备上找不到对应的原文", isPresented: $sourceChatMissing) {
+            Button("好", role: .cancel) {}
+        }
         .alert("本地存储提示", isPresented: $showStartupNotice) {
             Button("知道了", role: .cancel) {
                 PersistenceController.acknowledgePendingRebuildNotice()
@@ -504,7 +508,7 @@ struct MainTabView: View {
             scenePadSpaceRaw = navigation.padSpace.rawValue
         }
         if let messageID {
-            pendingMessageRouteToOpen = ConversationMessageRoute(conversation: conversation, messageID: messageID)
+            pendingMessageRouteToOpen = ConversationMessageRoute(conversation: conversation, messageID: messageID, requestID: UUID())
         } else {
             if syncPadSpaceStorage { pendingMessageRouteToOpen = nil }
             pendingConversationToOpen = conversation
@@ -611,6 +615,7 @@ struct MainTabView: View {
             entryRouter.conversationID = nil
             entryRouter.messageID = nil
         } else if hasPersistentStore {
+            if targetMsgID != nil { sourceChatMissing = true }
             entryRouter.conversationID = nil
             entryRouter.messageID = nil
         }

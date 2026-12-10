@@ -105,9 +105,6 @@ struct ProviderSetupKeySection: View {
     @FocusState private var keyFocused: Bool
     @State private var revealAPIKey = false
     @State private var smartPasteNote: String?
-    @State private var isAuthorizingOpenRouter = false
-    @State private var oauthErrorMessage: String?
-
     var body: some View {
         Section {
             HStack(spacing: 8) {
@@ -163,41 +160,18 @@ struct ProviderSetupKeySection: View {
                 }
             }
 
-            if draft.serviceID == ProviderTemplate.openRouter.id {
-                Button { Task { await startOpenRouterOAuth() } } label: {
-                    HStack(spacing: 6) {
-                        if isAuthorizingOpenRouter {
-                            ProgressView().controlSize(.small)
-                            Text("正在等待 OpenRouter 授权…")
-                        } else {
-                            Image(systemName: "person.badge.key.fill")
-                            Text("一键登录 OpenRouter 自动获取 Key")
-                        }
-                    }
-                    .font(.subheadline.weight(.medium))
-                }
-                .disabled(isAuthorizingOpenRouter)
-            }
-
-            if let oauthErrorMessage {
-                Text(oauthErrorMessage).font(.footnote).foregroundStyle(DS.StatusText.error)
-            }
-
             if let issuer = ProviderTemplate.mismatchedIssuer(apiKey: draft.apiKey, baseURL: draft.baseURL) {
-                ProviderKeyCorrection(issuer: issuer) {
+                ProviderKeyCorrection(issuer: issuer) { template in
                     keyFocused = false
                     smartPasteNote = nil
-                    oauthErrorMessage = nil
-                    draft = ProviderSetupDraft(template: issuer, apiKey: draft.apiKey)
+                    draft = ProviderSetupDraft(template: template, apiKey: draft.apiKey)
                 }
             }
         } header: {
             Text("API Key")
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
-                if draft.serviceID == ProviderTemplate.openRouter.id {
-                    Text("使用 OpenRouter 签发的密钥（sk-or- 开头），支持直接粘贴整段配置文本自动识别。")
-                } else if draft.serviceID == "ollama" {
+                if draft.serviceID == "ollama" {
                     Text("免鉴权的局域网服务可留空。")
                 } else if draft.serviceID == "custom_openai" {
                     Text("可直接粘贴含接口地址、协议或模型 ID 的整段配置文本自动填表。")
@@ -234,32 +208,12 @@ struct ProviderSetupKeySection: View {
         guard let raw = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty else { return }
         keyFocused = false
-        oauthErrorMessage = nil
         if !applySnippetIfDetected(raw) {
             smartPasteNote = nil
             draft.apiKey = raw
         }
     }
 
-    @MainActor
-    private func startOpenRouterOAuth() async {
-        keyFocused = false
-        oauthErrorMessage = nil
-        isAuthorizingOpenRouter = true
-        defer { isAuthorizingOpenRouter = false }
-        do {
-            let authorizedDraft = draft
-            guard ProviderSetupDraft.sameOrigin(draft.baseURL, ProviderTemplate.openRouter.baseURL) else { return }
-            let provisionedKey = try await OpenRouterOAuthCoordinator.shared.authorize()
-            guard draft == authorizedDraft, !Task.isCancelled else { return }
-            draft.apiKey = provisionedKey
-            smartPasteNote = String(localized: "已完成 OpenRouter 授权并自动填入专属 API Key。")
-        } catch OpenRouterOAuthError.cancelled {
-            return
-        } catch {
-            oauthErrorMessage = error.localizedDescription
-        }
-    }
 }
 
 struct ProviderSetupProtocolPicker: View {
@@ -275,23 +229,30 @@ struct ProviderSetupProtocolPicker: View {
 }
 
 struct ProviderKeyCorrection: View {
-    let issuer: ProviderTemplate
-    let correct: () -> Void
+    let issuer: ProviderKeyIssuer
+    let correct: (ProviderTemplate) -> Void
 
     var body: some View {
-        Button(action: correct) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("这把密钥的前缀属于 \(issuer.setupName)。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                Text("改用 \(issuer.setupName)")
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(.tint)
+        switch issuer {
+        case .custom:
+            Text("这把密钥的格式属于「\(issuer.setupName)」，不会发送给当前服务商。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        case .preset(let template):
+            Button(action: { correct(template) }) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("这把密钥的前缀属于 \(issuer.setupName)。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Text("改用 \(issuer.setupName)")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.tint)
+                }
+                .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("providerSetup.correctIssuer")
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("providerSetup.correctIssuer")
     }
 }

@@ -143,7 +143,7 @@ enum BackupPostCommitSidecarApplier {
                     do { try CoachRuntime.shared.mergeImported(incomingEnglish) }
                     catch { summary.englishCoachWriteFailed = true }
                 }
-                if let incoming = archive.blindCases, !incoming.isEmpty { _ = try? BlindLibrary.mergeImported(incoming) }
+                if let incoming = archive.blindCases, !incoming.isEmpty { try? LegacyModelEvaluations.mergeImported(incoming) }
                 if let incoming = archive.capabilityProbes, !incoming.isEmpty { CapabilityProbe.mergeImported(incoming) }
                 if let incoming = archive.mcpServers, !incoming.isEmpty {
                     MCPServerStore.shared.mergeImported(incoming)

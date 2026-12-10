@@ -207,16 +207,6 @@ struct GroupSetupSheet: View {
                 }
 
                 Section {
-                    Picker("发言调度", selection: $speakingMode) {
-                        ForEach(GroupSpeakingMode.allCases) { mode in
-                            Text(mode.displayName).tag(mode)
-                        }
-                    }
-
-                    Text(speakingMode.subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
                     Picker("表达语感", selection: $speechStyle) {
                         ForEach(GroupSpeechStyle.allCases) { style in
                             Text(style.displayName).tag(style)
@@ -270,7 +260,6 @@ struct GroupSetupSheet: View {
                 BookGroupFriendPicker(conversations: conversations, books: books, members: members) { addBookFriend($0, confirmedProgress: $1) }
             }
             .confirmationDialog("如何套用这个模板？", isPresented: Binding(get: { templateToApply != nil }, set: { if !$0 { templateToApply = nil } }), presenting: templateToApply) { template in
-                Button("只应用发言规则") { speakingMode = template.speakingMode; speechStyle = template.speechStyle }
                 Button("替换群成员与设置", role: .destructive) { applyTemplate(template) }
                 Button("取消", role: .cancel) {}
             } message: { _ in Text("替换将移除当前成员及其人物资料。保存群设置后生效。") }

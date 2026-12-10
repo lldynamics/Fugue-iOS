@@ -35,6 +35,8 @@
 	<string>用于听写、英语陪练、会议录音和实时语音。你选择云端转写时，录音会发送给配置的转写服务。开始实时通话时，麦克风音频会发送给所选的 OpenAI 或 Google Gemini 服务。</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>用于在设备本地使用 Apple 语音识别将你的口述、英语口语练习或会议录音转换为文字（支持离线本地识别时不会上传音频）。</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>用于将你勾选的会议待办存入提醒事项，并附上返回会议原文的链接。</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>用于通过面容 ID 解锁「夜奔」以保护你的私人对话与个人记忆。</string>
 	<key>NSSupportsLiveActivities</key>

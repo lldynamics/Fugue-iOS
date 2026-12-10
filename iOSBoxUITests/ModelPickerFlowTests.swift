@@ -257,8 +257,8 @@ final class ModelPickerFlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["api.openai.com · Responses API"].exists)
         service.tap()
         XCTAssertFalse(app.buttons["OpenAI Responses API"].exists)
-        selectOpenRouter(in: app)
-        XCTAssertTrue(app.staticTexts["openrouter.ai · Chat Completions"].exists)
+        selectDeepSeek(in: app)
+        XCTAssertTrue(app.staticTexts["api.deepseek.com · Chat Completions"].exists)
 
         enterSetupKey("sk-proj-fixture", in: app)
         XCTAssertFalse(app.buttons["quickSetup.verify"].isEnabled, app.debugDescription)
@@ -288,9 +288,9 @@ final class ModelPickerFlowTests: XCTestCase {
 
         app.buttons["手动添加服务商"].tap()
         app.buttons["providerSetup.service"].tap()
-        selectOpenRouter(in: app)
+        selectDeepSeek(in: app)
         app.buttons["创建"].tap()
-        XCTAssertTrue(app.navigationBars["OpenRouter"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["DeepSeek 深度求索"].waitForExistence(timeout: 5))
         let key = app.secureTextFields["provider.setup.key"]
         for _ in 0..<5 where !key.isHittable { app.swipeUp() }
         let original = key.value as? String
@@ -301,17 +301,19 @@ final class ModelPickerFlowTests: XCTestCase {
         fix.tap()
         XCTAssertTrue(app.staticTexts["api.openai.com · Responses API"].waitForExistence(timeout: 5), app.debugDescription)
         app.navigationBars["连接模型"].buttons["关闭"].tap()
-        XCTAssertTrue(app.navigationBars["OpenRouter"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["DeepSeek 深度求索"].waitForExistence(timeout: 5))
         XCTAssertEqual(key.value as? String, original)
     }
 
-    private func selectOpenRouter(in app: XCUIApplication) {
+    private func selectDeepSeek(in app: XCUIApplication) {
         let templates = app.collectionViews["providerSetup.templates"]
         XCTAssertTrue(templates.waitForExistence(timeout: 5), app.debugDescription)
-        let openRouter = templates.buttons["OpenRouter"]
-        for _ in 0..<5 where !openRouter.isHittable { templates.swipeUp() }
-        XCTAssertTrue(openRouter.isHittable, app.debugDescription)
-        openRouter.tap()
+        XCTAssertFalse(templates.staticTexts["聚合与高速推理"].exists)
+        XCTAssertFalse(templates.buttons["OpenRouter"].exists)
+        let deepSeek = templates.buttons["DeepSeek 深度求索"]
+        for _ in 0..<5 where !deepSeek.isHittable { templates.swipeUp() }
+        XCTAssertTrue(deepSeek.isHittable, app.debugDescription)
+        deepSeek.tap()
     }
 
     private func enterSetupKey(_ value: String, in app: XCUIApplication) {

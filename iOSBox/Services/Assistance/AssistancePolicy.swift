@@ -4,6 +4,7 @@ struct AssistanceSettings: Codable, Equatable {
     var studyCheckpoint: StudyCheckpoint?
     var voicePractice: PracticeLesson?
     var scopedMemoryIDs: Set<UUID>?
+    var linkedFriendName: String?
     var usePersonalMemory = false
     var automaticRouting = false
     var imageTarget: ResolvedModelTarget?
@@ -65,6 +66,7 @@ struct AssistanceSettings: Codable, Equatable {
         studyCheckpoint = try c.decodeIfPresent(StudyCheckpoint.self, forKey: .studyCheckpoint)
         voicePractice = try? c.decode(PracticeLesson.self, forKey: .voicePractice)
         scopedMemoryIDs = try c.decodeIfPresent(Set<UUID>.self, forKey: .scopedMemoryIDs)
+        linkedFriendName = LinkedConversationFriend.normalizedName(try? c.decode(String.self, forKey: .linkedFriendName))
         usePersonalMemory = try c.decodeIfPresent(Bool.self, forKey: .usePersonalMemory) ?? false
         automaticRouting = try c.decodeIfPresent(Bool.self, forKey: .automaticRouting) ?? false
         imageTarget = try c.decodeIfPresent(ResolvedModelTarget.self, forKey: .imageTarget)

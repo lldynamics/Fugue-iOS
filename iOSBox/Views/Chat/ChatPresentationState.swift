@@ -21,6 +21,7 @@ enum ChatActiveSheet: Identifiable, Equatable {
     case synthesis(UUID)
     case conversationExport
     case friendMemory
+    case scheduledTasks
 
     var id: String {
         switch self {
@@ -42,6 +43,7 @@ enum ChatActiveSheet: Identifiable, Equatable {
         case .synthesis(let groupID): return "synthesis-\(groupID.uuidString)"
         case .conversationExport: return "conversationExport"
         case .friendMemory: return "friendMemory"
+        case .scheduledTasks: return "scheduledTasks"
         }
     }
 }

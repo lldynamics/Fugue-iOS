@@ -71,8 +71,6 @@ enum ModelPricingCatalog {
             .cny("deepseek-flash", "DeepSeek Flash (¥1 / ¥4)", ["deepseek-flash"], in: 1.0, out: 4.0, read: 0.25),
             .usd("grok-4", "xAI Grok 4 / 3 ($3 / $15)", ["grok-4", "grok-3"], in: 3.0, out: 15.0, read: 0.75),
             .cny("qwen-max", "Qwen Max / Qwen3 (¥2.4 / ¥9.6)", ["qwen-max", "qwen3-max", "qwen3"], in: 2.4, out: 9.6, read: 0.6),
-            .cny("kimi-k2", "Kimi K2 (¥4 / ¥16)", ["kimi-k2", "moonshot-v1"], in: 4.0, out: 16.0, read: 1.0),
-            .cny("glm-4.5", "Zhipu GLM-4.5 / GLM-4 (¥2 / ¥8)", ["glm-4.5", "glm-4"], in: 2.0, out: 8.0, read: 0.5)
         ]
     }
 

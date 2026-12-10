@@ -108,6 +108,15 @@ final class CoachRoleplayController {
     private func resolvedTutorTarget() -> CoachTutorTarget? {
         CoachTutorClient.resolveTutorTarget(preferredID: coach.profile.preferredTargetID, providers: providers)
     }
+    var usesBeginnerVoiceLesson: Bool {
+        mode == .realtime && isDailyLesson && coach.profile.level == .a1
+    }
+    var beginnerVoiceLines: [EnglishLessonChunk] {
+        CoachTutorPrompts.beginnerVoiceLines(for: coach.activeLesson)
+    }
+    var hasRequiredBeginnerVoiceLines: Bool {
+        !usesBeginnerVoiceLesson || !beginnerVoiceLines.isEmpty
+    }
     var activeLanguage: String { freeSession?.profile.language ?? "en" }
     var activeSpeechLocale: String {
         isDailyLesson ? coach.profile.accent.localeIdentifier : CoachSpeechRuntime.speechLocaleIdentifier(for: activeLanguage)
@@ -322,7 +331,7 @@ final class CoachRoleplayController {
 
     func startRealtimeCall(provider: ProviderConfig) {
         let modelID = RealtimeModelDiscoveryPicker.resolvedModelID(for: provider)
-        guard !modelID.isEmpty, !voice.state.isRunning else { return }
+        guard !modelID.isEmpty, !voice.state.isRunning, hasRequiredBeginnerVoiceLines else { return }
         let voiceConnection = AutomaticAIRecipientPlan.Entry.connectionIdentity(for: provider)
         let microphone = LiveVoicePolicy.microphoneApproval(provider: provider, model: modelID, coaching: true)
         let voiceTransmissionCheck = provider.transmissionCheck()

@@ -113,6 +113,10 @@ struct PhoneFriendsView: View {
 
     var body: some View {
         List {
+            LinkedChatFriendsSection(conversations: conversations, matching: searchText) { id in
+                SystemEntryRouter.shared.conversationID = id
+            }
+
             PersonaDirectorySection(
                 profiles: profiles,
                 invite: { invitedProfile = $0 },
@@ -154,6 +158,7 @@ struct PhoneFriendsView: View {
                 EmptyFriendsView()
             } else if !trimmedQuery.isEmpty,
                       filteredGroupChats.isEmpty,
+                      FriendsDirectoryFilter.linkedChats(conversations, matching: trimmedQuery).isEmpty,
                       FriendsDirectoryFilter.profiles(profiles, matching: trimmedQuery).isEmpty,
                       FriendsDirectoryFilter.bookFriends(conversations, books: books, matching: trimmedQuery).isEmpty {
                 ContentUnavailableView.search(text: searchText)

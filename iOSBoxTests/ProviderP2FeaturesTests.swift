@@ -5,7 +5,7 @@ import XCTest
 
 @MainActor
 final class ProviderP2FeaturesTests: XCTestCase {
-    func testBalanceParsersCoverOpenRouterDeepSeekSiliconFlowMoonshotAndOneAPI() throws {
+    func testBalanceParsersCoverOpenRouterDeepSeekSiliconFlowAndOneAPI() throws {
         // 1. OpenRouter /credits
         let orCredits = Data(#"{"data":{"total_credits":25.0,"total_usage":7.25}}"#.utf8)
         let orSnap = try ProviderBalanceService.parseOpenRouterCredits(orCredits)
@@ -32,13 +32,7 @@ final class ProviderP2FeaturesTests: XCTestCase {
         XCTAssertEqual(sfSnap.currency, "CNY")
         XCTAssertEqual(try XCTUnwrap(sfSnap.available), 34.50, accuracy: 0.0001)
 
-        // 5. Moonshot /v1/users/me/balance
-        let msJSON = Data(#"{"data":{"available_balance":88.6,"voucher_balance":15.0,"cash_balance":73.6}}"#.utf8)
-        let msSnap = try ProviderBalanceService.parseMoonshotBalance(msJSON)
-        XCTAssertEqual(msSnap.currency, "CNY")
-        XCTAssertEqual(try XCTUnwrap(msSnap.available), 88.6, accuracy: 0.0001)
-
-        // 6. OneAPI / NewAPI /v1/dashboard/billing/*
+        // 5. OneAPI / NewAPI /v1/dashboard/billing/*
         let subJSON = Data(#"{"hard_limit_usd":50.0}"#.utf8)
         let usageJSON = Data(#"{"total_usage":1250}"#.utf8) // 1250 cents = $12.50
         let relaySnap = try ProviderBalanceService.parseOpenAICompatibleBilling(subscriptionData: subJSON, usageData: usageJSON)
@@ -54,22 +48,13 @@ final class ProviderP2FeaturesTests: XCTestCase {
         XCTAssertFalse(ProviderBalanceService.supportsBalanceQuery(protocolType: .openAICompatible, baseURL: "http://127.0.0.1:11434/v1"))
     }
 
-    func testOpenRouterPKCEAndKeyExchangeHelpers() throws {
-        let pair = OpenRouterOAuthCoordinator.generatePKCEPair()
+    func testChatGPTPKCEChallenge() {
+        let pair = ChatGPTWebAuthentication.generatePKCEPair()
         XCTAssertGreaterThanOrEqual(pair.verifier.count, 43)
         XCTAssertFalse(pair.verifier.contains("="))
         let expectedDigest = SHA256.hash(data: Data(pair.verifier.utf8))
-        XCTAssertEqual(pair.challenge, OpenRouterOAuthCoordinator.base64URLEncode(Data(expectedDigest)))
+        XCTAssertEqual(pair.challenge, ChatGPTWebAuthentication.base64URLEncode(Data(expectedDigest)))
 
-        let authURL = try XCTUnwrap(OpenRouterOAuthCoordinator.buildAuthorizationURL(challenge: pair.challenge))
-        XCTAssertEqual(authURL.host, "openrouter.ai")
-        XCTAssertTrue(authURL.absoluteString.contains("code_challenge_method=S256"))
-
-        let callback = URL(string: "iosbox://openrouter-oauth?code=auth_code_xyz123")!
-        XCTAssertEqual(OpenRouterOAuthCoordinator.extractAuthorizationCode(from: callback), "auth_code_xyz123")
-
-        let keyPayload = Data(#"{"key":"sk-or-v1-0123456789abcdef0123456789abcdef"}"#.utf8)
-        XCTAssertEqual(try OpenRouterOAuthCoordinator.parseKeyExchangeResponse(keyPayload), "sk-or-v1-0123456789abcdef0123456789abcdef")
     }
 
     func testStructuredJSONAndDeepLinkConfigImport() throws {

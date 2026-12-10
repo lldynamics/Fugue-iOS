@@ -18,6 +18,20 @@ enum WorkspaceTestContent {
     }()
 
     static func insert(in context: ModelContext) throws {
+        if ProcessInfo.processInfo.arguments.contains("-ui-test-meeting-reminders") {
+            let chat = Conversation(id: UUID(uuidString: "0BA84AA4-3E51-4461-AFDC-6659A6A62E32")!, title: "会议待办测试")
+            context.insert(chat)
+            let source = ChatMessage(id: UUID(uuidString: ProcessInfo.processInfo.environment["UI_TEST_MEETING_SOURCE"] ?? "") ?? UUID(),
+                                     role: .user, content: "会议原话：小陈下周给客户发报价。", sortIndex: 0)
+            let taskTitle = ProcessInfo.processInfo.environment["UI_TEST_MEETING_TASK"] ?? "小陈发报价"
+            let minutes = ChatMessage(id: UUID(uuidString: "9EA513E6-C94A-43D7-8F70-0CA2DF9BF67D")!,
+                                      role: .assistant, content: "## 待办事项\n- [ ] \(taskTitle) | 2027-03-12\n- [ ] 联系供应商", sortIndex: 1)
+            for message in [source, minutes] { context.insert(message); message.conversation = chat }
+            for n in 2..<30 {
+                let later = ChatMessage(role: .user, content: "其他记录 \(n)", sortIndex: n)
+                context.insert(later); later.conversation = chat
+            }
+        }
         if ProcessInfo.processInfo.arguments.contains("-ui-test-voice-practice") {
             AppPreferences.shared.moduleEnglishCoachEnabled = true
             CoachRuntime.shared.completeOnboarding(with: EnglishLearnerProfile())
@@ -347,7 +361,7 @@ enum WorkspaceTestContent {
             }
 
             // 3. SVG Artifact + Assistant Image conversation for Docked Canvas & Region Image Studio
-            let canvasChat = Conversation(title: "系统架构图与插画改图", assistantEmoji: "🎨", primaryTarget: defaultReadyTarget)
+            let canvasChat = Conversation(title: "系统架构图与插画", assistantEmoji: "🎨", primaryTarget: defaultReadyTarget)
             context.insert(canvasChat)
             let cq = ChatMessage(role: .user, content: "帮我生成一张「夜奔同步引擎」SVG 架构图，并附一张水墨山居示意图。", sortIndex: 0)
             let svgCode = """
@@ -406,7 +420,7 @@ enum WorkspaceTestContent {
             )
             let ca = ChatMessage(
                 role: .assistant,
-                content: "已为你绘制同步引擎三段式架构矢量图与水墨意境配图，可点击代码块右上角 **预览** 在右侧画布常驻查看，或点击图片下方 **选区改图** 进入双栏工作室：\n\n" + svgCode,
+                content: "已为你绘制同步引擎三段式架构矢量图与水墨意境配图，可点击代码块右上角 **预览** 在右侧画布常驻查看：\n\n" + svgCode,
                 attachments: [imgAttachment],
                 sortIndex: 1
             )

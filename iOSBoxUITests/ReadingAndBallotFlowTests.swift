@@ -745,6 +745,25 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         capture("Follow up on selected words")
     }
 
+    func testReplyDetailsAndPDFLiveInMoreMenu() throws {
+        let app = try openPhoneReply()
+        let more = app.buttons["reply.more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["reply.details"].exists)
+        XCTAssertFalse(app.buttons["reply.bookmark"].exists)
+        more.tap()
+        XCTAssertTrue(app.buttons["导出 PDF 文档"].exists)
+        XCTAssertFalse(app.buttons["导出分享长图"].exists)
+        app.buttons["回复详情"].tap()
+        let model = app.descendants(matching: .any)["reply.details.model"]
+        XCTAssertTrue(model.waitForExistence(timeout: 5), app.debugDescription)
+        let close = app.buttons["reply.details.close"]
+        if !close.isHittable { app.swipeUp() }
+        close.tap()
+        XCTAssertFalse(model.exists)
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+    }
+
     func testPhoneReplyFooterUsesActiveSelection() throws {
         let app = try openPhoneReply()
         let body = try selectWords(in: app.textViews.matching(identifier: "reply.paragraph").firstMatch)
@@ -767,13 +786,16 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         verifySelectedQuote(in: app, from: body)
     }
 
-    func testPhoneComparisonKeepsRegenerateOnAnswer() throws {
+    func testPhoneComparisonKeepsRegenerateUnderMore() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
         let app = launch(personas: true)
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "访谈笔记")).firstMatch.tap()
-        let regenerate = app.buttons.matching(identifier: "reply.regenerate").firstMatch
+        let more = app.buttons.matching(identifier: "reply.more").firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["reply.regenerate"].exists)
+        more.tap()
+        let regenerate = app.buttons["重答"]
         XCTAssertTrue(regenerate.waitForExistence(timeout: 6), app.debugDescription)
-        XCTAssertFalse(app.buttons["reply.followUp"].exists)
         XCTAssertFalse(app.buttons["chatComposer.model"].exists)
     }
 
@@ -815,8 +837,7 @@ final class ReadingAndBallotFlowTests: XCTestCase {
             app.swipeUp()
         }
         XCTAssertLessThanOrEqual(more.frame.maxY, composerTop.frame.minY, app.debugDescription)
-        let primaryAction = UIDevice.current.userInterfaceIdiom == .phone ? "reply.followUp" : "reply.regenerate"
-        for id in ["reply.copy", primaryAction, "reply.more"] {
+        for id in ["reply.copy", "reply.followUp", "reply.more"] {
             let item = app.buttons[id]
             XCTAssertTrue(item.isHittable, id)
             XCTAssertGreaterThanOrEqual(item.frame.width, 44, id)

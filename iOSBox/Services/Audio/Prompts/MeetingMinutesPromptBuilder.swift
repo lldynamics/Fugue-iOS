@@ -1,6 +1,8 @@
 import Foundation
 
 enum MeetingMinutesPromptBuilder {
+    static let actionFormat = String(localized: "在单独的待办小节用 Markdown 清单逐项列出，例如 `- [ ] 事项 | YYYY-MM-DD`。负责人写进事项。仅在原文给出期限时填写实际日期，可附 HH:mm；没有期限就省略竖线和日期。")
+
     static func buildPrompt(
         transcript: String,
         sourceLabel: String? = nil,
@@ -38,6 +40,7 @@ enum MeetingMinutesPromptBuilder {
             """)
             return """
             \(header)
+            \(actionFormat)
 
             <transcript>
             \(cleanTranscript)

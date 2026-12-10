@@ -3,11 +3,12 @@ import Foundation
 // MARK: - Learner Profile & Preferences
 
 enum EnglishProficiencyLevel: String, Codable, CaseIterable, Identifiable, Sendable {
-    case a2, b1, b2, c1
+    case a1, a2, b1, b2, c1
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .a1: String(localized: "A1 · 从零开始")
         case .a2: String(localized: "A2 · 基础开口")
         case .b1: String(localized: "B1 · 日常交流")
         case .b2: String(localized: "B2 · 职场进阶")
@@ -17,6 +18,7 @@ enum EnglishProficiencyLevel: String, Codable, CaseIterable, Identifiable, Senda
 
     var subtitle: String {
         switch self {
+        case .a1: String(localized: "从最短的日常表达开始，先看中英文，再开口跟练")
         case .a2: String(localized: "能说简单短句，希望克服开口紧张、积累高频生活表达")
         case .b1: String(localized: "能应付日常话题，但连贯度不足、时态与介词容易出错")
         case .b2: String(localized: "能阅读英文资料与开会，希望告别中式英语、表达更自然得体")
@@ -26,6 +28,7 @@ enum EnglishProficiencyLevel: String, Codable, CaseIterable, Identifiable, Senda
 
     var promptDescriptor: String {
         switch self {
+        case .a1: "CEFR A1 absolute beginner: assume only expressions already introduced; model one short, concrete phrase before asking the learner to use it"
         case .a2: "CEFR A2 (Elementary: use clear, high-frequency everyday vocabulary and short natural sentences)"
         case .b1: "CEFR B1 (Intermediate: everyday & workplace fluency, phrasal verbs, natural linking)"
         case .b2: "CEFR B2 (Upper-Intermediate: nuanced professional & social idioms, eliminating Chinglish)"

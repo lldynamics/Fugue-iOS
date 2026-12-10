@@ -640,6 +640,83 @@ extension LanguagePracticeTests {
         XCTAssertEqual(request.modelID, textTarget.modelID)
         XCTAssertEqual(request.messages.map(\.content), history.map(\.content) + ["Now summarize."])
         XCTAssertEqual(ConversationTree.activeMessages(in: chat).last?.content, "Of course.")
+
+    }
+
+    func testOrdinaryVoiceHistoryAndMemoryRestoreForAnotherModel() throws {
+        let sourceDB = try container()
+        let context = sourceDB.mainContext
+        let provider = ProviderConfig(name: "Source fixture", protocolType: .openAIResponses,
+                                      baseURL: "https://api.openai.com/v1", models: [ModelSpec(id: "text-fixture")])
+        let textTarget = provider.makeTarget(for: ModelSpec(id: "text-fixture"))
+        let voiceTarget = provider.makeTarget(for: ModelSpec(id: "voice-fixture"))
+        context.insert(provider)
+        let chat = Conversation(systemPrompt: "Coach", primaryTarget: textTarget)
+        context.insert(chat)
+        let sibling = ChatMessage(role: .user, content: "A separate branch", sortIndex: 0)
+        let current = ChatMessage(role: .user, content: "Let's talk.", sortIndex: 1)
+        for message in [sibling, current] {
+            message.conversation = chat
+            message.parentMessageID = ConversationTree.virtualRootID
+            context.insert(message)
+        }
+        chat.activeLeafMessageID = current.id
+        let enabled = PersonalMemory(content: "Explain slowly")
+        let outside = PersonalMemory(content: "Not for this chat")
+        context.insert(enabled)
+        context.insert(outside)
+        chat.assistanceSettings.usePersonalMemory = true
+        chat.assistanceSettings.scopedMemoryIDs = [enabled.id]
+        try context.save()
+        let writer = ConversationVoiceWriter(chat: chat, target: voiceTarget, context: context,
+                                              selectedMemoryIDs: [enabled.id])
+        try writer.save([
+            LiveVoiceLine(role: .user, text: "How do I start?", isFinal: true),
+            LiveVoiceLine(role: .assistant, text: "An interrupted reply", interrupted: true),
+            LiveVoiceLine(role: .assistant, text: "Say hello.", isFinal: true)
+        ], ending: true)
+
+        // The identity and history belong to the conversation, not to either voice account.
+        let portable = try BackupService.makeArchive(context: context, knowledgeStore: PresetKnowledgeStore(fileURL: nil))
+        let expectedMemoryIDs = Set([enabled.id, outside.id])
+        XCTAssertEqual(Set(try XCTUnwrap(portable.memories).map(\.id)), expectedMemoryIDs, "Archive must include all local memories")
+        let restoredDB = try container()
+        let restoredContext = restoredDB.mainContext
+        let existingChat = Conversation(title: "Keep local conversation")
+        let existingID = existingChat.id
+        restoredContext.insert(existingChat)
+        try restoredContext.save()
+        let backup = try BackupService.decode(BackupService.encode(portable))
+        guard case .full(let archive) = backup else { return XCTFail("Expected full backup") }
+        XCTAssertEqual(Set(try XCTUnwrap(archive.memories).map(\.id)), expectedMemoryIDs)
+        let summary = try BackupService.apply(backup, to: restoredContext, knowledgeStore: PresetKnowledgeStore(fileURL: nil))
+        XCTAssertEqual(summary.memories, expectedMemoryIDs.count)
+        let restoredChats = try restoredContext.fetch(FetchDescriptor<Conversation>())
+        let restored = try XCTUnwrap(restoredChats.first { $0.id == chat.id })
+        XCTAssertTrue(restoredChats.contains { $0.id == existingID })
+        XCTAssertEqual(ConversationTree.activeMessages(in: restored).map(\.id),
+                       ConversationTree.activeMessages(in: chat).map(\.id))
+
+        let replacement = ProviderConfig(name: "Replacement fixture", protocolType: .openAIResponses,
+                                         baseURL: "https://api.openai.com/v1").makeTarget(for: ModelSpec(id: "voice-other"))
+        XCTAssertFalse(restored.assistanceSettings.usePersonalMemory)
+        let storedIDs = try restoredContext.fetch(FetchDescriptor<PersonalMemory>()).map(\.id)
+        XCTAssertTrue(storedIDs.contains(enabled.id))
+        XCTAssertTrue(storedIDs.contains(outside.id))
+        XCTAssertEqual(restored.assistanceSettings.scopedMemoryIDs, [enabled.id])
+        let priorToOptIn = ConversationVoiceContext(chat: restored, target: replacement, omitMemory: false,
+                                                     selectedIDs: [enabled.id], context: restoredContext)
+        XCTAssertFalse(priorToOptIn.instructions.contains(enabled.content))
+
+        // Import restores the data, never the right to send it to a model.
+        restored.assistanceSettings.usePersonalMemory = true
+        let resumed = ConversationVoiceContext(chat: restored, target: replacement, omitMemory: false,
+                                               selectedIDs: [enabled.id], context: restoredContext)
+        XCTAssertTrue(resumed.history.map(\.text).contains("How do I start?"))
+        XCTAssertTrue(resumed.instructions.contains(enabled.content))
+        XCTAssertFalse(resumed.instructions.contains(outside.content))
+        XCTAssertFalse(resumed.history.map(\.text).contains(sibling.content))
+        XCTAssertEqual(restored.primaryTarget?.modelID, textTarget.modelID)
     }
 
     func testVoiceWriterUpdatesConversationPreviewAndIncrementalSearch() async throws {

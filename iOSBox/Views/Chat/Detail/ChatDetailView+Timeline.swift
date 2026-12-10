@@ -299,6 +299,7 @@ extension ChatDetailView {
                 case .arenaGroup(let gid, let groupMsgs):
                     ArenaComparisonGroupView(
                         groupID: gid,
+                        selectedTabID: SceneStorage("iosbox.arena.selectedTab.\(gid.uuidString)"),
                         messages: groupMsgs,
                         isGenerating: session.isGenerating,
                         searchFocus: arenaSearchFocus?.groupID == gid ? arenaSearchFocus : nil,
@@ -358,7 +359,7 @@ extension ChatDetailView {
         VStack(spacing: 0) {
             if let clearedHistory { undoClearBar(clearedHistory) }
             if let pending = session.pendingApproval { webpageApprovalBar(pending) }
-            if conversation.isGroupMode { groupDiscussionControlBar }
+            if conversation.isGroupMode { groupSpeakerStatus }
             composer(writingFirst: false)
         }
     }

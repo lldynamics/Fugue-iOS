@@ -138,7 +138,7 @@ struct PadSettingsSplitView: View {
                         Label {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("连接模型").font(.subheadline.weight(.semibold))
-                                Text("OpenAI 官方、OpenRouter 或其他服务商")
+                                Text("选择提供 API Key 的服务商")
                                     .font(.caption)
                                     .foregroundStyle(DS.Surface.inkSecondary)
                             }

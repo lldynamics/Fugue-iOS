@@ -14,7 +14,6 @@ enum MessageExportBlock: Equatable {
 
 enum MessageExportRenderer {
     static let pageRect = CGRect(x: 0, y: 0, width: 595, height: 842)
-    static let shareCardCharacterCap = 3600
     static let pdfTraitCollection = UITraitCollection(userInterfaceStyle: .light)
 
     static func pdfColor(_ color: UIColor) -> UIColor {
@@ -283,40 +282,6 @@ enum MessageExportRenderer {
         return try writeExportFile(data: data, title: title, speaker: speaker, ext: "pdf")
     }
 
-    @MainActor
-    static func writeShareCardFile(
-        title: String,
-        speaker: String,
-        date: Date = Date(),
-        markdown: String,
-        accentHex: String = "#3F6EF6",
-        colorScheme: ColorScheme = .light
-    ) throws -> URL? {
-        let capped = markdown.count > shareCardCharacterCap
-            ? String(markdown.prefix(shareCardCharacterCap)) + "\n\n…"
-            : markdown
-        let blocks = parseBlocks(from: capped)
-        guard !blocks.isEmpty else { return nil }
-
-        let cardView = SingleMessageShareCardView(
-            title: title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? String(localized: "夜奔 · 精选回复")
-                : title,
-            speaker: speaker,
-            dateText: formatExportDate(date),
-            accentHex: accentHex,
-            blocks: blocks
-        )
-        .environment(\.colorScheme, colorScheme)
-
-        let renderer = ImageRenderer(content: cardView)
-        renderer.scale = 2.0
-        guard let image = renderer.uiImage, let data = image.pngData() else {
-            return nil
-        }
-        return try writeExportFile(data: data, title: title, speaker: speaker, ext: "png")
-    }
-
     // MARK: - Helpers
 
     private static func formatExportDate(_ date: Date) -> String {
@@ -486,130 +451,5 @@ enum MessageExportRenderer {
     private static func cleanInline(_ raw: String) -> String {
         let formatted = PlainTextFormatter.format(raw)
         return formatted.isEmpty ? raw : formatted
-    }
-}
-
-private struct SingleMessageShareCardView: View {
-    let title: String
-    let speaker: String
-    let dateText: String
-    let accentHex: String
-    let blocks: [MessageExportBlock]
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        let isDark = colorScheme == .dark
-        let paperBg = isDark
-            ? Color(red: 0.067, green: 0.075, blue: 0.094)
-            : Color(red: 0.980, green: 0.969, blue: 0.941)
-        let subtleBg = isDark
-            ? Color(red: 0.102, green: 0.114, blue: 0.141)
-            : Color(red: 0.945, green: 0.929, blue: 0.894)
-        let vermilion = isDark
-            ? Color(red: 0.886, green: 0.494, blue: 0.369)
-            : Color(red: 0.737, green: 0.243, blue: 0.141)
-        let accent = accentHex.isEmpty ? vermilion : Color(hex: accentHex)
-        let border = isDark ? Color.white.opacity(0.11) : Color.black.opacity(0.09)
-
-        VStack(alignment: .leading, spacing: 15) {
-            HStack(alignment: .center, spacing: 10) {
-                FugueSealMark(character: "奔", size: 28, theme: .vermilion)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.system(size: 16.5, weight: .bold, design: .serif))
-                        .foregroundStyle(.primary)
-                        .lineLimit(2)
-                    Text([speaker, dateText].filter { !$0.isEmpty }.joined(separator: " · "))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
-
-            Divider().overlay(border)
-
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                    switch block {
-                    case .heading(let level, let text):
-                        Text(text)
-                            .font(.system(size: level == 1 ? 17 : (level == 2 ? 15.5 : 14.5), weight: .bold, design: .serif))
-                            .foregroundStyle(.primary)
-                            .padding(.top, 2)
-                    case .paragraph(let text):
-                        Text(text)
-                            .font(.system(size: 14.5, design: .serif))
-                            .foregroundStyle(.primary)
-                            .lineSpacing(5)
-                    case .bullet(let marker, let text):
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text(marker)
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(accent)
-                            Text(text)
-                                .font(.system(size: 14.5, design: .serif))
-                                .foregroundStyle(.primary)
-                                .lineSpacing(4.5)
-                        }
-                    case .quote(let text):
-                        cardBlockBox(subtleBg: subtleBg) {
-                            HStack(alignment: .top, spacing: 8) {
-                                RoundedRectangle(cornerRadius: 2)
-                                    .fill(vermilion.opacity(0.8))
-                                    .frame(width: 3)
-                                Text(text)
-                                    .font(.system(size: 13.5, design: .serif))
-                                    .foregroundStyle(.secondary)
-                                    .lineSpacing(4)
-                            }
-                        }
-                    case .codeBlock(let language, let code):
-                        cardBlockBox(subtleBg: subtleBg, border: border) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                if !language.isEmpty {
-                                    Text(language.uppercased())
-                                        .font(.caption2.monospaced().weight(.semibold))
-                                        .foregroundStyle(.secondary)
-                                }
-                                Text(code)
-                                    .font(.system(size: 12, design: .monospaced))
-                                    .foregroundStyle(.primary)
-                            }
-                        }
-                    case .divider:
-                        Divider().overlay(border).padding(.vertical, 2)
-                    }
-                }
-            }
-
-            Divider().overlay(border)
-
-            HStack(spacing: 8) {
-                FugueSealMark(character: "夜", size: 16, theme: .vermilion)
-                Text("夜奔 (Fugue) · 本地直连 AI 书笺")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                Spacer()
-            }
-        }
-        .padding(24)
-        .frame(width: 440, alignment: .leading)
-        .background(paperBg)
-        .overlay(alignment: .top) {
-            Rectangle().fill(vermilion).frame(height: 3.5)
-        }
-    }
-
-    private func cardBlockBox<Content: View>(subtleBg: Color, border: Color? = nil, @ViewBuilder content: () -> Content) -> some View {
-        content()
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(subtleBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay {
-                if let border {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(border, lineWidth: 1)
-                }
-            }
     }
 }

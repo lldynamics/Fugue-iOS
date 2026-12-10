@@ -94,6 +94,8 @@ final class SystemEntryRouter {
             return true
         }
         switch link {
+        case .meetingSource(let chat, let message):
+            routeSpotlight(conversationID: chat, messageID: message)
         case .conversation(let id):
             messageID = nil
             conversationID = id

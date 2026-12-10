@@ -153,7 +153,7 @@ struct ProviderListView: View {
                 Label {
                     VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
                         Text("连接模型").font(.headline)
-                        Text("OpenAI 官方、OpenRouter 或其他服务商")
+                        Text("选择提供 API Key 的服务商")
                             .font(.subheadline).foregroundStyle(Color(uiColor: .label))
                     }
                 } icon: {

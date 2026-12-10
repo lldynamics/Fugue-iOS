@@ -100,7 +100,7 @@ enum ContextWindowCatalog {
         if raw.contains("grok") {
             return 131_072
         }
-        if raw.contains("gpt-4o") || raw.contains("gpt-4-turbo") || raw.contains("deepseek") || raw.contains("qwen") || raw.contains("llama-3") || raw.contains("llama-4") || raw.contains("glm-4") || raw.contains("moonshot") || raw.contains("kimi") {
+        if raw.contains("gpt-4o") || raw.contains("gpt-4-turbo") || raw.contains("deepseek") || raw.contains("qwen") || raw.contains("llama-3") || raw.contains("llama-4") {
             return 128_000
         }
         if raw.contains("gpt-3.5") {

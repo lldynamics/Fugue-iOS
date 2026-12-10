@@ -95,7 +95,6 @@ jobs:
 
           forbidden_keys = {
               "NSCalendarsWriteOnlyAccessUsageDescription",
-              "NSRemindersFullAccessUsageDescription",
           }
           present_forbidden = forbidden_keys.intersection(info["strings"].keys())
           assert not present_forbidden, f"Deprecated InfoPlist keys still present: {present_forbidden}"

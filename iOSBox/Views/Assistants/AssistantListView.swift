@@ -131,6 +131,7 @@ struct AssistantListView: View {
                                 EmptyFriendsView()
                                     .listRowBackground(Color.clear)
                             }
+                            LinkedChatFriendsSection(conversations: conversations) { id in openConversationInCurrentWindow(id) }
                             PersonaDirectorySection(
                                 profiles: profiles,
                                 invite: { invitedProfile = $0 },

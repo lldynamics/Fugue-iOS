@@ -156,7 +156,7 @@ final class ChatGPTConnectionTests: XCTestCase {
         let der = try XCTUnwrap(SecKeyCopyExternalRepresentation(publicKey, nil) as Data?)
         // PKCS#1 DER sequence containing a 2048-bit positive integer and public exponent 65537.
         let modulus = der.dropFirst(9).prefix(256)
-        let encode = OpenRouterOAuthCoordinator.base64URLEncode
+        let encode = ChatGPTWebAuthentication.base64URLEncode
         let jwks = try JSONSerialization.data(withJSONObject: ["keys": [["kty":"RSA", "kid":"test", "n": encode(Data(modulus)), "e":"AQAB"]]])
         let header = encode(Data(#"{"alg":"RS256","kid":"test"}"#.utf8))
         let claims = encode(Data(#"{"iss":"https://auth.openai.com","sub":"subject","iat":1000,"exp":2000,"aud":"oaiapp_A","nonce":"n"}"#.utf8))

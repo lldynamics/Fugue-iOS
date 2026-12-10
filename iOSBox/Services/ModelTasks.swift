@@ -14,6 +14,7 @@ struct ModelTaskOutput {
     var text = ""
     var calls: [LLMToolCall] = []
     var images: [MessageAttachment] = []
+    var groundingSources: [URL] = []
 }
 
 enum ModelTaskJSON {
@@ -52,8 +53,8 @@ struct TaskModel: Identifiable {
     }
 
     func run(_ instruction: String, input: String, attachments: [MessageAttachment] = [],
-             tools: [LLMToolDefinition] = [], schema: String? = nil, image: Bool = false,
-             limit: Int = 2048, enablePromptCaching: Bool = false,
+             tools: [LLMToolDefinition] = [], schema: String? = nil,
+             limit: Int = 2048, enablePromptCaching: Bool = false, enableNativeSearch: Bool = false,
              conversationID: UUID = UUID(), kind: RequestKind = .modelTask,
              authorization: (@MainActor @Sendable () throws -> Void)? = nil,
              onOutputSize: ((Int) -> Void)? = nil) async throws -> ModelTaskOutput {
@@ -69,9 +70,9 @@ struct TaskModel: Identifiable {
             customHeaders: provider.resolvedCustomHeaders, modelID: spec.id, supportsReasoning: spec.supportsReasoning,
             systemPrompt: instruction, messages: [.init(role: .user, content: input, attachments: attachments)],
             temperature: nil, topP: 1, maxOutputTokens: limit, enableThinking: false, thinkingBudgetTokens: 0,
-            enablePromptCaching: enablePromptCaching, idleTimeoutSeconds: provider.customIdleTimeout, tools: tools)
+            enablePromptCaching: enablePromptCaching, enableNativeSearch: enableNativeSearch,
+            idleTimeoutSeconds: provider.customIdleTimeout, tools: tools)
         request.outputSchema = schema
-        request.wantsImage = image
         request.chatGPTPlanToken = provider.planToken
         request.validateBeforeSending = check
         var record = RequestRecord(target: provider.makeTarget(for: spec), spec: spec, conversationID: conversationID, messageID: UUID(), kind: kind)
@@ -104,6 +105,11 @@ struct TaskModel: Identifiable {
                         throw LLMError.unavailableTool
                     }
                     output.calls.append(call)
+                case .groundingSource(_, let raw) where enableNativeSearch:
+                    if let source = ScheduledNativeSearch.trustedSource(raw), output.groundingSources.count < 8,
+                       !output.groundingSources.contains(source) {
+                        output.groundingSources.append(source)
+                    }
                 case .attachmentDelta(let attachment):
                     guard output.images.count < 8 else {
                         throw LLMError.interruptedStream
@@ -117,6 +123,7 @@ struct TaskModel: Identifiable {
             }
             try Task.checkCancellation()
             guard !output.text.isEmpty || !output.calls.isEmpty || !output.images.isEmpty else { throw LLMError.emptyResponse }
+            if enableNativeSearch && output.groundingSources.isEmpty { throw ScheduledGroupError.noGrounding }
             record.finish(.succeeded, elapsedMs: elapsed())
             try context.save()
             if let cost = record.estimatedCost, let currency = record.chargeCurrency { output.cost = RequestLedger.costText(cost, currency: currency) }

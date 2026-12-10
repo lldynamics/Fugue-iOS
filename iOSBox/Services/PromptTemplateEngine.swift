@@ -165,7 +165,7 @@ struct SlashPromptCommand: Identifiable {
                 title: String(localized: "会议纪要与待办"),
                 subtitle: String(localized: "提炼讨论结论与带明确日期的行动项"),
                 symbol: "list.clipboard",
-                templatePrefix: String(localized: "请将以下内容整理为结构化会议纪要（一句话结论、关键讨论、待办行动项与明确 `YYYY-MM-DD HH:mm` 日期）：\n\n")
+                templatePrefix: String(localized: "请将以下内容整理为结构化会议纪要（一句话结论、关键讨论、待办行动项与明确 `YYYY-MM-DD HH:mm` 日期）：\n\n") + MeetingMinutesPromptBuilder.actionFormat + "\n\n"
             ),
             SlashPromptCommand(
                 id: "tactful-reply", command: "/reply",

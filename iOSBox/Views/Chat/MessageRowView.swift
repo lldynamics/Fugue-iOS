@@ -15,7 +15,6 @@ struct MessageRowView: View {
 
     struct WorkshopLaunch: Identifiable {
         let id = UUID()
-        let mode: LabMode
         let text: String
     }
     struct ClaimLaunch: Identifiable {
@@ -24,7 +23,7 @@ struct MessageRowView: View {
         let version: ClaimCheckRecord.Version
     }
     @State var workshop: WorkshopLaunch?
-    @State var editingImage: MessageAttachment?
+    @State var showsMeetingReminders = false
     @State var checkingClaim: ClaimLaunch?
     @State var copiedToastText: String?
     @State var copyToastToken = UUID()
@@ -37,7 +36,7 @@ struct MessageRowView: View {
     @State var showTextSelectionSheet = false
     @State var pendingSelectedQuote: String?
     @State var inlineSelection = ReplyTextSelection()
-    @State var showExpandedMetrics = false
+    @State var showReplyDetails = false
     @State var editDraftText = ""
     @State var speech = SpeechService.shared
     @State var preferences = AppPreferences.shared

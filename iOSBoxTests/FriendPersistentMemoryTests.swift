@@ -29,6 +29,57 @@ private final class FriendMemoryRequestRecorder: @unchecked Sendable {
 @Suite("Friend Persistent Memory Regression Tests", .serialized)
 @MainActor
 struct FriendPersistentMemoryTests {
+    @Test("Linked friend opens the original chat and does not alter memory or branch history")
+    func linkedChatFriendRetainsIdentityAndBranch() throws {
+        let database = try makeInMemoryContainer()
+        let context = database.mainContext
+        let conversation = Conversation(title: "Bitcoin watch")
+        let question = ChatMessage(role: .user, content: "A synthetic question", sortIndex: 0)
+        let active = ChatMessage(role: .assistant, content: "Active branch", sortIndex: 1)
+        let alternative = ChatMessage(role: .assistant, content: "Alternative branch", sortIndex: 2)
+        let id = conversation.id
+        let memoryID = UUID()
+        context.insert(conversation)
+        for message in [question, active, alternative] {
+            context.insert(message)
+            message.conversation = conversation
+        }
+        active.parentMessageID = question.id
+        alternative.parentMessageID = question.id
+        conversation.activeLeafMessageID = active.id
+        conversation.assistanceSettings.scopedMemoryIDs = [memoryID]
+        let grantEpoch = conversation.memoryAuthorizationEpoch
+        conversation.setLinkedFriendName("  Market assistant  ")
+        try context.save()
+
+        #expect(FriendsDirectoryFilter.linkedChats([conversation], matching: "Market").map(\.id) == [id])
+        #expect(FriendsDirectoryFilter.linkedChats([conversation], matching: "Bitcoin").map(\.id) == [id])
+        #expect(FriendsDirectoryFilter.linkedChats([conversation], matching: "No match").isEmpty)
+        #expect(conversation.assistanceSettings.scopedMemoryIDs == [memoryID])
+        #expect(!conversation.assistanceSettings.usePersonalMemory)
+        #expect(conversation.memoryAuthorizationEpoch == grantEpoch)
+        #expect(FriendMemorySubject.subjects(in: conversation).isEmpty)
+
+        let data = try JSONEncoder().encode(BackupExportBuilder.snapshot(conversation, forExport: true))
+        let roundTrip = try JSONDecoder().decode(ConversationBackup.self, from: data)
+        #expect(roundTrip.id == id)
+        #expect(roundTrip.activeLeafMessageID == active.id)
+        #expect(roundTrip.assistanceSettings?.linkedFriendName == "Market assistant")
+        #expect(roundTrip.messages.count == 3)
+        #expect(try JSONDecoder().decode(AssistanceSettings.self, from: Data("{}".utf8)).linkedFriendName == nil)
+
+        let fork = ConversationMutator(sessionStore: .init()).forkConversation(upTo: active, in: conversation, context: context)
+        #expect(fork.id != id)
+        #expect(fork.linkedFriendName == nil)
+        conversation.setLinkedFriendName(nil)
+        try context.save()
+        #expect(conversation.linkedFriendName == nil)
+        #expect(conversation.id == id)
+        #expect(conversation.activeLeafMessageID == active.id)
+        #expect(Set(conversation.messages.map(\.id)) == Set([question.id, active.id, alternative.id]))
+        #expect(conversation.assistanceSettings.scopedMemoryIDs == [memoryID])
+    }
+
     private func makeInMemoryContainer() throws -> ModelContainer {
         let schema = Schema(versionedSchema: CurrentSchema.self)
         let config = ModelConfiguration(isStoredInMemoryOnly: true)

@@ -49,7 +49,6 @@ SHIPPED_TARGET_BUILDS = (
 # Deprecated permission keys that must never reappear in InfoPlist.xcstrings.
 FORBIDDEN_INFO_PLIST_KEYS = {
     "NSCalendarsWriteOnlyAccessUsageDescription",
-    "NSRemindersFullAccessUsageDescription",
 }
 
 

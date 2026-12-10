@@ -30,8 +30,8 @@ final class PhoneInboxFlowTests: XCTestCase {
         chat.tap()
 
         let secondTab = app.buttons["演示乙"]
-        let firstAnswer = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "按问题整理。")).firstMatch
-        let secondAnswer = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "按主题整理。")).firstMatch
+        let firstAnswer = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@ OR (identifier == %@ AND value BEGINSWITH %@)", "按问题整理。", "reply.paragraph", "按问题整理。")).firstMatch
+        let secondAnswer = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@ OR (identifier == %@ AND value BEGINSWITH %@)", "按主题整理。", "reply.paragraph", "按主题整理。")).firstMatch
         XCTAssertTrue(secondTab.waitForExistence(timeout: 5))
         secondTab.tap()
         XCTAssertTrue(secondAnswer.waitForExistence(timeout: 5))
@@ -62,8 +62,8 @@ final class PhoneInboxFlowTests: XCTestCase {
         app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "访谈笔记对比")).firstMatch.tap()
         let selectedTab = app.buttons["演示乙"]
         selectedTab.tap()
-        let first = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "按问题整理。")).firstMatch
-        let second = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "按主题整理。")).firstMatch
+        let first = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@ OR (identifier == %@ AND value BEGINSWITH %@)", "按问题整理。", "reply.paragraph", "按问题整理。")).firstMatch
+        let second = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@ OR (identifier == %@ AND value BEGINSWITH %@)", "按主题整理。", "reply.paragraph", "按主题整理。")).firstMatch
         XCTAssertTrue(second.exists)
         XCTAssertFalse(first.exists)
         print("Duo comparison awaiting open")
@@ -141,24 +141,25 @@ final class PhoneInboxFlowTests: XCTestCase {
         XCTAssertEqual(input.value as? String, original)
     }
 
-    func testGroupActionsPreviewBudgetAndCancelWithoutCreatingAnotherTurn() throws {
+    func testGroupComposerKeepsBudgetReviewWithoutHostControls() throws {
         let app = try launch(["-ui-test-personas", "-ui-test-model-details", "-ui-test-group-cost",
                               "-iosbox.pref.monthlyBudgetLimit", "1", "-iosbox.pref.monthlyBudgetCurrency", "USD"])
         let chat = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "费用确认圆桌")).firstMatch
         XCTAssertTrue(chat.waitForExistence(timeout: 5))
         chat.tap()
-        for title in ["继续聊一轮", "发起表决"] {
-            let action = app.buttons[title]
-            XCTAssertTrue(action.waitForExistence(timeout: 5), app.debugDescription)
-            action.tap()
-            let review = app.navigationBars["发送前确认"]
-            XCTAssertTrue(review.waitForExistence(timeout: 5), app.debugDescription)
-            XCTAssertTrue(app.staticTexts["sendReview.budget"].waitForExistence(timeout: 4))
-            if title == "发起表决" {
-                XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "本次最多 2 轮发言")).firstMatch.exists)
-            }
-            review.buttons["取消"].tap()
+        let input = app.descendants(matching: .any).matching(identifier: "chatComposer.input").firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        for title in ["继续聊一轮", "发起表决", "总结纪要"] {
+            XCTAssertFalse(app.buttons[title].exists)
         }
+        input.tap()
+        input.typeText("Discuss this")
+        app.buttons["chatComposer.send"].tap()
+        let review = app.navigationBars["发送前确认"]
+        XCTAssertTrue(review.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["sendReview.budget"].exists)
+        review.buttons["取消"].tap()
+        XCTAssertEqual(input.value as? String, "Discuss this")
     }
 
     func testBatchExportPreviewsBeforeShowingShareAction() throws {

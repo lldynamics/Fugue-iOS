@@ -4,7 +4,7 @@ import SwiftUI
 struct EmptyFriendsView: View {
     static func isNeeded(profiles: [PersonaProfile], conversations: [Conversation], showsGroupChat: Bool) -> Bool {
         profiles.isEmpty && !conversations.contains { chat in
-            (showsGroupChat && chat.isGroupMode) || chat.activeBookFriend != nil
+            (showsGroupChat && chat.isGroupMode) || chat.activeBookFriend != nil || chat.linkedFriendName != nil
         }
     }
 
@@ -27,6 +27,26 @@ func friendDirectorySection<Item: Identifiable, Row: View>(
     if !items.isEmpty {
         Section(title) {
             ForEach(items, content: row)
+        }
+    }
+}
+
+struct LinkedChatFriendsSection: View {
+    let conversations: [Conversation]
+    var matching = ""
+    let onOpen: (UUID) -> Void
+
+    var body: some View {
+        friendDirectorySection("对话好友", items: FriendsDirectoryFilter.linkedChats(conversations, matching: matching)) { chat in
+            Button { onOpen(chat.id) } label: {
+                PhoneWorkspaceRow(
+                    title: chat.linkedFriendName ?? chat.title,
+                    subtitle: String(localized: "继续原对话"),
+                    symbol: "person.crop.circle"
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("friends.linkedConversation")
         }
     }
 }
@@ -84,6 +104,14 @@ struct FriendsAddMenu: View {
 }
 
 enum FriendsDirectoryFilter {
+    static func linkedChats(_ conversations: [Conversation], matching query: String) -> [Conversation] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return conversations.filter { chat in
+            guard let name = chat.linkedFriendName else { return false }
+            return trimmed.isEmpty || name.localizedStandardContains(trimmed) || chat.title.localizedStandardContains(trimmed)
+        }
+    }
+
     static func profiles(_ profiles: [PersonaProfile], matching query: String) -> [PersonaProfile] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return profiles }

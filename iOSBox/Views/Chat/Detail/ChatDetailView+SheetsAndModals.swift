@@ -92,6 +92,17 @@ extension ChatDetailView {
             .presentationDetents([.large])
             .presentationSizing(.page)
 
+        case .scheduledTasks:
+            NavigationStack {
+                ScheduledGroupsSettings(destinationConversationID: conversation.id, destinationTitle: conversation.title)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("完成") { dismissActiveSheet() }
+                        }
+                    }
+            }
+            .presentationSizing(.page)
+
         case .settings:
             ChatSettingsSheet(conversation: conversation)
                 .presentationDetents(adaptiveSheetDetents)

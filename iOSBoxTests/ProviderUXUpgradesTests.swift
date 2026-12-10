@@ -6,20 +6,20 @@ import XCTest
 final class ProviderUXUpgradesTests: XCTestCase {
     func testExpandedIssuerDetectionCoversMajorOfficialProvidersAndSkipsCustomRelays() {
         let openAIURL = ProviderTemplate.openAIResponses.baseURL
-        let routerURL = ProviderTemplate.openRouter.baseURL
+        let routerURL = "https://openrouter.ai/api/v1"
         let deepseekURL = "https://api.deepseek.com/v1"
 
-        XCTAssertEqual(ProviderTemplate.mismatchedIssuer(apiKey: "sk-ant-api03-1234567890abcdef", baseURL: openAIURL)?.id, "anthropic")
-        XCTAssertEqual(ProviderTemplate.mismatchedIssuer(apiKey: "AIzaSyD1234567890abcdefghijkLMN", baseURL: openAIURL)?.id, "gemini")
-        XCTAssertEqual(ProviderTemplate.mismatchedIssuer(apiKey: "gsk_0123456789abcdefghijklmnop", baseURL: openAIURL)?.id, "groq")
-        XCTAssertEqual(ProviderTemplate.mismatchedIssuer(apiKey: "xai-0123456789abcdefghijklmnop", baseURL: deepseekURL)?.id, "xai")
-        XCTAssertEqual(ProviderTemplate.mismatchedIssuer(apiKey: "sk-or-v1-0123456789abcdef0123456789abcdef", baseURL: deepseekURL)?.id, "openrouter")
-        XCTAssertEqual(ProviderTemplate.mismatchedIssuer(apiKey: "sk-proj-offlinefixture", baseURL: routerURL)?.id, "openai_responses")
+        XCTAssertEqual(ProviderTemplate.mismatchedIssuer(apiKey: "sk-ant-api03-1234567890abcdef", baseURL: openAIURL)?.setupName, "Anthropic Claude")
+        XCTAssertEqual(ProviderTemplate.mismatchedIssuer(apiKey: "AIzaSyD1234567890abcdefghijkLMN", baseURL: openAIURL)?.setupName, "Google Gemini")
+        XCTAssertEqual(ProviderTemplate.mismatchedIssuer(apiKey: "gsk_0123456789abcdefghijklmnop", baseURL: openAIURL)?.setupName, "Groq")
+        XCTAssertEqual(ProviderTemplate.mismatchedIssuer(apiKey: "xai-0123456789abcdefghijklmnop", baseURL: deepseekURL)?.setupName, "xAI Grok")
+        XCTAssertEqual(ProviderTemplate.mismatchedIssuer(apiKey: "sk-or-v1-0123456789abcdef0123456789abcdef", baseURL: deepseekURL)?.setupName, "OpenRouter")
+        XCTAssertEqual(ProviderTemplate.mismatchedIssuer(apiKey: "sk-proj-offlinefixture", baseURL: routerURL)?.setupName, ProviderTemplate.openAIResponses.setupName)
 
         // Matching official endpoints return nil.
         XCTAssertNil(ProviderTemplate.mismatchedIssuer(apiKey: "sk-ant-api03-1234567890abcdef", baseURL: "https://api.anthropic.com/v1"))
         XCTAssertNil(ProviderTemplate.mismatchedIssuer(apiKey: "AIzaSyD1234567890abcdefghijkLMN", baseURL: "https://generativelanguage.googleapis.com/v1beta"))
-        XCTAssertNil(ProviderTemplate.mismatchedIssuer(apiKey: "gsk_0123456789abcdefghijklmnop", baseURL: ProviderTemplate.groq.baseURL))
+        XCTAssertNil(ProviderTemplate.mismatchedIssuer(apiKey: "gsk_0123456789abcdefghijklmnop", baseURL: "https://api.groq.com/openai/v1"))
 
         // Custom relays must never trigger false-positive issuer blocks.
         XCTAssertNil(ProviderTemplate.mismatchedIssuer(apiKey: "sk-ant-api03-1234567890abcdef", baseURL: "https://my-relay.example.org/v1"))
@@ -32,16 +32,61 @@ final class ProviderUXUpgradesTests: XCTestCase {
         XCTAssertTrue(ClipboardProviderParser.looksLikeMultiFieldSnippet("url: https://open.bigmodel.cn/api/paas/v4\nkey: tok-1234567890abcdef1234"))
 
         let dashscope = ClipboardProviderParser.parse("https://dashscope.aliyuncs.com/compatible-mode/v1\nAPI_KEY=sk-1234567890abcdef1234")
-        XCTAssertEqual(dashscope?.templateID, "dashscope")
+        XCTAssertEqual(dashscope?.templateID, "custom_openai")
         XCTAssertEqual(dashscope?.apiKey, "sk-1234567890abcdef1234")
 
         let xai = ClipboardProviderParser.parse("xai-1234567890abcdefghijklmnop")
         XCTAssertEqual(xai?.templateID, "xai")
         XCTAssertEqual(xai?.baseURL, "https://api.x.ai/v1")
 
-        // Every official/aggregator built-in template provides a console URL.
+        // Every official built-in template provides a console URL.
         for tpl in ProviderTemplate.setupChoices where tpl.category != .localAndCustom {
             XCTAssertNotNil(tpl.keyConsoleURL, "Missing keyConsoleURL for \(tpl.id)")
+        }
+    }
+
+    func testRemovedProviderPresetsFallBackToCustomAndPreserveSavedModels() throws {
+        let endpoints = [
+            ("moonshot", "https://api.moonshot.cn/v1", "kimi-k2"),
+            ("zhipu", "https://open.bigmodel.cn/api/paas/v4", "glm-4.5")
+        ]
+        for (id, url, modelID) in endpoints {
+            XCTAssertFalse(ProviderTemplate.setupChoices.contains { $0.id == id })
+            let candidate = try XCTUnwrap(ClipboardProviderParser.parse(url))
+            XCTAssertEqual(candidate.templateID, "custom_openai")
+            XCTAssertEqual(candidate.baseURL, url)
+            XCTAssertTrue(candidate.suggestedModels.isEmpty)
+            XCTAssertFalse(ProviderBalanceService.supportsBalanceQuery(protocolType: .openAICompatible, baseURL: url))
+
+            let model = ModelSpec(id: modelID)
+            XCTAssertNil(ModelPricingCatalog.pricingForBackfill(model, baseURL: url))
+            let saved = ProviderConfig(name: id, protocolType: .openAICompatible, baseURL: url, models: [model])
+            DataSeeder.updateStarterModels(in: saved)
+            XCTAssertEqual(saved.models, [model])
+        }
+    }
+
+    func testFormerAggregatorEndpointsUseCustomSetupAndKeepSavedModels() throws {
+        let endpoints = [
+            ("https://openrouter.ai/api/v1", "sk-or-v1-0123456789abcdef0123456789abcdef"),
+            ("https://api.groq.com/openai/v1", "gsk_0123456789abcdefghijklmnop"),
+            ("https://dashscope.aliyuncs.com/compatible-mode/v1", "sk-fixture1234567890abcdef"),
+            ("https://api.siliconflow.cn/v1", "sk-fixture1234567890abcdef")
+        ]
+        XCTAssertEqual(ProviderTemplate.Category.allCases, [.official, .localAndCustom])
+        for (url, key) in endpoints {
+            XCTAssertFalse(ProviderTemplate.setupChoices.contains { $0.baseURL == url })
+            let candidate = try XCTUnwrap(ClipboardProviderParser.parse("\(url)\nAPI_KEY=\(key)"))
+            var draft = ProviderSetupDraft()
+            draft.apply(candidate)
+            XCTAssertEqual(draft.serviceID, "custom_openai")
+            XCTAssertEqual(draft.baseURL, url)
+            XCTAssertEqual(draft.apiKey, key)
+            XCTAssertTrue(draft.suggestedModels.isEmpty)
+            let model = ModelSpec(id: "saved-model")
+            let saved = ProviderConfig(name: "Saved", protocolType: .openAICompatible, baseURL: url, models: [model])
+            DataSeeder.updateStarterModels(in: saved)
+            XCTAssertEqual(saved.models, [model])
         }
     }
 
@@ -66,7 +111,7 @@ final class ProviderUXUpgradesTests: XCTestCase {
 
         let container = try ModelContainer(for: ProviderConfig.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
         let context = container.mainContext
-        var draft = ProviderSetupDraft(template: .groq, apiKey: "gsk_fixture1234567890abcdef")
+        var draft = ProviderSetupDraft()
         draft.baseURL = "http://localhost:11434/v1"
         let verified = VerifiedProviderConnection(
             draft: draft,

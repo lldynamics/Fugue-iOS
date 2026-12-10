@@ -227,6 +227,9 @@ struct SettingsDetailPanel: View {
                 Text("导出与恢复备份")
             } footer: {
                 Text("导入会补回缺失的对话、附件与分支，并保留本机已有配置。普通备份会省略密钥、敏感请求头及自定义路径地址；使用「加密导出完整备份」时才会以密码加密包含 API Key 与完整连接地址。")
+                Text("导入会保留备份中的个人记忆。新恢复的对话默认不把记忆发给模型；需要时，在该对话的「系统提示词与参数」中重新开启和选择。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
         }
         .scrollContentBackground(.hidden)

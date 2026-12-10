@@ -157,7 +157,6 @@ extension MessageRowView {
         .sheet(item: $previewDocument) { doc in
             SentDocumentPreviewSheet(attachment: doc)
         }
-        .sheet(item: $workshop) { item in NavigationStack { ModelWorkshop(mode: item.mode, initialAttachments: message.attachments, input: item.text) } }
         .sheet(isPresented: $showEditSheet) {
             NavigationStack {
                 VStack(spacing: DS.Spacing.md) {
@@ -278,13 +277,17 @@ extension MessageRowView {
                                 .hoverEffect(.highlight)
                                 .draggable(Image(uiImage: uiImg))
                                 .accessibilityLabel("查看图片 \(att.fileName)")
-                                if message.role == .assistant {
-                                    Button("选区改图") { editingImage = att }
-                                        .font(.caption)
-                                        .buttonStyle(.bordered)
-                                        .controlSize(.small)
-                                        .frame(minHeight: 44)
-                                        .accessibilityIdentifier("attachment.editRegion")
+                                if let versions = att.editedVersions, !versions.isEmpty {
+                                    Menu("历史版本") {
+                                        ForEach(versions) { version in
+                                            Button(version.instruction) {
+                                                if let data = version.hydratedPNG(from: .shared),
+                                                   let image = UIImage(data: data) {
+                                                    previewImage = IdentifiableImage(image: image)
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

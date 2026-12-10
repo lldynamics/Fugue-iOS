@@ -105,10 +105,22 @@ struct ProviderSetupDraft: Equatable, Identifiable {
     }
 }
 
+enum ProviderKeyIssuer {
+    case preset(ProviderTemplate)
+    case custom(String)
+
+    var setupName: String {
+        switch self {
+        case .preset(let template): return template.setupName
+        case .custom(let name): return name
+        }
+    }
+}
+
 extension ProviderTemplate {
     // Protocol variants of the same service belong in advanced settings.
-    static let setupChoices = [openAIResponses, openRouter]
-        + catalog.filter { !["openai_responses", "openrouter", "openai", "custom_openai"].contains($0.id) }
+    static let setupChoices = [openAIResponses]
+        + catalog.filter { !["openai_responses", "openai", "custom_openai"].contains($0.id) }
         + catalog.filter { $0.id == "custom_openai" }
 
     var setupName: String {
@@ -121,7 +133,7 @@ extension ProviderTemplate {
 
     /// Identify distinct issuer prefixes when pasted against a mismatched official destination.
     /// Custom relay hosts return nil so proxy gateways that pass upstream keys keep working.
-    static func mismatchedIssuer(apiKey: String, baseURL: String) -> ProviderTemplate? {
+    static func mismatchedIssuer(apiKey: String, baseURL: String) -> ProviderKeyIssuer? {
         let key = LLMHTTPPolicy.sanitizedAPIKey(apiKey)
         let cleanedURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty,
@@ -137,22 +149,22 @@ extension ProviderTemplate {
         guard isKnownOfficial else { return nil }
 
         if key.hasPrefix("sk-or-"), !isOpenRouterDest {
-            return openRouter
+            return .custom("OpenRouter")
         }
         if (key.hasPrefix("sk-proj-") || key.hasPrefix("sk-svcacct-")), host != "api.openai.com" {
-            return openAIResponses
+            return .preset(openAIResponses)
         }
         if key.hasPrefix("sk-ant-"), host != "api.anthropic.com" {
-            return catalog.first { $0.id == "anthropic" }
+            return catalog.first { $0.id == "anthropic" }.map(ProviderKeyIssuer.preset)
         }
         if key.hasPrefix("AIza"), host != "generativelanguage.googleapis.com" {
-            return catalog.first { $0.id == "gemini" }
+            return catalog.first { $0.id == "gemini" }.map(ProviderKeyIssuer.preset)
         }
         if key.hasPrefix("gsk_"), host != "api.groq.com" {
-            return groq
+            return .custom("Groq")
         }
         if key.hasPrefix("xai-"), host != "api.x.ai" {
-            return xai
+            return .preset(xai)
         }
         return nil
     }

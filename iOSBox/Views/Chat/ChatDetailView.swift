@@ -68,6 +68,8 @@ struct ChatDetailView: View {
     @State var infoAlert: ChatAlertItem?
     @State var modelDirectory = ChatModelDirectory()
     @State var showRenameAlert = false
+    @State var showLinkFriendAlert = false
+    @State var friendNameDraft = ""
     @State var renameDraft = ""
     @State var sendBlockedReason: SendOutcome?
     @State var sendingInterruption = false
@@ -167,16 +169,6 @@ struct ChatDetailView: View {
             return String(localized: "部分对比模型尚未就绪：\(labels)。")
         }
         return nil
-    }
-
-    var hasActiveTopicAfterDivider: Bool {
-        let slice: ArraySlice<ChatMessage>
-        if let lastDiv = activeMessages.lastIndex(where: { $0.assistanceMetadata.isContextDivider }) {
-            slice = activeMessages[activeMessages.index(after: lastDiv)...]
-        } else {
-            slice = activeMessages[...]
-        }
-        return slice.contains { ($0.role != .system || $0.assistanceMetadata.sourceNotice != nil) && !$0.assistanceMetadata.isExcludedFromContext && (!$0.content.isEmpty || !$0.attachments.isEmpty) }
     }
 
     func isReady(_ target: ResolvedModelTarget) -> Bool {
@@ -401,6 +393,14 @@ struct ChatDetailView: View {
             if multi {
                 requestOptions.temporaryTarget = nil
             }
+        }
+        .alert("设为好友", isPresented: $showLinkFriendAlert) {
+            TextField("好友名称", text: $friendNameDraft)
+            Button("取消", role: .cancel) {}
+            Button("保存") { saveLinkedFriendName(friendNameDraft) }
+                .disabled(LinkedConversationFriend.normalizedName(friendNameDraft) == nil)
+        } message: {
+            Text("从好友列表继续这段原对话。不复制消息，也不会自动把聊天写入长期记忆。")
         }
         .alert("重命名对话", isPresented: $showRenameAlert) {
             TextField("对话标题", text: $renameDraft)

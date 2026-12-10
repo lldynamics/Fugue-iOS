@@ -585,6 +585,19 @@ extension ChatDetailView {
             if usesPhoneWorkspace && horizontalSizeClass != .regular && writingFirst {
                 ToolbarItem(placement: .topBarTrailing) { phoneStartModeMenu }
             }
+            if !conversation.isGroupMode && !conversation.isArenaMode {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        inputFocused = false
+                        presentSheet(.liveCall)
+                    } label: {
+                        Image(systemName: "waveform.circle")
+                            .accessibilityLabel("实时通话")
+                    }
+                    .disabled(session.isGenerating)
+                    .accessibilityIdentifier("chat.liveCall")
+                }
+            }
             let hasFriendMemory = !FriendMemorySubject.subjects(in: conversation).isEmpty
             if #available(iOS 27.1, *) {
                 VerticalAwareChatTrailingToolbar(
@@ -626,6 +639,17 @@ extension ChatDetailView {
         var settings = [action(String(localized: "系统提示词与参数"), "slider.horizontal.3") { presentSheet(.settings) }]
         if !FriendMemorySubject.subjects(in: conversation).isEmpty {
             settings.append(action(String(localized: "好友持续记忆"), "brain.head.profile") { presentSheet(.friendMemory) })
+        }
+        if canManageLinkedFriend {
+            let link = action(linkedFriendMenuTitle, linkedFriendMenuSymbol) { editLinkedFriend() }
+            link.accessibilityIdentifier = "chat.linkFriend"
+            settings.append(link)
+        }
+
+        if !conversation.isGroupMode && !conversation.isArenaMode {
+            let scheduled = action(String(localized: "对话定时任务"), "clock.badge.plus") { presentSheet(.scheduledTasks) }
+            scheduled.accessibilityIdentifier = "chat.scheduledTasks"
+            settings.append(scheduled)
         }
 
         var book: [UIAction] = []
@@ -735,6 +759,14 @@ extension ChatDetailView {
     private func moreMenuNativeItems() -> some View {
         let snapshot = timelineSnapshot
         Section {
+            if !conversation.isGroupMode && !conversation.isArenaMode {
+                Button {
+                    presentSheet(.scheduledTasks)
+                } label: {
+                    Label("对话定时任务", systemImage: "clock.badge.plus")
+                }
+                .accessibilityIdentifier("chat.scheduledTasks")
+            }
             Button {
                 presentSheet(.settings)
             } label: {
@@ -746,6 +778,12 @@ extension ChatDetailView {
                 } label: {
                     Label("好友持续记忆", systemImage: "brain.head.profile")
                 }
+            }
+            if canManageLinkedFriend {
+                Button { editLinkedFriend() } label: {
+                    Label(linkedFriendMenuTitle, systemImage: linkedFriendMenuSymbol)
+                }
+                .accessibilityIdentifier("chat.linkFriend")
             }
         }
 

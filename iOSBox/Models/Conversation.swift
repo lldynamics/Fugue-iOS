@@ -7,6 +7,13 @@ struct ImportedOrganization: Codable, Equatable {
     var folderTag: String?
 }
 
+enum LinkedConversationFriend {
+    static func normalizedName(_ name: String?) -> String? {
+        guard let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        return String(trimmed.prefix(80))
+    }
+}
+
 struct ImportedSettingsVersion: Codable, Equatable {
     let digest: UUID
     let exportedAt: Date
@@ -218,6 +225,20 @@ final class Conversation {
     private func updateMode(using settings: AssistanceSettings) {
         let mode = settings.studyCheckpoint != nil ? "study" : (settings.isGroupMode ? "group" : (isArenaMode ? "arena" : "single"))
         if modeRaw != mode { modeRaw = mode }
+    }
+
+    var canLinkAsFriend: Bool {
+        !isArenaMode && !isGroupMode && activeBookFriend == nil && assistanceSettings.privatePersona == nil
+    }
+
+    var linkedFriendName: String? {
+        canLinkAsFriend ? assistanceSettings.linkedFriendName : nil
+    }
+
+    /// Directory metadata only; this never copies messages or changes consent.
+    func setLinkedFriendName(_ name: String?) {
+        guard name == nil || canLinkAsFriend else { return }
+        assistanceSettings.linkedFriendName = LinkedConversationFriend.normalizedName(name)
     }
 
     var backupState: ConversationBackupState {

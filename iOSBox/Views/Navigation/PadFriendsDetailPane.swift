@@ -6,6 +6,7 @@ import SwiftUI
 struct PadFriendsDetailPane: View {
     let selection: PadFriendsWorkspaceView.Selection?
     let trimmedQuery: String
+    let hasMatchingLinkedChats: Bool
     let filteredProfiles: [PersonaProfile]
     let filteredBookFriends: [BookFriendHistory]
     let filteredGroups: [Conversation]
@@ -45,7 +46,7 @@ struct PadFriendsDetailPane: View {
                     emptyDetailState
                 }
             case nil:
-                if trimmedQuery.isEmpty {
+                if trimmedQuery.isEmpty || hasMatchingLinkedChats {
                     emptyDetailState
                 } else {
                     ContentUnavailableView {

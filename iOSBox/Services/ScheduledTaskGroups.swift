@@ -1,4 +1,5 @@
 import CoreData
+import CryptoKit
 import SwiftData
 import UIKit
 
@@ -10,6 +11,8 @@ struct ScheduledPrompt: Codable, Identifiable, Equatable {
     var input = ""
     var modelID = ""
     var recipientFingerprint = ""
+    var destinationConversationID: UUID? = nil
+    var nativeSearch: Bool? = nil
 
     var isComplete: Bool {
         !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -36,6 +39,10 @@ struct ScheduledPrompt: Codable, Identifiable, Equatable {
         self.enabled = true
     }
     func prompts() throws -> [ScheduledPrompt] { try JSONDecoder().decode([ScheduledPrompt].self, from: promptsData) }
+
+    var destinationConversationID: UUID? {
+        (try? prompts())?.first?.destinationConversationID
+    }
 }
 
 @Model final class ScheduledGroupRun {
@@ -123,11 +130,41 @@ enum ScheduledStepState: String {
     }
 }
 
+enum ScheduledNativeSearch {
+    static func isEligible(_ provider: ProviderConfig) -> Bool {
+        guard !provider.usesChatGPTPlan, provider.protocolType == .openAIResponses,
+              let url = try? EndpointResolver.chatEndpoint(baseURL: provider.baseURL, protocolType: provider.protocolType),
+              url.scheme?.lowercased() == "https", url.host?.lowercased() == "api.openai.com",
+              url.user == nil, url.password == nil, url.port == nil || url.port == 443 else { return false }
+        return url.path == "/v1/responses"
+    }
+
+    static func trustedSource(_ raw: String) -> URL? {
+        guard raw.utf8.count <= 4096, let url = URL(string: raw),
+              (try? URLReader.validate(url)) != nil else { return nil }
+        return url
+    }
+
+    static func render(_ output: ModelTaskOutput) throws -> String {
+        guard !output.groundingSources.isEmpty else { throw ScheduledGroupError.noGrounding }
+        let heading = String(localized: "服务商返回的联网来源")
+        let links = output.groundingSources.enumerated().map { index, url in
+            let target = url.absoluteString.replacingOccurrences(of: "<", with: "%3C")
+                .replacingOccurrences(of: ">", with: "%3E")
+            return "\(index + 1). [\(url.host ?? "HTTPS")](<\(target)>)"
+        }
+        return output.text + "\n\n**" + heading + "**\n" + links.joined(separator: "\n")
+    }
+}
+
 enum ScheduledGroupError: LocalizedError {
-    case authorization, busy, incomplete
+    case authorization, busy, incomplete, missingDestination, readOnlyDestination, noGrounding
     var errorDescription: String? {
         switch self {
         case .authorization: String(localized: "请在夜奔中重新授权任务组。", table: "TaskGroups")
+        case .noGrounding: String(localized: "本次未收到可核对的联网来源；未把回复写入对话。")
+        case .missingDestination: String(localized: "任务的原对话已不存在，结果未写入其他对话。")
+        case .readOnlyDestination: String(localized: "暂时无法写入原对话。结果已保留，下次运行将先重试写入。")
         case .busy: String(localized: "该任务组正在运行。", table: "TaskGroups")
         case .incomplete: String(localized: "部分任务未完成，请在夜奔查看运行记录。", table: "TaskGroups")
         }
@@ -153,9 +190,21 @@ enum ScheduledGroupError: LocalizedError {
         let model = TaskModel(provider: provider, spec: spec)
         let target = provider.makeTarget(for: spec)
         let now = Date()
-        let instruction = PromptTemplateEngine.render(prompt.instruction, target: target, now: now)
+        var instruction = PromptTemplateEngine.render(prompt.instruction, target: target, now: now)
+        let usesNativeSearch = prompt.nativeSearch == true
+        if usesNativeSearch {
+            guard prompt.destinationConversationID != nil, ScheduledNativeSearch.isEligible(provider) else {
+                throw ScheduledGroupError.authorization
+            }
+            instruction += "\n\nUse the provider's web search to verify current facts. For market data include the observation time and currency. If you cannot verify a claim with a source, say so instead of inventing a price or a link. The app will attach actual sources; do not generate a separate sources list."
+        } else if prompt.destinationConversationID != nil {
+            instruction += "\n\nThis scheduled conversation task has no live web or market-data access. Do not claim to have searched, quote a current price from memory, or invent sources. If the task needs live facts, state that you could not verify them."
+        }
         let input = PromptTemplateEngine.render(prompt.input, target: target, now: now)
-        return try await model.run(instruction, input: input, kind: .shortcut, authorization: check, onOutputSize: onOutputSize).text
+        let result = try await model.run(instruction, input: input, enableNativeSearch: usesNativeSearch,
+                                         conversationID: prompt.destinationConversationID ?? UUID(),
+                                         kind: .shortcut, authorization: check, onOutputSize: onOutputSize)
+        return usesNativeSearch ? try ScheduledNativeSearch.render(result) : result.text
     }
 
     func run(_ group: ScheduledTaskGroup, in context: ModelContext, defaults: UserDefaults = AppCompliance.consentDefaults,
@@ -204,6 +253,9 @@ enum ScheduledGroupError: LocalizedError {
                     progress.localizedAdditionalDescription = String(localized: "已接收 \(bytes) 字节", table: "TaskGroups")
                 }
             }
+            if let id = prompt.destinationConversationID {
+                _ = try Self.destination(id, in: context)
+            }
             return try await Self.execute(prompt, in: context, check: check, onOutputSize: report)
         }
         for step in run.steps.sorted(by: { $0.position < $1.position }) where step.state == .pending {
@@ -228,9 +280,73 @@ enum ScheduledGroupError: LocalizedError {
             try checkpoint(context)
             if let progress { progress.completedUnitCount += 1 }
         }
+        // Commit the model output first. If writing the conversation fails, retry delivery only;
+        // never resend a succeeded request. IDs are deterministic across a process restart.
+        var missingDestination = false
+        for step in run.steps.sorted(by: { $0.position < $1.position }) where step.state == .succeeded {
+            guard prompts.indices.contains(step.position) else { throw SystemEntryError.storage }
+            let prompt = prompts[step.position]
+            guard let destinationID = prompt.destinationConversationID else { continue }
+            try check()
+            do {
+                let context = try contextForModels ?? ScheduledGroupStorage.providerContainer().mainContext
+                contextForModels = context
+                let copy = ModelContext(context.container)
+                try Self.deliver(step.output, title: step.title, to: destinationID,
+                                 messageID: Self.deliveredMessageID(group: id, run: run, position: step.position), in: copy)
+            } catch ScheduledGroupError.missingDestination {
+                // Retain success in run history even if its original conversation was deleted.
+                missingDestination = true
+            }
+        }
         run.finished = true
         try checkpoint(context)
+        if missingDestination { throw ScheduledGroupError.missingDestination }
         if run.steps.contains(where: { $0.state != .succeeded }) { throw ScheduledGroupError.incomplete }
+    }
+
+    private static func destination(_ id: UUID, in context: ModelContext) throws -> Conversation {
+        guard PersistenceController.canCommitUserData(in: context) else { throw ScheduledGroupError.readOnlyDestination }
+        let descriptor = FetchDescriptor<Conversation>(predicate: #Predicate { $0.id == id })
+        guard let chat = try context.fetch(descriptor).first, !chat.isDeleted else {
+            throw ScheduledGroupError.missingDestination
+        }
+        return chat
+    }
+
+    private static func deliveredMessageID(group: UUID, run: ScheduledGroupRun, position: Int) -> UUID {
+        let name = "fugue-scheduled-result-v1|\(group.uuidString)|\(run.revision.uuidString)|\(run.date.timeIntervalSinceReferenceDate.bitPattern)|\(position)"
+        let b = Array(SHA256.hash(data: Data(name.utf8)).prefix(16))
+        return UUID(uuid: (b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+                           b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]))
+    }
+
+    static func deliver(_ output: String, title: String, to destinationID: UUID,
+                        messageID: UUID, in context: ModelContext) throws {
+        let chat = try destination(destinationID, in: context)
+        let existing = FetchDescriptor<ChatMessage>(predicate: #Predicate { $0.id == messageID })
+        if let message = try context.fetch(existing).first {
+            guard message.conversation?.id == destinationID else { throw SystemEntryError.storage }
+            return
+        }
+        guard !chat.messages.contains(where: \.isStreaming) else { throw ScheduledGroupError.readOnlyDestination }
+        let label = String(localized: "定时任务结果")
+        let reply = ChatMessage(id: messageID, role: .assistant,
+                                content: "\(label)：\(title)\n\n\(output)",
+                                sortIndex: chat.nextMessageSortIndex())
+        if ConversationTree.usesTree(chat) {
+            reply.parentMessageID = ConversationTree.currentAnchorID(in: chat) ?? ConversationTree.virtualRootID
+            chat.activeLeafMessageID = reply.id
+        }
+        context.insert(reply)
+        reply.conversation = chat
+        if !chat.messages.contains(where: { $0.id == messageID }) { chat.messages.append(reply) }
+        do {
+            try AppEnvironment.shared.chat.mutations.saveConversationChanges(chat, context: context)
+        } catch {
+            context.rollback()
+            throw error
+        }
     }
 
     private func checkpoint(_ context: ModelContext) throws {

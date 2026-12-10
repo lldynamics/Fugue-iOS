@@ -23,13 +23,6 @@ enum GroupSpeakingMode: String, Codable, CaseIterable, Sendable, Identifiable {
         }
     }
 
-    var subtitle: String {
-        switch self {
-        case .smartRelay: return String(localized: "支持 @ 点名与成员互相点名抢麦，有话接话、没话潜水，自动碰撞 2～6 句后停下等你拍板。")
-        case .roundRobin: return String(localized: "按群成员座位顺序依次表态，适合多视角方案评审与头脑风暴。")
-        case .mentionOnly: return String(localized: "成员平时保持潜水，只有被你 @ 点名或点击「发起表决」时才发言。")
-        }
-    }
 }
 
 enum GroupSpeechStyle: String, Codable, CaseIterable, Sendable, Identifiable {

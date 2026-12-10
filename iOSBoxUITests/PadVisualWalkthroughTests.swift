@@ -62,7 +62,7 @@ final class PadVisualWalkthroughTests: XCTestCase {
         }
 
         // 3. SVG Artifact + Docked Right-Side Split Canvas + Reply Action Bar
-        openSidebarChat("系统架构图与插画改图")
+        openSidebarChat("系统架构图与插画")
         try? await Task.sleep(for: .milliseconds(600))
         snap("03a_chat_reply_actions_and_paste_drawer_closed")
 
@@ -86,23 +86,7 @@ final class PadVisualWalkthroughTests: XCTestCase {
             try? await Task.sleep(for: .milliseconds(350))
         }
 
-        // 4. Region Image Editor 2-Column Studio
-        let regionBtn = app.buttons["选区改图"].firstMatch
-        if regionBtn.waitForExistence(timeout: 4) {
-            regionBtn.tap()
-            let canvas = app.descendants(matching: .any).matching(identifier: "regionEditor.canvas").firstMatch
-            _ = canvas.waitForExistence(timeout: 5)
-            if canvas.isHittable {
-                let start = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.56, dy: 0.14))
-                let end = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.86, dy: 0.46))
-                start.press(forDuration: 0.05, thenDragTo: end)
-            }
-            try? await Task.sleep(for: .milliseconds(500))
-            snap("05_region_image_studio_two_column")
-            // Swipe down or tap outside sheet to dismiss
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.5)).tap()
-            try? await Task.sleep(for: .milliseconds(500))
-        }
+        XCTAssertFalse(app.buttons["attachment.editRegion"].exists)
 
         // 5. 4-Column Arena Side-by-Side + Synchronized Reasoning Toggle
         openSidebarChat("四模型架构推演对比")
@@ -185,7 +169,7 @@ final class PadVisualWalkthroughTests: XCTestCase {
         }
 
         // 12. Portrait Adaptive Orientation Check
-        openSidebarChat("系统架构图与插画改图")
+        openSidebarChat("系统架构图与插画")
         XCUIDevice.shared.orientation = .portrait
         try? await Task.sleep(for: .milliseconds(900))
         snap("14_portrait_chat_adaptive")
@@ -217,7 +201,7 @@ final class PadVisualWalkthroughTests: XCTestCase {
             "-AppleLocale", "zh_CN"
         ]
         app.launch()
-        openSidebarChat("系统架构图与插画改图")
+        openSidebarChat("系统架构图与插画")
         let previewBtn = app.buttons.matching(NSPredicate(format: "label == %@", "预览")).firstMatch
         XCTAssertTrue(previewBtn.waitForExistence(timeout: 5))
         previewBtn.tap()

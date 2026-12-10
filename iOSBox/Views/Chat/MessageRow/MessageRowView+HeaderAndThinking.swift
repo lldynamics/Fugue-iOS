@@ -147,14 +147,7 @@ extension MessageRowView {
                 if message.assistanceMetadataData != nil {
                     AssistanceEvidenceView(metadata: meta, message: message, showsKnowledge: actions.onOpenCitation == nil)
                 }
-                DisclosureGroup("回复详情") {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(verbatim: [message.providerName, message.modelDisplayName].filter { !$0.isEmpty }.joined(separator: " · "))
-                            .font(.footnote).foregroundStyle(.secondary)
-                        if !(message.isStreaming && message.content.isEmpty) { reasoningCard }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .font(.subheadline)
+                if !(message.isStreaming && message.content.isEmpty) { reasoningCard }
             }
 
             if let samples = meta.personaExcerpts, !samples.isEmpty {
@@ -279,13 +272,18 @@ extension MessageRowView {
                     Label(meta.claimChecks?.isEmpty == false ? "查看本版出处核对" : "本版出处待核对", systemImage: "text.badge.checkmark")
                 }.font(.footnote).accessibilityIdentifier("reply.claimRecords")
             }
+            if !message.isStreaming, MeetingActionItem.hasActionList(message.content) {
+                Button { showsMeetingReminders = true } label: {
+                    Label("选择会议待办", systemImage: "checklist")
+                }
+                .accessibilityIdentifier("reply.meetingReminders")
+            }
             if !message.isStreaming && (!message.content.isEmpty || !attachments.isEmpty || message.errorMessage != nil) {
                 assistantFooter(
                     meta: meta,
                     totalRevisions: totalRevisions,
                     currentRevision: currentRevision,
                     isSpeaking: isSpeaking,
-                    groupPersona: groupPersona,
                     canCheckClaim: !message.content.isEmpty
                 )
             }
@@ -303,10 +301,10 @@ extension MessageRowView {
                 actions.onQuote?(quote)
             }
         }) {
-            TextSelectionSheet(text: message.content, onQuote: supportsInlineFollowUp && actions.onQuote != nil ? { pendingSelectedQuote = $0 } : nil)
+            TextSelectionSheet(text: message.content, onQuote: actions.onQuote != nil ? { pendingSelectedQuote = $0 } : nil)
         }
-        .sheet(item: $workshop) { item in NavigationStack { ModelWorkshop(mode: item.mode, initialAttachments: message.attachments, input: item.text) } }
-        .sheet(item: $editingImage) { item in NavigationStack { RegionImageEditor(message: message, attachmentID: item.id) } }
+        .sheet(item: $workshop) { item in NavigationStack { ModelWorkshop(mode: .local, input: item.text) } }
+        .sheet(isPresented: $showsMeetingReminders) { MeetingRemindersSheet(reply: message) }
         .sheet(item: $checkingClaim) { item in
             ClaimCheckSheet(message: message, version: item.version, sources: claimSources, open: actions.onOpenCitation, allowedBook: message.conversation?.activeBookFriend?.bookID, chapterLimits: message.conversation?.readingChapterLimits ?? [:], claim: item.text)
         }
@@ -348,26 +346,6 @@ extension MessageRowView {
                 markdown: message.content
             )
             exportShareItem = ExportSharePayload(url: url)
-        } catch {
-            exportErrorMessage = error.localizedDescription
-        }
-    }
-
-    func exportSingleShareCard(speaker: String) {
-        let title = ConversationExporter.exportTitle(message.conversation, selectedIDs: [message.id])
-        do {
-            if let url = try MessageExportRenderer.writeShareCardFile(
-                title: title,
-                speaker: speaker,
-                date: message.createdAt,
-                markdown: message.content,
-                accentHex: message.accentHex,
-                colorScheme: colorScheme
-            ) {
-                exportShareItem = ExportSharePayload(url: url)
-            } else {
-                exportErrorMessage = String(localized: "当前消息暂无可导出的文本内容。")
-            }
         } catch {
             exportErrorMessage = error.localizedDescription
         }

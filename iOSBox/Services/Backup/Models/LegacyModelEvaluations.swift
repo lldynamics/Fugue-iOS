@@ -1,19 +1,6 @@
 import Foundation
-import FugueCore
 
-enum LabMode: String, Identifiable, CaseIterable {
-    case blind = "盲测题库", extract = "资料提取表", review = "接力审稿", local = "本机摘要与改写"
-    var id: Self { self }
-    var title: String {
-        switch self {
-        case .blind: String(localized: "盲测题库")
-        case .review: String(localized: "接力审稿")
-        case .extract: String(localized: "资料提取表")
-        case .local: String(localized: "本机摘要与改写")
-        }
-    }
-}
-
+/// Retained for reading, syncing, and backing up evaluation data created by older versions.
 struct BlindCase: Codable, Identifiable, Equatable, Sendable {
     var id = UUID()
     var prompt: String
@@ -36,7 +23,7 @@ struct BlindCase: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
-@MainActor enum BlindLibrary {
+@MainActor enum LegacyModelEvaluations {
     static let maximumCases = 200
     static let maximumRoundsPerCase = 64
 
@@ -52,14 +39,6 @@ struct BlindCase: Codable, Identifiable, Equatable, Sendable {
             return []
         }
     }
-    static func change(at fileURL: URL? = nil, _ edit: (inout [BlindCase]) throws -> Void) throws -> [BlindCase] {
-        let file = try fileURL ?? url()
-        var cases = try read(from: file)
-        try edit(&cases)
-        try JSONEncoder().encode(cases).write(to: file, options: [.atomic, .completeFileProtection])
-        return cases
-    }
-
     static func merge(_ local: [BlindCase], with incoming: [BlindCase]) -> [BlindCase] {
         guard !incoming.isEmpty else { return local }
         var result = local
@@ -92,11 +71,10 @@ struct BlindCase: Codable, Identifiable, Equatable, Sendable {
         return result
     }
 
-    @discardableResult
-    static func mergeImported(_ incoming: [BlindCase], at fileURL: URL? = nil) throws -> [BlindCase] {
-        guard !incoming.isEmpty else { return try read(from: fileURL) }
-        return try change(at: fileURL) { saved in
-            saved = merge(saved, with: incoming)
-        }
+    static func mergeImported(_ incoming: [BlindCase]) throws {
+        guard !incoming.isEmpty else { return }
+        let file = try url()
+        let merged = merge(try read(from: file), with: incoming)
+        try JSONEncoder().encode(merged).write(to: file, options: [.atomic, .completeFileProtection])
     }
 }

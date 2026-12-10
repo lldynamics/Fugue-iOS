@@ -152,7 +152,7 @@ enum CASMaintenanceCoordinator {
                 for attachment in draft.attachments { referenced.formUnion(attachment.referencedCASDigests()) }
             }
             let libraryDigests = try await MainActor.run {
-                try BlindLibrary.read().flatMap { $0.attachments.flatMap { $0.referencedCASDigests() } }
+                try LegacyModelEvaluations.read().flatMap { $0.attachments.flatMap { $0.referencedCASDigests() } }
             }
             referenced.formUnion(libraryDigests)
             try Task.checkCancellation()

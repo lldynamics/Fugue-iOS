@@ -231,7 +231,7 @@ extension ConversationListView {
     var stageDetailContent: some View {
         if let route = splitSearchRoute {
             ConversationSearchDestination(route: route, onOpenConversation: openConversation)
-                .id("\(route.conversation.id.uuidString)-\(route.messageID.uuidString)")
+                .id(route)
         } else if let conv = splitSelection, !conv.isDeleted, conv.modelContext != nil || (usesPhoneWorkspace && conv === landingDraft) {
             ChatDetailView(
                 conversation: conv,

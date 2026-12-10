@@ -6,12 +6,15 @@ struct ScheduledGroupsSettings: View {
     @Environment(\.modelContext) private var providerContext
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
     @Query(sort: \AssistantPreset.sortOrder) private var presets: [AssistantPreset]
+    var destinationConversationID: UUID? = nil
+    var destinationTitle: String = ""
     @State private var store: ModelContainer?
     @State private var error: String?
     var body: some View {
         Group {
             if let store {
-                ScheduledGroupsList(providers: providers, presets: presets, providerContext: providerContext)
+                ScheduledGroupsList(providers: providers, presets: presets, providerContext: providerContext,
+                                    destinationConversationID: destinationConversationID, destinationTitle: destinationTitle)
                     .modelContext(store.mainContext)
             } else if let error {
                 ContentUnavailableView {
@@ -34,11 +37,17 @@ private struct ScheduledGroupsList: View {
     let providerContext: ModelContext
     @Environment(\.modelContext) private var context
     @Query(sort: \ScheduledTaskGroup.name) private var groups: [ScheduledTaskGroup]
+    let destinationConversationID: UUID?
+    let destinationTitle: String
     @State private var creating = false
+    private var visibleGroups: [ScheduledTaskGroup] {
+        guard let destinationConversationID else { return groups }
+        return groups.filter { $0.destinationConversationID == destinationConversationID }
+    }
     var body: some View {
         List {
             Section {
-                ForEach(groups) { group in
+                ForEach(visibleGroups) { group in
                     NavigationLink {
                         ScheduledGroupDetail(group: group, providers: providers, presets: presets, providerContext: providerContext)
                             .modelContext(context)
@@ -51,11 +60,19 @@ private struct ScheduledGroupsList: View {
                 }
                 Button { creating = true } label: { Label(String(localized: "创建任务组", table: "TaskGroups"), systemImage: "plus") }
             } footer: {
-                Text("在「快捷指令」中创建指定时间的个人自动化，选择「运行任务组」和要运行的组，设为立即运行并允许锁定时运行。重启设备后需先解锁一次。", tableName: "TaskGroups")
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("在「快捷指令」中创建指定时间的个人自动化，选择「运行任务组」和要运行的组，设为立即运行并允许锁定时运行。重启设备后需先解锁一次。", tableName: "TaskGroups")
+                    if destinationConversationID != nil {
+                        Text("运行结果回到原对话。核实实时信息需启用支持的服务商联网并收到来源。")
+                    }
+                }
             }
             ShortcutsLink()
         }
-        .sheet(isPresented: $creating) { ScheduledGroupEditor(group: nil, providers: providers, presets: presets) }
+        .sheet(isPresented: $creating) {
+            ScheduledGroupEditor(group: nil, providers: providers, presets: presets,
+                                 destinationConversationID: destinationConversationID, destinationTitle: destinationTitle)
+        }
     }
 }
 
@@ -150,6 +167,14 @@ private struct ScheduledGroupEditor: View {
     @State private var approval: Approval?
     @State private var error: String?
     let originalRevision: UUID?
+    let destinationConversationID: UUID?
+
+    private var disclosure: String {
+        if destinationConversationID != nil {
+            return String(localized: "仅向选定的模型发送你填写的任务文字，不发送对话、附件或个人记忆。可单独允许服务商联网，可能额外计费。结果写回原对话；定时运行需在「快捷指令」中创建自动化。")
+        }
+        return String(localized: "允许快捷指令在锁屏时将这些任务的指令和文本发给各自选定的模型。结果仅在夜奔中查看。", table: "TaskGroups")
+    }
 
     struct Approval: Identifiable {
         let id = UUID()
@@ -158,12 +183,14 @@ private struct ScheduledGroupEditor: View {
         let consentRevision: String
     }
 
-    init(group: ScheduledTaskGroup?, providers: [ProviderConfig], presets: [AssistantPreset]) {
+    init(group: ScheduledTaskGroup?, providers: [ProviderConfig], presets: [AssistantPreset],
+         destinationConversationID: UUID? = nil, destinationTitle: String = "") {
         self.group = group
         self.providers = providers
         self.presets = presets
         originalRevision = group?.revision
-        _name = State(initialValue: group?.name ?? "")
+        self.destinationConversationID = group?.destinationConversationID ?? destinationConversationID
+        _name = State(initialValue: group?.name ?? destinationTitle)
         _prompts = State(initialValue: group.flatMap { try? $0.prompts() } ?? [ScheduledPrompt()])
     }
 
@@ -186,6 +213,21 @@ private struct ScheduledGroupEditor: View {
                                 Text(verbatim: model.recipient).tag(model.id)
                             }
                         }.accessibilityIdentifier("scheduled.prompt.model")
+                        if destinationConversationID != nil {
+                            let eligible = TaskModel.options(providers).contains {
+                                $0.id == prompt.modelID && ScheduledNativeSearch.isEligible($0.provider)
+                            }
+                            Toggle("允许此任务使用服务商联网", isOn: Binding(
+                                get: { prompt.nativeSearch == true },
+                                set: { prompt.nativeSearch = $0 ? true : nil }
+                            ))
+                            .disabled(!eligible && prompt.nativeSearch != true)
+                            .accessibilityIdentifier("scheduled.prompt.nativeSearch")
+                            if !eligible {
+                                Text("联网仅支持直连 OpenAI Responses API 的 API 密钥账号；不使用订阅或中转。")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            }
+                        }
                         if !providers.contains(where: \.isReadyForChat) {
                             Text("请先在服务商设置中启用可用模型。", tableName: "TaskGroups")
                                 .font(.footnote).foregroundStyle(.secondary)
@@ -208,7 +250,7 @@ private struct ScheduledGroupEditor: View {
                         }
                     } label: { Label(String(localized: "添加 AI 任务", table: "TaskGroups"), systemImage: "plus") }
                 } footer: {
-                    Text("允许快捷指令在锁屏时将这些任务的指令和文本发给各自选定的模型。结果仅在夜奔中查看。", tableName: "TaskGroups")
+                    Text(verbatim: disclosure)
                 }
             }
             .navigationTitle(Text("AI 任务组", tableName: "TaskGroups"))
@@ -220,8 +262,9 @@ private struct ScheduledGroupEditor: View {
                 }
             }
             .sheet(item: $approval) { grant in
-                AIDataConsentSheet(targetSummary: grant.recipients, includesWebSearch: false, includesTools: false,
-                    automaticRecipients: [String(localized: "允许快捷指令在锁屏时将这些任务的指令和文本发给各自选定的模型。结果仅在夜奔中查看。", table: "TaskGroups")],
+                AIDataConsentSheet(targetSummary: grant.recipients,
+                    includesWebSearch: grant.prompts.contains { $0.nativeSearch == true }, includesTools: false,
+                    automaticRecipients: [disclosure],
                     confirmationTitle: String(localized: "确认授权任务组", table: "TaskGroups")) {
                     save(grant)
                 }
@@ -237,7 +280,13 @@ private struct ScheduledGroupEditor: View {
         for index in approved.indices {
             guard let model = models.first(where: { $0.id == approved[index].modelID }) else { throw LLMError.unavailableModel }
             approved[index].recipientFingerprint = AutomaticAIRecipientPlan.Entry.connectionIdentity(for: model.provider)
-            labels.append(approved[index].title + " → " + model.recipient)
+            approved[index].destinationConversationID = destinationConversationID
+            let nativeSearch = approved[index].nativeSearch == true
+            guard !nativeSearch || (destinationConversationID != nil && ScheduledNativeSearch.isEligible(model.provider)) else {
+                throw AppCompliance.RequestChanged()
+            }
+            let suffix = nativeSearch ? " · " + String(localized: "服务商联网") : ""
+            labels.append(approved[index].title + " → " + model.recipient + suffix)
         }
         return Approval(recipients: labels.joined(separator: "\n"), prompts: approved, consentRevision: AppCompliance.consentRevision())
     }

@@ -27,10 +27,12 @@ struct ConversationVoiceView<Timeline: View>: View {
     @State private var consent = AIConsentGate()
     @State private var voice: LiveVoiceRuntime
     @State private var writer: ConversationVoiceWriter?
+    @State private var activeProviderID: UUID?
     @State private var activeProviderName = ""
     @State private var activeMicrophoneScope: String?
     @State private var activeModelID = ""
     @State private var saveError: String?
+    @State private var memorySaveError: String?
     @State private var connectingAccount = false
     @State private var visible = false
     @State private var oldIdleTimer: Bool?
@@ -210,7 +212,7 @@ struct ConversationVoiceView<Timeline: View>: View {
                                 .font(.headline)
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
-                            Text("沿用当前分支近期上下文与人设，挂断后自动将双端转写续入对话树。")
+                            Text("通话转写保存在这段对话里。挂断后可以继续打字，换语音模型也不用新建对话。")
                                 .font(.caption)
                                 .foregroundStyle(DS.Surface.inkSecondary)
                         }
@@ -342,6 +344,11 @@ struct ConversationVoiceView<Timeline: View>: View {
                         .font(.caption2)
                         .foregroundStyle(DS.StatusText.error)
                 }
+                if let memorySaveError {
+                    Text(memorySaveError)
+                        .font(.caption2)
+                        .foregroundStyle(DS.StatusText.error)
+                }
 
                 if let proposed = proposedCallMemories.first {
                     HStack(spacing: DS.Spacing.sm) {
@@ -373,6 +380,7 @@ struct ConversationVoiceView<Timeline: View>: View {
                         .buttonStyle(.plain)
 
                         Button("忽略") {
+                            memorySaveError = nil
                             proposedCallMemories.removeFirst()
                         }
                         .font(.caption.weight(.semibold))
@@ -393,7 +401,7 @@ struct ConversationVoiceView<Timeline: View>: View {
                     voice: voice,
                     providerName: activeProviderName,
                     modelID: activeModelID,
-                    endButtonTitle: voice.state.isRunning ? String(localized: "结束通话") : String(localized: "返回对话"),
+                    endButtonTitle: voice.state.isRunning ? String(localized: "挂断并返回对话") : String(localized: "返回对话"),
                     endButtonAccessibilityID: "chatLive.end",
                     onCaptureCamera: { showCameraPicker = true },
                     onPickPhoto: { showPhotoPicker = true },
@@ -444,7 +452,9 @@ struct ConversationVoiceView<Timeline: View>: View {
                         forceConfirmation: activeMicrophoneScope.map { $0 != microphone.scope } ?? false, isCurrent: current) {
             guard current(), writer == nil else { return }
             preferredID = provider.id.uuidString
+            activeProviderID = provider.id
             activeProviderName = provider.name
+            memorySaveError = nil
             activeMicrophoneScope = microphone.scope
             activeModelID = id
             let sink = ConversationVoiceWriter(
@@ -518,7 +528,9 @@ struct ConversationVoiceView<Timeline: View>: View {
     private func resumeInSameBranch(_ provider: ProviderConfig) {
         saveAndReleaseAudio()
         guard saveError == nil else { return }
-        let chosen = activeModelID.isEmpty ? RealtimeModelDiscoveryPicker.resolvedModelID(for: provider) : activeModelID
+        let chosen = activeProviderID == provider.id && !activeModelID.isEmpty
+            ? activeModelID
+            : RealtimeModelDiscoveryPicker.resolvedModelID(for: provider)
         writer = nil
         voice.transcript.reset()
         start(provider, modelID: chosen)
@@ -538,13 +550,30 @@ struct ConversationVoiceView<Timeline: View>: View {
     }
 
     private func saveProposedCallMemory(_ fact: String) {
-        let trimmed = fact.trimmingCharacters(in: .whitespacesAndNewlines)
-        proposedCallMemories.removeAll { $0 == fact }
-        guard !trimmed.isEmpty, memories.count < PersonalMemory.maximumCount else { return }
-        if !memories.contains(where: { $0.content.caseInsensitiveCompare(trimmed) == .orderedSame }) {
-            let item = PersonalMemory(content: String(trimmed.prefix(PersonalMemory.maximumCharacters)))
-            context.insert(item)
-            try? context.save()
+        memorySaveError = nil
+        guard canProposeMemoryInCall, PersistenceController.canCommitUserData(in: context) else {
+            memorySaveError = String(localized: "当前无法保存到本机记忆。")
+            return
+        }
+        let trimmed = String(fact.trimmingCharacters(in: .whitespacesAndNewlines).prefix(PersonalMemory.maximumCharacters))
+        guard !trimmed.isEmpty else { return }
+        do {
+            // Keep the memory write separate from unsaved transcript changes.
+            let transaction = ModelContext(context.container)
+            let stored = try transaction.fetch(FetchDescriptor<PersonalMemory>())
+            if !stored.contains(where: { $0.content.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+                guard stored.count < PersonalMemory.maximumCount else {
+                    memorySaveError = String(localized: "本机记忆已满，这条还没有保存。")
+                    return
+                }
+                transaction.insert(PersonalMemory(content: trimmed))
+                try transaction.save()
+                context.processPendingChanges()
+                CloudSyncRuntime.shared.markWorkspaceChanged(in: context)
+            }
+            proposedCallMemories.removeAll { $0 == fact }
+        } catch {
+            memorySaveError = error.localizedDescription
         }
     }
 

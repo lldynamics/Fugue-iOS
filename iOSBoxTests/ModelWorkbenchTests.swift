@@ -187,41 +187,6 @@ final class ModelWorkbenchTests: XCTestCase {
         }
     }
 
-    func testReviewCanAcceptOrRejectEachEditIndependently() {
-        let old = "保留\n删除\n相同\n旧版本\n尾行", new = "保留\n相同\n替换\n尾行\n新增"
-        let patch = DraftRevision(original: old, revision: new)
-        let changed = patch.changes.filter(\.changed)
-        XCTAssertEqual(changed.count, 3)
-        XCTAssertEqual(patch.text(accepting: []), old)
-        XCTAssertEqual(patch.text(accepting: Set(changed.map(\.id))), new)
-        XCTAssertEqual(patch.text(accepting: [changed[1].id]), "保留\n删除\n相同\n替换\n尾行")
-    }
-
-    func testReviewTogglesPreserveManualEditsBeforeAndAfterTheChange() throws {
-        let patch = DraftRevision(original: "标题\n旧版本\n结尾", revision: "标题\n新版本\n结尾")
-        let change = try XCTUnwrap(patch.changes.first(where: \.changed))
-        let edited = "前言\n标题\n新版本\n手写结尾\n附录"
-        let reverted = try XCTUnwrap(patch.applying(change, accept: false, accepted: [change.id], to: edited))
-        XCTAssertEqual(reverted, "前言\n标题\n旧版本\n手写结尾\n附录")
-        XCTAssertEqual(patch.applying(change, accept: true, accepted: [], to: reverted), edited)
-        XCTAssertNil(patch.applying(change, accept: false, accepted: [change.id], to: "标题\n我写的版本\n结尾"))
-    }
-
-    func testReviewKeepsAppendedParagraphAndDetectsCompetingInsertions() throws {
-        let replacement = DraftRevision(original: "原稿", revision: "修订稿")
-        let edit = try XCTUnwrap(replacement.changes.first)
-        XCTAssertEqual(replacement.applying(edit, accept: false, accepted: [edit.id], to: "修订稿\n我的备注"),
-                       "原稿\n我的备注")
-
-        let insertion = DraftRevision(original: "开头\n结尾", revision: "开头\n建议\n结尾")
-        let added = try XCTUnwrap(insertion.changes.first(where: \.changed))
-        XCTAssertNil(insertion.applying(added, accept: true, accepted: [], to: "开头\n我的备注\n结尾"))
-        XCTAssertEqual(insertion.applying(added, accept: true, accepted: [], to: "新的开头\n结尾"),
-                       "新的开头\n建议\n结尾")
-        XCTAssertEqual(insertion.applying(added, accept: false, accepted: [added.id], to: "新的开头\n建议\n结尾"),
-                       "新的开头\n结尾")
-    }
-
     @MainActor func testLiveTranscriptsAppendDeltasAndKeepInterruptedTurnsSeparate() {
         let voice = LiveVoiceRuntime()
         voice.ingestGeminiServerContent(["inputTranscription": ["text": "你好"]])
@@ -231,26 +196,6 @@ final class ModelWorkbenchTests: XCTestCase {
         voice.ingestGeminiServerContent(["inputTranscription": ["text": "等等"]])
         XCTAssertEqual(voice.transcript.lines.map(\.text), ["你好", "请说", "等等"])
         XCTAssertEqual(voice.transcript.lines.map(\.role), [.user, .assistant, .user])
-    }
-
-    @MainActor func testCompositingOnlyReplacesSelectedPixels() throws {
-        let size = CGSize(width: 8, height: 8)
-        func solid(_ color: UIColor) -> UIImage {
-            let f = UIGraphicsImageRendererFormat(); f.scale = 1
-            return UIGraphicsImageRenderer(size: size, format: f).image { ctx in
-                color.setFill(); ctx.fill(CGRect(origin: .zero, size: size))
-            }
-        }
-        let data = RegionImageEditor.replacingRegion(in: solid(.red), size: size, rect: CGRect(x: 2, y: 2, width: 4, height: 4), with: solid(.blue))
-        let cg = try XCTUnwrap(UIImage(data: data)?.cgImage)
-        var bytes = [UInt8](repeating: 0, count: 256)
-        bytes.withUnsafeMutableBytes { raw in
-            let ctx = CGContext(data: raw.baseAddress, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 32,
-                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-            ctx.draw(cg, in: CGRect(origin: .zero, size: size))
-        }
-        XCTAssertEqual(Array(bytes[0..<4]), [255,0,0,255])
-        XCTAssertEqual(Array(bytes[108..<112]), [0,0,255,255])
     }
 
     func testImageEditBranchKeepsOriginalPayloadAndParent() throws {

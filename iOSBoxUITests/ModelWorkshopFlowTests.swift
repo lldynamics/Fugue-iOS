@@ -1,45 +1,22 @@
 import XCTest
 
 @MainActor final class ModelWorkshopFlowTests: XCTestCase {
-    func testTogglingReviewSuggestionPreservesManualResultEdits() throws {
-        #if targetEnvironment(simulator)
-        continueAfterFailure = false
+    func testWorkshopOffersExtractionAndLocalProcessing() {
         let app = XCUIApplication()
-        app.launchArguments = ["-ui-test-workspaces", "-ui-test-review-revision",
-                               "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launchArguments = ["-ui-test-workspaces", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
         app.openWorkspaceSettings()
         let settings = app.collectionViews["settings.providerList"]
-        let review = settings.buttons["接力审稿"]
-        for _ in 0..<8 where !review.isHittable { settings.swipeUp() }
-        XCTAssertTrue(review.isHittable, app.debugDescription)
-        review.tap()
-
-        let form = app.collectionViews["modelWorkshop.form"]
-        XCTAssertTrue(form.waitForExistence(timeout: 5), app.debugDescription)
-        let editor = form.textViews["modelWorkshop.revisionResult"]
-        for _ in 0..<6 where !editor.isHittable || editor.frame.maxY > form.frame.maxY { form.swipeUp() }
-        XCTAssertTrue(editor.isHittable, app.debugDescription)
-        XCTAssertEqual(editor.value as? String, "Revised opening\nBody")
-        editor.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.75)).tap()
-        editor.typeText("\n42")
-        XCTAssertEqual(editor.value as? String, "Revised opening\nBody\n42")
-
-        let row = form.switches["modelWorkshop.revisionToggle.0"]
-        for _ in 0..<4 where !row.isHittable { form.swipeDown(velocity: .slow) }
-        XCTAssertTrue(row.isHittable, app.debugDescription)
-        let nested = row.switches.firstMatch
-        let toggle = nested.exists ? nested : row
-        XCTAssertEqual(toggle.value as? String, "1")
-        toggle.tap()
-        XCTAssertEqual(toggle.value as? String, "0")
-        XCTAssertEqual(editor.value as? String, "Original opening\nBody\n42")
-        toggle.tap()
-        XCTAssertEqual(toggle.value as? String, "1")
-        XCTAssertEqual(editor.value as? String, "Revised opening\nBody\n42")
-        #else
-        throw XCTSkip("Isolated simulator fixture")
-        #endif
+        let extract = settings.buttons["资料提取表"]
+        let local = settings.buttons["本机摘要与改写"]
+        for _ in 0..<8 where !local.exists || !local.isHittable { settings.swipeUp(velocity: .slow) }
+        XCTAssertTrue(local.isHittable, app.debugDescription)
+        XCTAssertFalse(settings.buttons["接力审稿"].exists)
+        XCTAssertFalse(settings.buttons["盲测题库"].exists)
+        for _ in 0..<4 where !extract.isHittable { settings.swipeDown(velocity: .slow) }
+        XCTAssertTrue(extract.isHittable, app.debugDescription)
+        extract.tap()
+        XCTAssertTrue(app.collectionViews["modelWorkshop.form"].waitForExistence(timeout: 5))
     }
 
     func testPracticeHistoryLinksOriginalSpeechAndSchedulesNextLesson() throws {
@@ -100,7 +77,7 @@ import XCTest
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "reading.highlight", "晒茶的竹匾")).firstMatch.waitForExistence(timeout: 6))
     }
 
-    func testPersonalQuestionPersistsWithoutRunningPaidModels() {
+    func testQuestionMenuHasCopyAndOmitsRetiredQuestionBank() {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-ui-test-workspaces", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
@@ -113,23 +90,7 @@ import XCTest
         let question = app.staticTexts[sample].firstMatch
         XCTAssertTrue(question.waitForExistence(timeout: 8), app.debugDescription)
         question.press(forDuration: 1)
-        app.buttons["存入盲测题库"].tap()
-        let save = app.buttons["仅保存题目"]
-        XCTAssertTrue(save.waitForExistence(timeout: 6))
-        XCTAssertTrue(save.isEnabled)
-        save.tap()
-        XCTAssertTrue(app.buttons["删除这道题"].waitForExistence(timeout: 5))
-        app.terminate()
-        app.launch()
-        app.openWorkspaceSettings()
-        let entry = app.buttons["盲测题库"]
-        for _ in 0..<6 where !entry.isHittable { app.swipeUp() }
-        XCTAssertTrue(entry.isHittable, app.debugDescription)
-        entry.tap()
-        let picker = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "题目")).firstMatch
-        XCTAssertTrue(picker.waitForExistence(timeout: 5))
-        picker.tap()
-        let saved = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", sample)).firstMatch
-        XCTAssertTrue(saved.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["复制提问"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(app.buttons["存入盲测题库"].exists)
     }
 }

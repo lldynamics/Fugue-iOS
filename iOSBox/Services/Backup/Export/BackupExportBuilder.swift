@@ -65,7 +65,7 @@ enum BackupExportBuilder {
             tombstones: try tombstoneStore?.allTombstones() ?? [],
             english: isPersistent ? try CoachRuntime.shared.snapshotForBackup() : nil,
             friendMemories: try (friendMemoryStore ?? (isPersistent ? .shared : nil))?.exportState(),
-            blindCases: isPersistent ? nonEmpty((try? BlindLibrary.read()) ?? []) : nil,
+            blindCases: isPersistent ? nonEmpty((try? LegacyModelEvaluations.read()) ?? []) : nil,
             capabilityProbes: isPersistent ? nonEmpty(CapabilityProbe.exportAll()) : nil,
             mcpServers: isPersistent ? nonEmpty(MCPServerStore.shared.exportSanitizedServers()) : nil,
             hasDraft: hasDraft

@@ -24,6 +24,83 @@ import XCTest
         return (group, defaults)
     }
 
+    func testScheduledNativeSearchRequiresOfficialEndpointAndGrounding() throws {
+        let direct = ProviderConfig(name: "official", protocolType: .openAIResponses, baseURL: "https://api.openai.com/v1")
+        let relay = ProviderConfig(name: "relay", protocolType: .openAIResponses, baseURL: "https://relay.example.org/v1")
+        let compatible = ProviderConfig(name: "compatible", protocolType: .openAICompatible, baseURL: "https://api.openai.com/v1")
+        XCTAssertTrue(ScheduledNativeSearch.isEligible(direct))
+        XCTAssertFalse(ScheduledNativeSearch.isEligible(relay))
+        XCTAssertFalse(ScheduledNativeSearch.isEligible(compatible))
+        XCTAssertNil(ScheduledNativeSearch.trustedSource("http://www.example.org/current"))
+        XCTAssertNil(ScheduledNativeSearch.trustedSource("https://127.0.0.1/private"))
+        XCTAssertNil(ScheduledNativeSearch.trustedSource("https://name:pass@example.org/private"))
+        let source = try XCTUnwrap(ScheduledNativeSearch.trustedSource("https://www.example.org/market?(latest)"))
+        var output = ModelTaskOutput(text: "Synthetic answer")
+        XCTAssertThrowsError(try ScheduledNativeSearch.render(output)) { error in
+            guard case ScheduledGroupError.noGrounding = error else { return XCTFail("Unexpected error: \(error)") }
+        }
+        output.groundingSources = [source]
+        let result = try ScheduledNativeSearch.render(output)
+        XCTAssertTrue(result.contains("Synthetic answer"))
+        XCTAssertTrue(result.contains("](<" + source.absoluteString + ">)"))
+    }
+
+    func testConversationTaskWritesOnlyToItsAuthorizedChatAndDoesNotResendAfterDeliveryFailure() async throws {
+        let groups = try store()
+        let schema = Schema(versionedSchema: CurrentSchema.self)
+        let chats = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true))
+        let context = chats.mainContext
+        let destination = Conversation(title: "Authorized conversation")
+        let other = Conversation(title: "Unrelated conversation")
+        context.insert(destination)
+        context.insert(other)
+        let previous = ChatMessage(role: .assistant, content: "Existing branch", isStreaming: true)
+        context.insert(previous)
+        previous.conversation = destination
+        if !destination.messages.contains(where: { $0.id == previous.id }) { destination.messages.append(previous) }
+        previous.parentMessageID = ConversationTree.virtualRootID
+        destination.activeLeafMessageID = previous.id
+        try context.save()
+
+        let (group, defaults) = try fixture(in: groups.mainContext)
+        let task = ScheduledPrompt(title: "Check fixture", input: "Use only this text", modelID: "fixture",
+                                   recipientFingerprint: "approved", destinationConversationID: destination.id)
+        group.promptsData = try JSONEncoder().encode([task])
+        try groups.mainContext.save()
+        let runner = ScheduledGroupRunner()
+        var sends = 0
+        do {
+            try await runner.run(group, in: groups.mainContext, defaults: defaults, providerContext: context) { prompt, _ in
+                sends += 1
+                XCTAssertEqual(prompt.input, task.input)
+                return "Synthetic result"
+            }
+            XCTFail("A streaming conversation should delay delivery")
+        } catch ScheduledGroupError.readOnlyDestination {}
+        XCTAssertEqual(sends, 1)
+        XCTAssertEqual(group.runs.first?.steps.first?.state, .succeeded)
+        XCTAssertEqual(group.runs.first?.finished, false)
+
+        previous.isStreaming = false
+        try context.save()
+        try await runner.run(group, in: groups.mainContext, defaults: defaults, providerContext: context) { _, _ in
+            sends += 1
+            XCTFail("Retry must only deliver the already saved output")
+            return ""
+        }
+
+        let readback = ModelContext(chats)
+        let chatsAfter = try readback.fetch(FetchDescriptor<Conversation>())
+        let restored = try XCTUnwrap(chatsAfter.first { $0.id == destination.id })
+        let unrelated = try XCTUnwrap(chatsAfter.first { $0.id == other.id })
+        XCTAssertTrue(unrelated.messages.isEmpty)
+        let result = try XCTUnwrap(ConversationTree.activeMessages(in: restored).last)
+        XCTAssertTrue(result.content.contains("Synthetic result"))
+        XCTAssertEqual(result.parentMessageID, previous.id)
+        XCTAssertEqual(sends, 1)
+        XCTAssertEqual(group.runs.first?.finished, true)
+    }
+
     func testFailureDoesNotDiscardOrSkipIndependentResultsAndOverlapIsRejected() async throws {
         let db = try store()
         let ctx = db.mainContext

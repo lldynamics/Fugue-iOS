@@ -16,7 +16,7 @@
 
 ### 启用联网功能时发送的数据
 
-- **对话及模型连接。** 你确认第三方 AI 数据传输后，设备将本次请求用到的消息、历史上下文、提示词、附件或提取文字发给你配置的模型接口。启用相关功能时，请求还可能包含个人记忆、书架或人物资料的相关片段、搜索结果和工具结果。在多模型对比、圆桌或备用模型流程中，参与本次请求的服务商会收到各自所需的数据。认证信息随请求提供给相应的接口。验证连接、使用 OpenRouter OAuth PKCE 一键授权或主动查询账户余额时，设备会直接连接对应服务商验证凭据、交换授权码、读取模型目录与参考单价或发送固定的测试消息。
+- **对话及模型连接。** 你确认第三方 AI 数据传输后，设备将本次请求用到的消息、历史上下文、提示词、附件或提取文字发给你配置的模型接口。启用相关功能时，请求还可能包含个人记忆、书架或人物资料的相关片段、搜索结果和工具结果。在多模型对比、圆桌或备用模型流程中，参与本次请求的服务商会收到各自所需的数据。认证信息随请求提供给相应的接口。验证连接或主动查询账户余额时，设备会直接连接对应服务商验证凭据、读取模型目录与参考单价或发送固定的测试消息。
 - **使用 ChatGPT 订阅。** 选择连接时，设备会在系统浏览器中打开 OpenAI 的授权页。OpenAI 会收到本次安装的标识符。夜奔将账号标识和授权令牌保存在本机钥匙串中，使用授权读取可用模型并发送你选择的请求。授权令牌不随夜奔备份、云同步或分享扩展传输。你可以在服务商设置中断开连接，也可以在 ChatGPT 设置中管理额度与授权。
 - **快捷指令任务组。** 你可以逐组授权夜奔在锁屏时，把该组保存的任务指令和输入文本发给各任务选定的模型。快捷指令按设备上的个人自动化触发。运行记录和回答保存在本机，你可以在任务组设置中查看、暂停运行或删除该组及记录。撤回 AI 发送授权后，需要重新授权任务组。
 - **对话摘要与好友记忆。** 开启滚动摘要后，应用可把移出上下文的历史消息和已有摘要发给辅助模型。好友记忆提取可发送近期好友对话、关系摘要和已有好友记忆。首次为该用途使用不同服务商的模型时，应用会列出接收方和数据范围并请求确认。撤回发送授权也会清除这些后台用途的授权。
@@ -28,6 +28,8 @@
 这些接收方包括你填写的第三方服务、自部署地址及所用的网站。服务商可收到建立连接所需的信息，例如来源 IP 地址。服务商处理、保存和删除所收数据的方式以其政策、所在地区及你的服务设置为准。你可向相应服务商提出删除请求。
 
 ### 系统权限及显示选项
+
+在会议纪要中选择“存入提醒事项”时，夜奔会请求系统提醒事项权限，将你确认的待办标题、可选日期和返回原文的链接写入默认列表。该列表可能通过你配置的账户同步。链接只包含对话及消息标识。夜奔在本机记录已创建的提醒标识，以避免重复写入。
 
 你可在 iOS 或 iPadOS 设置里管理系统权限。夜奔在你使用相应功能时调用相机或相册、麦克风和语音识别、局域网。文档扫描和 OCR 可在本机处理，选择将结果用于模型请求时，结果按该功能的发送规则处理。启用隐私锁时，Face ID 或设备认证由系统完成。
 
@@ -61,7 +63,7 @@ Fugue connects directly from your device to the recipients described below. The 
 
 ### Data sent when you use online features
 
-- **Chats and model connections.** After you confirm the third-party AI data disclosure, your device sends the messages, conversation history, prompts, attachments, or extracted text used for the request to the model endpoints you configured. Depending on your settings, a request can also include personal memories, relevant passages from your bookshelf or character references, search results, and tool results. When you compare models, run an AI roundtable, or use a fallback model, the providers involved receive the data needed for their part of the request. Authentication information accompanies requests to the relevant endpoints. When verifying a connection, completing OpenRouter OAuth PKCE sign-in, or refreshing account balances, your device connects directly to the selected provider to verify credentials, exchange authorization codes, fetch model catalogs and pricing metadata, or send a fixed test message.
+- **Chats and model connections.** After you confirm the third-party AI data disclosure, your device sends the messages, conversation history, prompts, attachments, or extracted text used for the request to the model endpoints you configured. Depending on your settings, a request can also include personal memories, relevant passages from your bookshelf or character references, search results, and tool results. When you compare models, run an AI roundtable, or use a fallback model, the providers involved receive the data needed for their part of the request. Authentication information accompanies requests to the relevant endpoints. When verifying a connection or refreshing account balances, your device connects directly to the selected provider to verify credentials, fetch model catalogs and pricing metadata, or send a fixed test message.
 - **Connecting a ChatGPT plan.** When you choose to connect, your device opens OpenAI’s authorization page in the system browser and sends an installation identifier to OpenAI. Fugue keeps the account identifier and authorization tokens in the device Keychain and uses the grant to list models and send the requests you choose. Tokens are excluded from Fugue backups, cloud sync, and the share extension. You can disconnect in provider settings or manage access and limits in ChatGPT settings.
 - **Task groups in Shortcuts.** You can authorize a group to send its saved instructions and input text to the model selected for each task while the device is locked. A personal automation on the device triggers the group. Fugue stores run history and answers on the device. In the group settings you can review results, pause runs, or delete the group and its history. Withdrawing AI sending permission requires you to authorize the group again.
 - **Conversation summaries and friend memories.** With rolling summaries enabled, Fugue can send older messages removed from context and the existing summary to an auxiliary model. Friend memory extraction can send recent chats with the friend, the relationship summary, and existing friend memories. On first use of a different provider for either purpose, Fugue shows the recipient and the data involved and asks for confirmation. Withdrawing sending permission also clears these background permissions.
@@ -73,6 +75,8 @@ Fugue connects directly from your device to the recipients described below. The 
 Recipients include third-party services, self-hosted endpoints, and websites you use. Recipients can receive connection information such as your IP address. How a provider processes, retains, or deletes the information it receives depends on its policies, region, and your settings with that provider. Contact the provider directly to request deletion of data it has received.
 
 ### System permissions and display options
+
+When you save selected meeting tasks to Reminders, Fugue requests Reminders access and adds the titles, optional due dates, and links to the original messages to your default list. That list may sync through your configured account. Links contain conversation and message identifiers. Fugue keeps the identifiers of reminders it created on your device to prevent duplicate entries.
 
 You can manage permissions in iOS or iPadOS Settings. Fugue uses the camera or photo library, microphone and speech recognition, and local network when you use the corresponding features. Document scanning and OCR can process content on the device. If you use the result in a model request, the rules for that request apply. With Privacy Lock enabled, Face ID or device authentication is handled by the system.
 

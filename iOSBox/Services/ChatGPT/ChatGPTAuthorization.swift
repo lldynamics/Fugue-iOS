@@ -4,9 +4,9 @@ import Network
 
 @MainActor
 final class ChatGPTAuthorization {
-    private let state = OpenRouterOAuthCoordinator.generateStateNonce()
-    private let nonce = OpenRouterOAuthCoordinator.generateStateNonce()
-    private let pkce = OpenRouterOAuthCoordinator.generatePKCEPair()
+    private let state = ChatGPTWebAuthentication.generateStateNonce()
+    private let nonce = ChatGPTWebAuthentication.generateStateNonce()
+    private let pkce = ChatGPTWebAuthentication.generatePKCEPair()
     private var listener: NWListener?
     private var browser: ASWebAuthenticationSession?
     private var connections: [ObjectIdentifier: NWConnection] = [:]
@@ -112,7 +112,7 @@ final class ChatGPTAuthorization {
                 } else { self?.finish(.failure(error ?? ChatGPTPlanError.authorization)) }
             }
         }
-        browser.presentationContextProvider = OpenRouterOAuthCoordinator.shared
+        browser.presentationContextProvider = ChatGPTWebAuthentication.shared
         self.browser = browser
         if !browser.start() { finish(.failure(ChatGPTPlanError.authorization)) }
     }

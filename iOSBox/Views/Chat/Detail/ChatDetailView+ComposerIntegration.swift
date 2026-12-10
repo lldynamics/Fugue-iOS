@@ -451,7 +451,7 @@ extension ChatDetailView {
     }
 
     @ViewBuilder
-    var groupDiscussionControlBar: some View {
+    var groupSpeakerStatus: some View {
         let generating = session.isGenerating
         if generating {
             HStack(spacing: DS.Spacing.sm) {
@@ -474,134 +474,7 @@ extension ChatDetailView {
             .padding(.horizontal, 14)
             .padding(.vertical, 7)
             .background(.ultraThinMaterial)
-        } else if hasActiveTopicAfterDivider {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: DS.Spacing.sm) {
-                    Button {
-                        reviewGroupAction(.continueDiscussion)
-                    } label: {
-                        Label("继续聊一轮", systemImage: "bubble.left.and.bubble.right.fill")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(theme.readableText)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 6)
-                            .background(theme.softFill, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        reviewGroupAction(.vote)
-                    } label: {
-                        Label("发起表决", systemImage: "hand.raised.fill")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.primary)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 6)
-                            .background(DS.Surface.subtle, in: Capsule())
-                            .overlay(Capsule().strokeBorder(DS.Surface.hairline, lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-
-                    Menu {
-                        ForEach(conversation.activeGroupMembers) { member in
-                            Button("\(member.avatarEmoji) 由 \(member.displayLabel) 总结") {
-                                reviewGroupAction(.summary(member))
-                            }
-                            .disabled(chat.groups.groupSummarizer(member, in: conversation, providers: providers) == nil)
-                        }
-                    } label: {
-                        Label("总结纪要", systemImage: "list.clipboard")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.primary)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 6)
-                            .background(DS.Surface.subtle, in: Capsule())
-                            .overlay(Capsule().strokeBorder(DS.Surface.hairline, lineWidth: 1))
-                    }
-                }
-                .padding(.horizontal, DS.Spacing.md)
-                .padding(.vertical, DS.Spacing.xs)
-            }
-            .background(.ultraThinMaterial)
         }
-    }
-
-    func reviewGroupAction(_ action: GroupFollowUp) {
-        guard sendReview == nil, reviewedSend == nil else { return }
-        let history = activeMessages
-        let settings = conversation.assistanceSettings
-        guard let opening = chat.groups.groupOpening(.followUp(action), in: conversation, providers: providers,
-                                                     prior: history, speakingMode: settings.groupSpeakingMode) else {
-            sendBlockedReason = .noAvailableModel
-            return
-        }
-        let candidates = opening.dynamic ? opening.roster : opening.steps.map(\.member)
-        let targets = candidates.map(\.target)
-        guard targets.contains(where: isReady) else { beginModelSetup(); return }
-        let options = chat.groups.groupTurnOptions(in: history)
-        let automaticPlan = SendTargetPlanner.automaticAIRecipientPlan(
-            in: conversation, providers: providers,
-            answerTargets: targets.filter(isReady), omitMemory: options.omittedMemory,
-            memoryStore: chat.jobs.friendMemoryStore
-        )
-        func reviewMemories() -> [ChatSendReview.MemoryItem] {
-            guard settings.usePersonalMemory, !options.omittedMemory,
-                  let eligible = try? PersonalMemory.entries(in: modelContext, allowedIDs: settings.scopedMemoryIDs) else { return [] }
-            let previouslyAllowed = options.selectedMemoryIDs ?? Set(eligible.map(\.id))
-            return eligible.filter { previouslyAllowed.contains($0.id) }.map { .init(id: $0.id, content: $0.content) }
-        }
-        let memoryItems = reviewMemories()
-        let estimateHistory = history + (action.hostMessage.map { [ChatMessage(role: .user, content: $0)] } ?? [])
-        let budgetNotice = reviewBudgetNotice()
-        let shown = recipients(for: targets)
-        let reviewedConnections = GroupConnectionSnapshot.snapshot(for: targets, providers: providers)
-        let originalSettings = conversation.assistanceSettingsData
-        let timestamp = conversation.updatedAt
-        let isCurrent = {
-            guard conversation.updatedAt == timestamp, memoryItems == reviewMemories(), originalSettings == conversation.assistanceSettingsData,
-                  !session.isGenerating, shown == recipients(for: targets),
-                  reviewedConnections == GroupConnectionSnapshot.snapshot(for: targets, providers: providers),
-                  let latest = chat.groups.groupOpening(.followUp(action), in: conversation, providers: providers,
-                                                      prior: activeMessages, speakingMode: settings.groupSpeakingMode) else { return false }
-            return latest.roster == opening.roster && latest.steps.map(\.member) == opening.steps.map(\.member)
-                && latest.maxTurns == opening.maxTurns
-                && automaticPlan == SendTargetPlanner.automaticAIRecipientPlan(
-                    in: conversation, providers: providers,
-                    answerTargets: targets.filter(isReady), omitMemory: options.omittedMemory,
-                    memoryStore: chat.jobs.friendMemoryStore
-                )
-        }
-        var seen = Set<String>()
-        sendReview = ChatSendReview(answerRecipients: shown.filter { seen.insert($0).inserted }, titleRecipient: nil,
-            attachmentCount: 0, knowledgeCount: options.omittedKnowledge ? 0 : settings.knowledgeVolumeIDs.count,
-            searchRecipient: nil, searchQuery: nil, requestCount: String(localized: "本次最多 \(opening.maxTurns) 轮发言"),
-            estimateSelection: { selected in
-                groupCosts(opening, history: estimateHistory, omittedMemory: options.omittedMemory,
-                           selected: selected, budgetNotice: budgetNotice)
-            }, adjustModels: {
-                reviewedSend = { presentSheet(.groupSetup) }
-                sendReview = nil
-            }, memories: memoryItems, automaticRecipients: automaticPlan.disclosures, send: { selected in
-                guard isCurrent() else {
-                    infoAlert = ChatAlertItem(title: String(localized: "暂时无法发送"), message: AppCompliance.RequestChanged().localizedDescription)
-                    return
-                }
-                authorize(targets, automaticPlan: automaticPlan, isCurrent: isCurrent) {
-                    let outcome: SendOutcome
-                    switch action {
-                    case .continueDiscussion:
-                        outcome = chat.groups.continueGroupDiscussion(in: conversation, providers: providers, context: modelContext,
-                                                                      selectedMemoryIDs: selected ?? [], automaticAIPlan: automaticPlan)
-                    case .vote:
-                        outcome = chat.groups.startGroupVote(in: conversation, providers: providers, context: modelContext,
-                                                             selectedMemoryIDs: selected ?? [], automaticAIPlan: automaticPlan)
-                    case .summary(let member):
-                        outcome = chat.groups.summarizeGroupDiscussion(by: member, in: conversation, providers: providers, context: modelContext,
-                                                                       selectedMemoryIDs: selected ?? [], automaticAIPlan: automaticPlan)
-                    }
-                    if outcome == .sent { isPinnedToBottom = true } else { sendBlockedReason = outcome }
-                }
-            })
     }
 }
 

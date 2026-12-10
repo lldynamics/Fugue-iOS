@@ -136,7 +136,7 @@ struct SearchAndEvalSyncTests {
         #expect(address == "https://other.example.org")
     }
 
-    @Test("BlindLibrary merge preserves votes and merges distinct rounds without duplicates")
+    @Test("LegacyModelEvaluations merge preserves votes and merges distinct rounds without duplicates")
     func blindLibraryMerge() {
         let caseID = UUID()
         let round1ID = UUID()
@@ -153,7 +153,7 @@ struct SearchAndEvalSyncTests {
                 BlindCase.Round(id: round2ID, date: Date(timeIntervalSince1970: 200), answers: [answer], vote: "平局")
             ])
         ]
-        let merged = BlindLibrary.merge(local, with: incoming)
+        let merged = LegacyModelEvaluations.merge(local, with: incoming)
         #expect(merged.count == 1)
         #expect(merged[0].rounds.count == 2)
         #expect(merged[0].rounds[0].vote == "回答 1")
@@ -175,7 +175,7 @@ struct SearchAndEvalSyncTests {
                 existingMessages: [:], importBlobStore: blobStore)
         }
         // Existing affected local data must remain readable rather than trapping during merge.
-        let merged = BlindLibrary.merge([item], with: [BlindCase(id: item.id, prompt: "Question", rubric: "", attachments: [], rounds: [round])])
+        let merged = LegacyModelEvaluations.merge([item], with: [BlindCase(id: item.id, prompt: "Question", rubric: "", attachments: [], rounds: [round])])
         #expect(merged.count == 1)
         #expect(merged[0].rounds.count == 2)
     }

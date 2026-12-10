@@ -239,6 +239,40 @@
         }
       }
     },
+    "NSRemindersFullAccessUsageDescription": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save the meeting tasks you select to Reminders with a link to the original message."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save the meeting tasks you select to Reminders with a link to the original message."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択した会議のタスクを、元のメッセージへのリンクとともにリマインダーに保存します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用于将你勾选的会议待办存入提醒事项，并附上返回会议原文的链接。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "將你勾選的會議待辦存入提醒事項，並附上返回會議原文的連結。"
+          }
+        }
+      }
+    },
     "NSSpeechRecognitionUsageDescription": {
       "localizations": {
         "en": {

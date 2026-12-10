@@ -7,7 +7,6 @@ struct ProviderBalanceSnapshot: Equatable, Sendable {
         case openRouter
         case deepSeek
         case siliconFlow
-        case moonshot
         case openAIBillingCompatible
 
         var label: String {
@@ -15,7 +14,6 @@ struct ProviderBalanceSnapshot: Equatable, Sendable {
             case .openRouter: return "OpenRouter"
             case .deepSeek: return "DeepSeek"
             case .siliconFlow: return "SiliconFlow"
-            case .moonshot: return "Moonshot"
             case .openAIBillingCompatible: return "Billing API"
             }
         }
@@ -125,12 +123,12 @@ enum ProviderBalanceService {
         let clean = trimmed.hasSuffix("#") ? String(trimmed.dropLast()) : trimmed
         guard let host = URLComponents(string: clean)?.host?.lowercased() else { return false }
         if ["api.anthropic.com", "generativelanguage.googleapis.com", "api.openai.com",
-            "api.groq.com", "api.x.ai", "dashscope.aliyuncs.com", "open.bigmodel.cn"].contains(host) {
-            // Official OpenAI/Anthropic/Gemini/Groq/xAI/DashScope/Zhipu block API-key billing queries (require browser session keys).
+            "api.groq.com", "api.x.ai", "dashscope.aliyuncs.com", "open.bigmodel.cn",
+            "api.moonshot.cn", "api.moonshot.ai"].contains(host) {
+            // Avoid probing unsupported official hosts with generic gateway billing requests.
             return false
         }
-        if ["openrouter.ai", "api.deepseek.com", "api.siliconflow.cn", "api.siliconflow.com",
-            "api.moonshot.cn", "api.moonshot.ai"].contains(host) || OpenAICompatibleAdapter.isOpenRouter(clean) {
+        if ["openrouter.ai", "api.deepseek.com", "api.siliconflow.cn", "api.siliconflow.com"].contains(host) || OpenAICompatibleAdapter.isOpenRouter(clean) {
             return true
         }
         // Custom OpenAI-compatible gateways (NewAPI / OneAPI / VoAPI) commonly expose /v1/dashboard/billing/*
@@ -185,12 +183,6 @@ enum ProviderBalanceService {
             let data = try await getJSONData(url: endpoint, apiKey: cleanKey, headers: customHeaders, session: session)
             return try parseSiliconFlowBalance(data, currency: host.hasSuffix(".cn") ? "CNY" : "USD", now: now)
         }
-        if host == "api.moonshot.cn" || host == "api.moonshot.ai" {
-            let endpoint = try makeEndpoint(from: components, path: "/v1/users/me/balance")
-            let data = try await getJSONData(url: endpoint, apiKey: cleanKey, headers: customHeaders, session: session)
-            return try parseMoonshotBalance(data, currency: host.hasSuffix(".cn") ? "CNY" : "USD", now: now)
-        }
-
         return try await fetchOpenAICompatibleBilling(
             baseComponents: components,
             apiKey: cleanKey,
@@ -343,18 +335,6 @@ enum ProviderBalanceService {
         let resolvedCurrency = resolveCurrency(payload["currency"], fallback: currency)
         let note = (giftBalance ?? 0) > 0 && chargeBalance != nil ? bonusNote(giftBalance ?? 0, currency: resolvedCurrency) : nil
         return ProviderBalanceSnapshot(currency: resolvedCurrency, available: resolvedAvailable, detailNote: note, source: .siliconFlow, fetchedAt: now)
-    }
-
-    static func parseMoonshotBalance(_ data: Data, currency: String = "CNY", now: Date = Date()) throws -> ProviderBalanceSnapshot {
-        let root = try jsonObject(data)
-        guard let payload = root["data"] as? [String: Any],
-              let available = doubleValue(payload["available_balance"]) else {
-            throw ProviderBalanceError.invalidResponse
-        }
-        let resolvedCurrency = resolveCurrency(payload["currency"], fallback: currency)
-        let voucher = doubleValue(payload["voucher_balance"])
-        let note = (voucher ?? 0) > 0 ? bonusNote(voucher ?? 0, currency: resolvedCurrency) : nil
-        return ProviderBalanceSnapshot(currency: resolvedCurrency, available: available, detailNote: note, source: .moonshot, fetchedAt: now)
     }
 
     private static func fetchOpenAICompatibleBilling(

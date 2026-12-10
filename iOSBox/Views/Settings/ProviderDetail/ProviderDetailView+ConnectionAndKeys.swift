@@ -468,8 +468,8 @@ extension ProviderDetailView {
             }
 
             if let issuer = mismatchedIssuer {
-                ProviderKeyCorrection(issuer: issuer) {
-                    let draft = ProviderSetupDraft(template: issuer, apiKey: apiKeyInput)
+                ProviderKeyCorrection(issuer: issuer) { template in
+                    let draft = ProviderSetupDraft(template: template, apiKey: apiKeyInput)
                     apiKeyInput = ensureKeyCoordinator().lastSavedValue
                     isAPIKeyFocused = false
                     correctKey(draft)

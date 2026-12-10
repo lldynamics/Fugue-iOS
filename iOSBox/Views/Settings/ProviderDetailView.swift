@@ -84,7 +84,7 @@ struct ProviderDetailView: View {
         Set(([apiKeyInput] + extraAPIKeys).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }).count
     }
 
-    var mismatchedIssuer: ProviderTemplate? {
+    var mismatchedIssuer: ProviderKeyIssuer? {
         ProviderTemplate.mismatchedIssuer(apiKey: apiKeyInput, baseURL: provider.baseURL)
     }
 

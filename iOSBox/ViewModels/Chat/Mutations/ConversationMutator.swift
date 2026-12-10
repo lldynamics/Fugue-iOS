@@ -599,7 +599,9 @@ final class ConversationMutator {
             primaryTarget: conversation.primaryTarget,
             arenaTargets: conversation.arenaTargets
         )
-        forked.assistanceSettings = conversation.assistanceSettings
+        var forkSettings = conversation.assistanceSettings
+        forkSettings.linkedFriendName = nil
+        forked.assistanceSettings = forkSettings
         forked.assistanceSettings.voicePractice = nil
         forked.assistanceSettings.studyCheckpoint = nil
         forked.folderTag = conversation.folderTag

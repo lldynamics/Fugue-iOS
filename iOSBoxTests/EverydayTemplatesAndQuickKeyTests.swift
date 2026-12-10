@@ -16,11 +16,11 @@ final class EverydayTemplatesAndQuickKeyTests: XCTestCase {
         XCTAssertEqual(draft.protocolType, .openAICompatible)
         XCTAssertEqual(draft.apiKey, key)
 
-        draft.select(.openRouter)
+        draft.select(.xai)
         XCTAssertEqual(draft.apiKey, "")
         draft.apply(try XCTUnwrap(ClipboardProviderParser.parse("sk-ambiguous1234567890")))
-        XCTAssertEqual(draft.baseURL, ProviderTemplate.openRouter.baseURL)
-        draft.manualModelID = "openrouter/auto"
+        XCTAssertEqual(draft.baseURL, ProviderTemplate.xai.baseURL)
+        draft.manualModelID = "grok-4"
         draft.apply(try XCTUnwrap(ClipboardProviderParser.parse("https://api.openai.com/v1")))
         XCTAssertEqual(draft.apiKey, "")
         XCTAssertEqual(draft.manualModelID, "")
@@ -39,15 +39,8 @@ final class EverydayTemplatesAndQuickKeyTests: XCTestCase {
         XCTAssertEqual(gemini?.protocolType, .gemini)
         XCTAssertTrue(gemini?.baseURL.contains("generativelanguage.googleapis.com") == true)
 
-        let openRouter = ClipboardProviderParser.parse("sk-or-v1-0123456789abcdef0123456789abcdef")
-        XCTAssertNotNil(openRouter)
-        XCTAssertEqual(openRouter?.providerName, "OpenRouter")
-        XCTAssertEqual(openRouter?.baseURL, "https://openrouter.ai/api/v1")
-
-        let groq = ClipboardProviderParser.parse("gsk_0123456789abcdefghijklmnop")
-        XCTAssertNotNil(groq)
-        XCTAssertEqual(groq?.providerName, "Groq")
-        XCTAssertEqual(groq?.baseURL, "https://api.groq.com/openai/v1")
+        XCTAssertNil(ClipboardProviderParser.parse("sk-or-v1-0123456789abcdef0123456789abcdef"))
+        XCTAssertNil(ClipboardProviderParser.parse("gsk_0123456789abcdefghijklmnop"))
 
         let deepseek = ClipboardProviderParser.parse(
             "url: https://api.deepseek.com/v1\nkey: sk-1234567890abcdef123456"

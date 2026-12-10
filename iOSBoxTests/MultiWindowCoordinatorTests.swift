@@ -231,7 +231,7 @@ struct MultiWindowCoordinatorTests {
             .provider(providerID),
             .appearance,
             .webDAV,
-            .lab(.blind),
+            .lab(.extract),
             .privacyLock,
             .about
         ]
@@ -239,5 +239,6 @@ struct MultiWindowCoordinatorTests {
             #expect(PadSettingsSplitView.Destination(storageKey: item.storageKey) == item)
         }
         #expect(PadSettingsSplitView.Destination(storageKey: "unknown") == nil)
+        #expect(PadSettingsSplitView.Destination(storageKey: "lab:盲测题库") == nil)
     }
 }

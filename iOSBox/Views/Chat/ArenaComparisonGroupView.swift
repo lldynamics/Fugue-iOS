@@ -8,6 +8,7 @@ extension EnvironmentValues {
 
 struct ArenaComparisonGroupView: View {
     let groupID: UUID
+    @SceneStorage var selectedTabID: String?
     let messages: [ChatMessage]
     let isGenerating: Bool
     let searchFocus: MessageSearchFocus?
@@ -27,7 +28,6 @@ struct ArenaComparisonGroupView: View {
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var decision: ArenaDecision?
-    @State private var activeTabID: UUID?
     @State private var sideBySideOverride: Bool?
     @State private var syncedReasoningExpanded: Bool? = nil
     @State private var preferences = AppPreferences.shared
@@ -35,7 +35,7 @@ struct ArenaComparisonGroupView: View {
     private var availableWidth: CGFloat { gridMetrics.width }
 
     private var currentActiveMessage: ChatMessage? {
-        if let activeTabID, let found = messages.first(where: { $0.id == activeTabID }) {
+        if let selectedTabID, let found = messages.first(where: { $0.id.uuidString == selectedTabID }) {
             return found
         }
         return messages.first(where: \.isSelectedInGroup) ?? messages.first
@@ -146,7 +146,7 @@ struct ArenaComparisonGroupView: View {
                             let isSelectedTab = (active?.id == msg.id)
                             Button {
                                 DS.Motion.withAccessibleAnimation(.easeInOut(duration: 0.18)) {
-                                    activeTabID = msg.id
+                                    selectedTabID = msg.id.uuidString
                                 }
                             } label: {
                                 HStack(spacing: DS.Spacing.xs) {
@@ -231,10 +231,10 @@ struct ArenaComparisonGroupView: View {
         .onChange(of: searchFocus, initial: true) { _, focus in
             guard let focus, focus.groupID == groupID else { return }
             sideBySideOverride = nil
-            activeTabID = focus.messageID
+            selectedTabID = focus.messageID.uuidString
         }
         .onChange(of: messages.count) { _, _ in
-            if let summary = messages.last(where: \.isSynthesis) { activeTabID = summary.id }
+            if let summary = messages.last(where: \.isSynthesis) { selectedTabID = summary.id.uuidString }
         }
     }
 

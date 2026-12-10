@@ -190,6 +190,7 @@ struct PadFriendsWorkspaceView: View {
         PadFriendsDetailPane(
             selection: selection,
             trimmedQuery: trimmedQuery,
+            hasMatchingLinkedChats: !FriendsDirectoryFilter.linkedChats(conversations, matching: trimmedQuery).isEmpty,
             filteredProfiles: filteredProfiles,
             filteredBookFriends: filteredBookFriends,
             filteredGroups: filteredGroups,
@@ -319,7 +320,8 @@ struct PadFriendsWorkspaceView: View {
 
     private func directoryColumn(opensNarrowDetail: Bool) -> some View {
         List {
-            if opensNarrowDetail && !trimmedQuery.isEmpty && visibleSelections.isEmpty {
+            if opensNarrowDetail && !trimmedQuery.isEmpty && visibleSelections.isEmpty
+                && FriendsDirectoryFilter.linkedChats(conversations, matching: trimmedQuery).isEmpty {
                 ContentUnavailableView {
                     Label("没有匹配的好友", systemImage: "magnifyingglass")
                 } actions: {
@@ -328,6 +330,10 @@ struct PadFriendsWorkspaceView: View {
                     }
                 }
                 .listRowBackground(Color.clear)
+            }
+
+            LinkedChatFriendsSection(conversations: conversations, matching: trimmedQuery) { id in
+                openConversationInCurrentWindow(id)
             }
 
             friendDirectorySection("人物档案", items: filteredProfiles) { profile in

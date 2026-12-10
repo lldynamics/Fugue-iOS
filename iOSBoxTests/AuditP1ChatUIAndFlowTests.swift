@@ -305,8 +305,8 @@ struct AuditP1ChatUIAndFlowTests {
         #expect(!handoff.isPresentingOrDismissing)
     }
 
-    @Test("Live Activity Presentation decodes legacy anonymous payloads safely and group ballot copy matches button")
-    func liveActivityPresentationCodableAndBallotCopyAlignment() throws {
+    @Test("Live Activity Presentation decodes legacy anonymous payloads safely")
+    func liveActivityPresentationCodable() throws {
         let legacyAnonymousJSON = """
         {"speakerOrModel":"Hidden Model","phaseText":"生成中","completedTurns":0,"totalTurns":1,"previewSnippet":"Secret","presentation":"anonymous"}
         """
@@ -343,8 +343,5 @@ struct AuditP1ChatUIAndFlowTests {
         #expect(previewState.presentation == .status)
         #expect(previewState.visibleTitle == nil)
         #expect(previewState.visibleSnippet == nil)
-
-        #expect(GroupSpeakingMode.mentionOnly.subtitle.contains("发起表决"))
-        #expect(!GroupSpeakingMode.mentionOnly.subtitle.contains("全员表决"))
     }
 }

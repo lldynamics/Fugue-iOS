@@ -8,6 +8,7 @@ private func optionalErrorBinding(_ error: Binding<String?>) -> Binding<Bool> {
 struct ConversationMessageRoute: Hashable {
     let conversation: Conversation
     let messageID: UUID
+    var requestID: UUID? = nil
 }
 
 struct ConversationSearchResults: View {

@@ -175,7 +175,16 @@ struct CoachRoleplayStudioView: View {
                     .foregroundStyle(DS.Surface.inkSecondary)
                     .lineLimit(2)
 
-                if !lesson.chunks.isEmpty {
+                if controller.usesBeginnerVoiceLesson {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(controller.beginnerVoiceLines) { chunk in
+                            Text(verbatim: "\(chunk.phrase) · \(chunk.meaningZh)")
+                                .font(.footnote)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .accessibilityIdentifier("practice.beginnerBilingualLines")
+                } else if !lesson.chunks.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
                             ForEach(lesson.chunks) { chunk in
@@ -438,13 +447,18 @@ struct CoachRoleplayStudioView: View {
             }
         } else {
             floatingDeckCard {
+                if !controller.hasRequiredBeginnerVoiceLines {
+                    Text("先生成带中英文的课程，再开始实时陪练。")
+                        .font(.caption)
+                        .foregroundStyle(DS.Surface.inkSecondary)
+                }
                 RealtimeModelDiscoveryPicker(providers: controller.providers, selectedProviderID: $controller.realtimeProviderID)
                 if let provider = controller.selectedRealtimeProvider {
                     let chosenModel = RealtimeModelDiscoveryPicker.resolvedModelID(for: provider)
                     deckCTAButton(font: .subheadline.weight(.bold), foreground: controller.theme.solidForeground, fill: controller.theme.solidFill, minHeight: 46) {
                         controller.startRealtimeCall(provider: provider)
                     } label: { Label("发起实时语音陪练", systemImage: "waveform.and.mic") }
-                        .disabled(chosenModel.isEmpty)
+                        .disabled(chosenModel.isEmpty || !controller.hasRequiredBeginnerVoiceLines)
                         .accessibilityIdentifier("practice.start")
                 }
             }
