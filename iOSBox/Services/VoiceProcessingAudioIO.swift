@@ -230,7 +230,10 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
         output.withLock { $0.hasRendered = false; $0.gapFrames = 0; $0.longestGapFrames = 0; $0.gaps = 0; $0.firstOutputTime = nil }
     }
     func discardPlayback() {
-        output.withLock { $0 = Playback() }
+        output.withLock { state in
+            // Discarding queued audio does not remove the echo of the last rendered samples.
+            state = Playback(lastOutputTime: state.lastOutputTime)
+        }
     }
 
     func stop() {

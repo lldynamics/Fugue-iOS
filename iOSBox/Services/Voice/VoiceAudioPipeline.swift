@@ -109,6 +109,9 @@ final class VoiceAudioPipeline {
     var onPlaybackGraphWillRebuild: (@MainActor () -> Void)?
     private var engine: AVAudioEngine?
     private var player: AVAudioPlayerNode?
+    private var playerGeneration = 0
+    private var scheduledBuffers = 0
+    private var lastPlayerOutput: ContinuousClock.Instant?
     private(set) var duplex: VoiceProcessingAudioIO?
     private var forwarderTask: Task<Void, Never>?
     private var inputWatchdog: Task<Void, Never>?
@@ -136,8 +139,12 @@ final class VoiceAudioPipeline {
         duplex?.isRunning == true || engine?.isRunning == true
     }
 
+    var capturesDeviceMicrophone: Bool { pcmInput == nil }
+
     var speakerRecentlyRendered: Bool {
-        duplex?.speakerRecentlyRendered == true
+        if let duplex { return duplex.speakerRecentlyRendered }
+        if scheduledBuffers > 0 { return true }
+        return lastPlayerOutput.map { $0.duration(to: .now) < .milliseconds(280) } ?? false
     }
 
     var firstOutputTime: UInt64? { duplex?.firstOutputTime }
@@ -524,7 +531,15 @@ final class VoiceAudioPipeline {
                 samples[i] = Float(Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: 2 * i, as: Int16.self))) / 32768
             }
         }
-        player.scheduleBuffer(buffer)
+        let generation = playerGeneration
+        scheduledBuffers += 1
+        player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { @Sendable [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, generation == self.playerGeneration else { return }
+                self.scheduledBuffers -= 1
+                self.lastPlayerOutput = .now
+            }
+        }
         return Int(buffer.frameLength)
     }
 
@@ -534,8 +549,15 @@ final class VoiceAudioPipeline {
         return position.sampleTime
     }
 
-    func stopAndDiscardPlayback(resumePlayer: Bool) {
+    private func stopPlayer() {
+        if scheduledBuffers > 0 { lastPlayerOutput = .now }
+        scheduledBuffers = 0
+        playerGeneration += 1
         player?.stop()
+    }
+
+    func stopAndDiscardPlayback(resumePlayer: Bool) {
+        stopPlayer()
         if resumePlayer, engine?.isRunning == true {
             player?.play()
         }
@@ -550,7 +572,7 @@ final class VoiceAudioPipeline {
         if pcmInput == nil {
             engine?.inputNode.removeTap(onBus: 0)
         }
-        player?.stop()
+        stopPlayer()
         engine?.stop()
         player = nil
         engine = nil

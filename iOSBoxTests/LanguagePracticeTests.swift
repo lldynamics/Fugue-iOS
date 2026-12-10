@@ -46,13 +46,36 @@ private final class PracticeSocketFixture: LiveVoiceSocket, @unchecked Sendable 
         var output = Data()
         for input in noise { if let sent = gate.process(input, speakerAudible: true) { output.append(sent) } }
         XCTAssertTrue(output.allSatisfy { $0 == 0 })
-        for input in [onset, voice, voice, voice] {
+        for input in [onset, voice, voice, voice, voice] {
             if let sent = gate.process(input, speakerAudible: true) { output.append(sent) }
         }
-        XCTAssertEqual(Data(output.suffix(4 * voice.count)), onset + voice + voice + voice)
+        XCTAssertEqual(Data(output.suffix(5 * voice.count)), onset + voice + voice + voice + voice)
         XCTAssertEqual(gate.process(silence, speakerAudible: true), silence)
         XCTAssertEqual(gate.process(onset, speakerAudible: false), onset)
-        XCTAssertEqual(output.count, (noise.count + 4) * voice.count)
+        XCTAssertEqual(output.count, (noise.count + 5) * voice.count)
+    }
+
+    func testSpeakerGateSeparatesImpulsesFromSustainedSpeechInsideOneCaptureBuffer() {
+        for rate in [16_000, 24_000] {
+            func sound(milliseconds: Int, amplitude: Int16) -> Data {
+                [Int16](repeating: amplitude, count: rate * milliseconds / 1_000).withUnsafeBytes { Data($0) }
+            }
+            let quiet = sound(milliseconds: 80, amplitude: 0)
+            let click = sound(milliseconds: 20, amplitude: 8_000)
+            let burst = sound(milliseconds: 100, amplitude: 900)
+            let residual = sound(milliseconds: 400, amplitude: 190)
+            let noise = residual + click + quiet + burst + quiet + burst + quiet + quiet
+            var gate = PracticeMicrophoneGate()
+            let rejected = gate.process(noise, speakerAudible: true, sampleRate: rate)
+            XCTAssertTrue(rejected?.allSatisfy { $0 == 0 } == true)
+
+            let onset = sound(milliseconds: 40, amplitude: 100)
+            let voice = sound(milliseconds: 160, amplitude: 750)
+            let confirmed = gate.process(onset + voice, speakerAudible: true, sampleRate: rate)
+            XCTAssertEqual(confirmed.map { Data($0.suffix(onset.count + voice.count)) }, onset + voice)
+            XCTAssertEqual((rejected?.count ?? 0) + (confirmed?.count ?? 0), noise.count + onset.count + voice.count)
+            XCTAssertEqual(gate.process(click, speakerAudible: false, sampleRate: rate), click)
+        }
     }
 
     func testSpeakerPlaysEveryQueuedSampleAndDiscardsInterruptedTails() {

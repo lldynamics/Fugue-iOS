@@ -117,6 +117,8 @@ public struct RealtimeHistoryTurn: Equatable, Sendable {
 }
 
 public struct RealtimeSessionConfiguration: Equatable, Sendable {
+    static func silenceDurationMilliseconds(coaching: Bool) -> Int { coaching ? 1_200 : 1_000 }
+
     public var model: String
     public var instructions: String?
     public var history: [RealtimeHistoryTurn]
@@ -265,6 +267,12 @@ public protocol RealtimeVoiceProtocolAdapter: Sendable {
 
 public extension RealtimeVoiceProtocolAdapter {
     var suppressesInterimUserTranscriptsInCoaching: Bool { false }
+
+    func flushAutomaticTurnFrames() -> [[String: Any]] {
+        // Flush even the longest configured pause when the capture pump stops sending audio.
+        let duration = RealtimeSessionConfiguration.silenceDurationMilliseconds(coaching: true) + 200
+        return [audioAppendFrame(pcmBytes: Data(repeating: 0, count: inputSampleRate * 2 * duration / 1_000))]
+    }
 
     mutating func prepareSwitchToTapTurnsFrames() -> [[String: Any]] {
         switchToTapTurnsFrames()

@@ -127,6 +127,51 @@ struct RealtimeVoiceAdapterTests {
         #expect((responseBody?["passages"] as? [String]) == ["p1"])
     }
 
+    @Test("Automatic voice turns allow sentence pauses on both backends and preserve deliberate barge-in")
+    func automaticTurnDetection() throws {
+        let openAI = OpenAIRealtimeVoiceAdapter()
+        let gemini = GeminiLiveVoiceAdapter()
+        func openAIInput(_ frames: [[String: Any]]) throws -> [String: Any] {
+            let session = try #require(frames.first?["session"] as? [String: Any])
+            let audio = try #require(session["audio"] as? [String: Any])
+            return try #require(audio["input"] as? [String: Any])
+        }
+        for coaching in [false, true] {
+            let pause = coaching ? 1_200 : 1_000
+            for speaker in [false, true] {
+                let config = RealtimeSessionConfiguration(model: "gpt-realtime", isCoaching: coaching,
+                                                          isInChat: !coaching, builtInSpeakerActive: speaker)
+                let connected = try openAIInput(openAI.connectFrames(for: config))
+                let switched = try openAIInput(openAI.switchToAutomaticTurnsFrames(isCoaching: coaching, builtInSpeakerActive: speaker))
+                for input in [connected, switched] {
+                    let vad = try #require(input["turn_detection"] as? [String: Any])
+                    #expect(vad["silence_duration_ms"] as? Int == pause)
+                    #expect(vad["interrupt_response"] as? Bool == true)
+                    #expect(vad["threshold"] as? Double == (speaker ? 0.625 : 0.5))
+                    #expect((input["noise_reduction"] as? [String: String])?["type"] == (speaker ? "far_field" : "near_field"))
+                }
+            }
+            for tap in [false, true] {
+                let config = RealtimeSessionConfiguration(model: "gemini-3.8-live", usesTapTurns: tap, isCoaching: coaching)
+                let setup = try #require(gemini.connectFrames(for: config).first?["setup"] as? [String: Any])
+                let input = try #require(setup["realtimeInputConfig"] as? [String: Any])
+                let detection = try #require(input["automaticActivityDetection"] as? [String: Any])
+                if tap {
+                    #expect(detection["disabled"] as? Bool == true)
+                } else {
+                    #expect(detection["startOfSpeechSensitivity"] as? String == "START_SENSITIVITY_LOW")
+                    #expect(detection["endOfSpeechSensitivity"] as? String == "END_SENSITIVITY_LOW")
+                    #expect(detection["silenceDurationMs"] as? Int == pause)
+                }
+            }
+        }
+        let flush = try #require(openAI.flushAutomaticTurnFrames().first?["audio"] as? String)
+        #expect((Data(base64Encoded: flush)?.count ?? 0) > openAI.inputSampleRate * 2 * 1_200 / 1_000)
+        let frame = try #require(gemini.flushAutomaticTurnFrames().first?["realtimeInput"] as? [String: Any])
+        let audio = try #require(frame["audio"] as? [String: String])
+        #expect((Data(base64Encoded: audio["data"] ?? "")?.count ?? 0) > gemini.inputSampleRate * 2 * 1_200 / 1_000)
+    }
+
     @Test("OpenAI adapter encapsulates turn mode switch, manual submission split, usage metering, and replace semantics")
     func openAITurnModeAndUsageProtocolEncapsulation() {
         var adapter = OpenAIRealtimeVoiceAdapter()
@@ -145,7 +190,7 @@ struct RealtimeVoiceAdapterTests {
         let input = audio?["input"] as? [String: Any]
         let vad = input?["turn_detection"] as? [String: Any]
         #expect(vad?["type"] as? String == "server_vad")
-        #expect(vad?["silence_duration_ms"] as? Int == 800)
+        #expect(vad?["silence_duration_ms"] as? Int == 1_200)
         #expect(vad?["threshold"] as? Double == 0.625)
         #expect((input?["noise_reduction"] as? [String: Any])?["type"] as? String == "far_field")
 

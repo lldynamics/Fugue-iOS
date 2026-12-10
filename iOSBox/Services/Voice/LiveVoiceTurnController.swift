@@ -61,13 +61,20 @@ final class LiveVoiceTurnController {
             do {
                 var automaticPacket = Data()
                 var microphoneGate = PracticeMicrophoneGate()
+                var wasMuted = state.muted
+                var captureRate = pipeline.emittedCaptureSampleRate
                 for await rawBytes in pipeline.frames {
                     try Task.checkCancellation()
                     guard state.phase.generation == id else { return }
 
+                    if wasMuted != state.muted || captureRate != pipeline.emittedCaptureSampleRate {
+                        automaticPacket.removeAll(keepingCapacity: true)
+                        microphoneGate.reset()
+                        wasMuted = state.muted
+                        captureRate = pipeline.emittedCaptureSampleRate
+                    }
                     let effectiveBytes: Data
                     if state.muted {
-                        microphoneGate.reset()
                         meters.inputAudioLevel = 0
                         effectiveBytes = Data(repeating: 0, count: rawBytes.count)
                     } else {
@@ -87,6 +94,8 @@ final class LiveVoiceTurnController {
                     let maxTurnBytes = targetRate * 2 * 60
 
                     if state.usesTapTurns {
+                        automaticPacket.removeAll(keepingCapacity: true)
+                        microphoneGate.reset()
                         guard state.manualTurn == .recording,
                               !state.isFinishing,
                               !state.muted,
@@ -105,24 +114,20 @@ final class LiveVoiceTurnController {
                         continue
                     }
 
-                    var dataToSend: Data
+                    var packet = effectiveBytes
                     if pipeline.duplex != nil {
-                        automaticPacket.append(effectiveBytes)
+                        if state.muted && (isCoaching || isInChat) { continue }
+                        automaticPacket.append(packet)
                         if automaticPacket.count < 1_920 { continue }
-                        var chunk24k = automaticPacket
+                        packet = automaticPacket
                         automaticPacket.removeAll(keepingCapacity: true)
-                        if isCoaching || isInChat {
-                            if state.muted { continue }
-                            let speakerAudible = pipeline.builtInSpeakerActive && pipeline.speakerRecentlyRendered
-                            guard let gated = microphoneGate.process(chunk24k, speakerAudible: speakerAudible) else { continue }
-                            chunk24k = gated
-                        }
-                        dataToSend = Self.resampledIfNeeded(chunk24k, sourceRate: 24_000, targetRate: targetRate)
-                    } else {
-                        dataToSend = Self.resampledIfNeeded(effectiveBytes, sourceRate: pipeline.emittedCaptureSampleRate, targetRate: targetRate)
                     }
-
-                    if state.muted { dataToSend = Data(repeating: 0, count: dataToSend.count) }
+                    if pipeline.capturesDeviceMicrophone && !state.muted {
+                        let speakerAudible = pipeline.builtInSpeakerActive && pipeline.speakerRecentlyRendered
+                        guard let gated = microphoneGate.process(packet, speakerAudible: speakerAudible, sampleRate: captureRate) else { continue }
+                        packet = gated
+                    }
+                    let dataToSend = Self.resampledIfNeeded(packet, sourceRate: captureRate, targetRate: targetRate)
                     guard !dataToSend.isEmpty, let currentSocket = transport.socket, let currentAdapter = adapterProvider() else {
                         continue
                     }

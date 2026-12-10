@@ -31,25 +31,21 @@ public struct OpenAIRealtimeVoiceAdapter: RealtimeVoiceProtocolAdapter {
         return request
     }
 
-    private static func serverVADConfiguration(isCoaching: Bool, useFarFieldTuning: Bool) -> [String: Any] {
-        var vad: [String: Any] = [
+    private static func inputSettings(tapTurns: Bool, coaching: Bool, speaker: Bool) -> [String: Any] {
+        let vad: [String: Any] = [
             "type": "server_vad",
             "create_response": true,
-            "interrupt_response": true
+            "interrupt_response": true,
+            "threshold": speaker ? 0.625 : 0.5,
+            "silence_duration_ms": RealtimeSessionConfiguration.silenceDurationMilliseconds(coaching: coaching)
         ]
-        if isCoaching {
-            vad["silence_duration_ms"] = 800
-        }
-        if useFarFieldTuning {
-            vad["threshold"] = 0.625
-        }
-        return vad
+        return [
+            "turn_detection": tapTurns ? NSNull() as Any : vad,
+            "noise_reduction": ["type": speaker ? "far_field" : "near_field"]
+        ]
     }
 
     public func connectFrames(for config: RealtimeSessionConfiguration) -> [[String: Any]] {
-        let speakerPractice = config.isCoaching && config.builtInSpeakerActive
-        let vad = Self.serverVADConfiguration(isCoaching: config.isCoaching, useFarFieldTuning: speakerPractice)
-
         var transcription: [String: String] = [
             "model": config.isCoaching
                 ? RealtimeVoiceHostPolicy.openAIPracticeTranscriptionModel
@@ -61,14 +57,10 @@ public struct OpenAIRealtimeVoiceAdapter: RealtimeVoiceProtocolAdapter {
             transcription["prompt"] = "This is a spoken \(language) lesson. Transcribe the learner verbatim, including short interruptions, repetitions, grammar mistakes and switches to another language. Preserve the words they actually said."
         }
 
-        var input: [String: Any] = [
-            "format": ["type": "audio/pcm", "rate": 24_000],
-            "transcription": transcription,
-            "turn_detection": config.usesTapTurns ? NSNull() as Any : vad
-        ]
-        if speakerPractice {
-            input["noise_reduction"] = ["type": "far_field"]
-        }
+        var input = Self.inputSettings(tapTurns: config.usesTapTurns, coaching: config.isCoaching,
+                                       speaker: config.builtInSpeakerActive)
+        input["format"] = ["type": "audio/pcm", "rate": 24_000]
+        input["transcription"] = transcription
 
         var setup: [String: Any] = [
             "type": "realtime",
@@ -151,11 +143,6 @@ public struct OpenAIRealtimeVoiceAdapter: RealtimeVoiceProtocolAdapter {
         )
     }
 
-    public func flushAutomaticTurnFrames() -> [[String: Any]] {
-        let silence = Data(repeating: 0, count: 48_000).base64EncodedString()
-        return [["type": "input_audio_buffer.append", "audio": silence]]
-    }
-
     public func switchToTapTurnsFrames() -> [[String: Any]] {
         let input: [String: Any] = ["turn_detection": NSNull()]
         return [[
@@ -170,12 +157,7 @@ public struct OpenAIRealtimeVoiceAdapter: RealtimeVoiceProtocolAdapter {
     }
 
     public func switchToAutomaticTurnsFrames(isCoaching: Bool, builtInSpeakerActive: Bool) -> [[String: Any]] {
-        var audioInput: [String: Any] = [
-            "turn_detection": Self.serverVADConfiguration(isCoaching: isCoaching, useFarFieldTuning: builtInSpeakerActive)
-        ]
-        if builtInSpeakerActive {
-            audioInput["noise_reduction"] = ["type": "far_field"]
-        }
+        let audioInput = Self.inputSettings(tapTurns: false, coaching: isCoaching, speaker: builtInSpeakerActive)
         return [[
             "type": "session.update",
             "session": ["type": "realtime", "audio": ["input": audioInput]]

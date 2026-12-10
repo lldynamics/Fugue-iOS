@@ -55,6 +55,14 @@ public struct GeminiLiveVoiceAdapter: RealtimeVoiceProtocolAdapter {
             setup["realtimeInputConfig"] = [
                 "automaticActivityDetection": ["disabled": true]
             ]
+        } else {
+            setup["realtimeInputConfig"] = [
+                "automaticActivityDetection": [
+                    "startOfSpeechSensitivity": "START_SENSITIVITY_LOW",
+                    "endOfSpeechSensitivity": "END_SENSITIVITY_LOW",
+                    "silenceDurationMs": RealtimeSessionConfiguration.silenceDurationMilliseconds(coaching: config.isCoaching)
+                ]
+            ]
         }
 
         if !config.history.isEmpty {
@@ -145,12 +153,6 @@ public struct GeminiLiveVoiceAdapter: RealtimeVoiceProtocolAdapter {
         }
         frames.append(["realtimeInput": ["activityEnd": [:] as [String: Any]]])
         return frames
-    }
-
-    public func flushAutomaticTurnFrames() -> [[String: Any]] {
-        // 1 second of 16kHz mono PCM16 silence closes an open automatic VAD utterance.
-        let silence = Data(repeating: 0, count: 32_000)
-        return [audioAppendFrame(pcmBytes: silence)]
     }
 
     public func switchToTapTurnsFrames() -> [[String: Any]] {
