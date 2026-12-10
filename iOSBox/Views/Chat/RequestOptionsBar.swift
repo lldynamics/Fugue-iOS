@@ -51,7 +51,7 @@ struct ComposerOptionsSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     private var canSelectTemporaryTarget: Bool {
-        !conversation.isArenaMode && !conversation.isGroupMode && !targets.isEmpty
+        !conversation.isGroupMode && !targets.isEmpty
     }
 
     private func settingBinding(_ keyPath: WritableKeyPath<AssistanceSettings, Bool>) -> Binding<Bool> {
@@ -87,15 +87,12 @@ struct ComposerOptionsSheet: View {
                     if !conversation.isGroupMode {
                         Toggle("服务商原生联网 (Gemini / Claude / OpenAI)", isOn: settingBinding(\.enableNativeGrounding))
                     }
-                    if !conversation.isGroupMode && !conversation.isArenaMode {
+                    if !conversation.isGroupMode {
                         Toggle("本会话允许工具", isOn: settingBinding(\.enableAgentTools))
                         if settings.enableNativeGrounding && settings.enableAgentTools {
                             Text("同时开启时，Gemini 将优先使用自定义工具，Anthropic 若已配置 Tavily 将优先使用 Tavily 搜索。")
                                 .font(.caption2).foregroundStyle(.secondary)
                         }
-                    }
-                    if conversation.isArenaMode {
-                        Button("退出对比") { conversation.isArenaMode = false }
                     }
                     Button("系统提示词与参数") {
                         dismiss()

@@ -23,7 +23,7 @@ final class FallbackAvailabilityTests: XCTestCase {
         XCTAssertTrue(AssistancePolicy.fallbackAvailability(after: nil, configured: [good], available: available).allSatisfy { $0 == nil })
         XCTAssertEqual(retryTargets(), [good.id])
         chat.isArenaMode = true
-        XCTAssertTrue(retryTargets().isEmpty)
+        XCTAssertEqual(retryTargets(), [good.id])
         chat.isArenaMode = false
         chat.isGroupMode = true
         XCTAssertTrue(retryTargets().isEmpty)

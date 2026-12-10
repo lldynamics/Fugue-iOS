@@ -6,7 +6,6 @@ enum ChatActiveSheet: Identifiable, Equatable {
     case options
     case inspector
     case model
-    case arena
     case settings
     case groupSetup
     case knowledge
@@ -18,7 +17,6 @@ enum ChatActiveSheet: Identifiable, Equatable {
     case modelSetup
     case liveCall
     case audioTranscription
-    case synthesis(UUID)
     case conversationExport
     case friendMemory
     case scheduledTasks
@@ -28,7 +26,6 @@ enum ChatActiveSheet: Identifiable, Equatable {
         case .options: return "options"
         case .inspector: return "inspector"
         case .model: return "model"
-        case .arena: return "arena"
         case .settings: return "settings"
         case .groupSetup: return "groupSetup"
         case .knowledge: return "knowledge"
@@ -40,7 +37,6 @@ enum ChatActiveSheet: Identifiable, Equatable {
         case .modelSetup: return "modelSetup"
         case .liveCall: return "liveCall"
         case .audioTranscription: return "audioTranscription"
-        case .synthesis(let groupID): return "synthesis-\(groupID.uuidString)"
         case .conversationExport: return "conversationExport"
         case .friendMemory: return "friendMemory"
         case .scheduledTasks: return "scheduledTasks"
@@ -70,7 +66,6 @@ struct MessageRowActions {
     var onToggleBookmark: (@MainActor () -> Void)? = nil
     var onToggleExcludeFromContext: (@MainActor () -> Void)? = nil
     var onForkConversation: (@MainActor () -> Void)? = nil
-    var onCompareWithModel: (@MainActor (ResolvedModelTarget) -> Void)? = nil
     var onMentionMember: (@MainActor (UUID) -> Void)? = nil
     var onDeleteMessage: (@MainActor () -> Void)? = nil
     var onToggleSpeak: (@MainActor () -> Void)? = nil

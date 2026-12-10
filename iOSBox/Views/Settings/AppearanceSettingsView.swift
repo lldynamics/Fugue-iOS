@@ -201,14 +201,13 @@ struct AppearanceSettingsView: View {
             } header: {
                 Text("界面模式")
             } footer: {
-                Text("开启后收起新建群聊、邀请和部分对话工具。多模型对比由下方开关控制，用量可在设置中查看。")
+                Text("开启后收起新建群聊、邀请和部分对话工具。用量可在设置中查看。")
             }
 
             Section {
                 Toggle("AI 英语私教（无课本跟读与日志）", isOn: $preferences.moduleEnglishCoachEnabled)
                 Toggle("书中好友与角色目录", isOn: $preferences.moduleBookFriendsEnabled)
                 Toggle("圆桌群聊", isOn: $preferences.moduleGroupChatEnabled)
-                Toggle("多模型并发对比", isOn: $preferences.moduleArenaEnabled)
                 Toggle("侧栏用量快捷入口", isOn: $preferences.moduleUsageTabEnabled)
             } header: {
                 Text("空间模块开关")

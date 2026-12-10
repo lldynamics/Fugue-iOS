@@ -613,40 +613,6 @@
         }
       }
     },
-    "%@ 未标记支持识图，图片可能被忽略或导致报错。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ not marked as supporting images; images may be ignored or cause an error."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ not marked as supporting images; images may be ignored or cause an error."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@は画像認識に対応していないため、画像が無視されるかエラーになる可能性があります。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ 未标记支持识图，图片可能被忽略或导致报错。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ 未標記支援圖片辨識，圖片可能會被忽略或導致發生錯誤。"
-          }
-        }
-      }
-    },
     "%@ 正在发言…": {
       "localizations": {
         "en": {
@@ -1323,40 +1289,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "%lld 個來源"
-          }
-        }
-      }
-    },
-    "%lld 个模型": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld models"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld models"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld個のモデル"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld 个模型"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld 個模型"
           }
         }
       }
@@ -9827,40 +9759,6 @@
         }
       }
     },
-    "与另一模型并排对比": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Compare with Another Model"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Compare with Another Model"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "別のモデルと並べて比較"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "与另一模型并排对比"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "與另一模型並排比較"
-          }
-        }
-      }
-    },
     "与本机不同，将单独找回 %lld 份": {
       "localizations": {
         "en": {
@@ -10299,40 +10197,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "中英互譯並保留專業術語與排版"
-          }
-        }
-      }
-    },
-    "为什么选择这条回答？": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Why did you choose this answer?"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Why did you choose this answer?"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "この回答を選んだ理由は？"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "为什么选择这条回答？"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "為什麼選擇這則回答？"
           }
         }
       }
@@ -14651,40 +14515,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "對話模式"
-          }
-        }
-      }
-    },
-    "估算费用": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Estimated cost"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Estimated cost"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "推定コスト"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "估算费用"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "預估費用"
           }
         }
       }
@@ -22577,40 +22407,6 @@
         }
       }
     },
-    "删除这条采纳记录？": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Delete this saved comparison?"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Delete this saved comparison?"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "この採用記録を削除しますか？"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "删除这条采纳记录？"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "刪除這筆採納記錄？"
-          }
-        }
-      }
-    },
     "删除这段对话？": {
       "localizations": {
         "en": {
@@ -22641,40 +22437,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "刪除這段對話？"
-          }
-        }
-      }
-    },
-    "删除采纳记录": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Delete saved comparison"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Delete saved comparison"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "採用記録を削除"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "删除采纳记录"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "刪除採納記錄"
           }
         }
       }
@@ -23695,40 +23457,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "助手預設"
-          }
-        }
-      }
-    },
-    "勾选 2–4 个模型，发送消息时将同时并发请求并同屏对比结果。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Select 2–4 models. Each message is sent to all of them at once and the results are shown side by side."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Select 2–4 models. Each message is sent to all of them at once and the results are shown side by side."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "2〜4個のモデルを選択すると、メッセージ送信時に同時にリクエストし、結果を並べて比較できます。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "勾选 2–4 个模型，发送消息时将同时并发请求并同屏对比结果。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "勾選 2–4 個模型，傳送訊息時將同時並行請求並於同螢幕對比結果。"
           }
         }
       }
@@ -24855,40 +24583,6 @@
         }
       }
     },
-    "原答案已更新，此汇总已过期，不会用于后续上下文。请重新汇总。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The source answers changed. This synthesis is outdated and excluded from follow-up context. Generate a new synthesis."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The source answers changed. This synthesis is outdated and excluded from follow-up context. Generate a new synthesis."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "元の回答が更新されたため、この要約は最新ではなく、以降のコンテキストには使用されません。再度要約を作成してください。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "原答案已更新，此汇总已过期，不会用于后续上下文。请重新汇总。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "原答案已更新，此彙整已過期，不會用於後續上下文。請重新彙整。"
-          }
-        }
-      }
-    },
     "原话：%@": {
       "localizations": {
         "en": {
@@ -25803,40 +25497,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "傳送"
-          }
-        }
-      }
-    },
-    "发送一条提问，同时请求多个服务商模型并排比对思考链与答案质量。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Send one prompt to several models at once and compare their reasoning and answers side by side."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Send one prompt to several models at once and compare their reasoning and answers side by side."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "1つの質問を複数のプロバイダーモデルに同時に送信し、思考プロセスと回答の質を並べて比較します。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "发送一条提问，同时请求多个服务商模型并排比对思考链与答案质量。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "傳送一則提問，同時請求多個服務商模型並排比對思考鏈與回答品質。"
           }
         }
       }
@@ -31281,40 +30941,6 @@
         }
       }
     },
-    "在多模型对比的主回复下记录采纳理由，即可在这里回看当时的回答。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Record why you chose an answer in a model comparison to revisit the original answers here."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Record why you chose an answer in a model comparison to revisit the original answers here."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "複数モデル比較のメイン回答の下に採用理由を記録すると、当時の回答をここから振り返ることができます。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在多模型对比的主回复下记录采纳理由，即可在这里回看当时的回答。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在多模型比較的主回覆下記錄採用理由，即可在這裡回顧當時的回答。"
-          }
-        }
-      }
-    },
     "在当前会话中搜索": {
       "localizations": {
         "en": {
@@ -32777,36 +32403,36 @@
         }
       }
     },
-    "备用模型适用于单聊的发送、重新生成和继续生成。快捷指令发送、圆桌和多模型对比固定使用指定模型。": {
+    "备用模型适用于单聊的发送、重新生成和继续生成。快捷指令发送和圆桌群聊固定使用指定模型。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Backup models can respond to new messages, retries, and continuations in one-on-one chats. Shortcut requests, roundtables, and model comparisons use their assigned models."
+            "value": "Backup models can respond to new messages, retries, and continuations in one-on-one chats. Shortcut requests and roundtables use their assigned models."
           }
         },
         "en-US": {
           "stringUnit": {
             "state": "translated",
-            "value": "Backup models can respond to new messages, retries, and continuations in one-on-one chats. Shortcut requests, roundtables, and model comparisons use their assigned models."
+            "value": "Backup models can respond to new messages, retries, and continuations in one-on-one chats. Shortcut requests and roundtables use their assigned models."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "予備モデルは1対1チャットでの送信、再生成、続きの生成に使用されます。ショートカットからの送信、ラウンドテーブル、複数モデル比較では指定されたモデルが固定で使用されます。"
+            "value": "予備モデルは1対1チャットでの送信、再生成、続きの生成に使用されます。ショートカットからの送信とラウンドテーブルでは指定されたモデルが固定で使用されます。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "备用模型适用于单聊的发送、重新生成和继续生成。快捷指令发送、圆桌和多模型对比固定使用指定模型。"
+            "value": "备用模型适用于单聊的发送、重新生成和继续生成。快捷指令发送和圆桌群聊固定使用指定模型。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "備用模型適用於單聊的傳送、重新生成和繼續生成。捷徑傳送、圓桌和多模型比較固定使用指定模型。"
+            "value": "備用模型適用於單聊的傳送、重新生成和繼續生成。捷徑傳送和圓桌群聊固定使用指定模型。"
           }
         }
       }
@@ -33457,40 +33083,6 @@
         }
       }
     },
-    "复调多模型对比已开启": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Polyphonic Model Comparison Enabled"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Polyphonic Model Comparison Enabled"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ポリフォニー複数モデル比較が有効です"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "复调多模型对比已开启"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "複調多模型比較已開啟"
-          }
-        }
-      }
-    },
     "外企协作与技术沟通": {
       "localizations": {
         "en": {
@@ -33861,108 +33453,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "多工防窺"
-          }
-        }
-      }
-    },
-    "多模型对比": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Compare Models"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Compare Models"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "複数モデル比較"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "多模型对比"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "多模型比較"
-          }
-        }
-      }
-    },
-    "多模型并发对比": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Multi-Model Arena Comparison"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Multi-Model Arena Comparison"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "複数モデル比較アリーナ"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "多模型并发对比"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "多模型並行比較"
-          }
-        }
-      }
-    },
-    "多模型并发对比 (%lld)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Model Comparison (%lld)"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Model Comparison (%lld)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "複数モデル比較 (%lld)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "多模型并发对比 (%lld)"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "多模型並行比較 (%lld)"
           }
         }
       }
@@ -36891,70 +36381,36 @@
         }
       }
     },
-    "对当前会话内的所有模型（含并发对比模型）生效。支持插入 {{date}}、{{time}}、{{model}} 等动态变量。": {
+    "对当前会话内的所有模型生效。支持插入 {{date}}、{{time}}、{{model}} 等动态变量。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Applies to every model in this chat, including compared models. Supports dynamic variables such as {{date}}, {{time}} and {{model}}."
+            "value": "Applies to every model in this chat. Supports dynamic variables such as {{date}}, {{time}} and {{model}}."
           }
         },
         "en-US": {
           "stringUnit": {
             "state": "translated",
-            "value": "Applies to every model in this chat, including compared models. Supports dynamic variables such as {{date}}, {{time}} and {{model}}."
+            "value": "Applies to every model in this chat. Supports dynamic variables such as {{date}}, {{time}} and {{model}}."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "このチャット内のすべてのモデル（比較中のモデルを含む）に適用されます。{{date}}、{{time}}、{{model}} などの動的変数を挿入できます。"
+            "value": "このチャット内のすべてのモデルに適用されます。{{date}}、{{time}}、{{model}} などの動的変数を挿入できます。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "对当前会话内的所有模型（含并发对比模型）生效。支持插入 {{date}}、{{time}}、{{model}} 等动态变量。"
+            "value": "对当前会话内的所有模型生效。支持插入 {{date}}、{{time}}、{{model}} 等动态变量。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "對目前對話內的所有模型（含並行對比模型）生效。支援插入 {{date}}、{{time}}、{{model}} 等動態變數。"
-          }
-        }
-      }
-    },
-    "对比": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Compare"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Compare"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "比較"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "对比"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "對比"
+            "value": "對目前對話內的所有模型生效。支援插入 {{date}}、{{time}}、{{model}} 等動態變數。"
           }
         }
       }
@@ -38625,40 +38081,6 @@
         }
       }
     },
-    "将原问题、相关上下文及 %lld 条完整答案发送给所选裁判，产生一次额外请求。失败、取消和截断的答案不参与。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The original question, relevant context, and %lld complete answers will be sent to the selected judge in an additional request. Failed, canceled, and truncated answers are excluded."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The original question, relevant context, and %lld complete answers will be sent to the selected judge in an additional request. Failed, canceled, and truncated answers are excluded."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "元の質問、関連するコンテキスト、および %lld 件の完全な回答を選択した判定モデルに送信し、追加のリクエストを1回実行します。失敗・キャンセル・途切れた回答は対象外です。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "将原问题、相关上下文及 %lld 条完整答案发送给所选裁判，产生一次额外请求。失败、取消和截断的答案不参与。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "將原問題、相關上下文及 %lld 則完整答案傳送給所選裁判，這會產生一次額外請求。失敗、取消與截斷的答案不參與。"
-          }
-        }
-      }
-    },
     "将发送哪些数据": {
       "localizations": {
         "en": {
@@ -39743,40 +39165,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "展開全部程式碼（共 %lld 行）"
-          }
-        }
-      }
-    },
-    "展开全部思考": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Expand All Thinking"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Expand All Thinking"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "すべての思考を展開"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "展开全部思考"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "展開全部思考"
           }
         }
       }
@@ -44371,40 +43759,6 @@
         }
       }
     },
-    "已采纳": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Chosen"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Chosen"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "採用済み"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已采纳"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已採用"
-          }
-        }
-      }
-    },
     "已重置 %lld 个模型的网关参数兼容缓存。": {
       "localizations": {
         "en": {
@@ -44915,210 +44269,6 @@
         }
       }
     },
-    "并发对比": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Compare"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Compare"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "複数モデル比較"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "并发对比"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "並行對比"
-          }
-        }
-      }
-    },
-    "并发对比 · %lld 模型": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Comparing · %lld models"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Comparing · %lld models"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "複数モデル比較 · %lld モデル"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "并发对比 · %lld 模型"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "並行對比 · %lld 個模型"
-          }
-        }
-      }
-    },
-    "并发对比模型": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Comparison Models"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Comparison Models"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "比較するモデル"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "并发对比模型"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "並行對比模型"
-          }
-        }
-      }
-    },
-    "并排对比": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Side-by-Side"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Side-by-Side"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "並列比較"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "并排对比"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "並排對比"
-          }
-        }
-      }
-    },
-    "并排横滑": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Side by Side"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Side by Side"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "横並び表示"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "并排横滑"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "並排橫滑"
-          }
-        }
-      }
-    },
-    "并排比对思考链与裁判汇总": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Compare reasoning side by side and synthesize"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Compare reasoning side by side and synthesize"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "思考プロセスを並べて比較し、判定をまとめる"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "并排比对思考链与裁判汇总"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "並排比對思考鏈與裁判彙整"
-          }
-        }
-      }
-    },
     "幽默损友 + 温柔共情师 + 理性军师，陪聊解闷也能出主意": {
       "localizations": {
         "en": {
@@ -45493,36 +44643,36 @@
         }
       }
     },
-    "开启后收起新建群聊、邀请和部分对话工具。多模型对比由下方开关控制，用量可在设置中查看。": {
+    "开启后收起新建群聊、邀请和部分对话工具。用量可在设置中查看。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Hides new group chats, invitations, and some chat tools. Use the switch below to control model comparison. Usage is available in Settings."
+            "value": "Hides new group chats, invitations, and some chat tools. Usage is available in Settings."
           }
         },
         "en-US": {
           "stringUnit": {
             "state": "translated",
-            "value": "Hides new group chats, invitations, and some chat tools. Use the switch below to control model comparison. Usage is available in Settings."
+            "value": "Hides new group chats, invitations, and some chat tools. Usage is available in Settings."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "オンにすると、新規グループチャット、招待、一部のチャットツールが非表示になります。複数モデル比較は下のスイッチで切り替えられ、使用量は設定から確認できます。"
+            "value": "オンにすると、新規グループチャット、招待、一部のチャットツールが非表示になります。使用量は設定から確認できます。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "开启后收起新建群聊、邀请和部分对话工具。多模型对比由下方开关控制，用量可在设置中查看。"
+            "value": "开启后收起新建群聊、邀请和部分对话工具。用量可在设置中查看。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "開啟後將收合新增群組聊天、邀請與部分對話工具。多模型對比由下方開關控制，用量可在設定中檢視。"
+            "value": "開啟後將收合新增群組聊天、邀請與部分對話工具。用量可在設定中檢視。"
           }
         }
       }
@@ -45761,74 +44911,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "開啟啟發式追問導師，先探測盲區再給提示"
-          }
-        }
-      }
-    },
-    "开启多模型对比": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Start Multi-Model Compare"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Start Multi-Model Compare"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "複数モデル比較を開始"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "开启多模型对比"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "開啟多模型對比"
-          }
-        }
-      }
-    },
-    "开启对比 (%lld)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Compare (%lld)"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Compare (%lld)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "比較 (%lld)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "开启对比 (%lld)"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "開啟對比 (%lld)"
           }
         }
       }
@@ -46237,40 +45319,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "開始新話題"
-          }
-        }
-      }
-    },
-    "开始汇总": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Synthesize"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Synthesize"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "統合を開始"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "开始汇总"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "開始彙整"
           }
         }
       }
@@ -47907,40 +46955,6 @@
         }
       }
     },
-    "当前追问回复": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Current follow-up reply"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Current follow-up reply"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "現在の追加返信"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "当前追问回复"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "目前追問回覆"
-          }
-        }
-      }
-    },
     "当场提示": {
       "localizations": {
         "en": {
@@ -48005,40 +47019,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "當天沒有請求"
-          }
-        }
-      }
-    },
-    "当时的回答": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Original answers"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Original answers"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "当時の回答"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "当时的回答"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "當時的回答"
           }
         }
       }
@@ -55115,40 +54095,6 @@
         }
       }
     },
-    "搜索标签、提问或采纳理由": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Search tags, questions, or reasons"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Search tags, questions, or reasons"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "タグ、質問、採用理由を検索"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "搜索标签、提问或采纳理由"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "搜尋標籤、提問或採納理由"
-          }
-        }
-      }
-    },
     "搜索模型名称或 ID": {
       "localizations": {
         "en": {
@@ -56879,40 +55825,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "收合程式碼（共 %lld 行）"
-          }
-        }
-      }
-    },
-    "收起全部思考": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Collapse All Thinking"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Collapse All Thinking"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "すべての思考を折りたたむ"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "收起全部思考"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "收合全部思考"
           }
         }
       }
@@ -61133,40 +60045,6 @@
         }
       }
     },
-    "暂无已启用的模型": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No Enabled Models"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No Enabled Models"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "有効なモデルがありません"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "暂无已启用的模型"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "尚無已啟用的模型"
-          }
-        }
-      }
-    },
     "暂无摘录": {
       "localizations": {
         "en": {
@@ -61367,40 +60245,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "暫無近期會話，輕點開啟新的推演或速記"
-          }
-        }
-      }
-    },
-    "暂无采纳记录": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No saved comparisons"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No saved comparisons"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "採用記録はまだありません"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "暂无采纳记录"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "尚無採納紀錄"
           }
         }
       }
@@ -64393,40 +63237,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "找不到相符的書籍"
-          }
-        }
-      }
-    },
-    "未找到原始问题，无法汇总。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The original question could not be found. Synthesis is unavailable."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The original question could not be found. Synthesis is unavailable."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "元の質問が見つからないため、統合できません。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未找到原始问题，无法汇总。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "找不到原始問題，無法彙整。"
           }
         }
       }
@@ -68681,74 +67491,6 @@
         }
       }
     },
-    "标签视图": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tabs"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tabs"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "タブ"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "标签视图"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "分頁檢視"
-          }
-        }
-      }
-    },
-    "标签，以逗号分隔": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tags, separated by commas"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tags, separated by commas"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "タグ（カンマ区切り）"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "标签，以逗号分隔"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "標籤，以逗號分隔"
-          }
-        }
-      }
-    },
     "标记已掌握并移除 %@": {
       "localizations": {
         "en": {
@@ -69633,74 +68375,6 @@
         }
       }
     },
-    "模型对比": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Comparisons"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Comparisons"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "モデル比較"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "模型对比"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "模型比較"
-          }
-        }
-      }
-    },
-    "模型对比记录": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Saved model comparisons"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Saved model comparisons"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "モデル比較履歴"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "模型对比记录"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "模型比較紀錄"
-          }
-        }
-      }
-    },
     "模型工具": {
       "localizations": {
         "en": {
@@ -69731,40 +68405,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "模型工具"
-          }
-        }
-      }
-    },
-    "模型已被删除或停用，请重新选择。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The model was removed or disabled. Select another model."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The model was removed or disabled. Select another model."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "モデルは削除または無効化されました。別のモデルを選択してください。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "模型已被删除或停用，请重新选择。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "模型已被刪除或停用，請重新選擇。"
           }
         }
       }
@@ -72761,40 +71401,6 @@
         }
       }
     },
-    "汇总": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Synthesize"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Synthesize"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "統合"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "汇总"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "彙總"
-          }
-        }
-      }
-    },
     "汇总 · %@": {
       "localizations": {
         "en": {
@@ -72825,40 +71431,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "彙總 · %@"
-          }
-        }
-      }
-    },
-    "汇总会列出共识、分歧和待核实项。模型意见一致不代表事实已经核实。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The synthesis lists consensus, disagreements and claims needing verification. Agreement between models is not fact verification."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The synthesis lists consensus, disagreements and claims needing verification. Agreement between models is not fact verification."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "統合では、合意点、相違点、要検証事項が一覧表示されます。モデル間の意見の一致は、事実の検証完了を意味するものではありません。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "汇总会列出共识、分歧和待核实项。模型意见一致不代表事实已经核实。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "彙總會列出共識、分歧與待核實項目。模型意見一致不代表事實已經核實。"
           }
         }
       }
@@ -73301,40 +71873,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "沒有需要計算向量的文字。"
-          }
-        }
-      }
-    },
-    "沿这条回答追问": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Follow Up on This Reply"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Follow Up on This Reply"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "この回答に続けて質問"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "沿这条回答追问"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "沿這則回覆追問"
           }
         }
       }
@@ -75515,36 +74053,36 @@
         }
       }
     },
-    "点击模型名称可修改显示别名与单独测速；启用后的模型会出现在对话切换器与并发对比列表中。左滑可删除模型。": {
+    "点击模型名称可修改显示别名与单独测速；启用后的模型会出现在对话模型列表中。左滑可删除模型。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tap a model name to edit its alias or test it individually. Enabled models appear in the chat model switcher and side-by-side comparisons. Swipe left to delete."
+            "value": "Tap a model name to edit its alias or test it individually. Enabled models appear in the chat model switcher. Swipe left to delete."
           }
         },
         "en-US": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tap a model name to edit its alias or test it individually. Enabled models appear in the chat model switcher and side-by-side comparisons. Swipe left to delete."
+            "value": "Tap a model name to edit its alias or test it individually. Enabled models appear in the chat model switcher. Swipe left to delete."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "モデル名をタップすると表示名（エイリアス）の変更や個別の速度テストができます。有効にしたモデルはチャット内のモデル切り替えや複数モデル比較一覧に表示されます。左にスワイプするとモデルを削除できます。"
+            "value": "モデル名をタップすると表示名（エイリアス）の変更や個別の速度テストができます。有効にしたモデルはチャット内のモデル切り替えに表示されます。左にスワイプするとモデルを削除できます。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "点击模型名称可修改显示别名与单独测速；启用后的模型会出现在对话切换器与并发对比列表中。左滑可删除模型。"
+            "value": "点击模型名称可修改显示别名与单独测速；启用后的模型会出现在对话模型列表中。左滑可删除模型。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "點按模型名稱可修改顯示別名與單獨測速；啟用後的模型會出現在對話切換器與並行對比列表中。向左滑動可刪除模型。"
+            "value": "點按模型名稱可修改顯示別名與單獨測速；啟用後的模型會出現在對話模型列表中。向左滑動可刪除模型。"
           }
         }
       }
@@ -81737,36 +80275,36 @@
         }
       }
     },
-    "绑定参考资料后，单聊、Arena 并发对比与圆桌群聊会自动检索高相关原文片段并带精确章节/页码作答；开启「工具」时模型也可主动调用 search_documents 深入查阅。": {
+    "绑定参考资料后，单聊与圆桌群聊会自动检索高相关原文片段并带精确章节/页码作答；开启「工具」时模型也可主动调用 search_documents 深入查阅。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "When documents are bound, Single Chat, Arena Comparison, and Group Roundtable automatically retrieve relevant passages with exact section/page citations; when Tools are on, the model can also call search_documents directly."
+            "value": "When documents are bound, one-on-one chats and roundtables automatically retrieve relevant passages with exact section/page citations; when Tools are on, the model can also call search_documents directly."
           }
         },
         "en-US": {
           "stringUnit": {
             "state": "translated",
-            "value": "When documents are bound, Single Chat, Arena Comparison, and Group Roundtable automatically retrieve relevant passages with exact section/page citations; when Tools are on, the model can also call search_documents directly."
+            "value": "When documents are bound, one-on-one chats and roundtables automatically retrieve relevant passages with exact section/page citations; when Tools are on, the model can also call search_documents directly."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "参考資料を関連付けると、1対1チャット、Arena 複数モデル比較、ラウンドテーブルで関連性の高い原文の抜粋を自動検索し、正確な章・ページ番号付きで回答します。「ツール」がオンの場合、モデルが自ら search_documents を呼び出して詳しく調べることもできます。"
+            "value": "参考資料を関連付けると、1対1チャットとラウンドテーブルで関連性の高い原文の抜粋を自動検索し、正確な章・ページ番号付きで回答します。「ツール」がオンの場合、モデルが自ら search_documents を呼び出して詳しく調べることもできます。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "绑定参考资料后，单聊、Arena 并发对比与圆桌群聊会自动检索高相关原文片段并带精确章节/页码作答；开启「工具」时模型也可主动调用 search_documents 深入查阅。"
+            "value": "绑定参考资料后，单聊与圆桌群聊会自动检索高相关原文片段并带精确章节/页码作答；开启「工具」时模型也可主动调用 search_documents 深入查阅。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "綁定參考資料後，單聊、Arena 並行對比與圓桌群聊會自動檢索高相關原文片段並附上精確章節/頁碼作答；開啟「工具」時，模型也可主動呼叫 search_documents 深入查閱。"
+            "value": "綁定參考資料後，單聊與圓桌群聊會自動檢索高相關原文片段並附上精確章節/頁碼作答；開啟「工具」時，模型也可主動呼叫 search_documents 深入查閱。"
           }
         }
       }
@@ -84311,40 +82849,6 @@
         }
       }
     },
-    "耗时": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Elapsed time"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Elapsed time"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "所要時間"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "耗时"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "耗時"
-          }
-        }
-      }
-    },
     "耗时与用量": {
       "localizations": {
         "en": {
@@ -85841,40 +84345,6 @@
         }
       }
     },
-    "至少需要两条完整答案才能汇总。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "At least two complete answers are required for synthesis."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "At least two complete answers are required for synthesis."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "統合するには2つ以上の完全な回答が必要です。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "至少需要两条完整答案才能汇总。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "至少需要兩則完整回答才能彙整。"
-          }
-        }
-      }
-    },
     "舒适": {
       "localizations": {
         "en": {
@@ -86725,40 +85195,6 @@
         }
       }
     },
-    "裁判模型": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Judge Model"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Judge Model"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ジャッジモデル"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "裁判模型"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "裁判模型"
-          }
-        }
-      }
-    },
     "裁判汇总": {
       "localizations": {
         "en": {
@@ -87605,40 +86041,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "記錄希望這位好友一直記住的共同經歷、你的近況或約定…"
-          }
-        }
-      }
-    },
-    "记录采纳理由": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Record your choice"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Record your choice"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "採用理由を記録"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "记录采纳理由"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "記錄採納理由"
           }
         }
       }
@@ -92879,40 +91281,6 @@
         }
       }
     },
-    "请等待当前生成结束后重试。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Wait for the current generation to finish, then try again."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Wait for the current generation to finish, then try again."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "現在の生成が完了してから、もう一度お試しください。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请等待当前生成结束后重试。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "請等待目前生成結束後再試一次。"
-          }
-        }
-      }
-    },
     "请等本地数据库恢复后再备份或导入。": {
       "localizations": {
         "en": {
@@ -96381,40 +94749,6 @@
         }
       }
     },
-    "输出速度": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Output speed"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Output speed"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "出力速度"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "输出速度"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "輸出速度"
-          }
-        }
-      }
-    },
     "输出速率（估算）": {
       "localizations": {
         "en": {
@@ -97431,40 +95765,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "這本書的正文受保護，請選擇可以直接讀取文字的檔案。"
-          }
-        }
-      }
-    },
-    "这条回复的采纳记录超过 64 MB，无法保存。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Saved comparisons for this answer exceed 64 MB."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Saved comparisons for this answer exceed 64 MB."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "この回答の採用履歴が 64 MB を超えているため保存できません。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "这条回复的采纳记录超过 64 MB，无法保存。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "這則回覆的採用紀錄超過 64 MB，無法儲存。"
           }
         }
       }
@@ -98523,40 +96823,6 @@
         }
       }
     },
-    "退出对比": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Exit Compare"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Exit Compare"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "比較を終了"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "退出对比"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "退出對比"
-          }
-        }
-      }
-    },
     "退出群聊模式（切回普通单聊）": {
       "localizations": {
         "en": {
@@ -98825,40 +97091,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "選擇現有對話"
-          }
-        }
-      }
-    },
-    "选择并发对比模型": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Choose Models to Compare"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Choose Models to Compare"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "比較するモデルを選択"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "选择并发对比模型"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "選擇並行對比模型"
           }
         }
       }
@@ -99199,40 +97431,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "選擇群內好友"
-          }
-        }
-      }
-    },
-    "选择裁判模型": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Choose Judge Model"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Choose Judge Model"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "判定モデルを選択"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "选择裁判模型"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "選擇裁判模型"
           }
         }
       }
@@ -99985,40 +98183,6 @@
         }
       }
     },
-    "部分对比模型尚未就绪：%@。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Some comparison models are not ready: %@."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Some comparison models are not ready: %@."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "一部の比較モデルの準備ができていません：%@。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "部分对比模型尚未就绪：%@。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "部分對比模型尚未就緒：%@。"
-          }
-        }
-      }
-    },
     "部分模型单价未知": {
       "localizations": {
         "en": {
@@ -100223,40 +98387,6 @@
         }
       }
     },
-    "配置多模型并发对比": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Set Up Model Comparison"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Set Up Model Comparison"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "複数モデル比較を設定"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "配置多模型并发对比"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "設定多模型並行對比"
-          }
-        }
-      }
-    },
     "配置小组件点击后直达的常用功能。": {
       "localizations": {
         "en": {
@@ -100457,74 +98587,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "採用 v2 分片加密同步目錄（Fugue/v2/），支援按內容定址增量去重並攜帶刪除墓碑以防已刪對話復活。開啟自動同步後，進入或離開「夜奔」超過間隔時會自動雙向合併。"
-          }
-        }
-      }
-    },
-    "采纳理由": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reason for choosing this answer"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reason for choosing this answer"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "採用した理由"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "采纳理由"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "採納理由"
-          }
-        }
-      }
-    },
-    "采纳记录": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Saved comparison"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Saved comparison"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "採用履歴"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "采纳记录"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "採納紀錄"
           }
         }
       }

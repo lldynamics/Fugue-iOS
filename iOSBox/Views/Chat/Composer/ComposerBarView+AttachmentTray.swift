@@ -117,7 +117,7 @@ extension ComposerBarView {
                     .accessibilityHint("保留历史消息，后续请求不再携带分割线之前的上下文。")
 
                     if !preferences.simpleDailyMode {
-                        if !conversation.isArenaMode && !conversation.isGroupMode {
+                        if !conversation.isGroupMode {
                             drawerTogglePill(
                                 title: String(localized: "工具"),
                                 systemImage: "wrench.and.screwdriver",

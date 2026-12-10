@@ -96,6 +96,7 @@ final class Conversation {
     var contextMessageLimit: Int
     var enableThinking: Bool
     var thinkingBudgetTokens: Int
+    /// Persisted for compatibility with historical stores and backups.
     var isArenaMode: Bool
     var primaryTargetData: Data
     var arenaTargetsData: Data
@@ -376,20 +377,6 @@ final class Conversation {
     func updateDraftModel(from available: [ResolvedModelTarget], replacingLegacy legacyIDs: Set<String> = [],
                           preservingUnavailableProviders providerIDs: Set<UUID> = []) {
         guard messages.isEmpty, !isGroupMode else { return }
-        if isArenaMode {
-            let saved = arenaTargets
-            let selectedIDs = Set(saved.map(\.id))
-            var replacements = available.filter { !selectedIDs.contains($0.id) }
-            let current = saved.compactMap { target -> ResolvedModelTarget? in
-                if let live = available.first(where: { $0.id == target.id }) { return live }
-                if providerIDs.contains(target.providerID) { return target }
-                guard legacyIDs.contains(target.id),
-                      let index = replacements.firstIndex(where: { $0.providerID == target.providerID }) else { return nil }
-                return replacements.remove(at: index)
-            }
-            if current != saved { arenaTargets = current }
-            return
-        }
         guard let selected = primaryTarget else { return }
         let current = available.first { $0.id == selected.id }
         if current == nil && providerIDs.contains(selected.providerID) { return }

@@ -138,19 +138,13 @@ final class PadWorkspaceLayoutTests: XCTestCase {
         XCTAssertEqual(app.buttons["workspace.workshop.resumeReading"].label, "打开共读对话")
     }
 
-    func testWorkshopTasksAndComparisonRecords() {
+    func testWorkshopOpensLibraryDiscussion() {
         launch(["-ui-test-personas", "-ui-test-source-layout", "-ui-test-model-details", "-iosbox.pref.simpleDailyMode", "NO"])
         app.openWorkspaceLibrary()
         app.buttons["workshop.actions"].tap()
         app.buttons["用一组资料新建对话"].tap()
         XCTAssertTrue(app.navigationBars["用一组资料新建对话"].waitForExistence(timeout: 6))
         app.buttons["取消"].tap()
-        openChat("访谈笔记对比")
-        app.navigationBars.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "访谈笔记对比")).firstMatch.tap()
-        let records = app.buttons["模型对比记录"]
-        XCTAssertTrue(records.waitForExistence(timeout: 5))
-        records.tap()
-        XCTAssertTrue(app.navigationBars["模型对比记录"].waitForExistence(timeout: 5))
     }
 
     func testHomeSampleAndAccessibleReadingMenu() {

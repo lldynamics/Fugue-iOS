@@ -54,14 +54,12 @@ extension MessageRowView {
                                            replySelection: replySelectionContext)
 
         return VStack(alignment: .leading, spacing: speaker != nil ? DS.Spacing.sm : 10) {
-            if !isCompactCard {
-                assistantHeader(meta: meta, speaker: speaker)
-                    .onDrag {
-                        guard !currentContent.isEmpty else { return NSItemProvider() }
-                        let speakerLabel = speaker?.label ?? (message.modelDisplayName.isEmpty ? nil : message.modelDisplayName)
-                        return CrossWindowDragPayload.quotedReply(text: currentContent, speaker: speakerLabel).makeItemProvider()
-                    }
-            }
+            assistantHeader(meta: meta, speaker: speaker)
+                .onDrag {
+                    guard !currentContent.isEmpty else { return NSItemProvider() }
+                    let speakerLabel = speaker?.label ?? (message.modelDisplayName.isEmpty ? nil : message.modelDisplayName)
+                    return CrossWindowDragPayload.quotedReply(text: currentContent, speaker: speakerLabel).makeItemProvider()
+                }
             if speaker == nil, meta.isPersonaSimulation, meta.bookReply == nil {
                 Label("AI 模拟", systemImage: "person.crop.circle").font(.footnote)
             }
@@ -97,7 +95,7 @@ extension MessageRowView {
             }
 
             if !currentContent.isEmpty {
-                if ((isReading && horizontalSizeClass == .regular) || speaker != nil) && !isCompactCard {
+                if (isReading && horizontalSizeClass == .regular) || speaker != nil {
                     bodyText
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
@@ -359,11 +357,7 @@ extension MessageRowView {
             ReasoningCardView(
                 reasoning: reasoning,
                 isActivelyThinking: activelyThinking,
-                durationMs: displayThinkingDurationMs,
-                externalExpanded: activelyThinking ? nil : arenaReasoningExpanded,
-                onExternalToggle: activelyThinking ? nil : arenaReasoningSelection.map { selection in
-                    { DS.Motion.withAccessibleAnimation(.snappy(duration: 0.25)) { selection.wrappedValue.toggle() } }
-                }
+                durationMs: displayThinkingDurationMs
             )
         }
     }
@@ -416,7 +410,7 @@ extension MessageRowView {
         } else {
             HStack(spacing: DS.Spacing.xs) {
                 // A model color only helps tell speakers apart in comparisons and group chats.
-                let distinguishesModels = message.conversation?.isArenaMode == true || message.conversation?.isGroupMode == true
+                let distinguishesModels = message.comparisonGroupID != nil || message.conversation?.isGroupMode == true
                 Circle()
                     .fill(distinguishesModels ? Color(hex: message.accentHex) : DS.Surface.inkSecondary.opacity(0.55))
                     .frame(width: 8, height: 8)

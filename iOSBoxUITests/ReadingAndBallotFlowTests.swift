@@ -115,17 +115,14 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         XCTAssertEqual(input.value as? String, "帮我把这份走访笔记整理成三个要点。")
     }
 
-    func testOpenComparisonPickerFromTheWritingEditorAndKeepTheDraft() {
+    func testWritingEditorOnlyOffersSingleModelPicker() {
         let app = launch(personas: true, showHistory: false,
                          extraArguments: ["-ui-test-model-details", "-iosbox.pref.simpleDailyMode", "YES"])
-        XCTAssertFalse(app.buttons["双盲对比"].exists)
-        let input = tapWritingDraftControl(app.buttons["chatComposer.compareModels"], in: app)
-        let picker = app.navigationBars["选择并发对比模型"]
+        let input = tapWritingDraftControl(app.buttons["chatComposer.model"], in: app)
+        let picker = app.navigationBars["切换对话模型"]
         XCTAssertTrue(picker.waitForExistence(timeout: 8), app.debugDescription)
-        if UIDevice.current.userInterfaceIdiom == .phone {
-            XCTAssertLessThan(picker.frame.midY, app.frame.height * 0.25)
-        }
         picker.buttons["关闭"].tap()
+        XCTAssertFalse(app.buttons["chatComposer.compareModels"].exists)
         XCTAssertEqual(input.value as? String, "帮我把这份走访笔记整理成三个要点。")
     }
 
@@ -861,9 +858,8 @@ final class ReadingAndBallotFlowTests: XCTestCase {
             history.swipeUp()
         }
         XCTAssertTrue(title.waitForExistence(timeout: 8), app.debugDescription)
-        XCTAssertTrue(badge.exists)
+        XCTAssertFalse(badge.exists)
         XCTAssertGreaterThan(title.frame.width, row.frame.width * 0.35)
-        XCTAssertGreaterThanOrEqual(badge.frame.minY, title.frame.maxY - 1)
         capture("Conversation titles at large text")
     }
 

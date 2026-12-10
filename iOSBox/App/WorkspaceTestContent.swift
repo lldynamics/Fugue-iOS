@@ -256,7 +256,6 @@ enum WorkspaceTestContent {
             AppPreferences.shared.moduleEnglishCoachEnabled = true
             AppPreferences.shared.moduleBookFriendsEnabled = true
             AppPreferences.shared.moduleGroupChatEnabled = true
-            AppPreferences.shared.moduleArenaEnabled = true
             AppPreferences.shared.moduleUsageTabEnabled = true
             CoachRuntime.shared.completeOnboarding(with: EnglishLearnerProfile())
             CoachRuntime.shared.loadSampleStarterLesson()

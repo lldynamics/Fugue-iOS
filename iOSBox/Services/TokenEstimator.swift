@@ -168,7 +168,7 @@ enum TokenEstimator {
         }
         if conversation.isGroupMode, let firstMember = conversation.activeGroupMembers.first {
             tokens += estimateTokens(for: firstMember.rolePrompt) + 180
-        } else if !conversation.isArenaMode, let persona = conversation.assistanceSettings.privatePersona {
+        } else if let persona = conversation.assistanceSettings.privatePersona {
             tokens += estimateTokens(for: persona.rolePrompt)
             if !omitMemory, let pid = persona.profileID,
                let friendMem = FriendMemoryStore.shared.promptBlock(
@@ -183,7 +183,7 @@ enum TokenEstimator {
         }
         if AppPreferences.shared.autoRollingSummaryEnabled,
            conversation.contextMessageLimit > 0,
-           !conversation.isGroupMode, !conversation.isArenaMode,
+           !conversation.isGroupMode,
            let summary = RollingContextSummaryStore.shared.summary(for: conversation.id) {
             let active = ConversationTree.activeMessages(in: conversation)
             let dividerID = active.last(where: { $0.assistanceMetadata.isContextDivider })?.id
@@ -202,7 +202,7 @@ enum TokenEstimator {
            mem.count > 0 {
             tokens += estimateTokens(for: mem.text)
         }
-        if !conversation.isArenaMode && !conversation.isGroupMode && conversation.assistanceSettings.enableAgentTools {
+        if !conversation.isGroupMode && conversation.assistanceSettings.enableAgentTools {
             let hasTavilyKey = hasTavilySearchKey()
             let hasKB = !omitKnowledge && !conversation.assistanceSettings.knowledgeVolumeIDs.isEmpty
             for tool in AgentToolRunner.definitions(hasTavilyKey: hasTavilyKey, hasKnowledgeBase: hasKB) {

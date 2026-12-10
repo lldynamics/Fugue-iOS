@@ -70,7 +70,7 @@ extension ProviderDetailView {
         } header: {
             modelsManagementHeader
         } footer: {
-            Text("点击模型名称可修改显示别名与单独测速；启用后的模型会出现在对话切换器与并发对比列表中。左滑可删除模型。")
+            Text("点击模型名称可修改显示别名与单独测速；启用后的模型会出现在对话模型列表中。左滑可删除模型。")
         }
     }
 

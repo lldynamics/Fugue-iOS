@@ -246,7 +246,7 @@ extension ConversationListView {
     }
 
     func startPhoneChat(_ entry: PhoneComposeEntry) {
-        let draft = newDraft(arenaMode: false)
+        let draft = newDraft()
         landingDraft = draft
         openPhoneChat(draft, entry: entry)
     }

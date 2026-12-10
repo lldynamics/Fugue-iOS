@@ -1,46 +1,5 @@
 import Foundation
 
-enum ChatTimelineEntry: Identifiable {
-    case single(ChatMessage)
-    case arenaGroup(UUID, [ChatMessage])
-
-    var id: String {
-        switch self {
-        case .single(let m): return m.id.uuidString
-        case .arenaGroup(let gid, _): return "group-\(gid.uuidString)"
-        }
-    }
-
-    var firstMessageID: UUID? {
-        switch self {
-        case .single(let message): return message.id
-        case .arenaGroup(_, let messages): return messages.first?.id
-        }
-    }
-
-    static func build(from sorted: [ChatMessage]) -> [ChatTimelineEntry] {
-        var result: [ChatTimelineEntry] = []
-        var index = 0
-        while index < sorted.count {
-            let current = sorted[index]
-            if let gid = current.comparisonGroupID {
-                var group: [ChatMessage] = [current]
-                var lookahead = index + 1
-                while lookahead < sorted.count, sorted[lookahead].comparisonGroupID == gid {
-                    group.append(sorted[lookahead])
-                    lookahead += 1
-                }
-                result.append(.arenaGroup(gid, group))
-                index = lookahead
-            } else {
-                result.append(.single(current))
-                index += 1
-            }
-        }
-        return result
-    }
-}
-
 /// Cached structural snapshot of a conversation's active branch, branch sibling map, and prompt milestones,
 /// avoiding repeated `O(M log M)` tree walks inside `ChatDetailView.body`.
 @MainActor
@@ -58,7 +17,6 @@ struct ConversationTimelineSnapshot {
     let totalMessageCount: Int
     let activeMessages: [ChatMessage]
     let branchSiblingsByID: [UUID: [ChatMessage]]
-    let allEntries: [ChatTimelineEntry]
     let promptMilestones: [ChatTopicScrubberView.PromptMilestone]
     let latestUserPromptID: UUID?
     private let entryIndexByMessageID: [UUID: Int]
@@ -76,18 +34,11 @@ struct ConversationTimelineSnapshot {
         totalMessageCount = total
         activeMessages = active
         branchSiblingsByID = siblings
-        allEntries = ChatTimelineEntry.build(from: active)
         promptMilestones = ChatTopicScrubberView.PromptMilestone.questions(in: active)
         latestUserPromptID = active.last { $0.role == .user }?.id
         var indices: [UUID: Int] = [:]
         indices.reserveCapacity(active.count)
-        for (index, entry) in allEntries.enumerated() {
-            switch entry {
-            case .single(let message): indices[message.id] = index
-            case .arenaGroup(_, let members):
-                for member in members { indices[member.id] = index }
-            }
-        }
+        for (index, message) in active.enumerated() { indices[message.id] = index }
         entryIndexByMessageID = indices
     }
 
@@ -95,21 +46,15 @@ struct ConversationTimelineSnapshot {
         Self(active: activeMessages.filter { !ids.contains($0.id) }, siblings: branchSiblingsByID, total: totalMessageCount)
     }
 
-    func searchFocus(for messageID: UUID) -> MessageSearchFocus? {
-        guard let index = entryIndexByMessageID[messageID] else { return nil }
-        let groupID: UUID?
-        switch allEntries[index] {
-        case .single: groupID = nil
-        case .arenaGroup(let id, _): groupID = id
-        }
-        return MessageSearchFocus(messageID: messageID, groupID: groupID)
+    func scrollAnchor(for messageID: UUID) -> String? {
+        entryIndexByMessageID[messageID] == nil ? nil : messageID.uuidString
     }
 
-    func windowedEntries(_ page: Page = .latest) -> ArraySlice<ChatTimelineEntry> {
+    func windowedEntries(_ page: Page = .latest) -> ArraySlice<ChatMessage> {
         let size: Int
         if case .readingOpeningPage = page { size = Self.openingPageSize } else { size = Self.pageSize }
-        guard allEntries.count > size else { return allEntries[...] }
-        let latest = allEntries.count - size
+        guard activeMessages.count > size else { return activeMessages[...] }
+        let latest = activeMessages.count - size
         let start: Int
         switch page {
         case .latest: start = latest
@@ -118,6 +63,6 @@ struct ConversationTimelineSnapshot {
         case .endingAt(let id):
             start = entryIndexByMessageID[id].map { max(0, $0 + 1 - size) } ?? latest
         }
-        return allEntries[start..<(start + size)]
+        return activeMessages[start..<(start + size)]
     }
 }

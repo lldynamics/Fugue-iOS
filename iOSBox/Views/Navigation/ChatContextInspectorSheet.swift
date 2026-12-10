@@ -398,13 +398,6 @@ struct ChatContextInspectorContent: View {
             Section("当前模型与路由") {
                 if conversation.isGroupMode {
                     LabeledContent("会话模式", value: String(localized: "圆桌群聊 (\(conversation.activeGroupMembers.count) 人)"))
-                } else if conversation.isArenaMode {
-                    modelPickerRow(
-                        title: "并发对比模型",
-                        systemImage: "square.split.2x1",
-                        detail: String(localized: "\(conversation.arenaTargets.count) 个模型"),
-                        detailColor: .secondary
-                    )
                 } else {
                     modelPickerRow(
                         title: "主回答模型",
@@ -443,9 +436,7 @@ struct ChatContextInspectorContent: View {
             if !conversation.isGroupMode {
                 Section("推演与辅助能力") {
                     Toggle("启用深度思考链", isOn: $conversation.enableThinking)
-                    if !conversation.isArenaMode {
-                        Toggle("启用智能工具", isOn: $conversation.assistanceSettings.enableAgentTools)
-                    }
+                    Toggle("启用智能工具", isOn: $conversation.assistanceSettings.enableAgentTools)
                     Toggle("服务商原生联网 Grounding", isOn: $conversation.assistanceSettings.enableNativeGrounding)
                     Toggle("携带个人长期记忆", isOn: $conversation.assistanceSettings.usePersonalMemory)
                 }

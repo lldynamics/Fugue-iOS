@@ -113,14 +113,12 @@ final class TokenSavingsTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set("YES", forKey: "iosbox.pref.moduleEnglishCoachEnabled")
         defaults.set("YES", forKey: "iosbox.pref.moduleGroupChatEnabled")
-        defaults.set("NO", forKey: "iosbox.pref.moduleArenaEnabled")
         defaults.set("8192", forKey: "iosbox.pref.historyTextBudget")
         defaults.set("bad", forKey: "iosbox.pref.friendMemoryInterval")
 
         let prefs = AppPreferences(defaults: defaults)
         XCTAssertTrue(prefs.moduleEnglishCoachEnabled)
         XCTAssertTrue(prefs.moduleGroupChatEnabled)
-        XCTAssertFalse(prefs.moduleArenaEnabled)
         XCTAssertEqual(prefs.historyTextBudget, 8192)
         XCTAssertEqual(prefs.friendMemoryInterval, FriendMemoryStore.autoExtractMinNewMessages)
     }

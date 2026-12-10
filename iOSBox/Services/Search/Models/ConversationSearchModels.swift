@@ -20,14 +20,6 @@ enum GlobalSearchScope: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-struct MessageSearchFocus: Equatable {
-    let messageID: UUID
-    let groupID: UUID?
-    // A second tap on the same result must reopen its tab even if the user switched cards.
-    let requestID = UUID()
-    var anchorID: String { groupID.map { "group-\($0.uuidString)" } ?? messageID.uuidString }
-}
-
 struct ConversationSearchResult: Identifiable, Sendable {
     enum MatchedField: String, Sendable {
         case content

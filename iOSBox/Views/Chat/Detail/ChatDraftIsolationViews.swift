@@ -15,7 +15,7 @@ struct ChatRoutedModelPickerButton: View {
 
     private var routedTarget: ResolvedModelTarget? {
         let settings = conversation.assistanceSettings
-        guard !conversation.isArenaMode, !conversation.isGroupMode, temporaryTarget == nil,
+        guard !conversation.isGroupMode, temporaryTarget == nil,
               settings.automaticRouting, let primary = conversation.primaryTarget else { return nil }
         return AssistancePolicy.route(
             primary: primary,
@@ -48,7 +48,6 @@ struct ChatComposerHost: View {
     let isGenerating: Bool
     @Binding var requestOptions: ComposerRequestOptions
     let onOpenModelPicker: () -> Void
-    let onOpenArenaPicker: () -> Void
     let onOpenGroupSetup: () -> Void
     let onOpenOptions: () -> Void
     let onManageKnowledge: () -> Void
@@ -66,7 +65,7 @@ struct ChatComposerHost: View {
 
     private var routedTarget: ResolvedModelTarget? {
         let settings = conversation.assistanceSettings
-        guard !conversation.isArenaMode, !conversation.isGroupMode, requestOptions.temporaryTarget == nil,
+        guard !conversation.isGroupMode, requestOptions.temporaryTarget == nil,
               settings.automaticRouting, let primary = conversation.primaryTarget else { return nil }
         return AssistancePolicy.route(
             primary: primary,
@@ -87,7 +86,6 @@ struct ChatComposerHost: View {
             isGenerating: isGenerating,
             requestOptions: $requestOptions,
             onOpenModelPicker: onOpenModelPicker,
-            onOpenArenaPicker: onOpenArenaPicker,
             onOpenGroupSetup: onOpenGroupSetup,
             onOpenOptions: onOpenOptions,
             onManageKnowledge: onManageKnowledge,

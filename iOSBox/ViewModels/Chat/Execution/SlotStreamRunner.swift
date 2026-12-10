@@ -131,7 +131,7 @@ final class SlotStreamRunner {
             self.liveActivity.start(
                 conversationID: convID,
                 chatTitle: conversation.title,
-                modeBadge: slots.count > 1 ? String(localized: "并发对比") : String(localized: "对话"),
+                modeBadge: String(localized: "对话"),
                 speakerOrModel: firstLabel,
                 phaseText: String(localized: "正在生成…"),
                 totalTurns: slots.count
@@ -369,7 +369,7 @@ final class SlotStreamRunner {
 
             let validateTarget = provider.transmissionCheck(for: target.modelID)
             let profile = conversation.assistanceSettings.privatePersona
-            let speaksPrivately = !conversation.isGroupMode && !conversation.isArenaMode
+            let speaksPrivately = !conversation.isGroupMode
                 && [.answer, .regeneration, .continuation].contains(slot.kind)
                 && message.comparisonGroupID == nil
             let bound = speaksPrivately && profile?.target.id == target.id ? profile : nil
@@ -378,7 +378,7 @@ final class SlotStreamRunner {
             }
             let privateFriendMemoryBlock: String? = {
                 guard !conversation.isGroupMode,
-                      !conversation.isArenaMode,
+
                       slot.kind != .synthesis,
                       message.comparisonGroupID == nil,
                       !message.assistanceMetadata.omittedMemory else {
@@ -402,7 +402,7 @@ final class SlotStreamRunner {
                 guard AppPreferences.shared.autoRollingSummaryEnabled,
                       conversation.contextMessageLimit > 0,
                       !conversation.isGroupMode,
-                      !conversation.isArenaMode,
+
                       message.comparisonGroupID == nil,
                       slot.kind != .synthesis,
                       let summary = rollingSummaryStore.summary(for: conversation.id) else {
@@ -508,7 +508,7 @@ final class SlotStreamRunner {
                         && conversation.assistanceSettings.enableNativeGrounding,
                     idleTimeoutSeconds: customTimeout,
                     tools: toolRound < toolRoundLimit && conversation.assistanceSettings.enableAgentTools
-                        && !conversation.isGroupMode && !conversation.isArenaMode ? slot.tools : []
+                        && !conversation.isGroupMode ? slot.tools : []
                 )
                 let requiresTools = !request.tools.isEmpty || toolRound > 0
                 let requiresNativeSearch = request.enableNativeSearch
@@ -546,7 +546,7 @@ final class SlotStreamRunner {
                     }
                     if requiresTools {
                         guard let conversation, ChatExecutionUtilities.isAlive(conversation), conversation.assistanceSettings.enableAgentTools,
-                              !conversation.isGroupMode, !conversation.isArenaMode else { throw LLMError.unavailableTool }
+                              !conversation.isGroupMode else { throw LLMError.unavailableTool }
                     }
                 }
                 do { try request.validateBeforeSending?() } catch {
@@ -599,7 +599,7 @@ final class SlotStreamRunner {
                                 return groupDirective
                             }
                             guard conversation.assistanceSettings.enableAgentTools,
-                                  !conversation.isGroupMode, !conversation.isArenaMode else {
+                                  !conversation.isGroupMode else {
                                 message.errorMessage = LLMError.unavailableTool.localizedDescription
                                 message.isStreaming = false
                                 return groupDirective

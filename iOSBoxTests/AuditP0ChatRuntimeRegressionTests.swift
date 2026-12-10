@@ -99,13 +99,13 @@ struct AuditP0ChatRuntimeRegressionTests {
     // MARK: - 1. Rolling Summary Divider Reset, Branch/Regeneration Anchor Isolation & Ledger Accounting
 
     @Test("Stopping partial answers does not start auxiliary requests or prevent the next send", arguments: [false, true])
-    func stoppingAfterPartialOutput(arena: Bool) async throws {
+    func stoppingAfterPartialOutput(legacyComparison: Bool) async throws {
         let container = try makeInMemoryContainer()
         let context = container.mainContext
         let provider = makeLocalProvider(models: [ModelSpec(id: "a"), ModelSpec(id: "b")])
         let targets = provider.models.map { provider.makeTarget(for: $0) }
         context.insert(provider)
-        let chat = Conversation(isArenaMode: arena, primaryTarget: targets[0], arenaTargets: arena ? targets : [])
+        let chat = Conversation(isArenaMode: legacyComparison, primaryTarget: targets[0], arenaTargets: legacyComparison ? targets : [])
         chat.assistanceSettings.autoGenerateTitle = true
         context.insert(chat)
         try context.save()
@@ -119,22 +119,21 @@ struct AuditP0ChatRuntimeRegressionTests {
                 if request.messages.last?.content != "First question" { output.finish() }
             }
         })
-        let count = arena ? 2 : 1
         #expect(engine.turns.sendUserMessage(text: "First question", attachments: [], in: chat, providers: [provider], context: context) == .sent)
         let generation = try #require(engine.sessions.activeGenerationTask(for: chat.id))
         let deadline = ContinuousClock.now + .seconds(3)
-        while chat.messages.filter({ $0.role == .assistant && $0.promptTokens == 1 }).count < count, ContinuousClock.now < deadline {
+        while chat.messages.filter({ $0.role == .assistant && $0.promptTokens == 1 }).isEmpty, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
-        #expect(chat.messages.filter { $0.role == .assistant && $0.promptTokens == 1 }.count == count)
+        #expect(chat.messages.filter { $0.role == .assistant && $0.promptTokens == 1 }.count == 1)
         engine.stop(for: chat.id)
         await generation.value
         await engine.jobs.activeTitleTask(for: chat.id)?.value
-        #expect(recorder.requests.count == count)
-        #expect(chat.messages.filter { $0.role == .assistant && $0.content == "Partial reply" }.count == count)
+        #expect(recorder.requests.count == 1)
+        #expect(chat.messages.filter { $0.role == .assistant && $0.content == "Partial reply" }.count == 1)
         #expect(engine.turns.sendUserMessage(text: "Next question", attachments: [], in: chat, providers: [provider], context: context) == .sent)
         await waitUntilIdle(engine, conversationID: chat.id)
-        #expect(recorder.requests.count == count * 2)
+        #expect(recorder.requests.count == 2)
     }
 
     @Test("A cancelled title task cannot unregister the new task for the same chat")
@@ -662,65 +661,6 @@ struct AuditP0ChatRuntimeRegressionTests {
     }
 
     // MARK: - 4. Arena Context Selection Branch Re-parenting
-
-    @Test("Switching historical Arena primary candidate re-parents downstream child messages on active branch")
-    func arenaSelectContextReplyReparentsDownstreamChildren() throws {
-        let container = try makeInMemoryContainer()
-        let context = container.mainContext
-        let conv = Conversation(title: "Arena Tree Branch", isArenaMode: true)
-        context.insert(conv)
-
-        let groupID = UUID()
-        let u1 = ChatMessage(role: .user, content: "Compare two architectures", sortIndex: 1)
-        let replyA = ChatMessage(
-            role: .assistant,
-            content: "Architecture A: Monolith",
-            comparisonGroupID: groupID,
-            isSelectedInGroup: true,
-            sortIndex: 2
-        )
-        let replyB = ChatMessage(
-            role: .assistant,
-            content: "Architecture B: Modular services",
-            comparisonGroupID: groupID,
-            isSelectedInGroup: false,
-            sortIndex: 3
-        )
-        let u2 = ChatMessage(role: .user, content: "How should we deploy that?", sortIndex: 4)
-        let a2 = ChatMessage(role: .assistant, content: "Deploy with rolling blue-green", sortIndex: 5)
-
-        appendMessage(u1, to: conv, in: context, parentID: ConversationTree.virtualRootID)
-        appendMessage(replyA, to: conv, in: context, parentID: u1.id)
-        appendMessage(replyB, to: conv, in: context, parentID: u1.id)
-        appendMessage(u2, to: conv, in: context, parentID: replyA.id)
-        appendMessage(a2, to: conv, in: context, parentID: u2.id)
-        conv.activeLeafMessageID = a2.id
-        try context.save()
-
-        let engine = ChatRuntime { _ in AsyncThrowingStream { $0.finish() } }
-        try engine.arena.selectContextReply(replyB, in: conv, context: context)
-
-        #expect(replyB.isSelectedInGroup)
-        #expect(!replyA.isSelectedInGroup)
-        #expect(u2.parentMessageID == replyB.id)
-
-        // Switching branch from root must traverse through replyB down to a2 without orphaning downstream turns
-        ConversationTree.switchBranch(to: u1, in: conv)
-        #expect(conv.activeLeafMessageID == a2.id)
-
-        let active = ConversationTree.activeMessages(in: conv)
-        let activeIDs: [UUID] = active.map(\.id)
-        let expectedIDs: [UUID] = [u1.id, replyA.id, replyB.id, u2.id, a2.id]
-        #expect(activeIDs == expectedIDs)
-
-        let promptHistory = PromptAssembler.buildPromptHistory(messages: active, limit: 0)
-        #expect(promptHistory.map(\.content) == [
-            "Compare two architectures",
-            "Architecture B: Modular services",
-            "How should we deploy that?",
-            "Deploy with rolling blue-green"
-        ])
-    }
 
     // MARK: - 5. Group Relay Multi-Bubble Stop / Cancellation Data Preservation
 

@@ -33,7 +33,7 @@ enum RollingSummaryWorker {
         guard ChatExecutionUtilities.isAlive(conversation),
               AppPreferences.shared.autoRollingSummaryEnabled,
               conversation.contextMessageLimit > 0,
-              !conversation.isArenaMode,
+
               !conversation.isGroupMode else {
             return nil
         }
@@ -101,7 +101,7 @@ enum RollingSummaryWorker {
             guard let conversation, ChatExecutionUtilities.isAlive(conversation),
                   AppPreferences.shared.autoRollingSummaryEnabled,
                   conversation.contextMessageLimit == contextLimit,
-                  !conversation.isArenaMode, !conversation.isGroupMode else {
+                  !conversation.isGroupMode else {
                 throw AppCompliance.RequestChanged()
             }
             let currentActive = ConversationTree.activeMessages(in: conversation)

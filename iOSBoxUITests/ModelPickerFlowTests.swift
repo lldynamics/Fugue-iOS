@@ -30,52 +30,18 @@ final class ModelPickerFlowTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
     }
 
-    func testArenaSendReviewShowsModelsAndCancelPreservesDraft() {
-        continueAfterFailure = false
+    func testModeMenuContainsRoundtableAndRequestOptions() {
         let app = XCUIApplication()
-        app.launchArguments = ["-ui-test-workspaces", "-ui-test-personas", "-ui-test-model-details", "-ui-test-review-memory",
-                               "-iosbox.pref.monthlyBudgetLimit", "1", "-iosbox.pref.monthlyBudgetCurrency", "USD",
-                               "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launchArguments = ["-ui-test-workspaces", "-ui-test-personas", "-ui-test-model-details",
+                               "-iosbox.pref.simpleDailyMode", "NO", "-iosbox.pref.moduleGroupChatEnabled", "YES", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
         if UIDevice.current.userInterfaceIdiom == .phone { app.buttons["inbox.resume"].tap() }
         let mode = app.buttons["单聊"].firstMatch
         XCTAssertTrue(mode.waitForExistence(timeout: 8), app.debugDescription)
         mode.tap()
-        app.buttons["多模型对比"].tap()
-        let picker = app.navigationBars["选择并发对比模型"]
-        XCTAssertTrue(picker.waitForExistence(timeout: 8), app.debugDescription)
-        let twoModels = picker.buttons["开启对比 (2)"]
-        for name in ["sample-a", "sample-b"] where !twoModels.exists {
-            let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
-            for _ in 0..<3 where !row.isHittable { app.swipeUp() }
-            XCTAssertTrue(row.isHittable, app.debugDescription)
-            if !row.isSelected { row.tap() }
-        }
-        XCTAssertTrue(twoModels.exists, app.debugDescription)
-        XCTAssertTrue(twoModels.isEnabled, app.debugDescription)
-        twoModels.tap()
-
-        let field = app.descendants(matching: .any).matching(identifier: "chatComposer.input").firstMatch
-        XCTAssertTrue(field.waitForExistence(timeout: 8), app.debugDescription)
-        let draft = field.value as? String
-        XCTAssertFalse(draft?.isEmpty ?? true)
-        app.buttons["发送"].tap()
-        let review = app.navigationBars["发送前确认"]
-        XCTAssertTrue(review.waitForExistence(timeout: 8), app.debugDescription)
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "约 2 次模型请求")).firstMatch.exists)
-        let budget = app.staticTexts["sendReview.budget"]
-        XCTAssertTrue(budget.waitForExistence(timeout: 4), app.debugDescription)
-        let initialBudget = budget.label
-        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "个人记忆")).firstMatch.tap()
-        let row = app.switches["走访笔记优先记录原话。"].firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 3), app.debugDescription)
-        let toggle = row.switches.firstMatch.exists ? row.switches.firstMatch : row
-        toggle.tap()
-        XCTAssertNotEqual(budget.label, initialBudget)
-        toggle.tap()
-        XCTAssertEqual(budget.label, initialBudget)
-        review.buttons["取消"].tap()
-        XCTAssertEqual(field.value as? String, draft)
+        XCTAssertTrue(app.buttons["请求选项"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["圆桌群聊"].exists)
+        XCTAssertFalse(app.buttons["多模型对比"].exists)
     }
 
     func testQuickSetupRequiresReverificationAfterEditingTheKey() throws {

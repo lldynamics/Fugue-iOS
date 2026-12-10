@@ -69,9 +69,6 @@ final class ChatInteractionTests: XCTestCase {
         let path = ConversationTree.activeMessages(in: chat, endingAt: hit.id)
         XCTAssertEqual(path.map(\.id), [old.id, a.id, b.id])
         XCTAssertEqual(chat.activeLeafMessageID, current.id)
-        let focus = MessageSearchFocus(messageID: hit.id, groupID: hit.groupID)
-        XCTAssertEqual(focus.anchorID, "group-\(try XCTUnwrap(a.comparisonGroupID).uuidString)")
-        XCTAssertEqual(focus.messageID, b.id)
         ConversationTree.switchBranch(to: b, in: chat)
         XCTAssertFalse(try XCTUnwrap(ConversationSearchResult(conversation: chat, query: "Answer B")?.hits.first).isOtherBranch)
     }
@@ -107,7 +104,7 @@ final class ChatInteractionTests: XCTestCase {
         XCTAssertTrue(chat.assistanceSettings.enableAgentTools)
         XCTAssertTrue(chat.assistanceSettings.usePersonalMemory)
         chat.isArenaMode = true
-        XCTAssertNil(snapshot.forSend(in: chat, quote: nil).overrideTarget)
+        XCTAssertEqual(snapshot.forSend(in: chat, quote: nil).overrideTarget, target)
         chat.isGroupMode = true
         XCTAssertNil(snapshot.forSend(in: chat, quote: nil).overrideTarget)
         chat.assistanceSettings.usePersonalMemory = false

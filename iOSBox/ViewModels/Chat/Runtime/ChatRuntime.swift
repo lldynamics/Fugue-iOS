@@ -3,7 +3,7 @@ import FugueCore
 import SwiftData
 
 /// Composition root assembling the chat domain coordinators and session store.
-/// No forwarding facade methods: callers address `turns`, `groups`, `arena`,
+/// No forwarding facade methods: callers address `turns`, `groups`,
 /// `mutations`, `tools`, `jobs`, or `sessions` directly, plus unified `stop` helpers.
 @MainActor
 final class ChatRuntime {
@@ -14,7 +14,6 @@ final class ChatRuntime {
     let jobs: PostTurnJobCoordinator
     let slotRunner: SlotStreamRunner
     let groups: GroupRelayCoordinator
-    let arena: ArenaCoordinator
     let turns: TurnExecutionCoordinator
 
     convenience init(
@@ -93,17 +92,11 @@ final class ChatRuntime {
             search: search,
             liveActivity: liveActivity
         )
-        let arena = ArenaCoordinator(
-            sessionStore: resolvedSessions,
-            mutator: mutations,
-            slotRunner: slotRunner
-        )
         let turns = TurnExecutionCoordinator(
             sessionStore: resolvedSessions,
             mutator: mutations,
             slotRunner: slotRunner,
-            groups: groups,
-            arena: arena
+            groups: groups
         )
 
         self.backgroundLease = resolvedLease
@@ -113,7 +106,6 @@ final class ChatRuntime {
         self.jobs = jobs
         self.slotRunner = slotRunner
         self.groups = groups
-        self.arena = arena
         self.turns = turns
 
         mutations.onCancelRollingSummary = { [weak jobs] convID in

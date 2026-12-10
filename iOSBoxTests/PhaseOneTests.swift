@@ -121,59 +121,6 @@ final class PhaseOneTests: XCTestCase {
         XCTAssertFalse(engine.sessions.isGenerating(in: conversation.id))
     }
 
-    func testSynthesisExcludesFailedAnswersAndReasoningAndUsesOriginalQuestion() async throws {
-        let p = provider(), c = conversation(provider: p)
-        let (gid, originals) = arena(c)
-        let failed = ChatMessage(role: .assistant, content: "FAILED PARTIAL", comparisonGroupID: gid,
-                                 isSelectedInGroup: false, sortIndex: 4)
-        failed.errorMessage = "network failure"
-        append(failed, to: c)
-        // Synthesizing an old group must never incorporate later user messages.
-        append(ChatMessage(role: .user, content: "LATER QUESTION", sortIndex: 5), to: c)
-        let capture = RequestCapture(), engine = successfulEngine(capture: capture)
-        XCTAssertEqual(engine.arena.synthesize(groupID: gid, target: c.primaryTarget!, in: c, providers: [p], context: context), .started)
-        XCTAssertEqual(engine.arena.synthesize(groupID: gid, target: c.primaryTarget!, in: c, providers: [p], context: context), .busy)
-        try await waitForCompletion(engine, c)
-
-        let request = try XCTUnwrap(capture.requests.first)
-        let prompt = request.messages.map(\.content).joined()
-        XCTAssertTrue(prompt.contains("Original question"))
-        XCTAssertTrue(prompt.contains("Candidate A"))
-        XCTAssertTrue(prompt.contains("Candidate B"))
-        XCTAssertFalse(prompt.contains("FAILED PARTIAL"))
-        XCTAssertFalse(prompt.contains("PRIVATE REASONING"))
-        XCTAssertFalse(prompt.contains("LATER QUESTION"))
-        XCTAssertEqual(request.systemPrompt, ArenaSynthesis.systemPrompt)
-        let summary = try XCTUnwrap(c.messages.first(where: \.isSynthesis))
-        XCTAssertEqual(originals.map(\.content), ["Candidate A", "Candidate B"])
-        XCTAssertTrue(ArenaSynthesis.isCurrent(summary, in: c.messages))
-        XCTAssertEqual(summary.latestRequest?.kind, .synthesis)
-        XCTAssertEqual(summary.latestRequest?.status, .succeeded)
-        XCTAssertFalse(summary.isSelectedInGroup, "the user explicitly chooses which reply to use")
-        try engine.arena.selectContextReply(summary, in: c, context: context)
-        let history = PromptAssembler.buildPromptHistory(messages: c.sortedMessages, limit: 0)
-        XCTAssertEqual(history.map(\.content), ["Original question", "Synthesis answer", "LATER QUESTION"])
-
-        originals[0].content = "Corrected answer"
-        XCTAssertFalse(ArenaSynthesis.isCurrent(summary, in: c.messages))
-        XCTAssertFalse(PromptAssembler.buildPromptHistory(messages: c.sortedMessages, limit: 0).contains { $0.content == "Synthesis answer" })
-    }
-
-    func testSynthesisRequiresTwoCompleteAnswersAndAnEnabledJudge() {
-        let p = provider(), c = conversation(provider: p)
-        let (gid, originals) = arena(c)
-        let engine = successfulEngine()
-        originals[1].finishReason = LLMFinishReason.length.rawValue
-        XCTAssertEqual(engine.arena.synthesize(groupID: gid, target: c.primaryTarget!, in: c, providers: [p], context: context), .insufficientAnswers)
-        originals[1].finishReason = nil
-        originals[1].isStreaming = true
-        XCTAssertEqual(engine.arena.synthesize(groupID: gid, target: c.primaryTarget!, in: c, providers: [p], context: context), .insufficientAnswers)
-        originals[1].isStreaming = false
-        p.isEnabled = false
-        XCTAssertEqual(engine.arena.synthesize(groupID: gid, target: c.primaryTarget!, in: c, providers: [p], context: context), .unavailableModel)
-        XCTAssertFalse(c.messages.contains(where: \.isSynthesis))
-    }
-
     func testCancellationAndDeletionKeepIndependentLedgerAndPartialText() async throws {
         let p = provider(), c = conversation(provider: p)
         let received = expectation(description: "partial output received")
@@ -257,10 +204,17 @@ final class PhaseOneTests: XCTestCase {
     }
 
     func testBackupRoundTripsSynthesisAndIndependentLedgerWithoutDuplicates() async throws {
-        let p = provider(), c = conversation(provider: p), engine = successfulEngine()
-        let (gid, _) = arena(c)
-        _ = engine.arena.synthesize(groupID: gid, target: c.primaryTarget!, in: c, providers: [p], context: context)
-        try await waitForCompletion(engine, c)
+        let p = provider(), c = conversation(provider: p)
+        let (gid, answers) = arena(c)
+        let historical = ChatMessage(role: .assistant, content: "Saved summary", target: c.primaryTarget,
+                                    comparisonGroupID: gid, isSelectedInGroup: false, sortIndex: 4)
+        historical.synthesisSourceDigest = ArenaSynthesis.digest(of: answers)
+        append(historical, to: c)
+        let request = RequestRecord(target: try XCTUnwrap(c.primaryTarget), spec: p.models[0], conversationID: c.id,
+                                    messageID: historical.id, kind: .synthesis)
+        context.insert(request)
+        historical.latestRequest = request
+        try context.save()
         let archive = try BackupService.decode(BackupService.encode(BackupService.makeArchive(context: context)))
         let schema = Schema(versionedSchema: CurrentSchema.self)
         let target = try ModelContainer(for: schema, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
@@ -628,25 +582,6 @@ final class PhaseOneTests: XCTestCase {
         XCTAssertFalse(LedgerPeriod.today.includes(start.addingTimeInterval(-1), now: now, calendar: calendar))
         XCTAssertFalse(LedgerPeriod.today.includes(start.addingTimeInterval(86400), now: now, calendar: calendar))
         XCTAssertEqual(RequestLedger.median([1, 3, 5, 7]), 4)
-    }
-
-    func testSynthesisRequiresImmediatelyPrecedingUserMessage() async throws {
-        let p = provider(), c = conversation(provider: p)
-        append(ChatMessage(role: .user, content: "Earlier question", sortIndex: 1), to: c)
-        append(ChatMessage(role: .assistant, content: "Earlier answer", sortIndex: 2), to: c)
-
-        let arenaUser = ChatMessage(role: .user, content: "Arena question", sortIndex: 3)
-        append(arenaUser, to: c)
-        let groupID = UUID()
-        append(ChatMessage(role: .assistant, content: "Candidate A", comparisonGroupID: groupID, sortIndex: 4), to: c)
-        append(ChatMessage(role: .assistant, content: "Candidate B", comparisonGroupID: groupID, isSelectedInGroup: false, sortIndex: 5), to: c)
-
-        let engine = successfulEngine()
-        await engine.mutations.deleteSingleMessage(arenaUser, in: c, context: context)
-
-        let outcome = engine.arena.synthesize(groupID: groupID, target: c.primaryTarget!, in: c, providers: [p], context: context)
-        XCTAssertEqual(outcome, .missingQuestion)
-        XCTAssertFalse(c.messages.contains(where: \.isSynthesis))
     }
 
     func testEditUserMessageAndResendPreservesOmittedMemoryWithoutRepeatingSavedSearch() async throws {

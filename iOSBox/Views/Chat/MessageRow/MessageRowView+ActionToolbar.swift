@@ -236,12 +236,10 @@ extension MessageRowView {
                             } label: {
                                 Label("复制 Markdown 原文", systemImage: "doc.on.doc")
                             }
-                            if !isCompactCard {
-                                Button {
-                                    exportSinglePDF(speaker: exportSpeaker)
-                                } label: {
-                                    Label("导出 PDF 文档", systemImage: "doc.richtext")
-                                }
+                            Button {
+                                exportSinglePDF(speaker: exportSpeaker)
+                            } label: {
+                                Label("导出 PDF 文档", systemImage: "doc.richtext")
                             }
                         }
                     }
@@ -301,8 +299,8 @@ extension MessageRowView {
                     Label("使用当前所选模型重答", systemImage: "arrow.triangle.2.circlepath")
                 }
             }
-            if let onRegenerateWithOverride = actions.onRegenerateWithOverride, !availableCompareTargets.isEmpty {
-                let others = availableCompareTargets.filter {
+            if let onRegenerateWithOverride = actions.onRegenerateWithOverride, !availableRegenerationTargets.isEmpty {
+                let others = availableRegenerationTargets.filter {
                     $0.modelID != message.modelID || $0.providerID != message.providerID
                 }
                 if !others.isEmpty {
@@ -310,20 +308,6 @@ extension MessageRowView {
                         ForEach(others) { target in
                             Button("\(target.providerName) · \(target.modelDisplayName)") {
                                 onRegenerateWithOverride(target)
-                            }
-                        }
-                    }
-                }
-            }
-            if !isCompactCard, let onCompareWithModel = actions.onCompareWithModel, !availableCompareTargets.isEmpty {
-                let others = availableCompareTargets.filter {
-                    $0.modelID != message.modelID || $0.providerID != message.providerID
-                }
-                if !others.isEmpty {
-                    Menu("与另一模型并排对比") {
-                        ForEach(others) { target in
-                            Button("\(target.providerName) · \(target.modelDisplayName)") {
-                                onCompareWithModel(target)
                             }
                         }
                     }

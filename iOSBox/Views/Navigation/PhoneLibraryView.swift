@@ -22,7 +22,6 @@ struct PhoneLibraryView: View {
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
     @Query private var personaProfiles: [PersonaProfile]
     @Query(filter: #Predicate<ChatMessage> { $0.isBookmarked && !$0.isContextDivider }) private var bookmarkedMessages: [ChatMessage]
-    @Query(filter: #Predicate<ChatMessage> { $0.comparisonGroupID != nil && $0.assistanceMetadataData != nil }) private var comparisonMessages: [ChatMessage]
 
     private enum CoachSheetRoute: Identifiable {
         case hub
@@ -78,16 +77,10 @@ struct PhoneLibraryView: View {
         coachStore.resumableFreeSession
     }
 
-    private var metadataCounts: (bookmarks: Int, arenaDecisions: Int) {
-        let bookmarks = bookmarkedMessages.reduce(into: 0) { count, msg in
+    private var bookmarkCount: Int {
+        bookmarkedMessages.reduce(into: 0) { count, msg in
             if msg.conversation != nil { count += 1 }
         }
-        let arena = comparisonMessages.reduce(into: 0) { count, msg in
-            if let decisions = msg.assistanceMetadata.arenaDecisions {
-                count += decisions.filter { $0.isDeleted != true }.count
-            }
-        }
-        return (bookmarks, arena)
     }
 
     private var enabledMemoryCount: Int {
@@ -109,7 +102,6 @@ struct PhoneLibraryView: View {
     }
 
     var body: some View {
-        let counts = metadataCounts
         ScrollView {
             VStack(alignment: .leading, spacing: DS.Spacing.xl) {
                 PhoneLibrarySearchButton(onOpenSearch: onOpenSearch)
@@ -145,18 +137,15 @@ struct PhoneLibraryView: View {
 
                 PhoneLibraryKnowledgeGridSection(
                     readingAnnotationsCount: readingAnnotations.count,
-                    bookmarksCount: counts.bookmarks,
+                    bookmarksCount: bookmarkCount,
                     enabledMemoryCount: enabledMemoryCount,
-                    arenaDecisionsCount: counts.arenaDecisions,
                     booksCount: books.count,
-                    showsArena: preferences.showsArena,
                     theme: theme,
                     onOpenNotes: { showingReadingNotes = true },
                     onOpenBookmarks: onOpenBookmarks
                 )
 
                 PhoneLibraryAssistantsToolsSection(
-                    booksEmpty: books.isEmpty,
                     presetsCount: presets.count,
                     friendCount: friendCount,
                     roundtableCount: roundtableCount,

@@ -170,40 +170,6 @@
           }
         }
       }
-    },
-    "请先回到对话，重试保存上一轮回复。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Return to the conversation and retry saving the last reply first."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Return to the conversation and retry saving the last reply first."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请先回到对话，重试保存上一轮回复。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "請先返回對話，重試儲存上一輪回覆。"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "先に会話に戻り、前の返信の保存を再試行してください。"
-          }
-        }
-      }
     }
   },
   "version": "1.0"

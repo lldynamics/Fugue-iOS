@@ -122,9 +122,6 @@ struct AssistantListView: View {
                                 .listRowBackground(Color.clear)
                         }
 
-                        if preferences.showsArena && onOpenSpace == nil {
-                            NavigationLink { ArenaDecisionLibrary() } label: { Label("模型对比记录", systemImage: "checkmark.bubble") }
-                        }
                         switch activeSection {
                         case .friends:
                             if EmptyFriendsView.isNeeded(profiles: profiles, conversations: conversations, showsGroupChat: false) {

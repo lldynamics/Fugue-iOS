@@ -31,7 +31,7 @@ final class ChatPerformanceRegressionTests: XCTestCase {
             for _ in 0..<5 {
                 session.invalidateTimelineSnapshot()
                 cold.append(milliseconds {
-                    visible = session.snapshot(for: chat, hiddenCallIDs: []).allEntries.count
+                    visible = session.snapshot(for: chat, hiddenCallIDs: []).activeMessages.count
                 })
                 XCTAssertEqual(visible, count)
                 history[count - 1].content.append(".")
@@ -59,19 +59,19 @@ final class ChatPerformanceRegressionTests: XCTestCase {
         chat.messages = history
         let session = ConversationSession(conversationID: chat.id)
         let secondID = history[4].id
-        func first(_ hidden: Set<UUID> = []) -> String? {
+        func first(_ hidden: Set<UUID> = []) -> UUID? {
             session.snapshot(for: chat, hiddenCallIDs: hidden)
                 .windowedEntries(.startingAt(secondID)).first?.id
         }
-        XCTAssertEqual(first(), "group-\(group.uuidString)")
-        XCTAssertEqual(session.snapshot(for: chat, hiddenCallIDs: []).searchFocus(for: secondID)?.groupID, group)
-        XCTAssertEqual(first([secondID]), history[30].id.uuidString)
-        XCTAssertNil(session.snapshot(for: chat, hiddenCallIDs: [secondID]).searchFocus(for: secondID))
-        XCTAssertEqual(first(), "group-\(group.uuidString)")
+        XCTAssertEqual(first(), secondID)
+        XCTAssertEqual(session.snapshot(for: chat, hiddenCallIDs: []).scrollAnchor(for: secondID), secondID.uuidString)
+        XCTAssertEqual(first([secondID]), history[30].id)
+        XCTAssertNil(session.snapshot(for: chat, hiddenCallIDs: [secondID]).scrollAnchor(for: secondID))
+        XCTAssertEqual(first(), secondID)
         history[4].comparisonGroupID = nil
-        XCTAssertEqual(first(), secondID.uuidString)
+        XCTAssertEqual(first(), secondID)
         history[4].sortIndex = 89
-        XCTAssertNotEqual(first(), secondID.uuidString)
+        XCTAssertNotEqual(first(), secondID)
     }
 
     func testHistoryPagesReachBothEndsWithOverlapAndStayBounded() throws {
@@ -81,25 +81,25 @@ final class ChatPerformanceRegressionTests: XCTestCase {
         let snapshot = ConversationTimelineSnapshot(for: chat)
         let size = ConversationTimelineSnapshot.pageSize
         var page = snapshot.windowedEntries()
-        XCTAssertEqual(page.last?.firstMessageID, history.last?.id)
+        XCTAssertEqual(page.last?.id, history.last?.id)
         while page.startIndex > 0 {
             let previous = page
-            let edge = try XCTUnwrap(previous.first?.firstMessageID)
+            let edge = try XCTUnwrap(previous.first?.id)
             page = snapshot.windowedEntries(.endingAt(edge))
             XCTAssertEqual(page.count, size)
             XCTAssertTrue(page.indices.contains(previous.startIndex))
             guard page.startIndex < previous.startIndex else { return XCTFail("Earlier page did not advance") }
         }
-        XCTAssertEqual(page.first?.firstMessageID, history.first?.id)
+        XCTAssertEqual(page.first?.id, history.first?.id)
         while page.endIndex < history.count {
             let previous = page
-            let edge = try XCTUnwrap(previous.last?.firstMessageID)
+            let edge = try XCTUnwrap(previous.last?.id)
             page = snapshot.windowedEntries(.startingAt(edge))
             XCTAssertEqual(page.count, size)
             XCTAssertTrue(page.indices.contains(previous.endIndex - 1))
             guard page.endIndex > previous.endIndex else { return XCTFail("Later page did not advance") }
         }
-        XCTAssertEqual(page.last?.firstMessageID, history.last?.id)
+        XCTAssertEqual(page.last?.id, history.last?.id)
         XCTAssertEqual(snapshot.windowedEntries(.startingAt(history[100].id)).startIndex, 100)
         XCTAssertEqual(snapshot.windowedEntries(.endingAt(UUID())).startIndex, history.count - size)
     }
@@ -110,8 +110,8 @@ final class ChatPerformanceRegressionTests: XCTestCase {
         chat.messages = messages
         let snapshot = ConversationTimelineSnapshot(for: chat)
         let opening = snapshot.windowedEntries().suffix(ConversationTimelineSnapshot.openingPageSize)
-        let first = try XCTUnwrap(opening.first?.firstMessageID)
-        let last = try XCTUnwrap(opening.last?.firstMessageID)
+        let first = try XCTUnwrap(opening.first?.id)
+        let last = try XCTUnwrap(opening.last?.id)
 
         chat.messages.append(ChatMessage(role: .assistant, sortIndex: 100))
         let updated = ConversationTimelineSnapshot(for: chat)

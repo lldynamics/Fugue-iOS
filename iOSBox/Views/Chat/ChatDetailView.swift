@@ -77,7 +77,6 @@ struct ChatDetailView: View {
     @State var expandedOpeningPage = false
     @State var timelinePage: ConversationTimelineSnapshot.Page = .latest
     @State var timelineReadingPosition = TimelineReadingPosition()
-    @State var arenaSearchFocus: MessageSearchFocus?
     @State var isGeneratingTitle = false
     @State var confirmClear = false
     @State var clearedHistory: ConversationBackup?
@@ -141,8 +140,6 @@ struct ChatDetailView: View {
         let targets: [ResolvedModelTarget]
         if conversation.isGroupMode {
             targets = conversation.activeGroupMembers.map(\.target)
-        } else if conversation.isArenaMode {
-            targets = conversation.arenaTargets
         } else if let primary = requestOptions.temporaryTarget ?? conversation.primaryTarget {
             targets = [primary] + AssistancePolicy.fallbacks(after: primary, settings: conversation.assistanceSettings,
                 providers: providers, requiresVision: draft.attachments.contains { $0.kind == .image })
@@ -160,13 +157,6 @@ struct ChatDetailView: View {
             let labels = unready.map { "\($0.displayLabel)（\($0.target.providerName)）" }
                 .joined(separator: String(localized: "、"))
             return String(localized: "部分群成员模型尚未就绪：\(labels)，轮到其发言时可能报错。")
-        }
-        if conversation.isArenaMode {
-            let unready = conversation.arenaTargets.filter { !isReady($0) }
-            guard !unready.isEmpty else { return nil }
-            let labels = unready.map { "\($0.providerName) · \($0.modelDisplayName)" }
-                .joined(separator: String(localized: "、"))
-            return String(localized: "部分对比模型尚未就绪：\(labels)。")
         }
         return nil
     }
@@ -189,7 +179,7 @@ struct ChatDetailView: View {
         let awaitingActivation = Set(providers.filter { $0.isRestoredFromBackup && !$0.hasConfiguredChatAPI }.map(\.id))
         conversation.updateDraftModel(from: available, replacingLegacy: Set(legacyIDs).subtracting(protected),
                                       preservingUnavailableProviders: awaitingActivation)
-        let selections = conversation.isArenaMode ? conversation.arenaTargets : [conversation.primaryTarget].compactMap { $0 }
+        let selections = [conversation.primaryTarget].compactMap { $0 }
         let ids = Set(selections.map(\.providerID))
         modelDirectory.update(configured: configured, automaticIDs: ids.isEmpty && chooseInitial ? nil : ids, in: modelContext)
     }
@@ -239,19 +229,6 @@ struct ChatDetailView: View {
                 actions.onForkConversation = {
                     let forked = chat.mutations.forkConversation(upTo: msg, in: conversation, context: modelContext)
                     onOpenConversation?(forked)
-                }
-            }
-        }
-        if preferences.showsArena && !conversation.isGroupMode && msg.role == .assistant && msg.comparisonGroupID == nil {
-            actions.onCompareWithModel = { second in
-                authorize([second]) {
-                    chat.arena.compareWithAnotherModel(
-                        assistantMessage: msg,
-                        secondTarget: second,
-                        in: conversation,
-                        providers: providers,
-                        context: modelContext
-                    )
                 }
             }
         }
@@ -389,7 +366,7 @@ struct ChatDetailView: View {
                 AnyView(readerNavigation(for: id) { showsShelfReader = false })
             }
         }
-        .onChange(of: conversation.isArenaMode || conversation.isGroupMode) { _, multi in
+        .onChange(of: conversation.isGroupMode) { _, multi in
             if multi {
                 requestOptions.temporaryTarget = nil
             }

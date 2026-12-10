@@ -82,7 +82,6 @@ struct FriendMemorySubject: Codable, Hashable, Identifiable, Sendable {
 
     @MainActor
     static func subjects(in conversation: Conversation) -> [FriendMemorySubject] {
-        guard !conversation.isArenaMode else { return [] }
         if conversation.isGroupMode {
             var seen = Set<String>()
             var result: [FriendMemorySubject] = []

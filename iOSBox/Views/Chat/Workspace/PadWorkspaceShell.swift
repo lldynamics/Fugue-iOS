@@ -355,20 +355,16 @@ extension ConversationListView {
             .accessibilityLabel("快速跳转")
             .accessibilityIdentifier("workspace.commandPalette")
 
-            if preferences.simpleDailyMode && !preferences.showsArena {
+            if preferences.simpleDailyMode {
                 Button {
-                    createNewConversation(arenaMode: false)
+                    createNewConversation()
                 } label: {
                     Image(systemName: "square.and.pencil")
                 }
                 .accessibilityLabel("新建")
             } else {
                 Menu {
-                    Button { createNewConversation(arenaMode: false) } label: { Label("普通对话", systemImage: "bubble.left") }
-                    if preferences.showsArena {
-                        Button { createNewConversation(arenaMode: true) } label: { Label("多模型对比", systemImage: "square.split.2x1") }
-                            .disabled(readyModelCount < 2)
-                    }
+                    Button { createNewConversation() } label: { Label("普通对话", systemImage: "bubble.left") }
                     if preferences.showsGroupChat {
                         Button {
                             closeDrawerAnimated()
@@ -431,8 +427,7 @@ extension ConversationListView {
         let ready = ProviderConfig.readyTargets(in: providers)
         let conv = Conversation(
             title: preset.name,
-            primaryTarget: preferences.initialTarget(from: ready),
-            arenaTargets: Array(ready.prefix(2))
+            primaryTarget: preferences.initialTarget(from: ready)
         )
         conv.applyPreset(preset)
         modelContext.insert(conv)

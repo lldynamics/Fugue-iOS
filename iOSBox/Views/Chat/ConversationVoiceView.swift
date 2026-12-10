@@ -442,7 +442,7 @@ struct ConversationVoiceView<Timeline: View>: View {
         let connectionCheck = provider.transmissionCheck()
         let current = {
             visible && phase == .active && chat.modelContext != nil && !chat.isDeleted &&
-            !chat.isArenaMode && !chat.isGroupMode && !(injectedAppEnvironment ?? .shared).sessionStore.isGenerating(in: chat.id) &&
+            !chat.isGroupMode && !(injectedAppEnvironment ?? .shared).sessionStore.isGenerating(in: chat.id) &&
             accounts.contains(where: { $0.id == target.providerID }) && snapshot(target, now: now) == prepared &&
             microphone == LiveVoicePolicy.microphoneApproval(provider: provider, model: id, coaching: false) &&
             (try? connectionCheck()) != nil

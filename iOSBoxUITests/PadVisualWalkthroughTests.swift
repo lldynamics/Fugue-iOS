@@ -88,16 +88,8 @@ final class PadVisualWalkthroughTests: XCTestCase {
 
         XCTAssertFalse(app.buttons["attachment.editRegion"].exists)
 
-        // 5. 4-Column Arena Side-by-Side + Synchronized Reasoning Toggle
         openSidebarChat("四模型架构推演对比")
-        try? await Task.sleep(for: .milliseconds(700))
-        snap("06a_arena_four_columns_collapsed_thinking")
-        let expandAllThinking = app.buttons["展开全部思考"].firstMatch
-        if expandAllThinking.waitForExistence(timeout: 3), expandAllThinking.isHittable {
-            expandAllThinking.tap()
-            try? await Task.sleep(for: .milliseconds(500))
-            snap("06b_arena_four_columns_expanded_thinking")
-        }
+        snap("06_saved_answers")
 
         // 6. Dual-Column Reading Split + Typography Popover + Searchable Chapter Popover
         openSidebarChat("远山夜航志")
@@ -182,7 +174,7 @@ final class PadVisualWalkthroughTests: XCTestCase {
         try? await Task.sleep(for: .milliseconds(700))
         openSidebarChat("四模型架构推演对比")
         try? await Task.sleep(for: .milliseconds(700))
-        snap("15_dark_night_ink_four_column_arena")
+        snap("15_dark_night_ink_saved_answers")
     }
 
     func testDockedCanvasSnapshotOnly() async throws {

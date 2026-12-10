@@ -270,7 +270,7 @@ final class PostTurnJobCoordinator {
             return
         }
         let interval = AppPreferences.shared.friendMemoryInterval
-        guard interval > 0, ChatExecutionUtilities.isAlive(conversation), !conversation.isArenaMode else { return }
+        guard interval > 0, ChatExecutionUtilities.isAlive(conversation) else { return }
         let subjects = FriendMemorySubject.subjects(in: conversation).filter { subject in
             guard let filter = speakerKeysFilter else { return true }
             return filter.contains(subject.friendKey)

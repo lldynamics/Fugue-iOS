@@ -17,13 +17,13 @@ struct AssistanceSettingsSection: View {
         } header: { Text("跨模型个人记忆") } footer: {
             Text("开启后，将启用的记忆发送给此会话使用的模型。发送前可选择「本次不使用记忆」。")
         }
-        if !conversation.isGroupMode && !conversation.isArenaMode {
+        if !conversation.isGroupMode {
             Section { ModelRoutingLink(conversation: conversation) }
         }
 
         Section {
             Toggle("启用提示词缓存 (Prompt Caching)", isOn: binding(\.enablePromptCaching))
-            if !conversation.isGroupMode && !conversation.isArenaMode {
+            if !conversation.isGroupMode {
                 Toggle("开启智能工具 (联网 / 网页 / 记忆建议)", isOn: binding(\.enableAgentTools))
             }
             Toggle("首轮对话后自动生成标题", isOn: binding(\.autoGenerateTitle))
@@ -141,7 +141,7 @@ private struct ModelRoutingSettings: View {
                 }
             } header: { Text("备用链路（按顺序）") } footer: {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("备用模型适用于单聊的发送、重新生成和继续生成。快捷指令发送、圆桌和多模型对比固定使用指定模型。")
+                    Text("备用模型适用于单聊的发送、重新生成和继续生成。快捷指令发送和圆桌群聊固定使用指定模型。")
                     Text("限流、服务暂时不可用或超时且尚无输出时，按顺序尝试备用模型；开启扩展故障切换后，402/404/500 等错误也会顺延尝试。上下文及本次选用的记忆会发送给备用服务商，每次尝试独立记账。")
                 }
             }

@@ -15,7 +15,6 @@ struct PadCommandPaletteSheet: View {
     var onSelectPersona: ((PersonaProfile) -> Void)? = nil
     var onSelectSettingsDestination: ((PadSettingsSplitView.Destination) -> Void)? = nil
     let onCreateNewChat: () -> Void
-    let onCreateArenaChat: () -> Void
     let onToggleInspector: () -> Void
     var onToggleSidebar: (() -> Void)? = nil
 
@@ -31,7 +30,6 @@ struct PadCommandPaletteSheet: View {
 
     private enum QuickAction: String, Identifiable, Equatable {
         case newChat
-        case arenaChat
         case toggleInspector
         case toggleSidebar
         case newWindow
@@ -41,7 +39,6 @@ struct PadCommandPaletteSheet: View {
         var title: String {
             switch self {
             case .newChat: return String(localized: "新对话")
-            case .arenaChat: return String(localized: "多模型对比")
             case .toggleInspector: return String(localized: "会话检视器")
             case .toggleSidebar: return String(localized: "切换边栏")
             case .newWindow: return String(localized: "新窗口")
@@ -51,7 +48,6 @@ struct PadCommandPaletteSheet: View {
         var keywords: String {
             switch self {
             case .newChat: return "new chat 新建 对话"
-            case .arenaChat: return "arena compare 并发 对比"
             case .toggleInspector: return "inspector sidebar 检视器 右栏 上下文"
             case .toggleSidebar: return "sidebar 边栏 侧栏 折叠 展开"
             case .newWindow: return "window scene 多窗口 新窗 分屏"
@@ -61,7 +57,6 @@ struct PadCommandPaletteSheet: View {
         var symbol: String {
             switch self {
             case .newChat: return "square.and.pencil"
-            case .arenaChat: return "square.split.2x1"
             case .toggleInspector: return "sidebar.right"
             case .toggleSidebar: return "sidebar.left"
             case .newWindow: return "uiwindow.split.2x1"
@@ -71,7 +66,6 @@ struct PadCommandPaletteSheet: View {
         var shortcut: String? {
             switch self {
             case .newChat: return "⌘N"
-            case .arenaChat: return nil
             case .toggleInspector: return "⌘⌥I"
             case .toggleSidebar: return "⌘\\"
             case .newWindow: return "⌘⇧N"
@@ -117,7 +111,6 @@ struct PadCommandPaletteSheet: View {
 
     private var filteredQuickActions: [QuickAction] {
         var actions: [QuickAction] = [.newChat]
-        if preferences.showsArena { actions.append(.arenaChat) }
         actions.append(.toggleInspector)
         if onToggleSidebar != nil { actions.append(.toggleSidebar) }
         if UIApplication.shared.supportsMultipleScenes { actions.append(.newWindow) }
@@ -547,10 +540,6 @@ struct PadCommandPaletteSheet: View {
             hasExecuted = true
             dismiss()
             onCreateNewChat()
-        case .quickAction(.arenaChat):
-            hasExecuted = true
-            dismiss()
-            onCreateArenaChat()
         case .quickAction(.toggleInspector):
             hasExecuted = true
             dismiss()

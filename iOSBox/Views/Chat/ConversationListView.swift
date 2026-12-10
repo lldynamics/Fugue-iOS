@@ -343,7 +343,7 @@ struct ConversationListView: View {
                 startPhoneChat(.writing)
             } else {
                 activePadSpace = .chat
-                createNewConversation(arenaMode: false)
+                createNewConversation()
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .fugueToggleSidebar)) { _ in
@@ -385,7 +385,7 @@ struct ConversationListView: View {
                 settingsDestination = restoredSettings
             }
             if !usesPhoneWorkspace && landingDraft == nil {
-                landingDraft = reusableEmptyConversation() ?? newDraft(arenaMode: false)
+                landingDraft = reusableEmptyConversation() ?? newDraft()
             }
             handleQuickActionIfNeeded()
             syncWorkspaceWindowRegistration(markActive: true)
@@ -466,11 +466,7 @@ struct ConversationListView: View {
                 },
                 onCreateNewChat: {
                     activePadSpace = .chat
-                    createNewConversation(arenaMode: false)
-                },
-                onCreateArenaChat: {
-                    activePadSpace = .chat
-                    createNewConversation(arenaMode: true)
+                    createNewConversation()
                 },
                 onToggleInspector: {
                     activePadSpace = .chat
@@ -502,7 +498,7 @@ struct ConversationListView: View {
             else { openConversation(route.chat) }
         }) { hit in
             BookSearchHitReaderSheet(hit: hit) { citation, existing in
-                let chat = existing ?? newDraft(arenaMode: false)
+                let chat = existing ?? newDraft()
                 let draft = ChatDraftStore.shared.state(for: chat.id)
                 if existing == nil {
                     do {
@@ -813,7 +809,7 @@ struct ConversationListView: View {
                     }
                 }
                 if removesSearch { splitSearchRoute = nil }
-                if removesDraft { landingDraft = newDraft(arenaMode: false) }
+                if removesDraft { landingDraft = newDraft() }
                 deletionUndo = undo
                 CloudSyncRuntime.shared.markWorkspaceChanged(in: modelContext)
                 WidgetSnapshotService.shared.sync(context: modelContext, forceReload: true)
@@ -836,7 +832,7 @@ struct ConversationListView: View {
 
     func refreshUntouchedLanding() {
         if !usesPhoneWorkspace, let draft = landingDraft, draft.modelContext == nil, draft.messageCount == 0, draft.messages.isEmpty {
-            landingDraft = newDraft(arenaMode: false)
+            landingDraft = newDraft()
         }
     }
 
@@ -844,8 +840,8 @@ struct ConversationListView: View {
         readyModelCount = ProviderConfig.readyTargets(in: providers).count
     }
 
-    func newDraft(arenaMode: Bool) -> Conversation {
-        preferences.newChat(providers: providers, presets: presets, arena: arenaMode)
+    func newDraft() -> Conversation {
+        preferences.newChat(providers: providers, presets: presets)
     }
 
     var studyEntry: StudyHomeButton {
@@ -853,13 +849,13 @@ struct ConversationListView: View {
         return StudyHomeButton(conversation: chat) {
             do {
                 if let saved = try StudyCheckpoint.active(in: modelContext) { openConversation(saved) }
-                else { studySetupChat = newDraft(arenaMode: false) }
+                else { studySetupChat = newDraft() }
             } catch { deletionError = error.localizedDescription }
         }
     }
 
-    func createNewConversation(arenaMode: Bool) {
-        let conv = newDraft(arenaMode: arenaMode)
+    func createNewConversation() {
+        let conv = newDraft()
         modelContext.insert(conv)
         do {
             try modelContext.save()
@@ -953,7 +949,7 @@ struct ConversationListView: View {
         if !usesPhoneWorkspace, let existing = reusableEmptyConversation() {
             conv = existing
         } else {
-            let fresh = newDraft(arenaMode: false)
+            let fresh = newDraft()
             modelContext.insert(fresh)
             do {
                 try modelContext.save()

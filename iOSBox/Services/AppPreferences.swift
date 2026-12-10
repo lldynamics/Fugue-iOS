@@ -107,7 +107,6 @@ final class AppPreferences {
         static let moduleGroupChatEnabled = "iosbox.pref.moduleGroupChatEnabled"
         static let moduleBookFriendsEnabled = "iosbox.pref.moduleBookFriendsEnabled"
         static let moduleEnglishCoachEnabled = "iosbox.pref.moduleEnglishCoachEnabled"
-        static let moduleArenaEnabled = "iosbox.pref.moduleArenaEnabled"
         static let moduleUsageTabEnabled = "iosbox.pref.moduleUsageTabEnabled"
         static let tokenSavingsPreset = "iosbox.pref.tokenSavingsPreset"
         static let customTokenSavings = "iosbox.pref.customTokenSavings"
@@ -260,13 +259,11 @@ final class AppPreferences {
     var moduleGroupChatEnabled: Bool { didSet { defaults.set(moduleGroupChatEnabled, forKey: Keys.moduleGroupChatEnabled) } }
     var moduleBookFriendsEnabled: Bool { didSet { defaults.set(moduleBookFriendsEnabled, forKey: Keys.moduleBookFriendsEnabled) } }
     var moduleEnglishCoachEnabled: Bool { didSet { defaults.set(moduleEnglishCoachEnabled, forKey: Keys.moduleEnglishCoachEnabled) } }
-    var moduleArenaEnabled: Bool { didSet { defaults.set(moduleArenaEnabled, forKey: Keys.moduleArenaEnabled) } }
     var moduleUsageTabEnabled: Bool { didSet { defaults.set(moduleUsageTabEnabled, forKey: Keys.moduleUsageTabEnabled) } }
     var imageUploadQuality: ImageUploadQuality { didSet { defaults.set(imageUploadQuality.rawValue, forKey: Keys.imageUploadQuality) } }
 
     var showsUsageTab: Bool { !simpleDailyMode && moduleUsageTabEnabled }
     var showsGroupChat: Bool { !simpleDailyMode && moduleGroupChatEnabled }
-    var showsArena: Bool { moduleArenaEnabled }
     var showsBookFriends: Bool { moduleBookFriendsEnabled }
     var showsEnglishCoach: Bool { moduleEnglishCoachEnabled }
 
@@ -296,13 +293,11 @@ final class AppPreferences {
         return ready.count == 1 ? ready[0] : nil
     }
 
-    func newChat(providers: [ProviderConfig], presets: [AssistantPreset], arena: Bool = false) -> Conversation {
+    func newChat(providers: [ProviderConfig], presets: [AssistantPreset]) -> Conversation {
         let ready = ProviderConfig.readyTargets(in: providers)
         let primary = initialTarget(from: ready)
-        let chat = Conversation(title: Conversation.defaultTitle, isArenaMode: arena && ready.count >= 2,
-                                primaryTarget: primary, arenaTargets: Array(ready.prefix(2)))
-        if !arena,
-           let fallbackID = defaultFallbackTargetID,
+        let chat = Conversation(title: Conversation.defaultTitle, primaryTarget: primary)
+        if let fallbackID = defaultFallbackTargetID,
            fallbackID != primary?.id,
            let fallback = ready.first(where: { $0.id == fallbackID }) {
             chat.assistanceSettings.fallbackTargets = [fallback]
@@ -424,7 +419,6 @@ final class AppPreferences {
         self.moduleGroupChatEnabled = bool(Keys.moduleGroupChatEnabled)
         self.moduleBookFriendsEnabled = bool(Keys.moduleBookFriendsEnabled, default: true)
         self.moduleEnglishCoachEnabled = bool(Keys.moduleEnglishCoachEnabled)
-        self.moduleArenaEnabled = bool(Keys.moduleArenaEnabled, default: true)
         self.moduleUsageTabEnabled = bool(Keys.moduleUsageTabEnabled, default: true)
         self.imageUploadQuality = ImageUploadQuality.current(defaults: defaults)
 

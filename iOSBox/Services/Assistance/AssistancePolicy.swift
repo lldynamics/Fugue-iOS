@@ -129,7 +129,7 @@ struct ComposerRequestOptions: Equatable {
             omitKnowledge: omitKnowledge && !chat.assistanceSettings.knowledgeVolumeIDs.isEmpty,
             searchQuery: useSearch ? searchQuery : nil,
             quotedExcerpt: quote,
-            overrideTarget: chat.isArenaMode || chat.isGroupMode ? nil : temporaryTarget
+            overrideTarget: chat.isGroupMode ? nil : temporaryTarget
         )
     }
 

@@ -9,7 +9,7 @@ extension MessageRowView {
         let meta = message.assistanceMetadata
         let currentBranchIdx = branchSiblings.firstIndex(where: { $0.id == message.id }) ?? 0
         let theme = preferences.accentTheme
-        let useEditorial = preferences.chatMessageStyle == .editorial && !isCompactCard
+        let useEditorial = preferences.chatMessageStyle == .editorial
 
         return Group {
             if useEditorial {

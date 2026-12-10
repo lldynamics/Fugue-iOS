@@ -626,8 +626,7 @@ struct MainTabView: View {
 
         let conv = Conversation(
             title: preset.name,
-            primaryTarget: AppPreferences.shared.initialTarget(from: ready),
-            arenaTargets: Array(ready.prefix(2))
+            primaryTarget: AppPreferences.shared.initialTarget(from: ready)
         )
         conv.applyPreset(preset)
         modelContext.insert(conv)

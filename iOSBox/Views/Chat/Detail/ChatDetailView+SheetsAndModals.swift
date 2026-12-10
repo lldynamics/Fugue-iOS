@@ -81,9 +81,8 @@ extension ChatDetailView {
             )
             .presentationDetents(adaptiveSheetDetents)
 
-        case .model, .arena:
+        case .model:
             ModelPickerSheet(
-                mode: sheet == .model ? .single : .arenaMulti,
                 directory: modelDirectory,
                 conversation: conversation, draftText: draft.text, draftAttachments: draft.attachments
             ) { target in
@@ -194,14 +193,6 @@ extension ChatDetailView {
                 }
             }
             .presentationSizing(.page)
-
-        case .synthesis(let groupID):
-            SynthesisPickerSheet(
-                conversation: conversation,
-                groupID: groupID,
-                providers: providers
-            )
-            .presentationDetents(adaptiveSheetDetents)
 
         case .conversationExport:
             ConversationExportSheet(conversation: conversation)

@@ -140,14 +140,14 @@ extension ReadingWorkflowTests {
             context.insert(message)
         }
         try context.save()
-        let decision = try XCTUnwrap(ArenaDecision.capture(selected: chosen, peers: [chosen, other]))
-        XCTAssertEqual(decision.question, question.content)
-        XCTAssertEqual(decision.answers.map(\.content), ["原答案 A", "原答案 B"])
-        XCTAssertEqual(decision.answers.first?.elapsedMs, 410)
-        XCTAssertNil(decision.answers.first?.estimatedCost)
-        let tags = ArenaDecision.tags(from: "写作，Writing、writing, 写作 ")
-        XCTAssertEqual(tags, ["写作", "Writing"])
-        try decision.save(tags: tags, reason: "结构清楚", to: chosen, in: context)
+        let answers = [chosen, other].map { message in
+            ArenaDecision.Answer(id: message.id, provider: "", modelID: "", model: "", content: message.content,
+                                 attachments: [], issue: nil, elapsedMs: message.latencyMs, tokensPerSecond: nil,
+                                 estimatedCost: nil, currency: nil)
+        }
+        chosen.assistanceMetadata.arenaDecisions = [ArenaDecision(id: UUID(), groupID: group, selectedID: chosen.id,
+            question: question.content, answers: answers, tags: ["写作"], reason: "结构清楚", updatedTimestamp: 1, editID: UUID())]
+        try context.save()
         let archive = try BackupService.encode(BackupService.makeArchive(context: context))
         let saved = try XCTUnwrap(chosen.assistanceMetadata.arenaDecisions?.first)
         other.content = "重新生成的 B"
@@ -164,7 +164,14 @@ extension ReadingWorkflowTests {
         XCTAssertEqual(saved.answers.map(\.content), ["原答案 A", "原答案 B"])
         let history = PromptAssembler.buildPromptHistory(messages: [question, chosen], limit: 0)
         XCTAssertFalse(history.contains { $0.content.contains("结构清楚") || $0.content.contains("原答案 B") })
-        try saved.delete(from: chosen, in: context)
+        var deleted = saved
+        deleted.isDeleted = true
+        deleted.answers = []
+        deleted.tags = []
+        deleted.reason = ""
+        deleted.updatedTimestamp += 1
+        chosen.assistanceMetadata.arenaDecisions = [deleted]
+        try context.save()
         try BackupService.apply(BackupService.decode(archive), to: context)
         let tombstone = try XCTUnwrap(chosen.assistanceMetadata.arenaDecisions?.first)
         XCTAssertEqual(tombstone.isDeleted, true)

@@ -4,9 +4,7 @@ struct PhoneLibraryKnowledgeGridSection: View {
     let readingAnnotationsCount: Int
     let bookmarksCount: Int
     let enabledMemoryCount: Int
-    let arenaDecisionsCount: Int
     let booksCount: Int
-    let showsArena: Bool
     let theme: DS.AccentTheme
     let onOpenNotes: () -> Void
     let onOpenBookmarks: () -> Void
@@ -31,14 +29,8 @@ struct PhoneLibraryKnowledgeGridSection: View {
                 statLinkTile(title: "个人记忆", count: enabledMemoryCount, symbol: "brain.head.profile", id: "library.tile.memory") {
                     PersonalMemoryView()
                 }
-                if showsArena {
-                    statLinkTile(title: "模型对比", count: arenaDecisionsCount, symbol: "checkmark.bubble", id: "library.tile.arena") {
-                        ArenaDecisionLibrary()
-                    }
-                } else {
-                    statLinkTile(title: "语义检索", count: booksCount, symbol: "sparkle.magnifyingglass", id: "library.tile.semantic") {
-                        SemanticShelfView()
-                    }
+                statLinkTile(title: "语义检索", count: booksCount, symbol: "sparkle.magnifyingglass", id: "library.tile.semantic") {
+                    SemanticShelfView()
                 }
             }
         }
@@ -87,7 +79,6 @@ struct PhoneLibraryKnowledgeGridSection: View {
 }
 
 struct PhoneLibraryAssistantsToolsSection: View {
-    let booksEmpty: Bool
     let presetsCount: Int
     let friendCount: Int
     let roundtableCount: Int
@@ -109,19 +100,6 @@ struct PhoneLibraryAssistantsToolsSection: View {
             }
 
             VStack(spacing: 0) {
-                let showsSemanticRow = !booksEmpty && preferences.showsArena
-
-                if showsSemanticRow {
-                    NavigationLink {
-                        SemanticShelfView()
-                    } label: {
-                        groupedRowContent(title: String(localized: "书架语义检索"), countText: nil, symbol: "sparkle.magnifyingglass")
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("library.semanticSearch")
-
-                    sectionRowDivider
-                }
                 shortcutRow(.presets, title: "助手预设", countText: "\(presetsCount)", symbol: "sparkles")
 
                 if preferences.showsBookFriends {

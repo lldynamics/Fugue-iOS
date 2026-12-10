@@ -160,7 +160,8 @@ final class ProviderModelCatalogTests: XCTestCase {
         let second = provider.makeTarget(for: ModelSpec(id: "second"))
         let arena = Conversation(isArenaMode: true, arenaTargets: [previous, current])
         arena.updateDraftModel(from: [unrelated, current, second], replacingLegacy: [previous.id])
-        XCTAssertEqual(arena.arenaTargets, [second, current])
+        XCTAssertNil(arena.primaryTarget)
+        XCTAssertEqual(arena.arenaTargets, [previous, current])
         let existing = Conversation(primaryTarget: previous)
         existing.messages = [ChatMessage(role: .user, content: "Already sent")]
         existing.updateDraftModel(from: [current])

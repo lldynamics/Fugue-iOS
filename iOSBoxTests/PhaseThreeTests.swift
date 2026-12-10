@@ -111,7 +111,7 @@ final class PhaseThreeTests: XCTestCase {
         XCTAssertFalse(capture.requests.last!.messages.map(\.content).joined().contains("MY_SWIFT_PREFERENCE"))
     }
 
-    func testPerTurnSelectionIsRetainedWhenComparingAndRegenerating() async throws {
+    func testPerTurnSelectionIsRetainedWhenRegeneratingWithAnotherModel() async throws {
         let a = provider("first"), b = provider("second"), chat = conversation(a)
         let allowed = PersonalMemory(content: "SELECTED_PREF"), hidden = PersonalMemory(content: "PRIVATE_PREF")
         context.insert(allowed)
@@ -125,13 +125,10 @@ final class PhaseThreeTests: XCTestCase {
                                               providers: [a, b], context: context, options: options), .sent)
         try await wait(engine, chat)
         let first = try XCTUnwrap(chat.sortedMessages.last)
-        engine.arena.compareWithAnotherModel(assistantMessage: first, secondTarget: target(b), in: chat, providers: [a, b], context: context)
+        XCTAssertEqual(first.assistanceMetadata.selectedMemoryIDs, [allowed.id])
+        engine.turns.regenerate(assistantMessage: first, overrideTarget: target(b), in: chat, providers: [a, b], context: context)
         try await wait(engine, chat)
-        let compared = try XCTUnwrap(chat.sortedMessages.last { $0.modelID == "second" })
-        XCTAssertEqual(compared.assistanceMetadata.selectedMemoryIDs, [allowed.id])
-        engine.turns.regenerate(assistantMessage: compared, in: chat, providers: [a, b], context: context)
-        try await wait(engine, chat)
-        XCTAssertEqual(capture.requests.count, 3)
+        XCTAssertEqual(capture.requests.count, 2)
         for request in capture.requests {
             XCTAssertTrue(request.systemPrompt.contains(allowed.content))
             XCTAssertFalse(request.systemPrompt.contains(hidden.content))
@@ -341,23 +338,44 @@ final class PhaseThreeTests: XCTestCase {
         XCTAssertEqual(AssistancePolicy.fallbacks(after:target(a),settings:settings,providers:[a,b,d,e],requiresVision:true).map(\.id),[target(e).id])
     }
 
-    func testArenaDoesNotRouteOrFallbackAndSearchesOnlyOnce() async throws {
-        let a=provider("a"), b=provider("b"), fallback=provider("fallback"), c=conversation(a,backups:[fallback])
-        c.isArenaMode=true; c.arenaTargets=[target(a),target(b)]
-        c.assistanceSettings.automaticRouting=true; c.assistanceSettings.codeTarget=target(fallback)
-        let capture=PhaseThreeCapture()
-        let engine=ChatRuntime(search:{ q in capture.append(query:q); return Self.evidence(q) },stream:{ r in
-            capture.append(r)
-            if r.modelID == "a" { return AsyncThrowingStream { $0.finish(throwing:LLMError.httpError(502,"x")) } }
-            return Self.success()
-        })
-        _=engine.turns.sendUserMessage(text:"```question```",attachments:[],in:c,providers:[a,b,fallback],context:context,options:GenerationOptions(searchQuery:"public query"))
-        try await wait(engine,c)
-        XCTAssertEqual(Set(capture.requests.map(\.modelID)),Set(["a","b"]))
-        XCTAssertEqual(capture.searchQueries,["public query"])
-        XCTAssertTrue(capture.requests.allSatisfy { $0.messages.last!.content.contains("https://example.com/source") })
-        XCTAssertEqual(try context.fetch(FetchDescriptor<RequestRecord>()).filter { $0.kind == .webSearch }.count,1)
-        XCTAssertTrue(c.messages.filter { $0.role == .assistant }.allSatisfy { $0.assistanceMetadata.search?.sources.count == 1 })
+    func testLegacyComparisonUsesSingleRoutedModelAndSearchesOnlyOnce() async throws {
+        let primary = provider("primary"), other = provider("other"), code = provider("code")
+        let chat = conversation(primary)
+        chat.isArenaMode = true
+        chat.arenaTargets = [target(primary), target(other)]
+        chat.assistanceSettings.automaticRouting = true
+        chat.assistanceSettings.codeTarget = target(code)
+        let group = UUID()
+        let selected = ChatMessage(role: .assistant, content: "CHOSEN_ANSWER", comparisonGroupID: group, sortIndex: 1)
+        let alternate = ChatMessage(role: .assistant, content: "ALTERNATE_ANSWER", comparisonGroupID: group,
+                                    isSelectedInGroup: false, sortIndex: 2)
+        for message in [ChatMessage(role: .user, content: "First question"), selected, alternate] {
+            context.insert(message)
+            message.conversation = chat
+        }
+        let capture = PhaseThreeCapture()
+        let engine = ChatRuntime(search: { query in capture.append(query: query); return Self.evidence(query) },
+                                 stream: { request in capture.append(request); return Self.success() })
+        let providers = [primary, other, code]
+        chat.primaryTarget = nil
+        XCTAssertEqual(engine.turns.sendUserMessage(text: "follow up", attachments: [], in: chat,
+                                                    providers: providers, context: context), .noAvailableModel)
+        chat.primaryTarget = target(primary)
+        XCTAssertEqual(engine.turns.sendUserMessage(text: "```question```", attachments: [], in: chat, providers: providers,
+            context: context, options: GenerationOptions(searchQuery: "public query")), .sent)
+        try await wait(engine, chat)
+        XCTAssertEqual(capture.requests.map(\.modelID), ["code"])
+        XCTAssertEqual(capture.searchQueries, ["public query"])
+        let request = try XCTUnwrap(capture.requests.first)
+        let history = request.messages.map(\.content).joined()
+        XCTAssertTrue(history.contains(selected.content))
+        XCTAssertFalse(history.contains(alternate.content))
+        XCTAssertTrue(history.contains("https://example.com/source"))
+        let reply = try XCTUnwrap(chat.sortedMessages.last)
+        XCTAssertEqual(reply.role, .assistant)
+        XCTAssertNil(reply.comparisonGroupID)
+        XCTAssertEqual(reply.assistanceMetadata.search?.sources.count, 1)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<RequestRecord>()).filter { $0.kind == .webSearch }.count, 1)
     }
 
     func testSearchReceivesOnlyExplicitQueryAndMemoryStaysInModelPrompt() async throws {

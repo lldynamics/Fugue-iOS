@@ -89,8 +89,7 @@ extension ComposerBarView {
         VStack(alignment: .leading, spacing: DS.Spacing.md) {
             VStack(alignment: .leading, spacing: DS.Spacing.md) {
                 HStack {
-                    ChatStartModeMenu(isGenerating: isGenerating, onOpenArena: onOpenArenaPicker,
-                                      onOpenGroup: onOpenGroupSetup, onOpenOptions: onOpenOptions)
+                    ChatStartModeMenu(onOpenGroup: onOpenGroupSetup, onOpenOptions: onOpenOptions)
                     Spacer()
                     if canChooseModel || !needsModel {
                         ChatModelPickerButton(modelName: needsModel ? modelActionTitle : (effectiveTarget?.modelDisplayName ?? modelActionTitle), action: onOpenModelPicker)

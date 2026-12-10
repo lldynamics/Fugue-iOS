@@ -32,28 +32,14 @@ struct ChatModelPickerButton: View {
 }
 
 struct ChatStartModeMenu: View {
-    let isGenerating: Bool
-    let onOpenArena: () -> Void
     let onOpenGroup: (() -> Void)?
     let onOpenOptions: () -> Void
 
     @State private var preferences = AppPreferences.shared
 
     var body: some View {
-        if preferences.simpleDailyMode && preferences.showsArena {
-            Button(action: onOpenArena) {
-                Label("多模型对比", systemImage: "square.split.2x1")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(minHeight: DS.TouchTarget.minimum)
-            }
-            .accessibilityIdentifier("chatComposer.compareModels")
-            .disabled(isGenerating)
-        } else if !preferences.simpleDailyMode {
+        if !preferences.simpleDailyMode {
             Menu {
-                if preferences.showsArena {
-                    Button(action: onOpenArena) { Label("多模型对比", systemImage: "square.split.2x1") }
-                        .disabled(isGenerating)
-                }
                 if preferences.showsGroupChat, let onOpenGroup {
                     Button(action: onOpenGroup) { Label("圆桌群聊", systemImage: "person.3") }
                 }
@@ -80,7 +66,7 @@ struct ChatStartModeMenu: View {
 extension ComposerBarView {
     var theme: DS.AccentTheme { preferences.accentTheme }
     var usesPhoneSingleComposer: Bool {
-        usesPhoneWorkspace && widthClass != .regular && !conversation.isArenaMode && !conversation.isGroupMode
+        usesPhoneWorkspace && widthClass != .regular && !conversation.isGroupMode
     }
 
     var temporaryTarget: ResolvedModelTarget? {
@@ -124,7 +110,7 @@ extension ComposerBarView {
         if conversation.isGroupMode {
             return !conversation.activeGroupMembers.isEmpty
         }
-        return !conversation.isArenaMode && !availableTargets.isEmpty
+        return !availableTargets.isEmpty
     }
 
     var mentionOnlyHint: String? {
@@ -156,19 +142,13 @@ extension ComposerBarView {
             let joined = names.joined(separator: String(localized: "、"))
             return String(localized: "\(joined) 绑定的模型未标记支持识图，图片可能被忽略或导致报错。")
         }
-        if conversation.isArenaMode && conversation.arenaTargets.count >= 2 {
-            let names = conversation.arenaTargets.filter { !$0.supportsVision }.map(\.modelDisplayName)
-            guard !names.isEmpty else { return nil }
-            let joined = names.joined(separator: String(localized: "、"))
-            return String(localized: "\(joined) 未标记支持识图，图片可能被忽略或导致报错。")
-        }
         let singleTarget = temporaryTarget ?? (conversation.assistanceSettings.automaticRouting ? nil : conversation.primaryTarget)
         guard let target = singleTarget, !target.supportsVision else { return nil }
         return String(localized: "当前模型「\(target.modelDisplayName)」未标记支持识图，图片可能被忽略或导致报错（可在服务商页修改「识图」标记）。")
     }
 
     var routingUnavailable: Bool {
-        !conversation.isArenaMode && !conversation.isGroupMode && requestOptions.temporaryTarget == nil
+        !conversation.isGroupMode && requestOptions.temporaryTarget == nil
             && conversation.assistanceSettings.automaticRouting && conversation.primaryTarget != nil && routedTarget == nil
     }
 
@@ -217,7 +197,7 @@ extension ComposerBarView {
     }
 
     var showsAgentToolsChip: Bool {
-        showSessionStatusChips && !conversation.isArenaMode && !conversation.isGroupMode && conversation.assistanceSettings.enableAgentTools
+        showSessionStatusChips && !conversation.isGroupMode && conversation.assistanceSettings.enableAgentTools
     }
 
     var hasActiveStatusChips: Bool {

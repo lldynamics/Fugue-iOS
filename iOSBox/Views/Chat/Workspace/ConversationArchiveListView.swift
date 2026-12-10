@@ -292,7 +292,7 @@ extension ConversationListView {
         let draftHeading = layout == .phoneArchive ? nil : ChatDraftStore.shared.previews[conv.id]?.heading(for: conv)
         let rowBody = HStack(spacing: DS.Spacing.sm) {
             if layout == .phoneArchive {
-                let symbol = conv.isArenaMode ? "arrow.left.arrow.right" : (conv.isGroupMode ? "person.2" : "doc.text")
+                let symbol = conv.isGroupMode ? "person.2" : "doc.text"
                 Image(systemName: symbol)
                     .font(.body.weight(.medium))
                     .foregroundStyle(theme.readableText)
@@ -323,7 +323,7 @@ extension ConversationListView {
                         .lineLimit(3)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    if conv.isGroupMode || conv.isArenaMode || !(conv.folderTag ?? "").isEmpty {
+                    if conv.isGroupMode || !(conv.folderTag ?? "").isEmpty {
                         HStack(spacing: DS.Spacing.xs) { conversationBadges(conv) }
                     }
                     Text(conv.updatedAt, style: .relative)
@@ -482,8 +482,6 @@ extension ConversationListView {
     private func conversationBadges(_ conv: Conversation) -> some View {
         if conv.isGroupMode {
             DSBadge(text: String(localized: "群聊"), style: .tinted(.indigo))
-        } else if conv.isArenaMode {
-            DSBadge(text: String(localized: "对比"), style: .accent(theme))
         }
         if let tag = conv.folderTag, !tag.isEmpty {
             DSBadge(text: tag, style: .neutral)

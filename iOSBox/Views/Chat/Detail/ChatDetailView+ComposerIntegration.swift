@@ -5,14 +5,14 @@ import UniformTypeIdentifiers
 
 extension ChatDetailView {
     var writingFirst: Bool {
-        conversation.assistanceSettings.studyCheckpoint == nil && !conversation.isArenaMode && !conversation.isGroupMode &&
+        conversation.assistanceSettings.studyCheckpoint == nil && !conversation.isGroupMode &&
         conversation.activeBookFriend == nil && conversation.assistanceSettings.knowledgeVolumeIDs.isEmpty &&
         clearedHistory == nil && timelineSnapshot.totalMessageCount == 0
     }
 
     var routedTarget: ResolvedModelTarget? {
         let settings = conversation.assistanceSettings
-        guard !conversation.isArenaMode, !conversation.isGroupMode, requestOptions.temporaryTarget == nil,
+        guard !conversation.isGroupMode, requestOptions.temporaryTarget == nil,
               settings.automaticRouting, let primary = conversation.primaryTarget else { return nil }
         return AssistancePolicy.route(primary: primary, settings: settings, text: draft.text,
                                       attachments: draft.attachments, providers: providers)
@@ -48,11 +48,10 @@ extension ChatDetailView {
             isGenerating: session.isGenerating,
             requestOptions: $requestOptions,
             onOpenModelPicker: beginModelSetup,
-            onOpenArenaPicker: { presentSheet(.arena) },
             onOpenGroupSetup: { presentSheet(.groupSetup) },
             onOpenOptions: { presentSheet(.options) },
             onManageKnowledge: { presentSheet(.knowledge) },
-            onOpenLiveCall: conversation.isGroupMode || conversation.isArenaMode ? nil : {
+            onOpenLiveCall: conversation.isGroupMode ? nil : {
                 inputFocused = false
                 presentSheet(.liveCall)
             },
@@ -113,15 +112,6 @@ extension ChatDetailView {
                                     symbol: "books.vertical.fill"
                                 ) {
                                     workspaceNavigation.openBookshelf()
-                                }
-                                if preferences.showsArena {
-                                    padQuickEntryCard(
-                                        title: String(localized: "开启多模型对比"),
-                                        subtitle: String(localized: "并排比对思考链与裁判汇总"),
-                                        symbol: "square.split.2x1.fill"
-                                    ) {
-                                        presentSheet(.arena)
-                                    }
                                 }
                                 if preferences.showsBookFriends {
                                     padQuickEntryCard(
@@ -215,8 +205,6 @@ extension ChatDetailView {
 
     var phoneStartModeMenu: some View {
         ChatStartModeMenu(
-            isGenerating: session.isGenerating,
-            onOpenArena: { presentSheet(.arena) },
             onOpenGroup: { presentSheet(.groupSetup) },
             onOpenOptions: { presentSheet(.options) }
         )

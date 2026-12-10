@@ -4,9 +4,6 @@ struct ReasoningCardView: View {
     let reasoning: String
     let isActivelyThinking: Bool
     let durationMs: Int?
-    var externalExpanded: Bool? = nil
-    var onExternalToggle: (() -> Void)? = nil
-
     @State private var isExpanded: Bool = false
     @State private var hasUserToggled: Bool = false
     @State private var preferences = AppPreferences.shared
@@ -14,9 +11,6 @@ struct ReasoningCardView: View {
     private var theme: DS.AccentTheme { preferences.accentTheme }
 
     private var effectiveExpanded: Bool {
-        if let externalExpanded {
-            return externalExpanded
-        }
         if hasUserToggled {
             return isExpanded
         }
@@ -37,14 +31,10 @@ struct ReasoningCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Spacing.sm) {
             Button {
-                if let onExternalToggle {
-                    onExternalToggle()
-                } else {
-                    DS.Motion.withAccessibleAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                        let current = effectiveExpanded
-                        hasUserToggled = true
-                        isExpanded = !current
-                    }
+                DS.Motion.withAccessibleAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                    let current = effectiveExpanded
+                    hasUserToggled = true
+                    isExpanded = !current
                 }
             } label: {
                 HStack(spacing: DS.Spacing.xs) {
@@ -89,7 +79,7 @@ struct ReasoningCardView: View {
 
             if effectiveExpanded {
                 Group {
-                    if isActivelyThinking && !hasUserToggled && externalExpanded == nil {
+                    if isActivelyThinking && !hasUserToggled {
                         ScrollViewReader { proxy in
                             ScrollView {
                                 Text(reasoning)

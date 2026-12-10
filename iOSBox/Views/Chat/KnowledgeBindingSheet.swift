@@ -46,7 +46,7 @@ struct KnowledgeBindingSheet: View {
                         Label("全文检索与知识库索引", systemImage: "magnifyingglass.circle")
                     }
                 } footer: {
-                    Text("绑定参考资料后，单聊、Arena 并发对比与圆桌群聊会自动检索高相关原文片段并带精确章节/页码作答；开启「工具」时模型也可主动调用 search_documents 深入查阅。")
+                    Text("绑定参考资料后，单聊与圆桌群聊会自动检索高相关原文片段并带精确章节/页码作答；开启「工具」时模型也可主动调用 search_documents 深入查阅。")
                 }
 
                 Section {

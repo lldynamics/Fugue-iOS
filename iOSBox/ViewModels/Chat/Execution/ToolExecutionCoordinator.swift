@@ -164,7 +164,7 @@ final class ToolExecutionCoordinator {
                 return ChatExecutionUtilities.isAlive(conversation) && ChatExecutionUtilities.isAlive(message)
                     && conversation.assistanceSettings.enableAgentTools && conversation.toolAuthorizationEpoch == authorizationEpoch
                     && !AppLockController.shared.effectiveIsLocked() && AppLockController.shared.lockGeneration == lockGeneration
-                    && !conversation.isGroupMode && !conversation.isArenaMode
+                    && !conversation.isGroupMode
             }) { @MainActor [weak self] req in
                 guard let self else { return .deny }
                 return await self.requestMCPToolApproval(for: req, conversationID: conversationID)

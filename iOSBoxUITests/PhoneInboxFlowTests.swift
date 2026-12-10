@@ -17,7 +17,7 @@ final class PhoneInboxFlowTests: XCTestCase {
         (systemBack.isHittable ? systemBack : app.navigationBars.buttons.element(boundBy: 0)).tap()
     }
 
-    func testArenaTabsAndColumnsKeepTheSelectedAnswerAcrossResizes() throws {
+    func testLegacyComparisonDisplaysBothAnswersInConversation() throws {
         let originalOrientation = XCUIDevice.shared.orientation
         XCUIDevice.shared.orientation = .portrait
         defer { XCUIDevice.shared.orientation = originalOrientation }
@@ -29,54 +29,32 @@ final class PhoneInboxFlowTests: XCTestCase {
         XCTAssertTrue(chat.waitForExistence(timeout: 5))
         chat.tap()
 
-        let secondTab = app.buttons["演示乙"]
         let firstAnswer = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@ OR (identifier == %@ AND value BEGINSWITH %@)", "按问题整理。", "reply.paragraph", "按问题整理。")).firstMatch
         let secondAnswer = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@ OR (identifier == %@ AND value BEGINSWITH %@)", "按主题整理。", "reply.paragraph", "按主题整理。")).firstMatch
-        XCTAssertTrue(secondTab.waitForExistence(timeout: 5))
-        secondTab.tap()
-        XCTAssertTrue(secondAnswer.waitForExistence(timeout: 5))
-        XCTAssertFalse(firstAnswer.exists)
-        app.buttons["并排横滑"].tap()
-        app.buttons["标签视图"].tap()
-
-        XCUIDevice.shared.orientation = .landscapeLeft
-        try XCTSkipUnless(app.windows.firstMatch.horizontalSizeClass == .regular,
-                          "Requires an iPhone with regular width in landscape.")
         XCTAssertTrue(firstAnswer.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertTrue(secondAnswer.exists)
-        XCTAssertLessThanOrEqual(firstAnswer.frame.maxX, secondAnswer.frame.minX)
-        XCTAssertEqual(firstAnswer.frame.minY, secondAnswer.frame.minY, accuracy: 2)
-
-        XCUIDevice.shared.orientation = .portrait
-        XCTAssertTrue(secondTab.waitForExistence(timeout: 5))
-        XCTAssertTrue(secondAnswer.exists)
-        XCTAssertFalse(firstAnswer.exists)
+        XCTAssertTrue(secondAnswer.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(app.buttons["并排横滑"].exists)
     }
 
-    func testDuoFoldRestoresSelectedComparisonAnswer() throws {
+    func testDuoFoldPreservesLegacyAnswers() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["FUGUE_TEST_DUO_POSES"] == "1")
         let app = try launch()
         let window = app.windows.firstMatch
         XCTAssertEqual(window.horizontalSizeClass, .compact)
         app.buttons["inbox.archive"].tap()
         app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "访谈笔记对比")).firstMatch.tap()
-        let selectedTab = app.buttons["演示乙"]
-        selectedTab.tap()
         let first = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@ OR (identifier == %@ AND value BEGINSWITH %@)", "按问题整理。", "reply.paragraph", "按问题整理。")).firstMatch
         let second = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@ OR (identifier == %@ AND value BEGINSWITH %@)", "按主题整理。", "reply.paragraph", "按主题整理。")).firstMatch
         XCTAssertTrue(second.exists)
-        XCTAssertFalse(first.exists)
+        XCTAssertTrue(first.exists)
         print("Duo comparison awaiting open")
         XCTAssertTrue(window.wait(for: \.horizontalSizeClass, toEqual: .regular, timeout: 90))
         XCTAssertTrue(first.waitForExistence(timeout: 5))
         XCTAssertTrue(second.exists)
-        XCTAssertLessThanOrEqual(first.frame.maxX, second.frame.minX)
-        XCTAssertEqual(first.frame.minY, second.frame.minY, accuracy: 2)
         print("Duo comparison awaiting closed")
         XCTAssertTrue(window.wait(for: \.horizontalSizeClass, toEqual: .compact, timeout: 90))
-        XCTAssertTrue(selectedTab.waitForExistence(timeout: 5))
         XCTAssertTrue(second.exists)
-        XCTAssertFalse(first.exists)
+        XCTAssertTrue(first.exists)
     }
 
     func testWidePhoneHistorySwitchesChatsWithoutMixingDrafts() throws {

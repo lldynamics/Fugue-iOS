@@ -14,13 +14,13 @@
 
 ### 宣传文本
 
-接入你常用的模型，同题比较回答。把书架文档带进对话，查看回答引用的原文，也可以把讨论与笔记导出。
+接入你常用的模型，随时切换回答模型。把书架文档带进对话，查看回答引用的原文，也可以把讨论与笔记导出。
 
 ### 介绍
 
 夜奔是一款为 iPhone 和 iPad 设计的多模型 AI 对话与阅读工具。接入你已有的模型 API 或局域网模型，在同一处提问、阅读资料和整理结果。
 
-• 比较不同模型。同一个问题可以交给多个模型并行回答。选中一条回复继续追问，或用 AI 圆桌让不同角色讨论同一个问题。
+• 按任务切换回答模型，或用 AI 圆桌让不同角色讨论同一个问题。
 
 • 带着原文提问。导入 TXT、MD、EPUB、PDF、DOCX、XLSX 或 PPTX 文档，绑定书架资料后可查看回答引用的原文片段。读书时也可以和书中角色对话，按阅读进度限制参考章节。
 
@@ -32,7 +32,7 @@
 
 ### 关键词
 
-大模型对话,资料检索,语音笔记,模型接入,文档阅读,模型对比,文档扫描
+大模型对话,资料检索,语音笔记,模型接入,文档阅读,圆桌群聊,文档扫描
 
 ## English
 
@@ -46,13 +46,13 @@ BYOK AI Chat and Reading
 
 ### Promotional text
 
-Connect your own models, compare answers, and ask questions about documents from your bookshelf. See the source passages and export your work.
+Connect your own models and ask questions about documents from your bookshelf. See the source passages and export your work.
 
 ### Description
 
 Fugue brings AI chat and document reading together on iPhone and iPad. Connect a model API you already use or a model on your local network. Ask questions, read your sources, and organize the results in one app.
 
-• Compare models. Send the same question to several models in parallel. Pick a reply to continue from, or set up an AI roundtable to discuss a question from different perspectives.
+• Switch models as you work, or set up an AI roundtable to discuss a question from different perspectives.
 
 • Ask questions with the source at hand. Import TXT, MD, EPUB, PDF, DOCX, XLSX, or PPTX documents, link them to a chat, and see the passages cited in an answer. You can also chat with a character from a book and limit references to chapters you’ve reached.
 
@@ -64,7 +64,7 @@ Requests go directly from your device to the model services you configure. API k
 
 ### Keywords
 
-model comparison,document search,voice notes,local models,OCR,roundtable
+document search,voice notes,local models,OCR,roundtable
 
 ## App Review 审核备注草稿
 

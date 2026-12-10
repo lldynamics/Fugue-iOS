@@ -454,45 +454,6 @@ final class ChatEnhancementsTests: XCTestCase {
 
     // MARK: - Arena Compare Promotion, Cross Critique & Blind Mode
 
-    func testCompareWithAnotherModelCreatesComparisonGroup() async throws {
-        let p1 = makeProvider(name: "P1", modelID: "m1")
-        let p2 = makeProvider(name: "P2", modelID: "m2")
-        let conv = Conversation(primaryTarget: p1.makeTarget(for: p1.models[0]))
-        context.insert(conv)
-
-        let engine = ChatRuntime { req in
-            AsyncThrowingStream { c in
-                c.yield(.contentDelta("From \(req.modelID)"))
-                c.yield(.usage(promptTokens: 5, completionTokens: 5))
-                c.yield(.done)
-                c.finish()
-            }
-        }
-
-        _ = engine.turns.sendUserMessage(text: "Compare test", attachments: [], in: conv, providers: [p1, p2], context: context)
-        try await wait(engine, conv)
-
-        let firstReply = try XCTUnwrap(conv.sortedMessages.last)
-        engine.arena.compareWithAnotherModel(
-            assistantMessage: firstReply,
-            secondTarget: p2.makeTarget(for: p2.models[0]),
-            in: conv,
-            providers: [p1, p2],
-            context: context
-        )
-        try await wait(engine, conv)
-
-        let gid = try XCTUnwrap(firstReply.comparisonGroupID)
-        let groupMsgs = conv.sortedMessages.filter { $0.comparisonGroupID == gid }
-        XCTAssertEqual(groupMsgs.count, 2)
-
-        try engine.arena.selectContextReply(groupMsgs[1], in: conv, context: context)
-        XCTAssertTrue(groupMsgs[1].isSelectedInGroup)
-        engine.turns.regenerate(assistantMessage: groupMsgs[1], in: conv, providers: [p1, p2], context: context)
-        try await wait(engine, conv)
-        XCTAssertEqual(groupMsgs[1].content, "From m2")
-    }
-
     // MARK: - Markdown Export & Offline Artifact Builder
 
     func testMarkdownExportAndOfflineArtifactGeneration() {
@@ -667,7 +628,7 @@ final class ChatEnhancementsTests: XCTestCase {
         XCTAssertNil(reply.assistanceMetadata.activeRevisionIndex)
     }
 
-    func testArenaSynthesisPromptAndGeminiImageReplay() throws {
+    func testLegacyComparisonExportAndGeminiImageReplay() throws {
         let p1 = makeProvider(name: "VendorA", modelID: "model-alpha")
         let p2 = makeProvider(name: "VendorB", modelID: "model-beta")
         let conv = Conversation(title: "ArenaTest", isArenaMode: true, arenaTargets: [
@@ -682,11 +643,9 @@ final class ChatEnhancementsTests: XCTestCase {
         let m2 = ChatMessage(role: .assistant, content: "Ans2", target: p2.makeTarget(for: p2.models[0]), comparisonGroupID: gid, isSelectedInGroup: false, sortIndex: 2)
         for m in [u, m1, m2] { m.conversation = conv; conv.messages.append(m); context.insert(m) }
 
-        let synthPrompt = ArenaSynthesis.candidatePrompt([m1, m2], totalCount: 2)
         let md = ConversationExporter.makeMarkdown(for: conv)
 
         for label in ["VendorA", "VendorB", "Ans1", "Ans2"] {
-            XCTAssertTrue(synthPrompt.contains(label), "synthesis prompt missing \(label)")
             XCTAssertTrue(md.contains(label), "markdown export missing \(label)")
         }
 

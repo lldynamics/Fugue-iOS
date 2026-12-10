@@ -10,7 +10,6 @@ final class TurnExecutionCoordinator {
     let mutator: ConversationMutator
     let slotRunner: SlotStreamRunner
     let groups: GroupRelayCoordinator
-    let arena: ArenaCoordinator
 
     var onStopAndWait: (@MainActor (UUID) async -> Void)?
 
@@ -18,14 +17,12 @@ final class TurnExecutionCoordinator {
         sessionStore: ConversationSessionStore,
         mutator: ConversationMutator,
         slotRunner: SlotStreamRunner,
-        groups: GroupRelayCoordinator,
-        arena: ArenaCoordinator
+        groups: GroupRelayCoordinator
     ) {
         self.sessionStore = sessionStore
         self.mutator = mutator
         self.slotRunner = slotRunner
         self.groups = groups
-        self.arena = arena
     }
 
     @discardableResult
@@ -109,10 +106,7 @@ final class TurnExecutionCoordinator {
               PersistenceController.canCommitUserData(in: context) else { return }
         let requested = overrideTarget ?? SendTargetPlanner.replyTarget(assistantMessage, in: conversation, providers: providers)
         guard let requested, let resolvedTarget = AssistancePolicy.resolve(requested, providers: providers) else { return }
-        if assistantMessage.isSynthesis, let gid = assistantMessage.comparisonGroupID {
-            _ = arena.synthesize(groupID: gid, target: resolvedTarget, in: conversation, providers: providers, context: context)
-            return
-        }
+        guard assistantMessage.comparisonGroupID == nil, !assistantMessage.isSynthesis else { return }
 
         let active = ConversationTree.activeMessages(in: conversation)
         guard let targetIdx = active.firstIndex(where: { $0.id == assistantMessage.id }) else { return }
@@ -124,12 +118,7 @@ final class TurnExecutionCoordinator {
             }
         }
 
-        let cutoffMessages = Array(active[..<targetIdx]).filter { msg in
-            if let gid = assistantMessage.comparisonGroupID, msg.comparisonGroupID == gid {
-                return false
-            }
-            return true
-        }
+        let cutoffMessages = Array(active[..<targetIdx])
 
         let prevMeta = SendTargetPlanner.replyMetadata(for: assistantMessage, prior: cutoffMessages)
         let groupPersona = SendTargetPlanner.replyPersona(for: assistantMessage, in: conversation, target: resolvedTarget)
@@ -172,10 +161,8 @@ final class TurnExecutionCoordinator {
         )
 
         let requiresVision = historySnapshot.last?.attachments.contains(where: { $0.kind == .image }) ?? false
-        let isInArena = assistantMessage.comparisonGroupID != nil
         let toolsToAttach = agentTools(
             for: conversation,
-            isArena: isInArena,
             omitKnowledge: prevMeta.omittedKnowledge,
             enabled: groupPersona == nil && conversation.assistanceSettings.enableAgentTools
         )
@@ -230,7 +217,6 @@ final class TurnExecutionCoordinator {
             message: assistantMessage,
             resolvedTarget: resolvedTarget,
             groupPersona: groupPersona,
-            isJudge: false,
             preferEnglishGroup: preferEnglishGroup,
             speechIntent: prevMeta.groupSpeechIntent,
             baseSystemPrompt: memoryInfo.systemPrompt,
@@ -268,19 +254,13 @@ final class TurnExecutionCoordinator {
         let active = ConversationTree.activeMessages(in: conversation)
         guard let targetIdx = active.firstIndex(where: { $0.id == assistantMessage.id }) else { return }
 
-        let upToMessage = Array(active[...targetIdx]).filter { msg in
-            if let gid = assistantMessage.comparisonGroupID, msg.comparisonGroupID == gid {
-                return msg.id == assistantMessage.id
-            }
-            return true
-        }
+        let upToMessage = Array(active[...targetIdx])
 
         guard let resolvedTarget = SendTargetPlanner.replyTarget(assistantMessage, in: conversation, providers: providers) else { return }
 
-        let isJudge = assistantMessage.isSynthesis
-        if isJudge && !ArenaSynthesis.isCurrent(assistantMessage, in: active) { return }
+        guard assistantMessage.comparisonGroupID == nil, !assistantMessage.isSynthesis else { return }
         let prevMeta = SendTargetPlanner.replyMetadata(for: assistantMessage, prior: upToMessage)
-        let groupPersona = isJudge ? nil : SendTargetPlanner.replyPersona(for: assistantMessage, in: conversation, target: resolvedTarget)
+        let groupPersona = SendTargetPlanner.replyPersona(for: assistantMessage, in: conversation, target: resolvedTarget)
         let preferEnglishGroup = groupPersona != nil
             ? PromptLanguageDetector.prefersEnglish(in: upToMessage)
             : false
@@ -288,20 +268,7 @@ final class TurnExecutionCoordinator {
 
         let continuationCue = "Continue writing directly from the exact point where your previous message stopped. Do not repeat any text already written or add introductory remarks."
         let historySnapshot: [LLMPromptMessage]
-        if isJudge, let group = assistantMessage.comparisonGroupID,
-           let start = active.firstIndex(where: { $0.comparisonGroupID == group }) {
-            let candidates = ArenaSynthesis.eligibleSources(in: active, groupID: group)
-            let all = ArenaSynthesis.sources(in: active, groupID: group)
-            var history = PromptAssembler.buildPromptHistory(
-                messages: Array(active[..<start]),
-                limit: conversation.contextMessageLimit,
-                conversation: conversation
-            )
-            history.append(.init(role: .user, content: ArenaSynthesis.candidatePrompt(candidates, totalCount: all.count)))
-            history.append(.init(role: .assistant, content: assistantMessage.content))
-            history.append(.init(role: .user, content: continuationCue))
-            historySnapshot = history
-        } else if let groupPersona {
+        if let groupPersona {
             historySnapshot = GroupPromptBuilder.buildPromptHistory(
                 messages: upToMessage,
                 for: groupPersona,
@@ -329,7 +296,7 @@ final class TurnExecutionCoordinator {
         let topic = PromptAssembler.bookQuestion(in: upToMessage)
         let memoryInfo = PromptAssembler.prepareMemory(
             conversation: conversation,
-            omitMemory: isJudge || prevMeta.omittedMemory,
+            omitMemory: prevMeta.omittedMemory,
             selectedIDs: prevMeta.selectedMemoryIDs,
             topic: topic,
             context: context
@@ -353,12 +320,11 @@ final class TurnExecutionCoordinator {
             message: assistantMessage,
             resolvedTarget: resolvedTarget,
             groupPersona: groupPersona,
-            isJudge: isJudge,
             preferEnglishGroup: preferEnglishGroup,
             speechIntent: prevMeta.groupSpeechIntent,
             baseSystemPrompt: memoryInfo.systemPrompt,
             memoryCount: memoryInfo.count,
-            omitMemory: isJudge || prevMeta.omittedMemory,
+            omitMemory: prevMeta.omittedMemory,
             selectedMemoryIDs: prevMeta.selectedMemoryIDs,
             topic: topic,
             tools: [],
@@ -375,11 +341,10 @@ final class TurnExecutionCoordinator {
 
     private func agentTools(
         for conversation: Conversation,
-        isArena: Bool,
         omitKnowledge: Bool,
         enabled: Bool
     ) -> [LLMToolDefinition] {
-        guard !isArena && enabled else { return [] }
+        guard enabled else { return [] }
         let hasKB = !omitKnowledge && !conversation.assistanceSettings.knowledgeVolumeIDs.isEmpty
         return AgentToolRunner.definitions(
             hasTavilyKey: WebSearchClient.isConfigured,
@@ -392,7 +357,6 @@ final class TurnExecutionCoordinator {
         message: ChatMessage,
         resolvedTarget: ResolvedModelTarget,
         groupPersona: GroupMember?,
-        isJudge: Bool,
         preferEnglishGroup: Bool,
         speechIntent: GroupSpeechIntent?,
         baseSystemPrompt: String,
@@ -430,7 +394,7 @@ final class TurnExecutionCoordinator {
                 isContinuation: appendToExisting
             )
         } else {
-            effectiveSystemPrompt = isJudge ? ArenaSynthesis.systemPrompt : baseSystemPrompt
+            effectiveSystemPrompt = baseSystemPrompt
             tempOverride = nil
             sanitizer = nil
         }
@@ -451,7 +415,7 @@ final class TurnExecutionCoordinator {
             appendToExisting: appendToExisting,
             tools: tools,
             groupSanitizer: sanitizer,
-            bookTurn: isJudge ? nil : (groupPersona?.bookFriend ?? conversation.activeBookFriend).map {
+            bookTurn: (groupPersona?.bookFriend ?? conversation.activeBookFriend).map {
                 BookTurn(
                     friend: SendTargetPlanner.restrictedFriend($0, in: conversation),
                     question: topic,
@@ -472,7 +436,7 @@ final class TurnExecutionCoordinator {
         )
     }
 
-    // MARK: - Private Single / Arena Send Path
+    // MARK: - Single-model send
 
     private func sendUserMessageInternal(
         text: String,
@@ -520,7 +484,7 @@ final class TurnExecutionCoordinator {
             kind: kind,
             override: options.overrideTarget,
             pickedMentions: options.pickedMentions
-        ) else {
+        ), let candidateChain = plan.candidates.first, let primaryTarget = candidateChain.first else {
             return .noAvailableModel
         }
 
@@ -540,17 +504,10 @@ final class TurnExecutionCoordinator {
             return outcome
         }
 
-        let slotsTargets = plan.candidates
-        let isArena = slotsTargets.count > 1
-        let routeNotice = plan.routeNotice
-        if !isArena, options.overrideTarget == nil, conversation.primaryTarget == nil {
-            conversation.primaryTarget = SendTargetPlanner.availableTargets(from: providers).first
-        }
-
         let titleSnapshotForAutoGen = AutoTitleWorker.approvedAutoTitle(
             for: conversation,
             providers: providers,
-            answerTargets: slotsTargets.flatMap { $0 },
+            answerTargets: candidateChain,
             plan: options.automaticAIPlan
         )
         let historySnapshot = PromptAssembler.buildPromptHistory(
@@ -568,71 +525,56 @@ final class TurnExecutionCoordinator {
 
         let toolsToAttach = agentTools(
             for: conversation,
-            isArena: isArena,
             omitKnowledge: options.omitKnowledge,
             enabled: kind == .answer && conversation.assistanceSettings.enableAgentTools
         )
 
-        let groupID: UUID? = slotsTargets.count > 1 ? UUID() : nil
-        var slots: [StreamSlot] = []
-
-        for (idx, candidateChain) in slotsTargets.enumerated() {
-            let primaryTarget = candidateChain[0]
-            let replyMsg = ChatMessage(
-                role: .assistant,
-                target: primaryTarget,
-                comparisonGroupID: groupID,
-                isSelectedInGroup: idx == 0,
-                isStreaming: true,
-                sortIndex: turn.nextSort + 1 + idx
-            )
-            if turn.shouldUseTree {
-                replyMsg.parentMessageID = turn.userMessage.id
-            }
-            var meta = AssistanceMetadata()
-            meta.selectedMemoryIDs = options.selectedMemoryIDs
-            meta.omittedKnowledge = options.omitKnowledge
-            meta.omittedMemory = options.omitMemory && conversation.hasPersonalMemoryOptions
-            meta.memoryCount = memoryInfo.count
-            meta.routeNotice = routeNotice
-            meta.requestedSearchQuery = validatedSearchQuery
-            if meta.hasPersistedContent {
-                replyMsg.assistanceMetadata = meta
-            }
-            replyMsg.conversation = conversation
-            conversation.messages.append(replyMsg)
-            context.insert(replyMsg)
-            var slot = StreamSlot(
-                message: replyMsg,
-                candidates: candidateChain,
-                kind: kind,
-                systemPromptOverride: memoryInfo.systemPrompt,
-                appendToExisting: false,
-                tools: toolsToAttach,
-                bookTurn: conversation.activeBookFriend.map {
-                    BookTurn(friend: $0, question: PromptAssembler.promptContent(trimmed, quotedExcerpt: options.quotedExcerpt))
-                },
-                userProvidedURLs: kind == .answer && original == nil
-                    ? AgentToolRunner.extractUserProvidedURLs(from: [trimmed]) : []
-            )
-            slot.validateMemory = PromptAssembler.memoryValidator(conversation: conversation, omitMemory: options.omitMemory,
-                selectedIDs: options.selectedMemoryIDs, topic: trimmed, expected: memoryInfo, context: context)
-            slots.append(slot)
+        let replyMsg = ChatMessage(
+            role: .assistant,
+            target: primaryTarget,
+            isStreaming: true,
+            sortIndex: turn.nextSort + 1
+        )
+        if turn.shouldUseTree {
+            replyMsg.parentMessageID = turn.userMessage.id
         }
-
-        if turn.shouldUseTree, let firstReply = slots.first?.message {
-            conversation.activeLeafMessageID = firstReply.id
+        var meta = AssistanceMetadata()
+        meta.selectedMemoryIDs = options.selectedMemoryIDs
+        meta.omittedKnowledge = options.omitKnowledge
+        meta.omittedMemory = options.omitMemory && conversation.hasPersonalMemoryOptions
+        meta.memoryCount = memoryInfo.count
+        meta.routeNotice = plan.routeNotice
+        meta.requestedSearchQuery = validatedSearchQuery
+        if meta.hasPersistedContent {
+            replyMsg.assistanceMetadata = meta
         }
-
-        let incrementalAppend = original == nil && !turn.shouldUseTree && !isArena && !conversation.isArenaMode
+        replyMsg.conversation = conversation
+        conversation.messages.append(replyMsg)
+        context.insert(replyMsg)
+        var slot = StreamSlot(
+            message: replyMsg,
+            candidates: candidateChain,
+            kind: kind,
+            systemPromptOverride: memoryInfo.systemPrompt,
+            appendToExisting: false,
+            tools: toolsToAttach,
+            bookTurn: conversation.activeBookFriend.map {
+                BookTurn(friend: $0, question: PromptAssembler.promptContent(trimmed, quotedExcerpt: options.quotedExcerpt))
+            },
+            userProvidedURLs: kind == .answer && original == nil
+                ? AgentToolRunner.extractUserProvidedURLs(from: [trimmed]) : []
+        )
+        slot.validateMemory = PromptAssembler.memoryValidator(conversation: conversation, omitMemory: options.omitMemory,
+            selectedIDs: options.selectedMemoryIDs, topic: trimmed, expected: memoryInfo, context: context)
+        if turn.shouldUseTree { conversation.activeLeafMessageID = replyMsg.id }
+        let incrementalAppend = original == nil && !turn.shouldUseTree
             && (turn.priorBranchMessages.last?.createdAt ?? .distantPast) <= turn.userMessage.createdAt
-            && slots.count == 1
-            && conversation.summarizeLinearAppend(user: turn.userMessage, reply: slots[0].message, previousCount: turn.priorBranchMessages.count)
+            && conversation.summarizeLinearAppend(user: turn.userMessage, reply: replyMsg, previousCount: turn.priorBranchMessages.count)
         if !incrementalAppend { conversation.recomputeSummary() }
         guard mutator.saveNewTurn(in: context) else { return .saveFailed }
         sessionStore.existingSession(for: conversation.id)?.invalidateTimelineSnapshot()
         if incrementalAppend {
-            mutator.searchIndexer.markMessagesChanged([turn.userMessage.id, slots[0].message.id], conversationID: conversation.id, in: context.container)
+            mutator.searchIndexer.markMessagesChanged([turn.userMessage.id, replyMsg.id], conversationID: conversation.id, in: context.container)
         } else {
             mutator.searchIndexer.markConversationDirty(conversation.id, in: context.container)
         }
@@ -642,16 +584,16 @@ final class TurnExecutionCoordinator {
             && turn.isFirstUserTurnOnBranch
 
         slotRunner.launchStreamingTasks(
-            slots: slots,
+            slots: [slot],
             historySnapshot: historySnapshot,
             searchQuery: validatedSearchQuery,
             conversation: conversation,
             providers: providers,
             context: context,
             expectedTitleForAutoGenerate: shouldAutoTitle ? titleSnapshotForAutoGen : nil,
-            appendedReply: incrementalAppend ? slots[0].message : nil,
+            appendedReply: incrementalAppend ? replyMsg : nil,
             personalMemory: PersonalMemoryExtraction(message: turn.userMessage, conversation: conversation, kind: kind,
-                answerTargets: slotsTargets.flatMap { $0 }, providers: providers, plan: options.automaticAIPlan),
+                answerTargets: candidateChain, providers: providers, plan: options.automaticAIPlan),
             automaticAIPlan: options.automaticAIPlan,
             approvedSearchDestination: options.approvedSearchDestination,
             searchDestinationWasReviewed: options.searchDestinationWasReviewed

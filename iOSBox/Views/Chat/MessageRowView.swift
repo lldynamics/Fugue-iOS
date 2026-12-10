@@ -3,9 +3,8 @@ import UIKit
 
 struct MessageRowView: View {
     let message: ChatMessage
-    var isCompactCard: Bool = false
     var branchSiblings: [ChatMessage] = []
-    var availableCompareTargets: [ResolvedModelTarget] = []
+    var availableRegenerationTargets: [ResolvedModelTarget] = []
     var actions: MessageRowActions = .init()
     var conversationID: UUID = UUID()
     /// Inline "edit & resend" controls are shown on the latest prompt only; older prompts keep them in the long-press menu.
@@ -44,8 +43,6 @@ struct MessageRowView: View {
     @Environment(\.colorScheme) var colorScheme
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
     @Environment(\.dynamicTypeSize) var dynamicTypeSize
-    @Environment(\.arenaReasoningExpanded) var arenaReasoningExpanded
-    @Environment(\.arenaReasoningSelection) var arenaReasoningSelection
     @ScaledMetric(relativeTo: .body) var baseBodySize: CGFloat = 17
 
     var body: some View {

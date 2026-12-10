@@ -29,11 +29,6 @@ enum ModelPricingDisplay {
 }
 
 struct ModelPickerSheet: View {
-    enum Mode {
-        case single
-        case arenaMulti
-    }
-
     private typealias ModelEntry = (provider: ProviderConfig, spec: ModelSpec, target: ResolvedModelTarget)
 
     private struct InspectedEntry: Identifiable {
@@ -42,7 +37,6 @@ struct ModelPickerSheet: View {
         var id: String { "\(provider.id.uuidString)::\(modelID)" }
     }
 
-    let mode: Mode
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
     let directory: ChatModelDirectory
     @Bindable var conversation: Conversation
@@ -57,7 +51,6 @@ struct ModelPickerSheet: View {
     @State private var verified: ResolvedModelTarget?
     @State private var selectionError: String?
     @State private var searchText: String = ""
-    @State private var draftArenaTargets: [ResolvedModelTarget] = []
     @State private var preferences = AppPreferences.shared
     @State private var configuredProviders: [ProviderConfig] = []
     @State private var pricingEntry: InspectedEntry?
@@ -92,20 +85,7 @@ struct ModelPickerSheet: View {
                     .background(usesPhoneWorkspace ? DS.Surface.canvas : DS.Surface.grouped)
                 } else {
                     List {
-                        if mode == .single && !isSearching { ModelRecommendation(providers: configuredProviders, conversation: conversation, draft: draftText, attachments: draftAttachments, choose: choose) }
-                        if !isSearching && mode == .arenaMulti {
-                            Section {
-                                HStack {
-                                    Image(systemName: "bolt.horizontal.circle.fill")
-                                        .foregroundStyle(Color.accentColor)
-                                    Text("勾选 2–4 个模型，发送消息时将同时并发请求并同屏对比结果。")
-                                        .font(.footnote)
-                                        .foregroundStyle(.secondary)
-                                }
-                                configureButton
-                            }
-                        }
-
+                        if !isSearching { ModelRecommendation(providers: configuredProviders, conversation: conversation, draft: draftText, attachments: draftAttachments, choose: choose) }
                         if isSearching && configuredProviders.allSatisfy({ filterModels($0.models.filter { $0.catalogStatus != .unlisted }, query: normalizedQuery).isEmpty }) {
                             Section {
                                 ContentUnavailableView {
@@ -193,50 +173,15 @@ struct ModelPickerSheet: View {
                     .searchable(text: $searchText, prompt: "搜索模型名称或 ID")
                 }
             }
-            .navigationTitle(mode == .single ? String(localized: "切换对话模型") : String(localized: "选择并发对比模型"))
+            .navigationTitle("切换对话模型")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if mode == .arenaMulti && !usesPhoneWorkspace {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        NavigationLink {
-                            ArenaDecisionLibrary()
-                        } label: {
-                            Label("模型对比记录", systemImage: "checkmark.bubble")
-                        }
-                    }
-                }
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
                 }
-                if mode == .single && !configuredProviders.isEmpty {
+                if !configuredProviders.isEmpty {
                     ToolbarItem(placement: .primaryAction) {
                         configureButton
-                    }
-                }
-                if mode == .arenaMulti {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("开启对比 (\(draftArenaTargets.count))") {
-                            let valid = validTargets(draftArenaTargets)
-                            guard valid.count >= 2 else { draftArenaTargets = valid; return }
-                            let previous = (conversation.arenaTargetsData, conversation.isArenaMode,
-                                            conversation.isGroupMode)
-                            conversation.arenaTargets = valid
-                            conversation.isGroupMode = false
-                            conversation.isArenaMode = true
-                            do { try modelContext.save() }
-                            catch {
-                                (conversation.arenaTargetsData, conversation.isArenaMode,
-                                 conversation.isGroupMode) = previous
-                                selectionError = error.localizedDescription
-                                return
-                            }
-                            for item in valid {
-                                preferences.recordRecentModel(item)
-                            }
-                            dismiss()
-                        }
-                        .fontWeight(.semibold)
-                        .disabled(draftArenaTargets.count < 2)
                     }
                 }
             }
@@ -254,15 +199,6 @@ struct ModelPickerSheet: View {
             } message: { Text(verbatim: selectionError ?? "") }
             .onAppear {
                 reloadProviders()
-                if mode == .arenaMulti {
-                    let validExisting = validTargets(conversation.arenaTargets)
-                    if !validExisting.isEmpty {
-                        draftArenaTargets = validExisting
-                    } else if let primary = conversation.primaryTarget,
-                              let resolvedPrimary = validTargets([primary]).first {
-                        draftArenaTargets = [resolvedPrimary]
-                    }
-                }
             }
             .onChange(of: SystemIntegration.fingerprint(providers)) { reloadProviders() }
             .onReceive(NotificationCenter.default.publisher(for: .iosBoxCredentialsChanged)) { _ in reloadProviders() }
@@ -289,17 +225,11 @@ struct ModelPickerSheet: View {
             .padding(.horizontal, 5).padding(.vertical, 1.5).background(fill, in: Capsule())
     }
 
-    private func appendArenaTargetIfPossible(_ target: ResolvedModelTarget) {
-        if !draftArenaTargets.contains(where: { $0.id == target.id }), draftArenaTargets.count < 4 {
-            draftArenaTargets.append(target)
-        }
-    }
-
     private func finishSetup() {
         guard let target = verified else { return }
         verified = nil
         reloadProviders()
-        if mode == .single { choose(target) } else { appendArenaTargetIfPossible(target) }
+        choose(target)
     }
 
     private func choose(_ target: ResolvedModelTarget) {
@@ -319,35 +249,17 @@ struct ModelPickerSheet: View {
     private func reloadProviders() {
         configuredProviders = providers.filter(\.hasConfiguredChatAPI)
         directory.update(configured: configuredProviders, in: modelContext)
-        if mode == .arenaMulti { draftArenaTargets = validTargets(draftArenaTargets) }
     }
 
     @ViewBuilder
     private func modelRow(target: ResolvedModelTarget, spec: ModelSpec, provider: ProviderConfig, showProviderSubtitle: Bool) -> some View {
         let media = spec.mediaCapabilities(baseURL: provider.baseURL)
-        let isSelected: Bool = {
-            switch mode {
-            case .single:
-                return conversation.primaryTarget?.id == target.id && !conversation.isArenaMode && !conversation.isGroupMode
-            case .arenaMulti:
-                return draftArenaTargets.contains(where: { $0.id == target.id })
-            }
-        }()
+        let isSelected = conversation.primaryTarget?.id == target.id && !conversation.isGroupMode
 
         HStack(spacing: 10) {
             Button {
                 guard let target = validTargets([target]).first else { reloadProviders(); return }
-                switch mode {
-                case .single:
-                    choose(target)
-                case .arenaMulti:
-                    if let idx = draftArenaTargets.firstIndex(where: { $0.id == target.id }) {
-                        draftArenaTargets.remove(at: idx)
-                    } else if draftArenaTargets.count < 4 {
-                        draftArenaTargets.append(target)
-                    }
-                    preferences.triggerSelectionHaptic()
-                }
+                choose(target)
             } label: {
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 3) {
@@ -385,13 +297,9 @@ struct ModelPickerSheet: View {
                     Spacer()
 
                     if isSelected {
-                        Image(systemName: mode == .single ? "checkmark.circle.fill" : "checkmark.square.fill")
+                        Image(systemName: "checkmark.circle.fill")
                             .font(.title3)
                             .foregroundStyle(Color.accentColor)
-                    } else if mode == .arenaMulti {
-                        Image(systemName: "square")
-                            .font(.title3)
-                            .foregroundStyle(.tertiary)
                     }
                 }
                 .contentShape(Rectangle())
@@ -444,10 +352,7 @@ struct ModelPickerSheet: View {
             Button {
                 do {
                     let target = try ProviderModelCatalog.enable(modelID: spec.id, on: provider, in: modelContext)
-                    switch mode {
-                    case .single: choose(target)
-                    case .arenaMulti: appendArenaTargetIfPossible(target)
-                    }
+                    choose(target)
                 } catch { selectionError = error.localizedDescription }
             } label: {
                 HStack {
@@ -459,7 +364,6 @@ struct ModelPickerSheet: View {
                     Text("启用并使用").font(.caption)
                 }
             }
-            .disabled(mode == .arenaMulti && draftArenaTargets.count >= 4)
         }
     }
 

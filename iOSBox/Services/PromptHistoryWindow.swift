@@ -17,7 +17,7 @@ enum PromptHistoryWindow {
         let preferences = AppPreferences.shared
         var start = limit > 0 ? max(0, eligible.count - limit) : 0
         if start > 0, preferences.autoRollingSummaryEnabled, preferences.batchRollingSummaries,
-           let conversation, !conversation.isArenaMode, !conversation.isGroupMode {
+           let conversation, !conversation.isGroupMode {
             let dropped = Array(eligible[..<start])
             let summary = RollingContextSummaryStore.shared.summary(for: conversation.id)
             let covered = summary.flatMap {

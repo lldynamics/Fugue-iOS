@@ -66,12 +66,12 @@ extension ChatDetailView {
         activateLandingDraft()
         inputFocused = false
         saveDraft()
-        if canPickConnectedModel { presentSheet(conversation.isArenaMode ? .arena : .model) }
+        if canPickConnectedModel { presentSheet(.model) }
         else { presentSheet(.modelSetup) }
     }
 
     private var usesSingleChatTools: Bool {
-        !conversation.isArenaMode && !conversation.isGroupMode && conversation.assistanceSettings.enableAgentTools
+        !conversation.isGroupMode && conversation.assistanceSettings.enableAgentTools
     }
 
     private func automaticPlan(for answerTargets: [ResolvedModelTarget], omitMemory: Bool, includeAutoTitle: Bool = false, includePersonalMemory: Bool = false) -> AutomaticAIRecipientPlan {
@@ -219,7 +219,7 @@ extension ChatDetailView {
         var knowledgeIDs = Set(options.omitKnowledge ? [] : conversation.assistanceSettings.knowledgeVolumeIDs)
         if let friend = conversation.activeBookFriend { knowledgeIDs.insert(friend.bookID) }
         let knowledgeCount = knowledgeIDs.count
-        let estimateRequests = conversation.isArenaMode || conversation.isGroupMode
+        let estimateRequests = conversation.isGroupMode
         let nativeSearch = !conversation.isGroupMode && conversation.assistanceSettings.enableNativeGrounding
         let canSearchWithTools = searchConfigured && usesSingleChatTools
         guard canSearchWithTools || estimateRequests || memories.contains(where: \.included) || knowledgeCount > 0 ||
@@ -280,7 +280,7 @@ extension ChatDetailView {
                               searchRecipient: searchRecipients.isEmpty ? nil : searchRecipients.joined(separator: " · "),
                               searchQuery: options.searchQuery, requestCount: requestCount, estimateSelection: estimateSelection,
                               adjustModels: {
-                                  reviewedSend = { presentSheet(conversation.isGroupMode ? .groupSetup : .arena) }
+                                  reviewedSend = { presentSheet(conversation.isGroupMode ? .groupSetup : .model) }
                                   sendReview = nil
                               }, memories: memories, automaticRecipients: automaticPlan.disclosures, send: proceed)
     }

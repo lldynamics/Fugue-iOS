@@ -78,10 +78,6 @@ enum SendTargetPlanner {
             let groupResolved = deduplicatedTargets(members.compactMap { AssistancePolicy.resolve($0.target, providers: providers) })
             guard !groupResolved.isEmpty else { return nil }
             slotsTargets = groupResolved.map { [$0] }
-        } else if conversation.isArenaMode {
-            let arenaResolved = deduplicatedTargets(conversation.arenaTargets.compactMap { AssistancePolicy.resolve($0, providers: providers) })
-            guard arenaResolved.count >= 2 else { return nil }
-            slotsTargets = arenaResolved.prefix(4).map { [$0] }
         } else {
             func fallbacks(after target: ResolvedModelTarget) -> [ResolvedModelTarget] {
                 kind == .shortcut ? [] : AssistancePolicy.fallbacks(
@@ -173,7 +169,6 @@ enum SendTargetPlanner {
         }
         let target = conversation.primaryTarget
             ?? conversation.activeGroupMembers.first?.target
-            ?? conversation.arenaTargets.first
             ?? availableTargets(from: providers).first
         return target.flatMap { AssistancePolicy.resolve($0, providers: providers) }
     }
@@ -212,7 +207,7 @@ enum SendTargetPlanner {
         providers: [ProviderConfig],
         requiresVision: Bool = false
     ) -> [ResolvedModelTarget] {
-        guard !conversation.isGroupMode, !conversation.isArenaMode, !message.isSynthesis,
+        guard !conversation.isGroupMode, !message.isSynthesis,
               message.comparisonGroupID == nil, message.assistanceMetadata.groupMemberID == nil,
               message.assistanceMetadata.groupMemberName?.isEmpty != false else { return [] }
         return AssistancePolicy.fallbacks(
@@ -255,7 +250,7 @@ enum SendTargetPlanner {
 
         let useOnDeviceUtilities = OnDeviceAssistantService.shouldUseForUtilityTasks
         if !useOnDeviceUtilities, AppPreferences.shared.autoRollingSummaryEnabled, conversation.contextMessageLimit > 0,
-           !conversation.isArenaMode, !conversation.isGroupMode {
+           !conversation.isGroupMode {
             add(
                 rollingSummaryTarget(in: conversation, providers: providers),
                 purpose: .rollingSummary,

@@ -117,35 +117,6 @@ final class DuoLayoutTests: XCTestCase {
         XCTAssertEqual(resolved.first.minX - resolved.second.maxX, 14, accuracy: 0.1)
     }
 
-    func testComparisonGridSplitsCenteredHingeAndRejectsCrushedOffCenterHinge() {
-        let centered = ComparisonGridMetrics(
-            width: 895,
-            division: CGRect(x: 439.5, y: 0, width: 16, height: 600)
-        )
-        let centeredCols = centered.columns(count: 3, spacing: 12)
-        XCTAssertEqual(centeredCols.count, 2)
-        if case .fixed(let left) = centeredCols[0].size, case .fixed(let right) = centeredCols[1].size {
-            XCTAssertEqual(left, 439.5, accuracy: 0.1)
-            XCTAssertEqual(right, 439.5, accuracy: 0.1)
-            XCTAssertEqual(centeredCols[0].spacing ?? 0, 16, accuracy: 0.1)
-        } else {
-            XCTFail("Expected fixed hinge-aligned columns")
-        }
-
-        // Sidebar open shifts the hinge to x = 206 inside a 654pt grid (< 240pt left column).
-        let offCenter = ComparisonGridMetrics(
-            width: 654,
-            division: CGRect(x: 200, y: 0, width: 12, height: 600)
-        )
-        let fallbackCols = offCenter.columns(count: 2, spacing: 12)
-        XCTAssertEqual(fallbackCols.count, 2)
-        if case .flexible = fallbackCols[0].size, case .flexible = fallbackCols[1].size {
-            // Expected fallback to balanced flexible columns.
-        } else {
-            XCTFail("Expected flexible fallback when hinge would crush a column below minimum width")
-        }
-    }
-
     func testControlOcclusionAvoidsCornerCameraAndIgnoresCenteredDynamicIsland() {
         let bounds = CGRect(x: 0, y: 0, width: 466, height: 48)
 

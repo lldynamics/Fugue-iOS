@@ -14,7 +14,7 @@ extension ChatDetailView {
 
     private var showsModelInReadingHeader: Bool {
         regularReadingControls && conversation.readingVolumeID != nil
-            && conversation.activeBookFriend == nil && !conversation.isGroupMode && !conversation.isArenaMode
+            && conversation.activeBookFriend == nil && !conversation.isGroupMode
     }
 
     @ViewBuilder
@@ -554,7 +554,7 @@ extension ChatDetailView {
                     if let friend = conversation.activeBookFriend {
                         BookChatHeading(friend: friend, title: conversation.title) { presentSheet(.bookProgress) }
                             .disabled(session.isGenerating)
-                    } else if !conversation.isArenaMode && !conversation.isGroupMode {
+                    } else if !conversation.isGroupMode {
                         if (usesPhoneWorkspace && horizontalSizeClass != .regular) || writingFirst {
                             Text(verbatim: title).font(.headline).lineLimit(1)
                         } else {
@@ -562,13 +562,12 @@ extension ChatDetailView {
                         }
                     } else {
                         Button {
-                            presentSheet(conversation.isGroupMode ? .groupSetup : .arena)
+                            presentSheet(.groupSetup)
                         } label: {
                             VStack(spacing: 2) {
                                 Text(verbatim: conversation.title).font(.headline).lineLimit(1)
                                 HStack(spacing: 4) {
-                                    if conversation.isGroupMode { Text("群聊 · \(conversation.activeGroupMembers.count) 人") }
-                                    else { Text("并发对比 · \(conversation.arenaTargets.count) 模型") }
+                                    Text("群聊 · \(conversation.activeGroupMembers.count) 人")
                                     Image(systemName: "chevron.down").font(.caption2)
                                 }
                                 .font(.caption).foregroundStyle(.secondary)
@@ -578,14 +577,14 @@ extension ChatDetailView {
                     }
                 }
             }
-            if (conversation.isGroupMode || conversation.isArenaMode) && !conversation.assistanceSettings.knowledgeVolumeIDs.isEmpty {
+            if (conversation.isGroupMode) && !conversation.assistanceSettings.knowledgeVolumeIDs.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) { knowledgeMenu(compact: true) }
                     .secondaryChatToolbarItem()
             }
             if usesPhoneWorkspace && horizontalSizeClass != .regular && writingFirst {
                 ToolbarItem(placement: .topBarTrailing) { phoneStartModeMenu }
             }
-            if !conversation.isGroupMode && !conversation.isArenaMode {
+            if !conversation.isGroupMode {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         inputFocused = false
@@ -646,7 +645,7 @@ extension ChatDetailView {
             settings.append(link)
         }
 
-        if !conversation.isGroupMode && !conversation.isArenaMode {
+        if !conversation.isGroupMode {
             let scheduled = action(String(localized: "对话定时任务"), "clock.badge.plus") { presentSheet(.scheduledTasks) }
             scheduled.accessibilityIdentifier = "chat.scheduledTasks"
             settings.append(scheduled)
@@ -679,11 +678,6 @@ extension ChatDetailView {
         })
 
         var models: [UIAction] = []
-        if preferences.showsArena || conversation.isArenaMode {
-            models.append(action(String(localized: "配置多模型并发对比"), "square.split.2x1", disabled: session.isGenerating) {
-                presentSheet(.arena)
-            })
-        }
         if conversation.isGroupMode || preferences.showsGroupChat {
             models.append(action(String(localized: "配置圆桌群聊角色"), "person.3") { presentSheet(.groupSetup) })
         }
@@ -759,7 +753,7 @@ extension ChatDetailView {
     private func moreMenuNativeItems() -> some View {
         let snapshot = timelineSnapshot
         Section {
-            if !conversation.isGroupMode && !conversation.isArenaMode {
+            if !conversation.isGroupMode {
                 Button {
                     presentSheet(.scheduledTasks)
                 } label: {
@@ -833,22 +827,12 @@ extension ChatDetailView {
             .disabled(isGeneratingTitle || snapshot.activeMessages.count < 2)
         }
 
-        if preferences.showsArena || conversation.isArenaMode || conversation.isGroupMode || preferences.showsGroupChat {
+        if conversation.isGroupMode || preferences.showsGroupChat {
             Section {
-                if preferences.showsArena || conversation.isArenaMode {
-                    Button {
-                        presentSheet(.arena)
-                    } label: {
-                        Label("配置多模型并发对比", systemImage: "square.split.2x1")
-                    }
-                    .disabled(session.isGenerating)
-                }
-                if conversation.isGroupMode || preferences.showsGroupChat {
-                    Button {
-                        presentSheet(.groupSetup)
-                    } label: {
-                        Label("配置圆桌群聊角色", systemImage: "person.3")
-                    }
+                Button {
+                    presentSheet(.groupSetup)
+                } label: {
+                    Label("配置圆桌群聊角色", systemImage: "person.3")
                 }
             }
         }

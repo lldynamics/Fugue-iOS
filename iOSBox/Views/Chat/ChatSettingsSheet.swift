@@ -80,7 +80,7 @@ struct ChatSettingsSheet: View {
                 } header: {
                     Text("系统提示词 (System Prompt)")
                 } footer: {
-                    Text("对当前会话内的所有模型（含并发对比模型）生效。支持插入 {{date}}、{{time}}、{{model}} 等动态变量。")
+                    Text("对当前会话内的所有模型生效。支持插入 {{date}}、{{time}}、{{model}} 等动态变量。")
                 }
 
                 AssistanceSettingsSection(conversation: conversation)

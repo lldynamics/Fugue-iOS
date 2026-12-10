@@ -16,7 +16,6 @@ struct ComposerBarView: View {
     let isGenerating: Bool
     @Binding var requestOptions: ComposerRequestOptions
     let onOpenModelPicker: () -> Void
-    let onOpenArenaPicker: () -> Void
     var onOpenGroupSetup: (() -> Void)? = nil
     let onOpenOptions: () -> Void
     let onManageKnowledge: () -> Void
@@ -57,7 +56,7 @@ struct ComposerBarView: View {
     }
 
     private var constrainsColumnWidth: Bool {
-        widthClass == .regular && !writingFirst && !conversation.isArenaMode
+        widthClass == .regular && !writingFirst
     }
 
     var body: some View {

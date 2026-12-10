@@ -285,9 +285,10 @@ final class ProjectReviewChecks: XCTestCase {
             ChatMessage(role: .user, content: "Later question", sortIndex: 4, createdAt: start.addingTimeInterval(3)),
             ChatMessage(role: .assistant, content: "Later answer", target: target, sortIndex: 5, createdAt: start.addingTimeInterval(4))
         ], in: chat, context: context)
-        let generator = engine()
-        XCTAssertEqual(generator.arena.synthesize(groupID: gid, target: target, in: chat, providers: [p], context: context), .started)
-        try await waitForCompletion(generator, in: chat)
+        let summary = ChatMessage(role: .assistant, content: "Saved summary", comparisonGroupID: gid,
+                                  isSelectedInGroup: false, sortIndex: 3, createdAt: start.addingTimeInterval(2.5))
+        summary.synthesisSourceDigest = ArenaSynthesis.digest(of: ArenaSynthesis.sources(in: chat.messages, groupID: gid))
+        try insert([summary], in: chat, context: context)
         let visible = ConversationTree.activeMessages(in: chat)
         XCTAssertEqual(visible.enumerated().compactMap { $0.element.comparisonGroupID == gid ? $0.offset : nil },
                        [1, 2, 3], "A timeline entry collects only adjacent group members")

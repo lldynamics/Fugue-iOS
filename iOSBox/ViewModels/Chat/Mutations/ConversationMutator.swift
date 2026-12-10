@@ -596,8 +596,7 @@ final class ConversationMutator {
             enableThinking: conversation.enableThinking,
             thinkingBudgetTokens: conversation.thinkingBudgetTokens,
             isArenaMode: false,
-            primaryTarget: conversation.primaryTarget,
-            arenaTargets: conversation.arenaTargets
+            primaryTarget: conversation.primaryTarget
         )
         var forkSettings = conversation.assistanceSettings
         forkSettings.linkedFriendName = nil
