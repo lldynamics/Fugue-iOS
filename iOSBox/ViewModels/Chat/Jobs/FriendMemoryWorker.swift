@@ -56,7 +56,8 @@ enum FriendMemoryWorker {
         context: ModelContext?,
         store: FriendMemoryStore,
         stream: @escaping @Sendable (LLMChatRequest) -> AsyncThrowingStream<LLMStreamEvent, Error>,
-        automaticRecipient: AutomaticAIRecipientPlan.Entry? = nil
+        automaticRecipient: AutomaticAIRecipientPlan.Entry? = nil,
+        manualRecipient: AutomaticAIRecipientPlan.Entry? = nil
     ) async throws -> Bool {
         guard ChatExecutionUtilities.isAlive(conversation) else { return false }
         let useOnDevice = OnDeviceAssistantService.shouldUseForUtilityTasks
@@ -66,7 +67,13 @@ enum FriendMemoryWorker {
                 return nil
             }
             let isLocalHost = NetworkLocation.isLocalOrPrivate(baseURL: provider.baseURL)
-            guard force || automaticRecipient?.authorizes(resolvedTarget, provider: provider) == true else { return nil }
+            if force {
+                guard let manualRecipient, manualRecipient.purpose == .friendMemory,
+                      manualRecipient.friendKey == subject.friendKey,
+                      manualRecipient.authorizes(resolvedTarget, provider: provider) else { return nil }
+            } else {
+                guard automaticRecipient?.authorizes(resolvedTarget, provider: provider) == true else { return nil }
+            }
             guard provider.hasAuthentication || isLocalHost else { return nil }
             return (resolvedTarget, provider)
         }()
@@ -74,7 +81,10 @@ enum FriendMemoryWorker {
             if force {
                 if let resolvedTarget = SendTargetPlanner.resolveFriendTarget(for: subject, in: conversation, providers: providers),
                    let provider = providers.first(where: { $0.id == resolvedTarget.providerID && $0.isEnabled && !$0.isDeleted }) {
-                    throw LLMError.missingAPIKey(provider.name)
+                    if !provider.hasAuthentication && !NetworkLocation.isLocalOrPrivate(baseURL: provider.baseURL) {
+                        throw LLMError.missingAPIKey(provider.name)
+                    }
+                    throw AppCompliance.RequestChanged()
                 }
                 throw LLMError.unavailableModel
             }
@@ -235,10 +245,18 @@ enum FriendMemoryWorker {
         )
 
         let validateRecipient = provider.transmissionCheck(for: resolvedTarget.modelID)
+        request.chatGPTPlanToken = provider.planToken
         request.validateBeforeSending = { [weak conversation] in
             try validateRecipient()
             guard let conversation, ChatExecutionUtilities.isAlive(conversation) else { throw AppCompliance.RequestChanged() }
-            if !force {
+            if force {
+                guard let currentTarget = SendTargetPlanner.resolveFriendTarget(for: subject, in: conversation, providers: providers),
+                      currentTarget == resolvedTarget,
+                      manualRecipient?.purpose == .friendMemory, manualRecipient?.friendKey == subject.friendKey,
+                      manualRecipient?.authorizes(currentTarget, provider: provider) == true else {
+                    throw AppCompliance.RequestChanged()
+                }
+            } else {
                 let current = store.record(for: subject)
                 guard current.isEnabled, current.autoExtractEnabled, AppPreferences.shared.friendMemoryInterval > 0,
                       let currentTarget = SendTargetPlanner.resolveFriendTarget(for: subject, in: conversation, providers: providers),

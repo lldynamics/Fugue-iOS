@@ -145,7 +145,7 @@ struct CoachStudyJournalView: View {
             }
 
             Text(entry.lessonTitle)
-                .font(.system(size: 18, weight: .bold, design: .serif))
+                .font(.system(.headline, design: .serif, weight: .bold))
                 .foregroundStyle(.primary)
 
             HStack(alignment: .top, spacing: 8) {
@@ -189,7 +189,7 @@ struct CoachStudyJournalView: View {
                                 .foregroundStyle(DS.Surface.inkSecondary)
                             HStack {
                                 Text("地道：\(pair.nativeVersion)")
-                                    .font(.system(size: 14, weight: .semibold, design: .serif))
+                                    .font(.system(.subheadline, design: .serif, weight: .semibold))
                                     .foregroundStyle(DS.AccentTheme.teal.readableText)
                                 Spacer()
                                     Button {
@@ -242,7 +242,7 @@ struct CoachStudyJournalView: View {
             }
 
             Text(session.displayTitle)
-                .font(.system(size: 17, weight: .bold, design: .serif))
+                .font(.system(.body, design: .serif, weight: .bold))
                 .foregroundStyle(.primary)
 
             if let summary = session.tutorSummary, !summary.isEmpty {
@@ -262,7 +262,7 @@ struct CoachStudyJournalView: View {
                             .foregroundStyle(DS.Surface.inkSecondary)
                         if let recast = turn.nativeRecast {
                             Text("地道：\(recast)")
-                                .font(.system(size: 13.5, weight: .semibold, design: .serif))
+                                .font(.system(.footnote, design: .serif, weight: .semibold))
                                 .foregroundStyle(DS.AccentTheme.teal.readableText)
                         }
                         if let correction = turn.grammarCorrection, !correction.isEmpty {

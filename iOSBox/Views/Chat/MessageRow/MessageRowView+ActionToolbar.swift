@@ -342,11 +342,11 @@ extension MessageRowView {
     }
 
     var prioritizesFollowUp: Bool {
-        usesPhoneWorkspace && supportsInlineFollowUp
+        horizontalSizeClass != .regular && supportsInlineFollowUp
     }
 
     var showsPadExpandedActions: Bool {
-        !usesPhoneWorkspace && !dynamicTypeSize.isAccessibilitySize && !isCompactCard
+        horizontalSizeClass == .regular && !dynamicTypeSize.isAccessibilitySize && !isCompactCard
     }
 
     var replySelectionContext: ReplySelectionContext? {

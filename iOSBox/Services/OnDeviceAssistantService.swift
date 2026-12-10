@@ -53,6 +53,7 @@ enum OnDeviceAssistantService {
         }
     }
 
+    #if DEBUG
     typealias Responder = @Sendable (_ instructions: String, _ prompt: String) async throws -> String
 
     private struct TestHooks: Sendable {
@@ -74,8 +75,12 @@ enum OnDeviceAssistantService {
         setTestHooks(availability: nil, responder: nil)
     }
 
+    #endif
+
     static func availability() -> Availability {
+        #if DEBUG
         if let override = hooks.withLock({ $0.availabilityOverride }) { return override }
+        #endif
         #if canImport(FoundationModels)
         if #available(iOS 26, macOS 26, *) {
             switch SystemLanguageModel.default.availability {
@@ -112,27 +117,28 @@ enum OnDeviceAssistantService {
             throw ServiceError.unavailable(status)
         }
         let boundedPrompt = String(prompt.prefix(max(512, maxInputCharacters)))
-        let raw: String
-        if let override = hooks.withLock({ $0.responderOverride }) {
-            raw = try await override(instructions, boundedPrompt)
-        } else {
-            #if canImport(FoundationModels)
-            if #available(iOS 26, macOS 26, *) {
-                let session = LanguageModelSession(model: SystemLanguageModel.default, instructions: instructions)
-                raw = try await session.respond(to: boundedPrompt).content
-            } else {
-                throw ServiceError.unavailable(.unsupportedOS)
-            }
-            #else
-            throw ServiceError.unavailable(.unsupportedOS)
-            #endif
-        }
+        let raw = try await generateResponse(instructions: instructions, prompt: boundedPrompt)
         try Task.checkCancellation()
         let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else {
             throw ServiceError.emptyResponse
         }
         return cleaned
+    }
+
+    private static func generateResponse(instructions: String, prompt: String) async throws -> String {
+        #if DEBUG
+        if let override = hooks.withLock({ $0.responderOverride }) {
+            return try await override(instructions, prompt)
+        }
+        #endif
+        #if canImport(FoundationModels)
+        if #available(iOS 26, macOS 26, *) {
+            let session = LanguageModelSession(model: SystemLanguageModel.default, instructions: instructions)
+            return try await session.respond(to: prompt).content
+        }
+        #endif
+        throw ServiceError.unavailable(.unsupportedOS)
     }
 
     // MARK: - Specialized On-Device Utility Tasks

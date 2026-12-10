@@ -136,13 +136,12 @@ struct PadContinueReadingBanner: View {
     let onOpenSession: (UUID, Bool) -> Void
 
     var body: some View {
-        let total = max(session.book.chapterTitles.count, 1)
-        let progress = session.chapterIndex.map { Double($0 + 1) / Double(total) }
-        let title = progress == nil ? String(localized: "打开共读对话") : String(localized: "继续阅读")
+        let position = BookshelfChapterPosition(savedIndex: session.chapterIndex, count: session.book.chapterTitles.count)
+        let title = position == nil ? String(localized: "打开共读对话") : String(localized: "继续阅读")
         let spineColor = BookshelfReadingMetrics.coverColor(for: session.book)
 
         let ctaButton = Button {
-            onOpenSession(session.chat.id, progress != nil)
+            onOpenSession(session.chat.id, position != nil)
         } label: {
             Text(verbatim: title)
                 .font(.subheadline.weight(.semibold))
@@ -184,10 +183,10 @@ struct PadContinueReadingBanner: View {
                         .lineLimit(1)
                 }
 
-                if let progress {
-                    ProgressView(value: progress)
-                        .tint(spineColor)
-                        .frame(maxWidth: 260)
+                if let position {
+                    Text("第 \(position.number) 节")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

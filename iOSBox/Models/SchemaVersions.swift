@@ -9,7 +9,7 @@ import SwiftData
 enum ManuscriptBridgeSchema: VersionedSchema {
     static let versionIdentifier = Schema.Version(12, 0, 0)
     static var models: [any PersistentModel.Type] {
-        SchemaV13.models.filter { $0 != iOSBox.BookVolume.self } + [BookVolume.self]
+        SchemaV13.models.filter { $0 != HistoricalStoreModels.BookVolume.self } + [BookVolume.self]
     }
 
     @Model final class BookVolume {
@@ -34,25 +34,48 @@ enum ManuscriptBridgeSchema: VersionedSchema {
 enum SchemaV13: VersionedSchema {
     static let versionIdentifier = Schema.Version(13, 0, 0)
     static var models: [any PersistentModel.Type] {
-        [ProviderConfig.self, AssistantPreset.self, Conversation.self, ChatMessage.self,
-         RequestRecord.self, PersonalMemory.self, BookVolume.self, PersonaProfile.self,
-         ShelfReadingState.self, ReadingAnnotation.self, PracticeMeterRecord.self]
+        typealias H = HistoricalStoreModels
+        return [H.ProviderConfig.self, H.AssistantPreset.self, H.Conversation.self, H.ChatMessage.self,
+                H.RequestRecord.self, H.PersonalMemory.self, H.BookVolume.self, H.PersonaProfile.self,
+                H.ShelfReadingState.self, H.ReadingAnnotation.self, H.PracticeMeterRecord.self]
     }
 }
 
 enum SchemaV14: VersionedSchema {
     static let versionIdentifier = Schema.Version(14, 0, 0)
-    static var models: [any PersistentModel.Type] { SchemaV13.models + [PendingConversationDeletion.self] }
+    static var models: [any PersistentModel.Type] { SchemaV13.models + [HistoricalStoreModels.PendingConversationDeletion.self] }
 }
 
 enum SchemaV15: VersionedSchema {
     static let versionIdentifier = Schema.Version(15, 0, 0)
-    static var models: [any PersistentModel.Type] { SchemaV14.models + [PendingMemoryDeletion.self] }
+    static var models: [any PersistentModel.Type] { SchemaV14.models + [HistoricalStoreModels.PendingMemoryDeletion.self] }
+}
+
+/// Historical V16 and the current live model share one on-disk layout.
+enum SchemaV16: VersionedSchema {
+    static let versionIdentifier = Schema.Version(16, 0, 0)
+    static var models: [any PersistentModel.Type] {
+        SchemaV15.models + [HistoricalStoreModels.PendingSyncEntityDeletion.self, HistoricalStoreModels.PendingProviderActivation.self]
+    }
 }
 
 enum CurrentSchema: VersionedSchema {
-    static let versionIdentifier = Schema.Version(16, 0, 0)
-    static var models: [any PersistentModel.Type] { SchemaV15.models + [PendingSyncEntityDeletion.self, PendingProviderActivation.self] }
+    static let versionIdentifier = SchemaV16.versionIdentifier
+    static var coreModels: [any PersistentModel.Type] {
+        [ProviderConfig.self, AssistantPreset.self, Conversation.self, ChatMessage.self,
+         RequestRecord.self, PersonalMemory.self, BookVolume.self, PersonaProfile.self,
+         ShelfReadingState.self, ReadingAnnotation.self, PracticeMeterRecord.self]
+    }
+    static var models: [any PersistentModel.Type] {
+        coreModels + [PendingConversationDeletion.self, PendingMemoryDeletion.self, PendingSyncEntityDeletion.self, PendingProviderActivation.self]
+    }
+}
+
+enum StoreMigrationPlan: SchemaMigrationPlan {
+    static var schemas: [any VersionedSchema.Type] { [SchemaV13.self, SchemaV14.self, SchemaV15.self, CurrentSchema.self] }
+    static var stages: [MigrationStage] {
+        zip(schemas, schemas.dropFirst()).map { .lightweight(fromVersion: $0.0, toVersion: $0.1) }
+    }
 }
 
 enum LegacyStoreMigration {
@@ -60,18 +83,18 @@ enum LegacyStoreMigration {
         case unsupportedLayout, readOnlyStore, conversion(Error)
     }
 
-    static func prepareIfNeeded(_ configuration: ModelConfiguration) throws {
-        guard !configuration.isStoredInMemoryOnly, FileManager.default.fileExists(atPath: configuration.url.path) else { return }
+    static func prepareIfNeeded(_ configuration: ModelConfiguration) throws -> (any SchemaMigrationPlan.Type)? {
+        guard !configuration.isStoredInMemoryOnly, FileManager.default.fileExists(atPath: configuration.url.path) else { return StoreMigrationPlan.self }
         let metadata = try NSPersistentStoreCoordinator.metadataForPersistentStore(ofType: NSSQLiteStoreType, at: configuration.url)
         let versions = metadata[NSStoreModelVersionIdentifiersKey] as? [String]
-        if versions == [CurrentSchema.versionIdentifier.description] ||
-            versions == [SchemaV15.versionIdentifier.description] ||
-            versions == [SchemaV14.versionIdentifier.description] || versions == [SchemaV13.versionIdentifier.description] { return }
+        if let versions, versions.count == 1, StoreMigrationPlan.schemas.contains(where: { $0.versionIdentifier.description == versions[0] }) {
+            return StoreMigrationPlan.self
+        }
         if versions == ["1.0.0"],
            let entities = metadata[NSStoreModelVersionHashesKey] as? [String: Data],
            entities["BookVolume"] != nil, entities["PracticeMeterRecord"] != nil {
             // Both CAS releases used 1.0.0. The original four-entity V1 had no books.
-            return
+            return nil
         }
         let manuscriptVersions = ["9.0.0", "10.0.0", "11.0.0", ManuscriptBridgeSchema.versionIdentifier.description]
         guard let versions, versions.count == 1, manuscriptVersions.contains(versions[0]) else {
@@ -79,7 +102,9 @@ enum LegacyStoreMigration {
         }
         guard configuration.allowsSave else { throw Failure.readOnlyStore }
         do {
+            try Data().write(to: summaryMarker(for: configuration.url), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             try autoreleasepool { try convert(using: configuration) }
+            return nil
         } catch {
             throw Failure.conversion(error)
         }
@@ -99,7 +124,7 @@ enum LegacyStoreMigration {
             try context.save()
         }
         var processedMessages = 0
-        try context.enumerate(FetchDescriptor<ChatMessage>(), batchSize: 32, allowEscapingMutations: true) { message in
+        try context.enumerate(FetchDescriptor<HistoricalStoreModels.ChatMessage>(), batchSize: 32, allowEscapingMutations: true) { message in
             if !message.attachmentsData.isEmpty {
                 let attachments = try decoder.decode([MessageAttachment].self, from: message.attachmentsData)
                 let references = try attachments.map { try $0.externalized(into: .shared) }
@@ -115,9 +140,22 @@ enum LegacyStoreMigration {
             if processedMessages.isMultiple(of: 32) { try context.save() }
         }
         try context.save()
+    }
+
+    private static func summaryMarker(for store: URL) -> URL { store.appendingPathExtension("rebuild-summaries") }
+
+    /// Use live conversation logic after the manuscript conversion has committed. The
+    /// marker makes a failure between opening the latest model and rebuilding resumable.
+    static func completeIfNeeded(in container: ModelContainer, configuration: ModelConfiguration) throws {
+        guard !configuration.isStoredInMemoryOnly else { return }
+        let marker = summaryMarker(for: configuration.url)
+        do { _ = try marker.resourceValues(forKeys: [.isRegularFileKey]) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { return }
+        let context = ModelContext(container)
         try context.enumerate(FetchDescriptor<Conversation>(), batchSize: 32, allowEscapingMutations: true) {
             $0.recomputeSummary()
         }
         try context.save()
+        try FileManager.default.removeItem(at: marker)
     }
 }

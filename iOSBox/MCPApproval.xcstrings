@@ -1,0 +1,176 @@
+{
+  "sourceLanguage": "zh-Hans",
+  "strings": {
+    "MCP 工具参数不是有效的 JSON 对象，未发送请求。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The MCP tool arguments must be a valid JSON object. No request was sent."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The MCP tool arguments must be a valid JSON object. No request was sent."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP ツールの引数が有効な JSON オブジェクトではありません。リクエストは送信されませんでした。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP 工具参数不是有效的 JSON 对象，未发送请求。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP 工具參數不是有效的 JSON 物件，未傳送請求。"
+          }
+        }
+      }
+    },
+    "参数预览（已截断）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Arguments preview (truncated)"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Arguments preview (truncated)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "引数のプレビュー（一部のみ）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "参数预览（已截断）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "參數預覽（已截斷）"
+          }
+        }
+      }
+    },
+    "查看完整参数": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View full arguments"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View full arguments"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "すべての引数を表示"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看完整参数"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看完整參數"
+          }
+        }
+      }
+    },
+    "查看完整参数至最后一页后可放行，也可直接拒绝。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review the full arguments through the last page to allow this call, or decline now."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review the full arguments through the last page to allow this call, or decline now."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "許可するには引数を最後のページまで確認してください。今すぐ拒否することもできます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看完整参数至最后一页后可放行，也可直接拒绝。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看完整參數至最後一頁後可放行，也可直接拒絕。"
+          }
+        }
+      }
+    },
+    "确认时可核对工具名、接收地址和实际发送的参数。长参数需展开并逐页查看。若选择信任此工具，本对话后续调用同一地址的同一工具时不再询问。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check the tool name, destination, and arguments before approving. Expand long arguments and review every page. Trusting a tool allows later calls to the same tool at the same address during this chat."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check the tool name, destination, and arguments before approving. Expand long arguments and review every page. Trusting a tool allows later calls to the same tool at the same address during this chat."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "承認前にツール名、送信先、送信する引数を確認できます。長い引数は展開して全ページを確認します。このツールを信頼すると、この会話では同じアドレスの同じツールを再び使うときに確認を省略します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认时可核对工具名、接收地址和实际发送的参数。长参数需展开并逐页查看。若选择信任此工具，本对话后续调用同一地址的同一工具时不再询问。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核准前可核對工具名稱、接收位址及實際傳送的參數。較長的參數須展開逐頁查看。若信任此工具，本次對話後續呼叫同一位址的同一工具時將不再詢問。"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

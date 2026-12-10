@@ -39,7 +39,7 @@ extension ChatDetailView {
 
         let rows = timelineRows(items, snapshot: snapshot)
         return ScrollViewReader { proxy in
-            let timeline = AnyView(ZStack(alignment: .bottomTrailing) {
+            let timeline = ZStack(alignment: .bottomTrailing) {
                 ScrollView {
                     LazyVStack(spacing: 18) {
                         if hiddenEarlier > 0, let edge = items.first, let id = edge.firstMessageID {
@@ -109,6 +109,13 @@ extension ChatDetailView {
                         timelineReadingPosition.messageID = first.firstMessageID
                     }
                 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { old, new in
+                    guard old > 0, new > 0, abs(old - new) > 1,
+                          !isPinnedToBottom, !isUserScrolling,
+                          let id = timelineReadingPosition.messageID,
+                          let focus = snapshot.searchFocus(for: id) else { return }
+                    proxy.scrollTo(focus.anchorID, anchor: .top)
+                }
                 .onScrollGeometryChange(for: Bool.self) { geometry in
                     geometry.visibleRect.maxY >= geometry.contentSize.height - 4
                 } action: { _, nearBottom in
@@ -167,14 +174,17 @@ extension ChatDetailView {
                     pendingScrollMessageID = nil
                 }
 
-                if voice == nil && promptMilestones.count >= 3 {
-                    ChatTopicScrubberView(milestones: promptMilestones, openDirectory: { presentSheet(.questionDirectory) }) { targetMessageID in
-                        timelineReadingPosition.messageID = targetMessageID
-                        isPinnedToBottom = false
-                        pendingScrollMessageID = targetMessageID
-                    }
-                    .frame(maxHeight: .infinity, alignment: .center)
-                    .padding(.trailing, 2)
+                if voice == nil && !inputFocused && promptMilestones.count >= 3 {
+                    ChatTopicScrubberOverlay(
+                        milestones: promptMilestones,
+                        hidesWhenAdjacentToVerticalToolbar: hasInlineBook && readingSplitLayout == .split,
+                        openDirectory: { presentSheet(.questionDirectory) },
+                        onSelectMilestone: { targetMessageID in
+                            timelineReadingPosition.messageID = targetMessageID
+                            isPinnedToBottom = false
+                            pendingScrollMessageID = targetMessageID
+                        }
+                    )
                 }
 
                 if !isPinnedToBottom && !items.isEmpty {
@@ -211,10 +221,10 @@ extension ChatDetailView {
                     .padding(.trailing, DS.Spacing.lg)
                     .padding(.bottom, 14)
                 }
-            })
+            }
             if voice != nil {
                 timeline
-            } else if usesPhoneWorkspace {
+            } else if usesPhoneWorkspace && horizontalSizeClass != .regular {
                 VStack(spacing: 0) {
                     timeline
                     timelineFooter
@@ -497,7 +507,7 @@ extension ChatDetailView {
     func quickSuggestionButton(_ prompt: String) -> some View {
         Button {
             draft.text = prompt
-            draft.save()
+            draft.flushForTransition()
             inputFocused = true
         } label: {
             HStack(spacing: DS.Spacing.sm) {
@@ -591,5 +601,53 @@ struct StreamingAutoScroller: View {
                 if !enabled { trailingTask?.cancel() }
             }
             .onDisappear { trailingTask?.cancel() }
+    }
+}
+
+private struct ChatTopicScrubberOverlay: View {
+    let milestones: [ChatTopicScrubberView.PromptMilestone]
+    let hidesWhenAdjacentToVerticalToolbar: Bool
+    let openDirectory: () -> Void
+    let onSelectMilestone: (UUID) -> Void
+
+    var body: some View {
+        if #available(iOS 27.1, *) {
+            VerticalToolbarAwareScrubberOverlay(
+                milestones: milestones,
+                hidesWhenAdjacentToVerticalToolbar: hidesWhenAdjacentToVerticalToolbar,
+                openDirectory: openDirectory,
+                onSelectMilestone: onSelectMilestone
+            )
+        } else {
+            ChatTopicScrubberView(
+                milestones: milestones,
+                openDirectory: openDirectory,
+                onSelectMilestone: onSelectMilestone
+            )
+            .frame(maxHeight: .infinity, alignment: .center)
+            .padding(.trailing, 2)
+        }
+    }
+}
+
+@available(iOS 27.1, *)
+private struct VerticalToolbarAwareScrubberOverlay: View {
+    @Environment(\.toolbarVerticalEdge) private var toolbarVerticalEdge
+    let milestones: [ChatTopicScrubberView.PromptMilestone]
+    let hidesWhenAdjacentToVerticalToolbar: Bool
+    let openDirectory: () -> Void
+    let onSelectMilestone: (UUID) -> Void
+
+    var body: some View {
+        let adjacentToTrailingToolbar = toolbarVerticalEdge == .trailing
+        if !(adjacentToTrailingToolbar && hidesWhenAdjacentToVerticalToolbar) {
+            ChatTopicScrubberView(
+                milestones: milestones,
+                openDirectory: openDirectory,
+                onSelectMilestone: onSelectMilestone
+            )
+            .frame(maxHeight: .infinity, alignment: .center)
+            .padding(.trailing, adjacentToTrailingToolbar ? 10 : 2)
+        }
     }
 }

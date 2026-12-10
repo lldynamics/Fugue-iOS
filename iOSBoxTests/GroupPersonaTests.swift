@@ -43,6 +43,38 @@ final class GroupPersonaTests: XCTestCase {
         return (chat, provider)
     }
 
+    func testPlainBackupRedactsPersonaMaterialURLsWithoutRemovingText() throws {
+        let store = try container()
+        let (chat, _) = try makeChat(store.mainContext)
+        var member = chat.groupMembers[0]
+        member.persona?.materials[0].url = URL(string: "https://example.org/private/article?token=fixture")
+        chat.assistanceSettings.groupMembers[0] = member
+        var archive = try BackupService.makeArchive(context: store.mainContext)
+        archive.personaProfiles = [member]
+
+        archive.removePrivateSubscriptionURLs()
+
+        let profileMaterial = try XCTUnwrap(archive.personaProfiles?.first?.persona?.materials.first)
+        let roomMaterial = try XCTUnwrap(archive.conversations.first?.assistanceSettings?.groupMembers.first?.persona?.materials.first)
+        XCTAssertNil(profileMaterial.url)
+        XCTAssertNil(roomMaterial.url)
+        XCTAssertEqual(profileMaterial.text, member.persona?.materials.first?.text)
+        XCTAssertEqual(roomMaterial.text, member.persona?.materials.first?.text)
+        let redacted = try XCTUnwrap(archive.conversations.first?.assistanceSettings?.groupMembers.first)
+        XCTAssertEqual(redacted.preservingRedactedFeedAddresses(from: member).persona?.materials.first?.url,
+                       member.persona?.materials.first?.url)
+        var intentionallyRemoved = member
+        intentionallyRemoved.persona?.materials[0].url = nil
+        intentionallyRemoved.persona?.materials[0].urlRedacted = nil
+        XCTAssertNil(intentionallyRemoved.preservingRedactedFeedAddresses(from: member).persona?.materials.first?.url)
+
+        archive.personaProfiles = nil
+        archive.conversations[0].updatedAt = chat.updatedAt.addingTimeInterval(60)
+        archive.conversations[0].assistanceSettings?.groupMembers[0].name = "Updated"
+        _ = try BackupService.apply(.full(archive), to: store.mainContext)
+        XCTAssertEqual(chat.groupMembers[0].persona?.materials.first?.url, member.persona?.materials.first?.url)
+    }
+
     func testChatImportSeparatesSimilarNamesAndSupportsStructuredExports() throws {
         let text = """
         [09:30] 阿青：你好
@@ -135,6 +167,41 @@ final class GroupPersonaTests: XCTestCase {
         let deadline = ContinuousClock.now + .seconds(5)
         while engine.sessions.isGenerating(in: id), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(15)) }
         XCTAssertFalse(engine.sessions.isGenerating(in: id))
+    }
+
+    func testMixedFeedDatesSortStablyWithoutLosingUndatedEntries() async throws {
+        let source = [("u1", ""), ("old", "2025-01-10T00:00:00Z"),
+                      ("tieA", "2025-01-12T00:00:00Z"), ("u2", "not-a-date"),
+                      ("new", "2025-02-01T00:00:00Z"), ("tieB", "2025-01-12T00:00:00Z")]
+        let entries = source.map { id, date in
+            "<entry><title>\(id)</title><link href='/\(id)'/><published>\(date)</published></entry>"
+        }.joined()
+        let fixture = FeedFixture(["<feed>\(entries)</feed>"])
+        let reader = PersonaFeedReader(fetch: { try await fixture.fetch($0) })
+        let result = try await reader.blogEntries(at: XCTUnwrap(URL(string: address)))
+        XCTAssertEqual(result.items.map(\.title), ["new", "tieA", "tieB", "old", "u1", "u2"])
+    }
+
+    func testFeedSelectionRevealsAllParsedItemsLocallyButNeverExceedsParserCap() async throws {
+        let cap = SubscriptionFeedParser.maximumParsedItems
+        let rows = (0..<(cap + 5)).map {
+            "<item><title>\($0)</title><link>https://blog.example.org/post/\($0)</link></item>"
+        }.joined()
+        let fixture = FeedFixture(["<rss><channel>\(rows)</channel></rss>"])
+        let reader = PersonaFeedReader(fetch: { try await fixture.fetch($0) })
+        let result = try await reader.blogEntries(at: XCTUnwrap(URL(string: address)))
+        XCTAssertEqual(result.items.count, cap)
+        var picker = PersonaFeedSelection(items: result.items)
+        XCTAssertEqual(picker.visibleItems.count, 20)
+        XCTAssertTrue(picker.hasMore)
+        for _ in 0..<cap { picker.showMore() }
+        XCTAssertFalse(picker.hasMore)
+        XCTAssertEqual(picker.visibleItems.map(\.title), (0..<cap).map { String($0) })
+        let sent = await fixture.sent
+        XCTAssertEqual(sent.count, 1)
+        let freshPicker = PersonaFeedSelection(items: Array(result.items.prefix(3)))
+        XCTAssertEqual(freshPicker.visibleItems.count, 3)
+        XCTAssertFalse(freshPicker.hasMore)
     }
 
     func testRSSDiscoveryAndAtomRelativeLinksKeepOriginalAttribution() async throws {

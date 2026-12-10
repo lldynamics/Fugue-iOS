@@ -7,7 +7,7 @@ struct VoiceSettingsView: View {
 
     static func compatibleTranscriptionProviders(from providers: [ProviderConfig]) -> [ProviderConfig] {
         providers.filter {
-            !$0.isDeleted && $0.isEnabled && ($0.protocolType == .openAICompatible || $0.protocolType == .openAIResponses) && $0.hasConfiguredChatAPI
+            !$0.usesChatGPTPlan && !$0.isDeleted && $0.isEnabled && ($0.protocolType == .openAICompatible || $0.protocolType == .openAIResponses) && $0.hasConfiguredChatAPI
         }
     }
 

@@ -1,6 +1,7 @@
 import Foundation
 import SwiftData
 import Testing
+import UniformTypeIdentifiers
 @testable import iOSBox
 
 @Suite("iPad Multi-Window Coordinator & Payloads")
@@ -179,6 +180,24 @@ struct MultiWindowCoordinatorTests {
         #expect(CrossWindowDragPayload.decodeEnvelope(from: foreignJSON) == nil)
     }
 
+    @Test("Structured cross-window drops never load foreign JSON")
+    func crossWindowDragUsesOnlyLocalCapability() async {
+        let reply = CrossWindowDragPayload.quotedReply(text: "A reviewed quote", speaker: "Assistant")
+        let local = reply.makeItemProvider()
+        #expect(CrossWindowDragPayload.hasLocalPayload(from: local))
+        #expect(await CrossWindowDragPayload.loadIfPresent(from: local) == reply)
+
+        let foreign = NSItemProvider()
+        foreign.suggestedName = "fugue-drag-\(UUID().uuidString)"
+        foreign.registerDataRepresentation(forTypeIdentifier: UTType.json.identifier, visibility: .all) { completion in
+            Issue.record("Foreign JSON must not be loaded")
+            completion(Data(), nil)
+            return nil
+        }
+        #expect(!CrossWindowDragPayload.hasLocalPayload(from: foreign))
+        #expect(await CrossWindowDragPayload.loadIfPresent(from: foreign) == nil)
+    }
+
     @Test("Scene activity attaches stable targetContentIdentifier for deduplication")
     func sceneActivityTargetContentIdentifiers() {
         let convID = UUID()
@@ -191,6 +210,17 @@ struct MultiWindowCoordinatorTests {
 
         let spaceActivity = WorkspaceNavigation.makeSceneActivity(padSpace: .bookshelf, title: "Shelf")
         #expect(spaceActivity.targetContentIdentifier == SceneContentTarget.padSpace(.bookshelf))
+    }
+
+    @Test("Settings search finds the same provider tools and sync destinations on both devices")
+    func settingsDirectorySearchesSharedCatalog() {
+        let s3 = SettingsDirectory(providers: [], searchText: " R2 ")
+        #expect(s3.securityItems.map(\.destination) == [.s3Sync])
+        #expect(s3.hasAnyDirectorySearchMatches)
+        let tools = SettingsDirectory(providers: [], searchText: "MCP")
+        #expect(tools.usageAndNetworkItems.map(\.destination) == [.mcpServers])
+        let missing = SettingsDirectory(providers: [], searchText: "unmatched-fixture")
+        #expect(!missing.hasAnyDirectorySearchMatches)
     }
 
     @Test("PadSettingsSplitView.Destination storage keys roundtrip cleanly")

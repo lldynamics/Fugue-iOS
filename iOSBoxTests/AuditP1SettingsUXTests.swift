@@ -5,13 +5,13 @@ import UIKit
 @testable import iOSBox
 
 private final class AuditTavilyMockURLProtocol: URLProtocol {
-    nonisolated(unsafe) static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
+    static let handler = MockHTTPHandler()
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        guard let handler = Self.handler else {
+        guard let handler = Self.handler.value else {
             client?.urlProtocol(self, didFailWithError: URLError(.unknown))
             return
         }
@@ -96,7 +96,7 @@ struct AuditP1SettingsUXTests {
         let testAccount = "test/audit-p1-tavily/\(UUID().uuidString)"
         let manager = SearchSettingsKeyManager(account: testAccount)
         defer {
-            AuditTavilyMockURLProtocol.handler = nil
+            AuditTavilyMockURLProtocol.handler.value = nil
             KeychainService.shared.deleteSecret(account: testAccount)
         }
 
@@ -105,7 +105,7 @@ struct AuditP1SettingsUXTests {
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
 
-        AuditTavilyMockURLProtocol.handler = { request in
+        AuditTavilyMockURLProtocol.handler.value = { request in
             let auth = request.value(forHTTPHeaderField: "Authorization") ?? ""
             if auth == "Bearer tvly-saved-valid" || auth == "Bearer tvly-temp-candidate" {
                 let body = #"{"results":[{"title":"Swift","url":"https://swift.org/documentation","content":"Swift language overview."}],"usage":{"credits":1}}"#

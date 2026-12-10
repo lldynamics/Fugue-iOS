@@ -291,6 +291,14 @@ struct WebDAVSyncView: View {
                 .disabled(!canSyncEncrypted || activeBusy || !PersistenceController.canCommitUserData(in: modelContext))
 
                 DisclosureGroup("高级同步操作", isExpanded: $showAdvancedSync) {
+                    let checkpoint = try? coordinator.trustedSnapshotCode(serverURL: draft.normalizedServerURL,
+                                                                          remotePath: draft.normalizedRemotePath,
+                                                                          username: draft.normalizedUsername)
+                    IncrementalSyncButton {
+                        Task { await runSmartBidirectionalSync(pushVerification: .incremental) }
+                    }
+                    .disabled(checkpoint == nil || !canSyncEncrypted || activeBusy || !PersistenceController.canCommitUserData(in: modelContext))
+
                     Button {
                         Task { await runCheckRemoteStatus() }
                     } label: {
@@ -315,9 +323,7 @@ struct WebDAVSyncView: View {
                     TextField("可信设备的快照校验码（新设备首次配对）", text: $enteredSnapshotCode)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    if let code = try? coordinator.trustedSnapshotCode(serverURL: savedDraft.normalizedServerURL,
-                                                                       remotePath: savedDraft.normalizedRemotePath,
-                                                                       username: savedDraft.normalizedUsername) {
+                    if let code = checkpoint {
                         HStack(spacing: 8) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("本机快照校验码")
@@ -600,7 +606,7 @@ struct WebDAVSyncView: View {
         }
     }
 
-    private func runSmartBidirectionalSync() async {
+    private func runSmartBidirectionalSync(pushVerification: CloudSyncPushVerification = .strict) async {
         guard saveConfig() else { return }
         statusMessage = nil
         let trimmedCode = enteredSnapshotCode.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -609,10 +615,11 @@ struct WebDAVSyncView: View {
             if !statusIsError { enteredSnapshotCode = "" }
             return
         }
-        await coordinator.syncIfNeeded(trigger: .manualSmart, context: modelContext, preferences: preferences)
+        await coordinator.syncIfNeeded(trigger: .manualSmart, context: modelContext, preferences: preferences,
+                                       pushVerification: pushVerification)
         if let err = coordinator.lastSyncError, !err.isEmpty {
             setStatus(err, isError: true)
-            if err == WebDAVSyncError.snapshotTrustRequired.localizedDescription {
+            if err == CloudSyncError.snapshotTrustRequired.localizedDescription {
                 DS.Motion.withAccessibleAnimation(.easeInOut(duration: 0.2)) { showAdvancedSync = true }
             }
         } else {
@@ -647,7 +654,7 @@ struct WebDAVSyncView: View {
                 let raw = enteredSnapshotCode.trimmingCharacters(in: .whitespacesAndNewlines)
                 let trustedSnapshot = UUID(uuidString: raw)
                 if !allowLegacyRecovery, !raw.isEmpty, trustedSnapshot == nil {
-                    throw WebDAVSyncError.snapshotTrustRequired
+                    throw CloudSyncError.snapshotTrustRequired
                 }
                 let summary = try await coordinator.forceDownloadAndMerge(
                     serverURL: preferences.webDAVServerURL,

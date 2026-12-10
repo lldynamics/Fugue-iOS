@@ -579,7 +579,7 @@ final class DataLifecycleRegressionTests: XCTestCase {
         _ = try BackupService.apply(BackupService.decode(BackupService.encode(old)), to: target.mainContext, knowledgeStore: restored)
         XCTAssertEqual(try restored.memoryCollections().count, 1)
         let deleted = SyncTombstoneStore(fileURL: nil)
-        deleted.recordDeletion(kind: .memory, id: item.id, at: Date(timeIntervalSinceNow: 1))
+        try deleted.recordDeletion(kind: .memory, id: item.id, at: Date(timeIntervalSinceNow: 1))
         _ = try BackupService.apply(.full(cloud), to: target.mainContext, knowledgeStore: restored, tombstonePolicy: .enforce(deleted))
         XCTAssertEqual(try target.mainContext.fetchCount(FetchDescriptor<PersonalMemory>()), 0)
         XCTAssertEqual(try restored.memoryCollections().first?.memoryIDs, [])

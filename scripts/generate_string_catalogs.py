@@ -108,26 +108,60 @@ def specifiers_compatible(source: str, translation: str) -> bool:
     return src_map == dst_map and src_pct == dst_pct and src_tok == dst_tok
 
 
-def extract_keys_from_intermediates(root: pathlib.Path) -> list[str]:
+def extract_tables_from_intermediates(root: pathlib.Path) -> dict[str, set[str]]:
     """Scan shipped targets' .stringsdata files under a DerivedData or Intermediates path."""
-    keys = set()
+    tables = {}
     matched_files = 0
     for sd in root.rglob("*.stringsdata"):
-        parts = set(sd.parts)
-        if not any(target in parts for target in SHIPPED_TARGET_BUILDS):
+        target = next((part for part in reversed(sd.parts) if part.endswith(".build")), None)
+        if target not in SHIPPED_TARGET_BUILDS:
             continue
         matched_files += 1
         data = json.loads(sd.read_text(encoding="utf-8"))
-        for entry in data.get("tables", {}).get("Localizable", []):
-            key = entry.get("key")
-            if key is not None:
-                keys.add(key)
+        for table, entries in data.get("tables", {}).items():
+            keys = tables.setdefault(table, set())
+            keys.update(entry["key"] for entry in entries if "key" in entry)
     if matched_files == 0:
         raise RuntimeError(
             f"No shipped target .stringsdata files found under {root} "
             f"(expected one of {', '.join(SHIPPED_TARGET_BUILDS)})"
         )
-    return sorted(keys)
+    return tables
+
+
+def validate_feature_catalogs(root, compiled_tables, target_langs):
+    """Feature-specific .xcstrings are maintained directly, including their translations."""
+    generated = {"Localizable", "AppShortcuts", "InfoPlist"}
+    tables = {p.stem for p in root.glob("*.xcstrings")} - generated
+    if compiled_tables is not None:
+        tables.update(compiled_tables.keys() - generated)
+    problems = []
+    for table in sorted(tables):
+        path = root / f"{table}.xcstrings"
+        if not path.is_file():
+            problems.append(f"Missing catalog: {path}")
+            continue
+        catalog = json.loads(path.read_text(encoding="utf-8"))
+        strings = catalog["strings"]
+        if catalog.get("sourceLanguage") != "zh-Hans":
+            problems.append(f"{table}: expected zh-Hans source language")
+        if compiled_tables is not None:
+            compiled = compiled_tables.get(table, set())
+            for key in sorted(compiled - strings.keys()):
+                problems.append(f"{table}: missing compiled key {key!r}")
+            for key in sorted(strings.keys() - compiled):
+                problems.append(f"{table}: stale key {key!r}")
+        for key, entry in strings.items():
+            for lang in ["zh-Hans", *target_langs]:
+                unit = entry.get("localizations", {}).get(lang, {}).get("stringUnit", {})
+                value = unit.get("value")
+                if not value or unit.get("state") != "translated":
+                    problems.append(f"{table}[{lang}]: missing translation for {key!r}")
+                elif not specifiers_compatible(key, value) or (lang == "zh-Hans" and key != value):
+                    problems.append(f"{table}[{lang}]: source or format mismatch for {key!r}")
+                elif lang in ("en", "en-US") and HAN.search(value):
+                    problems.append(f"{table}[{lang}]: untranslated characters in {key!r}")
+    return problems
 
 
 def load_language_pack(l10n_dir: pathlib.Path, lang: str, seen=None) -> dict:
@@ -313,14 +347,18 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
 
+    if args.verify_synced and not args.extract_from:
+        parser.error("--verify-synced requires --extract-from to verify every compiled table")
     if args.prune_unused and not args.extract_from:
         parser.error("--prune-unused requires --extract-from so only compiled keys are used as the source of truth")
 
     root = args.root or (pathlib.Path(args.positional_root) if args.positional_root else repo_root / "iOSBox")
     keys_path = args.keys or (pathlib.Path(args.positional_keys) if args.positional_keys else None)
 
+    compiled_tables = None
     if args.extract_from:
-        keys = extract_keys_from_intermediates(args.extract_from)
+        compiled_tables = extract_tables_from_intermediates(args.extract_from)
+        keys = sorted(compiled_tables["Localizable"])
     elif keys_path:
         keys = json.loads(keys_path.read_text(encoding="utf-8"))
     else:
@@ -342,6 +380,12 @@ def main(argv=None):
     app_shortcuts, sc_problems = build_app_shortcuts_catalog(zh_hans, packs)
 
     all_problems = loc_problems + info_problems + sc_problems
+    all_problems.extend(validate_feature_catalogs(root, compiled_tables, target_langs))
+    if compiled_tables is not None and set(app_shortcuts["strings"]) != compiled_tables.get("AppShortcuts", set()):
+        all_problems.append("AppShortcuts.xcstrings keys differ from the compiled shortcut phrases")
+    if args.verify_synced and not args.prune_unused:
+        for lang, unused in unused_by_lang.items():
+            all_problems.append(f"[{lang}]: {len(unused)} unused translation(s): {unused[:5]}")
     if args.verify_synced or args.check:
         all_problems.extend(
             verify_pbxproj_known_regions(
@@ -412,7 +456,8 @@ def main(argv=None):
         print(
             f"SYNCED OK: {len(localizable['strings'])} localizable, "
             f"{len(info_plist['strings'])} infoPlist, "
-            f"{len(app_shortcuts['strings'])} appShortcuts across zh-Hans, {', '.join(target_langs)}"
+            f"{len(app_shortcuts['strings'])} appShortcuts, and "
+            f"{len(list(root.glob('*.xcstrings'))) - len(outputs)} feature tables across zh-Hans, {', '.join(target_langs)}"
         )
         return
 

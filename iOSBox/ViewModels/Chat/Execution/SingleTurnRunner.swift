@@ -119,16 +119,19 @@ enum SingleTurnRunner {
 
         slotState.configureHandlers(
             checkpointHandler: { [weak message] content, reasoning, thinkingMs in
-                guard let message, ChatExecutionUtilities.isAlive(message) else { return }
+                guard let message, let context = message.modelContext, !message.isDeleted, message.isStreaming else {
+                    throw CancellationError()
+                }
                 message.content = content
                 message.reasoningContent = reasoning
                 if let thinkingMs, message.thinkingDurationMs == nil { message.thinkingDurationMs = thinkingMs }
-                try? message.modelContext?.save()
+                try context.save()
             },
             liveActivityHandler: { stagedContent, isReasoning in
                 LiveActivityCoordinator.shared.update(
                     conversationID: conversationID,
                     phaseText: isReasoning ? String(localized: "深度思考中…") : String(localized: "正在生成…"),
+                    phase: isReasoning ? .thinking : .generating,
                     previewSnippet: isReasoning ? nil : stagedContent
                 )
             }

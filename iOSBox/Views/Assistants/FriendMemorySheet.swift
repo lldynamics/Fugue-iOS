@@ -429,6 +429,19 @@ struct FriendMemorySheet: View {
             errorMessage = LLMError.unavailableModel.localizedDescription
             return
         }
+        let recipient = AppCompliance.recipient(provider: provider.name, model: target.modelDisplayName, baseURL: provider.baseURL)
+        let approved = AutomaticAIRecipientPlan.Entry(
+            purpose: .friendMemory, friendKey: subject.friendKey, targetID: target.id,
+            recipient: recipient, connection: AutomaticAIRecipientPlan.Entry.connectionIdentity(for: provider),
+            requiresConsent: true
+        )
+        let validate = provider.transmissionCheck(for: target.modelID)
+        let isCurrent: () -> Bool = { [weak conversation] in
+            guard let conversation, !conversation.isDeleted,
+                  SendTargetPlanner.resolveFriendTarget(for: subject, in: conversation, providers: providers) == target,
+                  AutomaticAIRecipientPlan.Entry.connectionIdentity(for: provider) == approved.connection else { return false }
+            return (try? validate()) != nil
+        }
         let runExtraction: () -> Void = {
             Task { @MainActor in
                 do {
@@ -437,7 +450,8 @@ struct FriendMemorySheet: View {
                         in: conversation,
                         providers: providers,
                         context: modelContext,
-                        store: store
+                        store: store,
+                        manualRecipient: approved
                     )
                     statusBanner = updated
                         ? String(localized: "已根据当前对话更新好友记忆")
@@ -447,22 +461,12 @@ struct FriendMemorySheet: View {
                 }
             }
         }
-        if NetworkLocation.isLocalOrPrivate(baseURL: provider.baseURL) {
-            runExtraction()
-        } else {
-            let recipient = AppCompliance.recipient(
-                provider: provider.name,
-                model: target.modelDisplayName,
-                baseURL: provider.baseURL
-            )
-            consent.perform(
-                recipients: [recipient],
-                isCurrent: { [weak conversation] in
-                    guard let conversation, !conversation.isDeleted else { return false }
-                    return SendTargetPlanner.resolveFriendTarget(for: subject, in: conversation, providers: providers)?.id == target.id
-                },
-                send: runExtraction
-            )
-        }
+        consent.perform(
+            recipients: [recipient],
+            automaticRecipients: [approved.disclosure],
+            automaticScopes: [approved.scope],
+            isCurrent: isCurrent,
+            send: runExtraction
+        )
     }
 }

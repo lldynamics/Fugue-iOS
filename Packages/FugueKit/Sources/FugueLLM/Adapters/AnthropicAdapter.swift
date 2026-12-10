@@ -229,7 +229,7 @@ public enum AnthropicAdapter {
                         )))
                     }
                     if let entry = pendingToolBlocks.removeValue(forKey: index) {
-                        emitToolCall(entry, to: continuation)
+                        try emitToolCall(entry, to: continuation)
                     }
                 }
 
@@ -284,7 +284,7 @@ public enum AnthropicAdapter {
         }
         for index in pendingToolBlocks.keys.sorted() {
             if let entry = pendingToolBlocks.removeValue(forKey: index) {
-                emitToolCall(entry, to: continuation)
+                try emitToolCall(entry, to: continuation)
             }
         }
         if inputTokens != nil || outputTokens != nil {
@@ -298,19 +298,14 @@ public enum AnthropicAdapter {
     private static func emitToolCall(
         _ entry: (id: String, name: String, json: String, initialInput: Any?),
         to continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
-    ) {
+    ) throws {
         let trimmedName = entry.name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty else { return }
         let finalJSON: String
         if !entry.json.isEmpty {
             finalJSON = entry.json
-        } else if let inputObj = entry.initialInput,
-                  JSONSerialization.isValidJSONObject(inputObj),
-                  let data = try? JSONSerialization.data(withJSONObject: inputObj),
-                  data.count <= 64 * 1024 {
-            finalJSON = String(decoding: data, as: UTF8.self)
         } else {
-            finalJSON = "{}"
+            finalJSON = try LLMMessagePreprocessor.toolArgumentsJSON(entry.initialInput)
         }
         let resolvedID = entry.id.isEmpty ? UUID().uuidString : entry.id
         continuation.yield(.toolCall(LLMToolCall(id: resolvedID, name: trimmedName, argumentsJSON: finalJSON)))
@@ -354,14 +349,7 @@ public enum AnthropicAdapter {
                         guard !trimmedName.isEmpty, trimmedName.utf8.count <= 128 else { continue }
                         let rawID = (block["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                         let resolvedID = rawID.isEmpty ? UUID().uuidString : rawID
-                        let finalJSON: String
-                        if let inputObj = block["input"], JSONSerialization.isValidJSONObject(inputObj),
-                           let encoded = try? JSONSerialization.data(withJSONObject: inputObj),
-                           encoded.count <= 64 * 1024 {
-                            finalJSON = String(decoding: encoded, as: UTF8.self)
-                        } else {
-                            finalJSON = "{}"
-                        }
+                        let finalJSON = try LLMMessagePreprocessor.toolArgumentsJSON(block["input"])
                         events.append(.toolCall(LLMToolCall(id: resolvedID, name: trimmedName, argumentsJSON: finalJSON)))
                     }
                 case "web_search_tool_result":

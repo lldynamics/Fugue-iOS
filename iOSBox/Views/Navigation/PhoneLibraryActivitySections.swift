@@ -33,9 +33,7 @@ struct PhoneLibraryContinueReadingCard: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        let total = max(session.book.chapterTitles.count, 1)
-        let chapterIndex = session.chapterIndex ?? 0
-        let progress = Double(min(chapterIndex + 1, total)) / Double(total)
+        let position = BookshelfChapterPosition(savedIndex: session.chapterIndex, count: session.book.chapterTitles.count)
         let spineColor = BookshelfReadingMetrics.coverColor(for: session.book)
         let large = dynamicTypeSize.isAccessibilitySize
 
@@ -73,10 +71,8 @@ struct PhoneLibraryContinueReadingCard: View {
                                 .lineLimit(1)
                         }
 
-                        HStack(spacing: DS.Spacing.xs) {
-                            ProgressView(value: progress)
-                                .tint(spineColor)
-                            Text(verbatim: "\(min(chapterIndex + 1, total))/\(total)")
+                        if let position {
+                            Text("第 \(position.number) 节")
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(DS.Surface.inkSecondary)
                         }
@@ -140,6 +136,7 @@ struct PhoneLibraryBookshelfPreviewSection: View {
     let onPickBookFile: () -> Void
     let onSelectBook: (BookVolume) -> Void
 
+    @Environment(\.horizontalSizeClass) private var widthClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
@@ -200,6 +197,10 @@ struct PhoneLibraryBookshelfPreviewSection: View {
                 }
                 .frame(maxWidth: .infinity)
                 .dsCard(cornerRadius: DS.Radius.lg, fill: DS.Surface.card, padding: DS.Spacing.lg)
+            } else if widthClass == .regular && !dynamicTypeSize.isAccessibilitySize {
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: DS.Spacing.sm) {
+                    ForEach(Array(books.prefix(8))) { shelfPreviewCard($0, fillsColumn: true) }
+                }
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .top, spacing: DS.Spacing.sm) {
@@ -213,8 +214,8 @@ struct PhoneLibraryBookshelfPreviewSection: View {
         }
     }
 
-    private func shelfPreviewCard(_ book: BookVolume) -> some View {
-        let (_, _, progress) = BookshelfReadingMetrics.chapterProgress(for: book, savedChapter: savedChapterMap[book.id])
+    private func shelfPreviewCard(_ book: BookVolume, fillsColumn: Bool = false) -> some View {
+        let position = BookshelfChapterPosition(savedIndex: savedChapterMap[book.id], count: book.chapterTitles.count)
         let spineColor = BookshelfReadingMetrics.coverColor(for: book)
         let cardWidth: CGFloat = dynamicTypeSize.isAccessibilitySize ? 156 : 112
 
@@ -236,11 +237,8 @@ struct PhoneLibraryBookshelfPreviewSection: View {
                     .foregroundStyle(.primary)
                     .lineLimit(1)
 
-                ProgressView(value: progress)
-                    .tint(spineColor)
-
-                if progress > 0 {
-                    Text(verbatim: "\(Int((progress * 100).rounded()))%")
+                if let position {
+                    Text("读至第 \(position.number) 节")
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(DS.Surface.inkSecondary)
                 } else {
@@ -250,11 +248,12 @@ struct PhoneLibraryBookshelfPreviewSection: View {
                         .lineLimit(1)
                 }
             }
-            .frame(width: cardWidth, alignment: .leading)
+            .frame(width: fillsColumn ? nil : cardWidth, alignment: .leading)
+            .frame(maxWidth: fillsColumn ? .infinity : nil, alignment: .leading)
             .dsCard(cornerRadius: DS.Radius.md, fill: DS.Surface.card, padding: DS.Spacing.sm)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(savedChapterMap[book.id] == nil ? Text("开始阅读《\(book.title)》") : Text("继续阅读《\(book.title)》"))
+        .accessibilityLabel(position == nil ? Text("开始阅读《\(book.title)》") : Text("继续阅读《\(book.title)》"))
     }
 }

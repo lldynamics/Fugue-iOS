@@ -2,7 +2,7 @@ import Foundation
 import FugueCore
 import SwiftData
 
-/// Restores provider credentials, search/MCP/S3 secrets, pending provider activations, and
+/// Restores provider credentials, search/MCP secrets, pending provider activations, and
 /// conflicting unsent drafts from a decrypted backup payload after archive merge completes.
 @MainActor
 enum BackupCredentialRestorer {
@@ -141,20 +141,20 @@ enum BackupCredentialRestorer {
 
             if !bundle.isEnabled {
                 if preExistingProviders[id] == nil && provider.isEnabled {
-                    provider.isEnabled = false
+                    provider.setEnabled(false)
                     mutatedProviders = true
                 } else if case .enforce = tombstonePolicy {
                     let incomingUpdated = archivedProvider?.updatedAt
                     let localPriorUpdated = preExistingProviders[id] ?? .distantPast
                     if (incomingUpdated == nil || incomingUpdated! >= localPriorUpdated) && provider.isEnabled {
-                        provider.isEnabled = false
+                        provider.setEnabled(false)
                         if let incomingUpdated { provider.updatedAt = incomingUpdated }
                         mutatedProviders = true
                     }
                 }
             } else if let activation, bundleSucceeded,
                       provider.hasAuthentication || NetworkLocation.isLocalOrPrivate(baseURL: provider.baseURL) {
-                provider.isEnabled = true
+                provider.setEnabled(true)
                 context.delete(activation)
                 mutatedProviders = true
             }
@@ -162,16 +162,17 @@ enum BackupCredentialRestorer {
         if mutatedProviders { try context.save() }
         if case .enforce = tombstonePolicy, isPersistent { SystemIntegration.shared.refresh(context: context) }
         restore(payload.tavilyAPIKey, account: TavilySearchClient.keychainAccount)
-        WebSearchClient.restoreExtraSearchSecrets(payload.extraSearchSecrets)
-        if let incomingSearxng = payload.searxngBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !incomingSearxng.isEmpty,
-           (try? WebSearchClient.validatedSearXNGEndpoint(incomingSearxng)) != nil,
-           AppPreferences.shared.searxngBaseURL.isEmpty {
-            AppPreferences.shared.searxngBaseURL = incomingSearxng
+        if payload.extraSearchSecrets?[WebSearchEngine.searxng.rawValue]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
+           !WebSearchClient.sameSearXNGDestination(payload.searxngBaseURL, WebSearchClient.searxngBaseURL()) {
+            summary.credentialConflicts.append(String(localized: "SearXNG 令牌目标未确认"))
         }
+        WebSearchClient.restoreExtraSearchSecrets(payload.extraSearchSecrets, sourceSearXNG: payload.searxngBaseURL)
+        // Remote destinations require local configuration; a backup must not silently
+        // pair an imported address with a credential already present on this device.
         if isPersistent {
-            MCPServerStore.shared.restoreBearerTokens(payload.mcpBearerTokens, from: payload.archive.mcpServers ?? [])
-            S3SyncCredentialsStore.restoreFromEncryptedBackup(config: payload.s3SyncConfig, secrets: payload.s3SyncSecrets)
+            let mcp = MCPServerStore.shared.restoreBearerTokens(payload.mcpBearerTokens, from: payload.archive.mcpServers ?? [])
+            summary.failedCredentialWrites += mcp.failed
+            if mcp.conflicts > 0 { summary.credentialConflicts.append("MCP") }
         }
         if case .ignore = tombstonePolicy, let drafts = payload.drafts, !drafts.isEmpty {
             let store = draftStore ?? (isPersistent ? ChatDraftStore.shared : nil)

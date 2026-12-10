@@ -115,6 +115,9 @@ extension BackupImportCoordinator {
                 if isBlockedByTombstone(.personaProfile, member.id, nil) { continue }
                 member.bookFriend = checkedProgress(member.bookFriend)
                 var portable = member.portableProfile
+                if let local = linkedProfiles[member.id] {
+                    portable = portable.preservingRedactedFeedAddresses(from: local)
+                }
                 if let existingSaved = savedProfilesByID[member.id] {
                     guard enforcingTombstones, let local = linkedProfiles[member.id]?.portableProfile, local != portable else { continue }
                     if let merged = try SyncProfileBaseline.merged(local, incoming: portable, base: profileBase?.people[member.id]) {
@@ -285,6 +288,7 @@ extension BackupImportCoordinator {
                 sortOrder: p.sortOrder, models: p.models,
                 customHeaders: p.customHeaders.map(BackupArchiveValidator.portableHeader), notes: p.notes, isRestored: true
             )
+            if p.protocolRaw == ChatGPTPlan.protocolMarker { provider.setProtocolRaw(ChatGPTPlan.protocolMarker) }
             if let incomingUpdated = p.updatedAt { provider.updatedAt = incomingUpdated }
             txContext.insert(provider)
             if enforcingTombstones, p.isEnabled, providersAwaitingCredentials.contains(p.id) {

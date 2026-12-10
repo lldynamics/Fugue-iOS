@@ -6,6 +6,7 @@ struct BookReaderHeaderBar: View {
     let hasPage: Bool
     let currentChapterIndex: Int?
     let currentChapterTitle: String?
+    let currentParagraph: Int?
     let chapters: [BookChapterMeta]
     let widthClass: UserInterfaceSizeClass?
     let typeSize: DynamicTypeSize
@@ -20,7 +21,7 @@ struct BookReaderHeaderBar: View {
     let openShelf: (() -> Void)?
     let onOpenCompanion: (() -> Void)?
     let onPopOutToWindow: (() -> Void)?
-    let onSelectChapter: (Int) -> Void
+    let onSelectChapter: @MainActor @Sendable (Int) -> Void
 
     var body: some View {
         HStack {
@@ -150,6 +151,7 @@ struct BookReaderHeaderBar: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 20).padding(.bottom, 8)
                 .accessibilityIdentifier("reading.location")
+                .accessibilityValue(currentParagraph.map { Text("第 \($0 + 1) 段") } ?? Text(verbatim: ""))
         }
         Divider()
     }
@@ -256,7 +258,7 @@ struct BookReaderChaptersPopover: View {
     let currentIdx: Int
     @Binding var chapterSearchQuery: String
     @Binding var isPresented: Bool
-    let onSelectChapter: (Int) -> Void
+    let onSelectChapter: @MainActor @Sendable (Int) -> Void
 
     var body: some View {
         let trimmed = chapterSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -4,6 +4,14 @@ import UIKit
 
 extension EnvironmentValues {
     @Entry var usesPhoneWorkspace = false
+    @Entry var phoneWorkspaceWidth: CGFloat = 0
+    @Entry var phoneHistoryVisible: Binding<Bool>? = nil
+    @Entry var prefersTwoPagePDF = false
+}
+
+struct ChatSidePanelPreference: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
 }
 
 enum PhoneWorkspaceTab: String, CaseIterable {

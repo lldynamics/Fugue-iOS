@@ -34,11 +34,11 @@ final class VoiceInputConverter: @unchecked Sendable {
         return Data(bytes: samples, count: Int(output.frameLength) * 2)
     }
 
-    func tap(_ continuation: AsyncStream<Data>.Continuation, muted: OSAllocatedUnfairLock<Bool>) -> AVAudioNodeTapBlock {
+    func tap(_ continuation: AsyncStream<Data>.Continuation, muted: VoiceCaptureMute) -> AVAudioNodeTapBlock {
         { [self] buffer, _ in
             guard let bytes = convert(buffer) else { return }
             framesReceived.withLock { $0 += bytes.count / 2 }
-            continuation.yield(muted.withLock { $0 } ? Data(repeating: 0, count: bytes.count) : bytes)
+            continuation.yield(muted.muted.load(ordering: .relaxed) ? Data(repeating: 0, count: bytes.count) : bytes)
         }
     }
 }
@@ -103,9 +103,10 @@ final class VoiceAudioPipeline {
     }
 
     private let pcmInput: AsyncStream<Data>?
-    private let captureMuted: OSAllocatedUnfairLock<Bool>
+    private let captureMuted: VoiceCaptureMute
     private var masterStream = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(32))
 
+    var onPlaybackGraphWillRebuild: (@MainActor () -> Void)?
     private var engine: AVAudioEngine?
     private var player: AVAudioPlayerNode?
     private(set) var duplex: VoiceProcessingAudioIO?
@@ -118,7 +119,6 @@ final class VoiceAudioPipeline {
     private var activeInputSampleRate: Int = 24_000
     private var isCoachingMode = false
     private var isVoiceProcessingEnabled = true
-    private var isReconfiguringRoute = false
     private var announcedReady = false
 
     private(set) var builtInSpeakerActive = false
@@ -144,7 +144,7 @@ final class VoiceAudioPipeline {
     var gapCount: Int? { duplex?.gapCount }
     var longestGapFrames: Int? { duplex?.longestGapFrames }
 
-    init(pcmInput: AsyncStream<Data>?, captureMuted: OSAllocatedUnfairLock<Bool>) {
+    init(pcmInput: AsyncStream<Data>?, captureMuted: VoiceCaptureMute) {
         self.pcmInput = pcmInput
         self.captureMuted = captureMuted
     }
@@ -161,7 +161,6 @@ final class VoiceAudioPipeline {
         activeInputSampleRate = inputSampleRate
         isCoachingMode = coaching
         announcedReady = false
-        isReconfiguringRoute = false
 
         try await activateSessionAndBuildGraph(
             voiceProcessing: true,
@@ -181,40 +180,27 @@ final class VoiceAudioPipeline {
         let audio = AVAudioSession.sharedInstance()
         let usesMicrophone = pcmInput == nil
 
-        if audioSessionToken == nil {
-            let token = UUID()
-            audioSessionToken = token
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                VoiceAudioSession.shared.activate(owner: token, perform: {
-                    if usesMicrophone {
-                        try audio.setCategory(
-                            .playAndRecord,
-                            mode: voiceProcessing ? .voiceChat : .default,
-                            options: [.defaultToSpeaker, .allowBluetoothHFP]
-                        )
-                        if !voiceProcessing, #available(iOS 18.2, *), audio.isEchoCancelledInputAvailable {
-                            try? audio.setPrefersEchoCancelledInput(true)
-                        }
-                    } else {
-                        try audio.setCategory(.playback, mode: .default)
+        let token = audioSessionToken ?? UUID()
+        audioSessionToken = token
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            VoiceAudioSession.shared.activate(owner: token, perform: {
+                if usesMicrophone {
+                    try audio.setCategory(.playAndRecord, mode: voiceProcessing ? .voiceChat : .default,
+                                          options: [.defaultToSpeaker, .allowBluetoothHFP])
+                    if !voiceProcessing, #available(iOS 18.2, *), audio.isEchoCancelledInputAvailable {
+                        try? audio.setPrefersEchoCancelledInput(true)
                     }
-                    try audio.setActive(true)
-                }) { error in
-                    if let error { continuation.resume(throwing: error) }
-                    else { continuation.resume() }
+                } else {
+                    try audio.setCategory(.playback, mode: .default)
                 }
+                try audio.setActive(true)
+            }) { error in
+                if let error { continuation.resume(throwing: error) }
+                else { continuation.resume() }
             }
-        } else if usesMicrophone {
-            try? audio.setCategory(
-                .playAndRecord,
-                mode: voiceProcessing ? .voiceChat : .default,
-                options: [.defaultToSpeaker, .allowBluetoothHFP]
-            )
-            if !voiceProcessing, #available(iOS 18.2, *), audio.isEchoCancelledInputAvailable {
-                try? audio.setPrefersEchoCancelledInput(true)
-            }
-            try? audio.setActive(true)
         }
+        try Task.checkCancellation()
+        guard audioSessionToken == token else { throw CancellationError() }
 
         refreshRouteFlags(from: audio, voiceProcessing: voiceProcessing)
         onRouteChanged(RouteState(builtInSpeakerActive: builtInSpeakerActive, echoCancelled: echoCancelledInputEnabled))
@@ -252,6 +238,7 @@ final class VoiceAudioPipeline {
         onRouteChanged: @escaping @MainActor (RouteState) -> Void,
         onFatalError: @escaping @MainActor (String) -> Void
     ) throws {
+        if duplex != nil || player != nil { onPlaybackGraphWillRebuild?() }
         tearDownNodesOnly()
 
         var captureFramesCounter: (() -> Int)?
@@ -372,6 +359,7 @@ final class VoiceAudioPipeline {
                         do {
                             try await onFirstAudioCaptured()
                         } catch {
+                            if Task.isCancelled, error is CancellationError { return }
                             onFatalError(error.localizedDescription)
                             return
                         }
@@ -387,6 +375,7 @@ final class VoiceAudioPipeline {
                                     onFatalError: onFatalError
                                 )
                             } catch {
+                                if Task.isCancelled, error is CancellationError { return }
                                 onFatalError(error.localizedDescription)
                             }
                         } else {
@@ -403,7 +392,7 @@ final class VoiceAudioPipeline {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(2))
                 guard !Task.isCancelled, let self else { return }
-                if self.isReconfiguringRoute { continue }
+                if self.routeDebounceTask != nil { continue }
                 let currentFrames = captureFrames()
                 if currentFrames - previousFrames >= captureRate / 2 {
                     previousFrames = currentFrames
@@ -457,6 +446,12 @@ final class VoiceAudioPipeline {
                     }
                 }
             },
+            NotificationObserverToken(name: AVAudioSession.mediaServicesWereResetNotification, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.scheduleHotRouteRebuild(onFirstAudioCaptured: onFirstAudioCaptured,
+                                                  onRouteChanged: onRouteChanged, onFatalError: onFatalError)
+                }
+            },
             NotificationObserverToken(
                 name: .AVAudioEngineConfigurationChange,
                 queue: .main
@@ -480,12 +475,13 @@ final class VoiceAudioPipeline {
         onFatalError: @escaping @MainActor (String) -> Void
     ) {
         guard audioSessionToken != nil, pcmInput == nil else { return }
-        isReconfiguringRoute = true
         routeDebounceTask?.cancel()
         routeDebounceTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(160))
             guard !Task.isCancelled, let self, self.audioSessionToken != nil else { return }
-            defer { self.isReconfiguringRoute = false }
+            defer {
+                if !Task.isCancelled { self.routeDebounceTask = nil }
+            }
             do {
                 self.routeSwitchCount += 1
                 try await self.activateSessionAndBuildGraph(
@@ -495,7 +491,7 @@ final class VoiceAudioPipeline {
                     onFatalError: onFatalError
                 )
             } catch {
-                onFatalError(String(localized: "音频设备切换失败，请重试通话。"))
+                if !Task.isCancelled, self.audioSessionToken != nil { onFatalError(String(localized: "音频设备切换失败，请重试通话。")) }
             }
         }
     }
@@ -513,8 +509,7 @@ final class VoiceAudioPipeline {
     func enqueuePCM24kMonoInt16(_ data: Data) -> Int {
         guard data.count >= 2, data.count.isMultiple(of: 2) else { return 0 }
         if let duplex {
-            duplex.enqueue(data)
-            return data.count / 2
+            return duplex.enqueue(data)
         }
         guard engine?.isRunning == true,
               let player,
@@ -566,7 +561,6 @@ final class VoiceAudioPipeline {
     func stop() {
         routeDebounceTask?.cancel()
         routeDebounceTask = nil
-        isReconfiguringRoute = false
         observers.forEach { $0.invalidate() }
         observers.removeAll()
         tearDownNodesOnly()

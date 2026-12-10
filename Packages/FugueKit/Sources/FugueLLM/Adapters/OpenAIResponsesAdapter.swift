@@ -76,7 +76,7 @@ public enum OpenAIResponsesAdapter {
         let unsupported = capabilityCache.unsupportedFeatures(
             protocolType: .openAIResponses,
             baseURL: request.baseURL,
-            modelID: request.modelID
+            modelID: request.modelID, chatGPTPlan: request.chatGPTPlanToken != nil
         )
         let initial = WireOptions(
             useReasoningOption: wantsReasoning && !unsupported.contains(.reasoningParams),
@@ -124,7 +124,7 @@ public enum OpenAIResponsesAdapter {
                     newlyDisabled.insert(.encryptedReasoning)
                     return true
                 }
-                if !statelessToolReasoning && state.useStoreFalse && lower.contains("store") {
+                if request.chatGPTPlanToken == nil && !statelessToolReasoning && state.useStoreFalse && lower.contains("store") {
                     state.useStoreFalse = false
                     newlyDisabled.insert(.storeFlag)
                     return true
@@ -178,6 +178,7 @@ public enum OpenAIResponsesAdapter {
                     bytes: bytes,
                     response: response,
                     expectsImage: request.wantsImage,
+                    requiresCompletedEvent: request.chatGPTPlanToken != nil,
                     retainsToolOutput: !request.tools.isEmpty,
                     onActivity: touch,
                     continuation: continuation
@@ -247,7 +248,7 @@ public enum OpenAIResponsesAdapter {
                         } else if let extracted = att.extractedText, !extracted.isEmpty {
                             contentParts.append([
                                 "type": "input_text",
-                                "text": "[\(att.fileName)]\n\(extracted)"
+                                "text": LLMMessagePreprocessor.composeTextWithDocuments(text: "", attachments: [att], includePDFText: true)
                             ])
                         }
                     }
@@ -315,7 +316,7 @@ public enum OpenAIResponsesAdapter {
             "stream": true
         ]
         let statelessToolReasoning = usesStatelessToolReasoning(request)
-        if includeStoreFalse || statelessToolReasoning {
+        if request.chatGPTPlanToken != nil || includeStoreFalse || statelessToolReasoning {
             body["store"] = false
             if includeEncryptedReasoning, statelessToolReasoning, !request.tools.isEmpty {
                 body["include"] = ["reasoning.encrypted_content"]
@@ -383,11 +384,12 @@ public enum OpenAIResponsesAdapter {
         bytes: URLSession.AsyncBytes,
         response: URLResponse,
         expectsImage: Bool,
+        requiresCompletedEvent: Bool,
         retainsToolOutput: Bool,
         onActivity: @escaping @Sendable () -> Void,
         continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
     ) async throws {
-        if try await LLMHTTPPolicy.consumeNonStreamingJSONIfNeeded(
+        if !requiresCompletedEvent, try await LLMHTTPPolicy.consumeNonStreamingJSONIfNeeded(
             bytes: bytes,
             response: response,
             maximumBytes: expectsImage ? 20 * 1024 * 1024 : 16 * 1024 * 1024,
@@ -406,12 +408,14 @@ public enum OpenAIResponsesAdapter {
         for try await dataPart in SSEDecoder.events(bytes, maximumBytes: expectsImage ? 20 * 1024 * 1024 : SSEDecoder.defaultMaximumBytes, onActivity: onActivity) {
             try Task.checkCancellation()
             if dataPart == "[DONE]" {
+                if requiresCompletedEvent { throw LLMError.interruptedStream }
                 if let replay = state.replayEvent() { continuation.yield(replay) }
                 state.completed = true
                 break
             }
             if dataPart.isEmpty { continue }
             let obj = try SSEDecoder.jsonObject(dataPart)
+            if requiresCompletedEvent, obj["type"] as? String == "response.incomplete" { throw LLMError.interruptedStream }
             let events = try parseSSEEventObject(obj, state: &state)
             for event in events {
                 continuation.yield(event)

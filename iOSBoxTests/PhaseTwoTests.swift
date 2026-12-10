@@ -59,7 +59,7 @@ final class PhaseTwoTests: XCTestCase {
         SharedModelEntry(target: provider.makeTarget(for: provider.models[0]), spec: provider.models[0], connectionID: UUID())
     }
 
-    nonisolated private func stream(_ request: LLMChatRequest) -> AsyncThrowingStream<LLMStreamEvent, Error> {
+    nonisolated private static func stream(_ request: LLMChatRequest) -> AsyncThrowingStream<LLMStreamEvent, Error> {
         AsyncThrowingStream { continuation in
             continuation.yield(.retrying(httpStatus: 400))
             continuation.yield(.contentDelta("Readable "))
@@ -243,7 +243,7 @@ final class PhaseTwoTests: XCTestCase {
         let request = try SharedConnection(baseURL: "http://localhost", apiKey: "secret", headers: []).request(
             for: model, text: "Question", systemPrompt: ReadingInput.systemPrompt)
         let store = SystemEntryStore(directory: directory)
-        let session = ReadingSession(stream: { [self] in stream($0) })
+        let session = ReadingSession(stream: Self.stream)
         session.start(entry: model, request: request, title: "Summary", persist: { try store.save($0) })
         await session.wait()
         let receipt = try XCTUnwrap(session.receipt)

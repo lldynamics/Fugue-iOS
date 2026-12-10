@@ -7,6 +7,10 @@ import SwiftData
 @MainActor
 enum PromptAssembler {
     nonisolated static let mediaTurnsToKeep = 2
+    private struct MemoryAuthorizationStamp: Equatable {
+        let snapshot: PersonalMemory.Snapshot
+        let epoch: UInt64
+    }
 
     nonisolated static func promptContent(_ content: String, quotedExcerpt: String?, separator: String = "\n\n") -> String {
         guard let quote = quotedExcerpt, !quote.isEmpty else { return content }
@@ -99,6 +103,29 @@ enum PromptAssembler {
         }
         let trimmedBase = base.trimmingCharacters(in: .whitespacesAndNewlines)
         return (trimmedBase.isEmpty ? prompt.text : (trimmedBase + "\n\n" + prompt.text), prompt.count)
+    }
+
+    static func memoryValidator(
+        conversation: Conversation, omitMemory: Bool, selectedIDs: Set<UUID>?, topic: String,
+        expected: (systemPrompt: String, count: Int), context: ModelContext
+    ) -> @MainActor @Sendable () throws -> Void {
+        let epoch = conversation.memoryAuthorizationEpoch
+        let usesMemory = !omitMemory && conversation.assistanceSettings.usePersonalMemory
+        let allowed = PersonalMemory.allowedIDs(in: conversation.assistanceSettings.scopedMemoryIDs, selecting: selectedIDs)
+        let versions = usesMemory ? (try? PersonalMemory.entries(in: context, allowedIDs: allowed, topic: topic)
+            .map { MemoryAuthorizationStamp(snapshot: $0.snapshot, epoch: $0.authorizationEpoch) }) : []
+        return { [weak conversation] in
+            guard let conversation, ChatExecutionUtilities.isAlive(conversation),
+                  conversation.memoryAuthorizationEpoch == epoch, let versions else { throw AppCompliance.RequestChanged() }
+            let current = prepareMemory(conversation: conversation, omitMemory: omitMemory, selectedIDs: selectedIDs,
+                                        topic: topic, context: context)
+            let currentVersions = usesMemory ? try PersonalMemory.entries(in: context, allowedIDs: allowed, topic: topic)
+                .map { MemoryAuthorizationStamp(snapshot: $0.snapshot, epoch: $0.authorizationEpoch) } : []
+            guard current.systemPrompt == expected.systemPrompt, current.count == expected.count,
+                  currentVersions == versions else {
+                throw AppCompliance.RequestChanged()
+            }
+        }
     }
 
     static func textOnlyVersion(of attachment: MessageAttachment, from store: CASBlobStore = .shared) -> MessageAttachment {

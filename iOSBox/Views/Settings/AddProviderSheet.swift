@@ -33,6 +33,9 @@ struct AddProviderSheet: View {
             Form {
                 if let saveError { Text(saveError).foregroundStyle(DS.StatusText.error) }
                 ProviderSetupPicker(draft: $draft)
+                if draft.serviceID == ProviderTemplate.openAIResponses.id {
+                    ChatGPTConnectionSection { provider, _ in dismiss(); onCreated(provider) }
+                }
                 if draft.serviceID == "custom_openai" || draft.serviceID == "ollama" {
                     Section {
                         TextField("Base URL（如 https://api.example.com/v1）", text: $draft.baseURL)

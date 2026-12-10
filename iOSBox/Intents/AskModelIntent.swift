@@ -2,7 +2,8 @@ import AppIntents
 import UniformTypeIdentifiers
 
 private extension AppIntent {
-    @MainActor func confirmTransmission(to model: ModelEntity, includesImage: Bool) async throws {
+    @MainActor func confirmTransmission(to model: ModelEntity, includesImage: Bool, lock: ShortcutService.LockAuthorization) async throws {
+        try ShortcutService.requireUnlocked(since: lock)
         guard !AppCompliance.hasAcceptedAIDisclosure() else { return }
         let recipient = try ShortcutService.recipientSnapshot(for: model.id)
         let dialog: IntentDialog = includesImage
@@ -10,6 +11,7 @@ private extension AppIntent {
             : "将问题发给 \(recipient.label)。同意此次及后续主动发起的 AI 请求？可在「夜奔」中撤回。"
         try await requestConfirmation(dialog: dialog)
         try Task.checkCancellation()
+        try ShortcutService.requireUnlocked(since: lock)
         guard try ShortcutService.recipientSnapshot(for: model.id) == recipient else { throw AppCompliance.RequestChanged() }
         AppCompliance.setAcceptedAIDisclosure(true)
     }
@@ -62,8 +64,9 @@ struct AskModelIntent: AppIntent {
 
     @MainActor func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
         try Task.checkCancellation()
-        try ShortcutService.requireUnlocked()
-        try await confirmTransmission(to: model, includesImage: false)
+        let lock = try ShortcutService.lockAuthorization()
+        try await confirmTransmission(to: model, includesImage: false, lock: lock)
+        try ShortcutService.requireUnlocked(since: lock)
         let conversation = try ShortcutService.start(text: question, modelID: model.id)
         return try await answer(in: conversation)
     }
@@ -85,7 +88,7 @@ struct AnalyzeImageIntent: AppIntent {
     static var parameterSummary: some ParameterSummary { Summary("用 \(\.$model) 分析 \(\.$image)") { \.$question } }
 
     @MainActor func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
-        try ShortcutService.requireUnlocked()
+        let lock = try ShortcutService.lockAuthorization()
         let attachment: MessageAttachment
         if let url = image.fileURL {
             attachment = try await Task.detached { try AttachmentProcessor.processFileURL(url, imageOnly: true) }.value
@@ -100,8 +103,10 @@ struct AnalyzeImageIntent: AppIntent {
             attachment = processed
         }
         try Task.checkCancellation()
+        try ShortcutService.requireUnlocked(since: lock)
         let prompt = question?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        try await confirmTransmission(to: model, includesImage: true)
+        try await confirmTransmission(to: model, includesImage: true, lock: lock)
+        try ShortcutService.requireUnlocked(since: lock)
         let conversation = try ShortcutService.start(text: prompt.isEmpty ? String(localized: "请描述并分析这张图片。") : prompt,
                                                        modelID: model.id, image: attachment)
         return try await answer(in: conversation)
@@ -122,6 +127,8 @@ struct IOSBoxShortcuts: AppShortcutsProvider {
                     shortTitle: "分析图片", systemImageName: "photo.badge.magnifyingglass")
         AppShortcut(intent: RunSkillIntent(), phrases: ["用 \(.applicationName) 运行技能", "用 \(.applicationName) 运行 \(\.$skill)"],
                     shortTitle: "运行 AI 技能", systemImageName: "wand.and.stars")
+        AppShortcut(intent: RunScheduledGroupIntent(), phrases: ["用 \(.applicationName) 运行任务组"],
+                    shortTitle: .init("运行任务组", table: "TaskGroups"), systemImageName: "clock.arrow.circlepath")
         AppShortcut(intent: QuickNewChatIntent(), phrases: ["用 \(.applicationName) 新建对话"],
                     shortTitle: "新建对话", systemImageName: "square.and.pencil")
         AppShortcut(intent: QuickVoiceNoteIntent(), phrases: ["用 \(.applicationName) 录音纪要", "用 \(.applicationName) 开始录音"],

@@ -456,6 +456,23 @@ enum CrossWindowDragPayload: Codable, Equatable, Sendable {
         let payload: CrossWindowDragPayload
     }
 
+    // The structured representation is only needed inside this process. Resolve a
+    // random capability against bounded local state instead of loading arbitrary
+    // JSON bytes supplied by another app through NSItemProvider.
+    @MainActor private static var localPayloads: [String: (payload: CrossWindowDragPayload, expires: Date)] = [:]
+    private static let localPayloadPrefix = "fugue-drag-"
+    private static let maximumLocalPayloads = 64
+    private static let localPayloadLifetime: TimeInterval = 10 * 60
+
+    @MainActor
+    private static func pruneLocalPayloads(now: Date = Date()) {
+        localPayloads = localPayloads.filter { $0.value.expires > now }
+        while localPayloads.count >= maximumLocalPayloads,
+              let oldest = localPayloads.min(by: { $0.value.expires < $1.value.expires })?.key {
+            localPayloads.removeValue(forKey: oldest)
+        }
+    }
+
     var plainTextFallback: String {
         switch self {
         case .readingCitation(let citation):
@@ -480,11 +497,13 @@ enum CrossWindowDragPayload: Codable, Equatable, Sendable {
     @MainActor
     func makeItemProvider() -> NSItemProvider {
         let provider = NSItemProvider()
-        if let data = try? encodeEnvelope() {
-            provider.registerDataRepresentation(forTypeIdentifier: UTType.json.identifier, visibility: .ownProcess) { completion in
-                completion(data, nil)
-                return nil
-            }
+        Self.pruneLocalPayloads()
+        let token = Self.localPayloadPrefix + UUID().uuidString
+        Self.localPayloads[token] = (self, Date().addingTimeInterval(Self.localPayloadLifetime))
+        provider.suggestedName = token
+        provider.registerDataRepresentation(forTypeIdentifier: UTType.json.identifier, visibility: .ownProcess) { completion in
+            completion(Data(), nil)
+            return nil
         }
         let text = plainTextFallback
         if !text.isEmpty {
@@ -494,12 +513,20 @@ enum CrossWindowDragPayload: Codable, Equatable, Sendable {
     }
 
     @MainActor
-    static func loadIfPresent(from provider: NSItemProvider) async -> CrossWindowDragPayload? {
-        guard provider.hasItemConformingToTypeIdentifier(UTType.json.identifier) else { return nil }
-        return await withCheckedContinuation { continuation in
-            provider.loadDataRepresentation(forTypeIdentifier: UTType.json.identifier) { data, _ in
-                continuation.resume(returning: data.flatMap(Self.decodeEnvelope))
-            }
+    static func hasLocalPayload(from provider: NSItemProvider) -> Bool {
+        guard provider.hasItemConformingToTypeIdentifier(UTType.json.identifier),
+              let token = provider.suggestedName, token.hasPrefix(localPayloadPrefix),
+              let entry = localPayloads[token] else { return false }
+        guard entry.expires > Date() else {
+            localPayloads.removeValue(forKey: token)
+            return false
         }
+        return true
+    }
+
+    @MainActor
+    static func loadIfPresent(from provider: NSItemProvider) async -> CrossWindowDragPayload? {
+        guard hasLocalPayload(from: provider), let token = provider.suggestedName else { return nil }
+        return localPayloads[token]?.payload
     }
 }

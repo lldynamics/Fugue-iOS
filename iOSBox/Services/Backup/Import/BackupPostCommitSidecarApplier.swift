@@ -72,10 +72,14 @@ enum BackupPostCommitSidecarApplier {
         // Publish immutable originals only for books whose import committed.
         let store = staging?.store ?? CASBlobStore.shared
         for (id, digest) in sidecars.originalPDFs {
-            guard let data = store.loadData(forDigest: digest, maximumBytes: BookImporter.maximumFileBytes) else {
-                throw BackupError.unrecognizedFormat
+            do {
+                guard let data = store.loadData(forDigest: digest, maximumBytes: BookImporter.maximumFileBytes) else {
+                    throw BackupError.unrecognizedFormat
+                }
+                try BookPDFSourceStore.shared.save(pdfData: data, for: id)
+            } catch {
+                summary.originalPDFWriteFailed = true
             }
-            try BookPDFSourceStore.shared.save(pdfData: data, for: id)
         }
 
         if !sidecars.cachePrices.isEmpty { try? LedgerPriceRecovery.publish(in: context.container, notify: false) }
@@ -141,7 +145,13 @@ enum BackupPostCommitSidecarApplier {
                 }
                 if let incoming = archive.blindCases, !incoming.isEmpty { _ = try? BlindLibrary.mergeImported(incoming) }
                 if let incoming = archive.capabilityProbes, !incoming.isEmpty { CapabilityProbe.mergeImported(incoming) }
-                if let incoming = archive.mcpServers, !incoming.isEmpty { MCPServerStore.shared.mergeImported(incoming) }
+                if let incoming = archive.mcpServers, !incoming.isEmpty {
+                    MCPServerStore.shared.mergeImported(incoming)
+                    if MCPServerStore.shared.persistenceError != nil {
+                        summary.credentialConflicts.append("MCP")
+                        summary.failedCredentialWrites += 1
+                    }
+                }
             }
             if let targetFriendStore = friendMemoryStore ?? (isPersistent ? FriendMemoryStore.shared : nil) {
                 let enforcing: Bool
@@ -169,14 +179,14 @@ enum BackupPostCommitSidecarApplier {
             if isPersistent, !sidecars.deletedMemoryIDs.isEmpty || !sidecars.deletedConversationIDs.isEmpty || !sidecars.deletedSyncEntities.isEmpty {
                 try PendingSyncDeletions.flush(in: context.container, to: tombstoneStore, knowledgeStore: knowledgeStore)
             }
-            tombstoneStore.merge(sidecars.incomingTombstones, removing: sidecars.clearedTombstones)
+            try tombstoneStore.merge(sidecars.incomingTombstones, removing: sidecars.clearedTombstones)
             if let incomingProfileBase {
                 guard !summary.knowledgeRestoreFailed else { throw BackupError.storageUnavailable }
                 try tombstoneStore.profileBaselines.record(incomingProfileBase, scope: profileScope)
             }
         case .ignore:
             if isPersistent && !sidecars.manuallyRestoredItems.isEmpty {
-                SyncTombstoneStore.shared.removeTombstones(sidecars.manuallyRestoredItems)
+                try PendingSyncDeletions.flush(in: context.container, to: .shared, knowledgeStore: knowledgeStore)
             }
         }
     }

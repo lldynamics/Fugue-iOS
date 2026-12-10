@@ -3,6 +3,33 @@ import XCTest
 
 @MainActor
 final class ModelPickerFlowTests: XCTestCase {
+    func testChatGPTConnectionOpensSystemAuthenticationAndCanBeCancelled() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-ui-test-workspaces", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        app.openWorkspaceSettings()
+        app.buttons["settings.connectModel"].tap()
+        let connect = app.buttons["settings.connectChatGPT"]
+        XCTAssertTrue(connect.waitForExistence(timeout: 5))
+        connect.tap()
+
+        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let cancelLabel = NSPredicate(format: "label IN %@", ["Cancel", "取消"])
+        let systemCancel = system.alerts.buttons.matching(cancelLabel).firstMatch
+        if systemCancel.waitForExistence(timeout: 8) {
+            systemCancel.tap()
+        } else {
+            // An installation that previously allowed sign-in can open the browser directly.
+            let browser = XCUIApplication(bundleIdentifier: "com.apple.SafariViewService")
+            let close = browser.buttons.matching(NSPredicate(format: "label IN %@", ["Cancel", "取消", "Close", "关闭", "Done", "完成"])).firstMatch
+            XCTAssertTrue(close.waitForExistence(timeout: 8), app.debugDescription)
+            close.tap()
+        }
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"), object: connect)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
+    }
+
     func testArenaSendReviewShowsModelsAndCancelPreservesDraft() {
         continueAfterFailure = false
         let app = XCUIApplication()

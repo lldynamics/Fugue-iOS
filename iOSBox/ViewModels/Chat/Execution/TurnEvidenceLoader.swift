@@ -124,11 +124,13 @@ enum TurnEvidenceLoader {
         conversationID: UUID,
         messageID: UUID,
         context: ModelContext,
-        search: @escaping @Sendable (String) async throws -> SearchEvidence
+        search: @escaping @Sendable (String) async throws -> SearchEvidence,
+        destination: WebSearchDestination? = nil,
+        currentDestination: (() -> WebSearchDestination?)? = nil
     ) async -> PreFlightSearchResult {
         let searchStart = ContinuousClock.now
         let searchRecord = RequestRecord(
-            target: WebSearchClient.ledgerTarget,
+            target: destination?.engine.ledgerTarget ?? WebSearchClient.ledgerTarget,
             spec: nil,
             conversationID: conversationID,
             messageID: messageID,
@@ -137,7 +139,21 @@ enum TurnEvidenceLoader {
         context.insert(searchRecord)
 
         do {
-            let evidence = try await search(query)
+            let current = currentDestination.map { $0() } ?? WebSearchClient.manualDestination(query: query)
+            guard current == destination else { throw AppCompliance.RequestChanged() }
+            let evidence: SearchEvidence
+            // This path receives the user-reviewed search field, not model-generated tool arguments.
+            if let url = TavilySearchClient.explicitPageURL(query) {
+                guard destination?.engine == .tavily, destination?.endpoint == TavilySearchClient.extractEndpoint
+                else { throw SearchError.unsupportedPageReader }
+                try AppCompliance.requireConsent()
+                let key = KeychainService.shared.loadSecret(account: TavilySearchClient.keychainAccount)
+                evidence = try await TavilySearchClient.extract(url: url, apiKey: key)
+            } else {
+                evidence = try await WebSearchClient.$approvedDestination.withValue(destination) {
+                    try await search(query)
+                }
+            }
             try Task.checkCancellation()
             searchRecord.finish(.succeeded, elapsedMs: ChatExecutionUtilities.milliseconds(searchStart.duration(to: .now)))
             return .succeeded(evidence)

@@ -4,6 +4,58 @@ enum PhoneComposeEntry {
     case writing, attachments
 }
 
+struct PhoneInboxLayoutMetrics: Equatable {
+    let usesTwoColumns: Bool
+    let leadingColumnWidth: CGFloat?
+    let trailingColumnWidth: CGFloat?
+    let centerGutter: CGFloat
+    let isCompactHeight: Bool
+
+    static func resolve(
+        containerSize: CGSize,
+        verticalDivision: CGRect? = nil,
+        horizontalPadding: CGFloat = DS.Spacing.xl
+    ) -> PhoneInboxLayoutMetrics {
+        let isCompactHeight = containerSize.height > 0 && containerSize.height < 700
+        let minColumnWidth: CGFloat = 310
+        let defaultGutter: CGFloat = 32
+        guard containerSize.width >= 720 else {
+            return PhoneInboxLayoutMetrics(
+                usesTwoColumns: false,
+                leadingColumnWidth: nil,
+                trailingColumnWidth: nil,
+                centerGutter: 0,
+                isCompactHeight: isCompactHeight
+            )
+        }
+        let innerWidth = containerSize.width - horizontalPadding * 2
+        if let division = verticalDivision, !division.isNull, !division.isEmpty {
+            let gutter = max(defaultGutter, division.width + 24)
+            let extraHalf = (gutter - division.width) / 2
+            let left = division.minX - horizontalPadding - extraHalf
+            let right = (containerSize.width - horizontalPadding) - (division.maxX + extraHalf)
+            if left >= minColumnWidth && right >= minColumnWidth {
+                return PhoneInboxLayoutMetrics(
+                    usesTwoColumns: true,
+                    leadingColumnWidth: left,
+                    trailingColumnWidth: right,
+                    centerGutter: gutter,
+                    isCompactHeight: isCompactHeight
+                )
+            }
+        }
+        let colWidth = (innerWidth - defaultGutter) / 2
+        let fitsTwo = colWidth >= minColumnWidth
+        return PhoneInboxLayoutMetrics(
+            usesTwoColumns: fitsTwo,
+            leadingColumnWidth: fitsTwo ? colWidth : nil,
+            trailingColumnWidth: fitsTwo ? colWidth : nil,
+            centerGutter: fitsTwo ? defaultGutter : 0,
+            isCompactHeight: isCompactHeight
+        )
+    }
+}
+
 struct PhoneInboxView<Preview: View>: View {
     let conversations: [Conversation]
     let theme: DS.AccentTheme
@@ -18,6 +70,7 @@ struct PhoneInboxView<Preview: View>: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.calendar) private var calendar
+    @State private var layout = PhoneInboxLayoutMetrics.resolve(containerSize: .zero)
     private let drafts = ChatDraftStore.shared
 
     private func latestDraft(excluding studyID: UUID?) -> Conversation? {
@@ -33,43 +86,71 @@ struct PhoneInboxView<Preview: View>: View {
         let otherChats = conversations.lazy.filter { $0.id != draft?.id && $0.id != studyID }
         let activeRecent = Array(otherChats.filter { $0.messageCount > 0 }.prefix(3))
         let recent = activeRecent.isEmpty ? Array(otherChats.prefix(3)) : activeRecent
+        let sectionSpacing = layout.isCompactHeight ? DS.Spacing.lg : DS.Spacing.xxl
+        let rowPadding = (layout.isCompactHeight || layout.usesTwoColumns) ? DS.Spacing.md : DS.Spacing.lg
+
         VStack(spacing: 0) {
             if conversations.isEmpty {
-                searchButton.padding(.horizontal, DS.Spacing.xl)
-                studyEntry.padding(.horizontal, DS.Spacing.xl).padding(.top, DS.Spacing.sm)
-                emptyState
+                VStack(spacing: 0) {
+                    searchButton.padding(.horizontal, DS.Spacing.xl)
+                    studyEntry.padding(.horizontal, DS.Spacing.xl).padding(.top, DS.Spacing.sm)
+                    emptyState
+                }
+                .frame(maxWidth: 720)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                composeBar(horizontalPadding: DS.Spacing.xl)
+                    .frame(maxWidth: 720)
+                    .frame(maxWidth: .infinity)
+            } else if layout.usesTwoColumns,
+                      let leadingWidth = layout.leadingColumnWidth,
+                      let trailingWidth = layout.trailingColumnWidth {
+                HStack(alignment: .top, spacing: 0) {
+                    VStack(spacing: 0) {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: sectionSpacing) {
+                                searchButton
+                                studyEntry
+                                if let draft, let summary = drafts.previews[draft.id]?.summary {
+                                    draftButton(summary: summary) { resumeDraft(draft) }
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, DS.Spacing.sm)
+                            .padding(.bottom, DS.Spacing.lg)
+                        }
+                        composeBar(horizontalPadding: 0)
+                    }
+                    .frame(width: leadingWidth, alignment: .leading)
+                    .frame(maxHeight: .infinity)
+
+                    Divider()
+                        .opacity(0.6)
+                        .padding(.vertical, DS.Spacing.sm)
+                        .frame(width: layout.centerGutter)
+                        .accessibilityHidden(true)
+
+                    ScrollView {
+                        recentSection(recent: recent, rowPadding: rowPadding)
+                            .padding(.top, DS.Spacing.xs)
+                            .padding(.bottom, DS.Spacing.xl)
+                    }
+                    .frame(width: trailingWidth, alignment: .leading)
+                    .frame(maxHeight: .infinity)
+                }
+                .padding(.horizontal, DS.Spacing.xl)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: DS.Spacing.xxl) {
+                    VStack(alignment: .leading, spacing: sectionSpacing) {
                         searchButton
                         studyEntry
                         if let draft, let summary = drafts.previews[draft.id]?.summary {
                             draftButton(summary: summary) { resumeDraft(draft) }
                         }
-                        VStack(alignment: .leading, spacing: 0) {
-                            HStack {
-                                if !recent.isEmpty {
-                                    Text("最近对话").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                                }
-                                Spacer()
-                                Button(action: openArchive) {
-                                    HStack(spacing: DS.Spacing.xxs) {
-                                        Text("全部对话")
-                                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).accessibilityHidden(true)
-                                    }
-                                    .font(.subheadline).foregroundStyle(DS.Surface.inkSecondary)
-                                    .frame(minHeight: DS.TouchTarget.minimum)
-                                    .contentShape(Rectangle())
-                                }
-                                .accessibilityIdentifier("inbox.archive")
-                            }
-                            ForEach(Array(recent)) { chat in
-                                recentRow(chat)
-                                Divider().accessibilityHidden(true)
-                            }
-                        }
+                        recentSection(recent: recent, rowPadding: rowPadding)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: 720, alignment: .leading)
+                    .frame(maxWidth: .infinity)
                     .padding(.horizontal, DS.Spacing.xl)
                     .padding(.top, DS.Spacing.sm)
                     .padding(.bottom, DS.Spacing.xl)
@@ -82,15 +163,60 @@ struct PhoneInboxView<Preview: View>: View {
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
+                composeBar(horizontalPadding: DS.Spacing.xl)
+                    .frame(maxWidth: 720)
+                    .frame(maxWidth: .infinity)
             }
-            composeBar
         }
+        .onGeometryChange(for: PhoneInboxLayoutMetrics.self) { proxy in
+            var division: CGRect?
+            if #available(iOS 27.1, *) {
+                let bounds = CGRect(origin: .zero, size: proxy.size)
+                division = proxy.reservedRegions(kind: .division).compactMap { region -> CGRect? in
+                    guard region.frame.height > region.frame.width else { return nil }
+                    let expanded = CGRect(
+                        x: region.frame.minX - region.margins.leading,
+                        y: region.frame.minY - region.margins.top,
+                        width: region.frame.width + region.margins.leading + region.margins.trailing,
+                        height: region.frame.height + region.margins.top + region.margins.bottom
+                    ).intersection(bounds)
+                    guard !expanded.isNull, expanded.minX > 0, expanded.maxX < bounds.width else { return nil }
+                    return expanded
+                }.first
+            }
+            return PhoneInboxLayoutMetrics.resolve(containerSize: proxy.size, verticalDivision: division)
+        } action: { layout = $0 }
         .buttonStyle(.plain)
         .background(DS.Surface.canvas)
         .navigationTitle("对话")
         .navigationBarTitleDisplayMode(.large)
         .task(id: scenePhase) {
             if scenePhase == .active { await drafts.loadInboxPreviews() }
+        }
+    }
+
+    private func recentSection(recent: [Conversation], rowPadding: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                if !recent.isEmpty {
+                    Text("最近对话").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                }
+                Spacer()
+                Button(action: openArchive) {
+                    HStack(spacing: DS.Spacing.xxs) {
+                        Text("全部对话")
+                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).accessibilityHidden(true)
+                    }
+                    .font(.subheadline).foregroundStyle(DS.Surface.inkSecondary)
+                    .frame(minHeight: DS.TouchTarget.minimum)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("inbox.archive")
+            }
+            ForEach(Array(recent)) { chat in
+                recentRow(chat, verticalPadding: rowPadding)
+                Divider().accessibilityHidden(true)
+            }
         }
     }
 
@@ -145,7 +271,7 @@ struct PhoneInboxView<Preview: View>: View {
         .accessibilityIdentifier("inbox.resume")
     }
 
-    private func recentRow(_ chat: Conversation) -> some View {
+    private func recentRow(_ chat: Conversation, verticalPadding: CGFloat) -> some View {
         Button { openConversation(chat) } label: {
             VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
                 let layout = typeSize.isAccessibilitySize
@@ -160,7 +286,7 @@ struct PhoneInboxView<Preview: View>: View {
                 }
                 preview(chat)
             }
-            .padding(.vertical, DS.Spacing.lg)
+            .padding(.vertical, verticalPadding)
             .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
             .contentShape(Rectangle())
         }
@@ -178,7 +304,7 @@ struct PhoneInboxView<Preview: View>: View {
         return Text(date, style: .date)
     }
 
-    private var composeBar: some View {
+    private func composeBar(horizontalPadding: CGFloat) -> some View {
         HStack(spacing: 0) {
             Button { compose(.attachments) } label: {
                 Image(systemName: "plus").font(.title3.weight(.medium))
@@ -201,7 +327,7 @@ struct PhoneInboxView<Preview: View>: View {
         .padding(.horizontal, DS.Spacing.xs)
         .background(DS.Surface.card, in: Capsule())
         .overlay { Capsule().strokeBorder(DS.Surface.strongBorder).allowsHitTesting(false) }
-        .padding(.horizontal, DS.Spacing.lg)
+        .padding(.horizontal, horizontalPadding)
         .padding(.vertical, DS.Spacing.sm)
     }
 }

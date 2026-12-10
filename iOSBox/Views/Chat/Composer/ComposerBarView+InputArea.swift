@@ -159,9 +159,14 @@ extension ComposerBarView {
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.primary)
                 }
-                Button(modelActionTitle, action: onOpenModelPicker)
-                    .hoverEffect(.highlight)
-                    .accessibilityIdentifier("chatComposer.model")
+                if canChooseModel {
+                    Button(modelActionTitle, action: onOpenModelPicker)
+                        .hoverEffect(.highlight)
+                } else {
+                    Button(modelActionTitle, action: onOpenModelPicker)
+                        .hoverEffect(.highlight)
+                        .accessibilityIdentifier("chatComposer.model")
+                }
             } else {
                 if widthClass == .regular {
                     Text(verbatim: preferences.hardwareKeyboardReturnToSend ? "↩" : "⌘↩")
@@ -185,7 +190,7 @@ extension ComposerBarView {
         .controlSize(.large)
     }
     func handleHardwareReturnKey(_ press: KeyPress) -> KeyPress.Result {
-        guard !usesPhoneWorkspace, press.modifiers.isEmpty else {
+        guard press.modifiers.isEmpty else {
             return .ignored
         }
         if showSlashPopover {
@@ -230,7 +235,7 @@ extension ComposerBarView {
     }
 
     func handleHardwareImagePaste(_ press: KeyPress) -> KeyPress.Result {
-        guard !usesPhoneWorkspace, draft.isLoaded, draft.processingAttachments == 0 else {
+        guard draft.isLoaded, draft.processingAttachments == 0 else {
             return .ignored
         }
         if press.modifiers == [.command, .shift] {
@@ -334,30 +339,53 @@ extension ComposerBarView {
         .accessibilityLabel(accessibilityLabel)
     }
     var searchQueryRow: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "magnifyingglass")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(theme.readableText)
-            TextField(
-                "搜索词（发送给 \(WebSearchClient.ledgerTarget.providerName)）",
-                text: Binding(
+        let cleaned = requestOptions.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let readingPage = requestOptions.readsProviderPage || TavilySearchClient.explicitPageURL(cleaned) != nil
+        let tavilyConfigured = readingPage && WebSearchClient.isConfigured(engine: .tavily)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 7) {
+                Image(systemName: readingPage ? "link" : "magnifyingglass")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(theme.readableText)
+                let placeholder = readingPage
+                    ? String(localized: "粘贴完整的公开 HTTPS 网址")
+                    : String(localized: "搜索词（发送给 \(WebSearchClient.ledgerTarget.providerName)）")
+                TextField(placeholder, text: Binding(
                     get: { requestOptions.searchQuery },
                     set: {
                         searchQueryAutoSync = false
-                        requestOptions.searchQuery = String($0.prefix(400))
+                        requestOptions.searchQuery = $0
                     }
-                )
-            )
-            .font(.caption)
-            Button {
-                setWebMode(.off)
-            } label: {
-                Image(systemName: "xmark.circle.fill")
+                ))
+                .font(.caption)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .accessibilityIdentifier("chatComposer.providerPageURL")
+                Button {
+                    setWebMode(.off)
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭")
+            }
+            if readingPage {
+                Text(tavilyConfigured
+                     ? String(localized: "网址会发给 Tavily。读取成功后，正文会发给你选择的模型。夜奔不会直接下载网页。")
+                     : String(localized: "还没配置 Tavily，网址不会发送。可以从 Safari 分享正文，或选择已保存的 PDF。"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("chatComposer.providerPageDisclosure")
+                if !tavilyConfigured {
+                    Button("改用 PDF") {
+                        setWebMode(.off)
+                        showFileImporter = true
+                    }
+                    .font(.caption.weight(.semibold))
+                }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("关闭")
         }
         .padding(.horizontal, DS.Spacing.md)
         .padding(.vertical, 7)

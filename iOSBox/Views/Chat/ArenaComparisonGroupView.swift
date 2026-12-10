@@ -3,7 +3,7 @@ import UIKit
 
 extension EnvironmentValues {
     @Entry var arenaReasoningExpanded: Bool? = nil
-    @Entry var onToggleArenaReasoning: (() -> Void)? = nil
+    @Entry var arenaReasoningSelection: Binding<Bool>? = nil
 }
 
 struct ArenaComparisonGroupView: View {
@@ -26,15 +26,13 @@ struct ArenaComparisonGroupView: View {
     var onDeleteMessage: (@MainActor (ChatMessage) -> Void)? = nil
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @Environment(\.usesPhoneWorkspace) private var usesPhoneWorkspace
     @State private var decision: ArenaDecision?
     @State private var activeTabID: UUID?
-    @State private var sideBySideLayout: Bool = false
-    @State private var didApplyInitialLayout = false
-    @State private var userOverrodeLayout = false
+    @State private var sideBySideOverride: Bool?
     @State private var syncedReasoningExpanded: Bool? = nil
     @State private var preferences = AppPreferences.shared
-    @State private var availableWidth: CGFloat = 0
+    @State private var gridMetrics = ComparisonGridMetrics()
+    private var availableWidth: CGFloat { gridMetrics.width }
 
     private var currentActiveMessage: ChatMessage? {
         if let activeTabID, let found = messages.first(where: { $0.id == activeTabID }) {
@@ -50,8 +48,12 @@ struct ArenaComparisonGroupView: View {
         return msg.modelDisplayName
     }
 
-    private var usesPadGridLayout: Bool {
-        !usesPhoneWorkspace && horizontalSizeClass == .regular && (availableWidth == 0 || availableWidth >= 560)
+    private var fitsComparisonGrid: Bool {
+        horizontalSizeClass == .regular && availableWidth >= 560
+    }
+
+    private var sideBySideLayout: Bool {
+        sideBySideOverride ?? (fitsComparisonGrid && searchFocus == nil)
     }
 
     private func toggleSyncedReasoning() {
@@ -103,25 +105,23 @@ struct ArenaComparisonGroupView: View {
                     systemImage: sideBySideLayout ? "rectangle.stack" : "rectangle.split.2x1",
                     title: sideBySideLayout
                         ? String(localized: "标签视图")
-                        : (usesPadGridLayout ? String(localized: "并排对比") : String(localized: "并排横滑"))
+                        : (fitsComparisonGrid ? String(localized: "并排对比") : String(localized: "并排横滑"))
                 ) {
-                    userOverrodeLayout = true
-                    DS.Motion.withAccessibleAnimation(.snappy(duration: 0.25)) { sideBySideLayout.toggle() }
+                    DS.Motion.withAccessibleAnimation(.snappy(duration: 0.25)) { sideBySideOverride = !sideBySideLayout }
                 }
             }
 
             // Answer-First Content Stage
             if sideBySideLayout {
-                if usesPadGridLayout {
-                    let measured = availableWidth > 0 ? availableWidth : 900
-                    let maxCols: Int = measured >= 1000 ? 4 : (measured >= 840 ? 3 : 2)
+                if fitsComparisonGrid {
+                    let maxCols: Int = availableWidth >= 1000 ? 4 : (availableWidth >= 840 ? 3 : 2)
                     let gridSpacing = (maxCols == 4 && messages.count >= 4) ? DS.Spacing.sm : DS.Spacing.md
                     let minColWidth: CGFloat = maxCols == 4 ? 240 : 272
-                    let colCount = max(1, min(messages.count, maxCols, Int((measured + gridSpacing) / (minColWidth + gridSpacing))))
-                    let cols = Array(repeating: GridItem(.flexible(minimum: 0), spacing: gridSpacing, alignment: .top), count: colCount)
+                    let colCount = max(1, min(messages.count, maxCols, Int((availableWidth + gridSpacing) / (minColWidth + gridSpacing))))
+                    let cols = gridMetrics.columns(count: colCount, spacing: gridSpacing)
                     LazyVGrid(columns: cols, alignment: .leading, spacing: gridSpacing) {
                         ForEach(messages) { msg in
-                            singleModelCard(msg, compactPadding: colCount >= 4)
+                            singleModelCard(msg, compactPadding: cols.count >= 4)
                         }
                     }
                 } else {
@@ -186,6 +186,7 @@ struct ArenaComparisonGroupView: View {
                                 )
                             }
                             .buttonStyle(.plain)
+                            .accessibilityAddTraits(isSelectedTab ? .isSelected : [])
                             .hoverEffect(.highlight)
                         }
                     }
@@ -216,30 +217,20 @@ struct ArenaComparisonGroupView: View {
                     .foregroundStyle(.secondary)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: ComparisonGridMetrics.self) { ComparisonGridMetrics($0) } action: { gridMetrics = $0 }
         .dsCard(cornerRadius: DS.Radius.lg, fill: DS.Surface.subtle.opacity(0.7), padding: DS.Spacing.md)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-            if width > 0 { availableWidth = width }
-        }
         .sheet(item: $decision) { entry in
             if let message = messages.first(where: { $0.id == entry.selectedID }) {
                 ArenaDecisionEditor(entry: entry, message: message)
             }
         }
-        .onAppear {
-            if !didApplyInitialLayout {
-                didApplyInitialLayout = true
-                if horizontalSizeClass == .regular && searchFocus == nil {
-                    sideBySideLayout = true
-                }
-            }
-        }
-        .onChange(of: horizontalSizeClass) { _, newClass in
-            guard !userOverrodeLayout, searchFocus == nil else { return }
-            sideBySideLayout = (newClass == .regular)
+        .onChange(of: fitsComparisonGrid) {
+            sideBySideOverride = nil
         }
         .onChange(of: searchFocus, initial: true) { _, focus in
             guard let focus, focus.groupID == groupID else { return }
-            sideBySideLayout = false
+            sideBySideOverride = nil
             activeTabID = focus.messageID
         }
         .onChange(of: messages.count) { _, _ in
@@ -306,7 +297,7 @@ struct ArenaComparisonGroupView: View {
                 actions: cardActions(for: msg)
             )
             .environment(\.arenaReasoningExpanded, sideBySideLayout ? syncedReasoningExpanded : nil)
-            .environment(\.onToggleArenaReasoning, sideBySideLayout && syncedReasoningExpanded != nil ? { toggleSyncedReasoning() } : nil)
+            .environment(\.arenaReasoningSelection, sideBySideLayout ? Binding($syncedReasoningExpanded) : nil)
 
             Divider().opacity(0.45)
 
@@ -372,5 +363,46 @@ struct ArenaComparisonGroupView: View {
                     lineWidth: 1
                 )
         )
+    }
+}
+
+struct ComparisonGridMetrics: Equatable {
+    var width: CGFloat = 0
+    var division: CGRect?
+
+    init(width: CGFloat = 0, division: CGRect? = nil) {
+        self.width = width
+        self.division = division
+    }
+
+    init(_ proxy: GeometryProxy) {
+        width = proxy.size.width
+        if #available(iOS 27.1, *) {
+            let bounds = CGRect(origin: .zero, size: proxy.size)
+            division = proxy.reservedRegions(kind: .division).compactMap { region -> CGRect? in
+                guard region.frame.height > region.frame.width else { return nil }
+                let expanded = CGRect(
+                    x: region.frame.minX - region.margins.leading,
+                    y: region.frame.minY - region.margins.top,
+                    width: region.frame.width + region.margins.leading + region.margins.trailing,
+                    height: region.frame.height + region.margins.top + region.margins.bottom
+                ).intersection(bounds)
+                guard !expanded.isNull, expanded.minX > 0, expanded.maxX < width else { return nil }
+                return expanded
+            }.first
+        }
+    }
+
+    func columns(count: Int, spacing: CGFloat, minimumColumnWidth: CGFloat = 240) -> [GridItem] {
+        if let division, count > 1 {
+            let gutter = max(spacing, division.width)
+            let left = division.midX - gutter / 2
+            let right = width - division.midX - gutter / 2
+            if left >= minimumColumnWidth && right >= minimumColumnWidth {
+                return [GridItem(.fixed(left), spacing: gutter, alignment: .top),
+                        GridItem(.fixed(right), spacing: 0, alignment: .top)]
+            }
+        }
+        return Array(repeating: GridItem(.flexible(minimum: 0), spacing: spacing, alignment: .top), count: count)
     }
 }

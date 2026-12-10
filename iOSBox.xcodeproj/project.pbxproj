@@ -134,6 +134,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = AA00000C0000000000000001 /* Build configuration list for PBXNativeTarget "iOSBox" */;
 			buildPhases = (
+				EE0000000000000000000001 /* Validate archive contact information */,
 				AA00000D0000000000000001 /* Sources */,
 				AA0000080000000000000001 /* Frameworks */,
 				AA00000E0000000000000001 /* Resources */,
@@ -256,7 +257,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				AA00001D0000000000000001 /* XCRemoteSwiftPackageReference "SwiftMath" */,
-				AA00001D0000000000000002 /* XCRemoteSwiftPackageReference "ZIPFoundation" */,
+				AA00001D0000000000000002 /* XCLocalSwiftPackageReference "Packages/ZIPFoundation" */,
 				AA00001D0000000000000003 /* XCLocalSwiftPackageReference "Packages/FugueKit" */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -291,6 +292,24 @@
 		BB0000000000000000000009 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (BB0000000000000000000191, BB0000000000000000000190, BB00000000000000000000D2, ); runOnlyForDeploymentPostprocessing = 0; };
 		DD0000000000000000000009 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (DD0000000000000000000013, DD0000000000000000000012, DD0000000000000000000011, ); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+        EE0000000000000000000001 /* Validate archive contact information */ = {
+            isa = PBXShellScriptBuildPhase;
+            alwaysOutOfDate = 1;
+            buildActionMask = 2147483647;
+            files = ();
+            inputPaths = (
+                "$(SRCROOT)/scripts/validate_release_metadata.py",
+                "$(SRCROOT)/$(INFOPLIST_FILE)",
+            );
+            name = "Validate archive contact information";
+            outputPaths = ();
+            runOnlyForDeploymentPostprocessing = 0;
+            shellPath = /bin/sh;
+            shellScript = "case \"$CONFIGURATION:$ACTION\" in\n  Release:install|Release:archive) exec /usr/bin/python3 -I -B \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_INPUT_FILE_1\" ;;\nesac\n";
+        };
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		AA00000D0000000000000001 /* Sources */ = {
@@ -457,7 +476,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "$(IOSBOX_BUNDLE_ID).tests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = NO;
-				SWIFT_VERSION = 5.0;
+				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/iOSBox.app/iOSBox";
 			};
@@ -475,7 +494,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "$(IOSBOX_BUNDLE_ID).tests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = NO;
-				SWIFT_VERSION = 5.0;
+				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/iOSBox.app/iOSBox";
 			};
@@ -508,7 +527,7 @@
 				MARKETING_VERSION = 1.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(IOSBOX_BUNDLE_ID).uitests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				SWIFT_VERSION = 5.0;
+				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_TARGET_NAME = iOSBox;
 			};
@@ -523,7 +542,7 @@
 				MARKETING_VERSION = 1.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(IOSBOX_BUNDLE_ID).uitests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				SWIFT_VERSION = 5.0;
+				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_TARGET_NAME = iOSBox;
 			};
@@ -611,6 +630,10 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
+		AA00001D0000000000000002 /* XCLocalSwiftPackageReference "Packages/ZIPFoundation" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/ZIPFoundation;
+		};
 		AA00001D0000000000000003 /* XCLocalSwiftPackageReference "Packages/FugueKit" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Packages/FugueKit;
@@ -626,11 +649,6 @@
 				minimumVersion = 1.7.3;
 			};
 		};
-		AA00001D0000000000000002 /* XCRemoteSwiftPackageReference "ZIPFoundation" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/weichsel/ZIPFoundation.git";
-			requirement = {kind = exactVersion; version = 0.9.20; };
-		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -641,7 +659,7 @@
 		};
 		AA00001C0000000000000002 /* ZIPFoundation */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = AA00001D0000000000000002 /* XCRemoteSwiftPackageReference "ZIPFoundation" */;
+			package = AA00001D0000000000000002 /* XCLocalSwiftPackageReference "Packages/ZIPFoundation" */;
 			productName = ZIPFoundation;
 		};
 		AA00001C0000000000000003 /* FugueExtensionShared */ = {

@@ -63,19 +63,9 @@ enum BookshelfReadingMetrics {
         }
         guard let best = candidates.max(by: { $0.2 < $1.2 }) else { return nil }
         let (book, chat, _) = best
-        let index = chapterMap[book.id].map { min(max(0, $0), max(0, book.chapterTitles.count - 1)) }
-        let chapter = index.flatMap { book.chapterTitles.indices.contains($0) ? book.chapterTitles[$0] : nil }
+        let index = BookshelfChapterPosition(savedIndex: chapterMap[book.id], count: book.chapterTitles.count)?.index
+        let chapter = index.map { book.chapterTitles[$0] }
         return BookshelfReadingSession(book: book, chat: chat, chapterTitle: chapter, chapterIndex: index)
-    }
-
-    static func chapterProgress(
-        for book: BookVolume,
-        savedChapter: Int?
-    ) -> (total: Int, currentIndex: Int?, progress: Double) {
-        let total = max(book.chapterTitles.count, 1)
-        let currentIndex = savedChapter.map { min(max(0, $0), total - 1) }
-        let progress = currentIndex.map { Double($0 + 1) / Double(total) } ?? 0
-        return (total, currentIndex, progress)
     }
 
     static func coverColor(for book: BookVolume) -> Color {

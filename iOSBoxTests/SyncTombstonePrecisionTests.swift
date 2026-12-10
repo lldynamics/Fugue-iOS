@@ -7,6 +7,29 @@ import XCTest
 final class SyncTombstonePrecisionTests: XCTestCase {
     private let second: TimeInterval = 1_700_000_000
 
+    func testRestoredPresetSurvivesOldTombstoneButNotNewDeletion() throws {
+        let dir = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("tombstones.json")
+        let container = try makeContainer()
+        let preset = AssistantPreset(name: "Restored")
+        container.mainContext.insert(preset)
+        try container.mainContext.save()
+        let id = preset.id
+        let now = Date()
+        let store = SyncTombstoneStore(fileURL: file)
+        try store.recordRestorations([(.preset, id)], now: now)
+        let reopened = SyncTombstoneStore(fileURL: file)
+        let old = SyncTombstone(kind: .preset, id: id, deletedAt: now.addingTimeInterval(-60))
+        _ = try BackupService.apply(.full(archive(tombstones: [old])), to: container.mainContext,
+                                    knowledgeStore: PresetKnowledgeStore(fileURL: nil), tombstonePolicy: .enforce(reopened))
+        XCTAssertEqual(try container.mainContext.fetch(FetchDescriptor<AssistantPreset>()).map(\.id), [id])
+        let recent = SyncTombstone(kind: .preset, id: id, deletedAt: now.addingTimeInterval(60))
+        _ = try BackupService.apply(.full(archive(tombstones: [recent])), to: container.mainContext,
+                                    knowledgeStore: PresetKnowledgeStore(fileURL: nil), tombstonePolicy: .enforce(reopened))
+        XCTAssertTrue(try container.mainContext.fetch(FetchDescriptor<AssistantPreset>()).isEmpty)
+    }
+
     private func makeContainer() throws -> ModelContainer {
         let schema = Schema(versionedSchema: CurrentSchema.self)
         return try ModelContainer(for: schema, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
@@ -52,7 +75,7 @@ final class SyncTombstonePrecisionTests: XCTestCase {
 
         let liveStore = SyncTombstoneStore(fileURL: url)
         let deletion = Date(timeIntervalSince1970: second + deletionOffset)
-        liveStore.recordDeletion(kind: .memory, id: id, at: deletion)
+        try liveStore.recordDeletion(kind: .memory, id: id, at: deletion)
         XCTAssertEqual(liveStore.latestDeletion(kind: .memory, id: id), deletion)
         let mergeStore = restartSidecar ? SyncTombstoneStore(fileURL: url) : liveStore
         XCTAssertEqual(mergeStore.latestDeletion(kind: .memory, id: id), deletion)
@@ -113,6 +136,21 @@ final class SyncTombstonePrecisionTests: XCTestCase {
         XCTAssertEqual(store.latestDeletion(kind: .memory, id: memory.id), mark.deletedAt)
     }
 
+    func testFailedSidecarWriteDoesNotAcknowledgeOrCacheMutation() throws {
+        let dir = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("tombstones")
+        let store = SyncTombstoneStore(fileURL: file)
+        XCTAssertTrue(try store.readableMap().isEmpty)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        let id = UUID()
+        XCTAssertThrowsError(try store.recordDeletion(kind: .memory, id: id))
+        XCTAssertNil(store.latestDeletion(kind: .memory, id: id))
+        try FileManager.default.removeItem(at: file)
+        try store.recordDeletion(kind: .memory, id: id)
+        XCTAssertNotNil(SyncTombstoneStore(fileURL: file).latestDeletion(kind: .memory, id: id))
+    }
+
     func testCapPruningTrimsExpiringTombstonesWhilePreservingIndefiniteTombstones() throws {
         let dir = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -120,9 +158,9 @@ final class SyncTombstonePrecisionTests: XCTestCase {
         let store = SyncTombstoneStore(fileURL: url)
         let base = Date(timeIntervalSince1970: second)
         let indefiniteIDs = (0..<5_000).map { _ in UUID() }
-        store.recordDeletions(kind: .conversation, ids: indefiniteIDs, at: base)
+        try store.recordDeletions(kind: .conversation, ids: indefiniteIDs, at: base)
         let expiringIDs = (0..<10_100).map { _ in UUID() }
-        store.recordDeletions(kind: .preset, ids: expiringIDs, at: base.addingTimeInterval(1))
+        try store.recordDeletions(kind: .preset, ids: expiringIDs, at: base.addingTimeInterval(1))
         let all = try store.allTombstones(now: base.addingTimeInterval(2))
         XCTAssertEqual(all.filter { $0.kind == .conversation }.count, 5_000)
         XCTAssertEqual(all.filter { $0.kind == .preset }.count, SyncTombstoneStore.maximumEntries)

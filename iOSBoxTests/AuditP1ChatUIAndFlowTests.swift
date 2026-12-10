@@ -315,6 +315,7 @@ struct AuditP1ChatUIAndFlowTests {
             from: Data(legacyAnonymousJSON.utf8)
         )
         #expect(decodedLegacy.presentation == .status)
+        #expect(decodedLegacy.phase == nil)
         #expect(decodedLegacy.visibleSpeaker != "Hidden Model")
         #expect(decodedLegacy.visibleSnippet == nil)
         #expect(decodedLegacy.visibleTitle == nil)
@@ -326,6 +327,12 @@ struct AuditP1ChatUIAndFlowTests {
             totalTurns: 2,
             previewSnippet: "可见摘要"
         )
+        previewState.phase = .thinking
+        #expect(previewState.displayedTurn == 1)
+        for terminal in [IOSBoxGenerationAttributes.Phase.unsaved, .partial, .failed, .stopped] {
+            previewState.phase = terminal
+            #expect(previewState.displayedTurn == 0)
+        }
         previewState.presentation = .preview
         previewState.previewTitle = "架构推演"
         #expect(previewState.visibleSpeaker == "Claude Sonnet")

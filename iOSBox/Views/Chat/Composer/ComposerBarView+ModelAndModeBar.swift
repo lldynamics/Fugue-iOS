@@ -79,7 +79,9 @@ struct ChatStartModeMenu: View {
 
 extension ComposerBarView {
     var theme: DS.AccentTheme { preferences.accentTheme }
-    var usesPhoneSingleComposer: Bool { usesPhoneWorkspace && !conversation.isArenaMode && !conversation.isGroupMode }
+    var usesPhoneSingleComposer: Bool {
+        usesPhoneWorkspace && widthClass != .regular && !conversation.isArenaMode && !conversation.isGroupMode
+    }
 
     var temporaryTarget: ResolvedModelTarget? {
         get { requestOptions.temporaryTarget }
@@ -180,7 +182,7 @@ extension ComposerBarView {
     }
 
     enum WebMode {
-        case off, search
+        case off, search, readPage
     }
 
     var usesNativeGrounding: Bool {
@@ -188,10 +190,12 @@ extension ComposerBarView {
     }
 
     var webMode: WebMode {
-        requestOptions.useSearch || usesNativeGrounding ? .search : .off
+        if requestOptions.useSearch && requestOptions.readsProviderPage { return .readPage }
+        return requestOptions.useSearch || usesNativeGrounding ? .search : .off
     }
 
     var webModeTitle: String {
+        if requestOptions.readsProviderPage { return String(localized: "读取网址 · Tavily") }
         if requestOptions.useSearch && usesNativeGrounding {
             return String(localized: "联网搜索 · 本次 + 原生联网 · 本会话")
         }
@@ -437,7 +441,14 @@ extension ComposerBarView {
         case .off:
             requestOptions.setSearch(false, draft: "")
             if !conversation.isGroupMode { conversation.assistanceSettings.enableNativeGrounding = false }
+        case .readPage:
+            requestOptions.readsProviderPage = true
+            searchQueryAutoSync = true
+            let suggested = TavilySearchClient.suggestedManualQuery(draft.text)
+            requestOptions.searchQuery = TavilySearchClient.explicitPageURL(suggested) == nil ? "" : suggested
+            requestOptions.setSearch(true, draft: "")
         case .search:
+            requestOptions.readsProviderPage = false
             if WebSearchClient.isConfigured || conversation.isGroupMode || requestOptions.useSearch {
                 let trimmed = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !requestOptions.useSearch { searchQueryAutoSync = requestOptions.searchQuery.isEmpty }

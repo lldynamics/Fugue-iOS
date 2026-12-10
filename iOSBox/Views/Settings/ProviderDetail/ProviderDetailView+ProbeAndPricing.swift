@@ -98,7 +98,8 @@ extension ProviderDetailView {
         let clean = LLMHTTPPolicy.sanitizedAPIKey(rawKey)
         guard ProviderTemplate.mismatchedIssuer(apiKey: clean, baseURL: provider.baseURL) == nil else { return }
         let digest = ProviderConnectionSettingsStore.keyDigest(for: clean)
-        guard !clean.isEmpty, !digest.isEmpty else { return }
+        guard !clean.isEmpty, !digest.isEmpty, provider.allAPIKeys.contains(clean) else { return }
+        let validate = provider.transmissionCheck()
         probingKeyDigest = digest
         defer { probingKeyDigest = nil }
         do {
@@ -111,7 +112,8 @@ extension ProviderDetailView {
                 customHeaders: provider.resolvedCustomHeaders,
                 modelID: spec.id,
                 supportsReasoning: spec.supportsReasoning,
-                idleTimeoutSeconds: provider.customIdleTimeout
+                idleTimeoutSeconds: provider.customIdleTimeout,
+                validateBeforeSending: validate
             )
             recordProbeUsage(result, spec: spec)
             APIKeyPoolRouter.shared.markHealthy(key: clean, protocolType: provider.protocolType, baseURL: provider.baseURL)
@@ -128,6 +130,9 @@ extension ProviderDetailView {
         defer { isPinging = false }
 
         do {
+            guard LLMHTTPPolicy.sanitizedAPIKey(apiKeyInput) == provider.apiKey,
+                  extraAPIKeys == provider.extraAPIKeys else { throw AppCompliance.RequestChanged() }
+            let validate = provider.transmissionCheck()
             let ping = try await LLMTransportRuntime.shared.pingModel(
                 providerName: provider.name,
                 protocolType: provider.protocolType,
@@ -137,7 +142,8 @@ extension ProviderDetailView {
                 customHeaders: provider.resolvedCustomHeaders,
                 modelID: spec.id,
                 supportsReasoning: spec.supportsReasoning,
-                idleTimeoutSeconds: provider.customIdleTimeout
+                idleTimeoutSeconds: provider.customIdleTimeout,
+                validateBeforeSending: validate
             )
             recordProbeUsage(ping, spec: spec)
             fetchBannerIsError = false

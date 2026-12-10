@@ -53,6 +53,7 @@ public enum S3SyncError: LocalizedError, Equatable, Sendable {
     case unauthorized
     case notFound
     case preconditionFailed
+    case unverifiedInitialization
     case payloadTooLarge
     case crossOriginRedirect
     case httpError(Int)
@@ -63,7 +64,7 @@ public enum S3SyncError: LocalizedError, Equatable, Sendable {
         case .invalidEndpoint:
             return String(localized: "对象存储 Endpoint 地址无效，请输入完整 URL。")
         case .insecurePublicHTTP:
-            return String(localized: "公网对象存储必须使用 HTTPS；仅局域网或本机可使用 HTTP。")
+            return String(localized: "对象存储必须使用 HTTPS；仅本机回环地址可使用 HTTP。")
         case .invalidBucket:
             return String(localized: "Bucket 名称无效（需 3–63 位小写字母、数字、点或短横线）。")
         case .invalidPrefix:
@@ -76,6 +77,8 @@ public enum S3SyncError: LocalizedError, Equatable, Sendable {
             return String(localized: "云端桶中尚未找到同步对象。")
         case .preconditionFailed:
             return String(localized: "云端快照已被其他设备更新，请先拉取合并后再上传。")
+        case .unverifiedInitialization:
+            return String(localized: "云端存在未完成的同步初始化，无法验证加密参数；本机数据未上传，请先核实远端状态。")
         case .payloadTooLarge:
             return String(localized: "对象体积超过安全限制。")
         case .crossOriginRedirect:
@@ -133,7 +136,7 @@ public struct S3SyncConfig: Codable, Equatable, Sendable {
         if scheme == "https" {
             // Allowed everywhere.
         } else if scheme == "http" {
-            guard NetworkLocation.isLocalOrPrivate(baseURL: raw) else {
+            guard !NetworkLocation.isInsecureServiceURL(raw) else {
                 throw S3SyncError.insecurePublicHTTP
             }
         } else {
@@ -313,12 +316,14 @@ public final class S3SyncTransport: SyncObjectTransport, Sendable {
     private let accessKeyID: String
     private let secretAccessKey: String
     private let session: URLSession
+    private let validateBeforeRequest: (@MainActor @Sendable () throws -> Void)?
 
     public init(
         config: S3SyncConfig,
         accessKeyID: String,
         secretAccessKey: String,
-        session: URLSession? = nil
+        session: URLSession? = nil,
+        validateBeforeRequest: (@MainActor @Sendable () throws -> Void)? = nil
     ) throws {
         _ = try config.validatedEndpointURL()
         let cleanAK = accessKeyID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -329,6 +334,7 @@ public final class S3SyncTransport: SyncObjectTransport, Sendable {
         self.config = config
         self.accessKeyID = cleanAK
         self.secretAccessKey = cleanSK
+        self.validateBeforeRequest = validateBeforeRequest
         if let session {
             self.session = session
         } else {
@@ -443,6 +449,8 @@ public final class S3SyncTransport: SyncObjectTransport, Sendable {
         var collected: [String] = []
         var continuationToken: String? = nil
         var seenTokens = Set<String>()
+        let maximumRetainedBytes = 8 * 1024 * 1024
+        var retainedBytes = 0
 
         for _ in 0..<maxPages {
             try Task.checkCancellation()
@@ -455,20 +463,24 @@ public final class S3SyncTransport: SyncObjectTransport, Sendable {
             let (data, http) = try await performBoundedRequest(req, maxBytes: 4 * 1024 * 1024)
             try validateHTTPStatus(http.statusCode)
             let page = try Self.parseListObjectsV2PageStrict(from: data)
+            guard page.keys.count <= pageLimit else { throw S3SyncError.invalidResponse }
             for key in page.keys {
-                guard key.hasPrefix(basePrefix) else { continue }
+                guard key.hasPrefix(basePrefix) else { throw S3SyncError.invalidResponse }
+                let bytes = key.utf8.count
+                guard bytes <= maximumRetainedBytes - retainedBytes else { throw S3SyncError.payloadTooLarge }
+                retainedBytes += bytes
                 collected.append(String(key.dropFirst(basePrefix.count)))
                 if collected.count >= limit { break }
             }
-            guard page.isTruncated,
-                  let nextToken = page.nextContinuationToken,
-                  !nextToken.isEmpty,
-                  seenTokens.insert(nextToken).inserted else {
-                break
-            }
+            if collected.count >= limit || !page.isTruncated { return collected }
+            guard let nextToken = page.nextContinuationToken, !nextToken.isEmpty,
+                  seenTokens.insert(nextToken).inserted else { throw S3SyncError.invalidResponse }
+            let tokenBytes = nextToken.utf8.count
+            guard tokenBytes <= maximumRetainedBytes - retainedBytes else { throw S3SyncError.payloadTooLarge }
+            retainedBytes += tokenBytes
             continuationToken = nextToken
         }
-        return collected
+        throw S3SyncError.invalidResponse
     }
 
     public func deleteObject(relativePath: String, ifMatch: String?) async throws {
@@ -485,7 +497,8 @@ public final class S3SyncTransport: SyncObjectTransport, Sendable {
 
     private func performBoundedRequest(_ req: URLRequest, maxBytes: Int) async throws -> (Data, HTTPURLResponse) {
         do {
-            return try await BoundedHTTPDataReader.data(
+            try await validateBeforeRequest?()
+            let result = try await BoundedHTTPDataReader.data(
                 for: req,
                 session: session,
                 maxBytes: maxBytes,
@@ -493,6 +506,8 @@ public final class S3SyncTransport: SyncObjectTransport, Sendable {
                 truncateErrorBody: true,
                 redirectPolicy: .disallow
             )
+            try await validateBeforeRequest?()
+            return result
         } catch BoundedHTTPDataError.payloadTooLarge {
             throw S3SyncError.payloadTooLarge
         } catch BoundedHTTPDataError.nonHTTPResponse {
@@ -505,24 +520,23 @@ public final class S3SyncTransport: SyncObjectTransport, Sendable {
     }
 
     public static func parseListObjectsV2Page(from xmlData: Data) -> S3ListObjectsPage {
-        let parser = S3ListKeysXMLParser()
-        let xml = XMLParser(data: xmlData)
-        xml.delegate = parser
-        xml.shouldProcessNamespaces = false
-        _ = xml.parse()
-        return S3ListObjectsPage(
-            keys: parser.keys,
-            isTruncated: parser.isTruncated,
-            nextContinuationToken: parser.nextContinuationToken
-        )
+        (try? parseListObjectsV2PageStrict(from: xmlData))
+            ?? S3ListObjectsPage(keys: [], isTruncated: false, nextContinuationToken: nil)
     }
 
     public static func parseListObjectsV2PageStrict(from xmlData: Data) throws -> S3ListObjectsPage {
+        // ListObjectsV2 uses UTF-8. Validate the complete bounded page before SAX processing.
+        guard xmlData.count <= 4 * 1024 * 1024, !xmlData.contains(0),
+              let text = String(data: xmlData, encoding: .utf8), !text.contains("<!DOCTYPE") else {
+            throw S3SyncError.invalidResponse
+        }
         let parser = S3ListKeysXMLParser()
         let xml = XMLParser(data: xmlData)
         xml.delegate = parser
         xml.shouldProcessNamespaces = false
-        guard xml.parse(), xml.parserError == nil else {
+        xml.shouldResolveExternalEntities = false
+        xml.externalEntityResolvingPolicy = .never
+        guard xml.parse(), xml.parserError == nil, !parser.exceededBounds else {
             throw S3SyncError.invalidResponse
         }
         return S3ListObjectsPage(
@@ -555,31 +569,65 @@ private final class S3ListKeysXMLParser: NSObject, XMLParserDelegate {
     var keys: [String] = []
     var isTruncated = false
     var nextContinuationToken: String?
+    private var depth = 0
     private var inContents = false
     private var activeField: String?
     private var currentText = ""
+    private var currentTextBytes = 0
+    private(set) var exceededBounds = false
 
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+        depth += 1
+        guard depth <= 32 else {
+            exceededBounds = true
+            parser.abortParsing()
+            return
+        }
         if elementName == "Contents" {
             inContents = true
         } else if inContents && elementName == "Key" {
             activeField = "Key"
             currentText = ""
+            currentTextBytes = 0
         } else if !inContents && (elementName == "IsTruncated" || elementName == "NextContinuationToken") {
             activeField = elementName
             currentText = ""
+            currentTextBytes = 0
         }
     }
 
+    func parser(_ parser: XMLParser, foundInternalEntityDeclarationWithName name: String, value: String?) {
+        exceededBounds = true
+        parser.abortParsing()
+    }
+
+    func parser(_ parser: XMLParser, foundExternalEntityDeclarationWithName name: String, publicID: String?, systemID: String?) {
+        exceededBounds = true
+        parser.abortParsing()
+    }
+
     func parser(_ parser: XMLParser, foundCharacters string: String) {
-        if activeField != nil { currentText += string }
+        guard let activeField else { return }
+        let limit = activeField == "Key" ? 1_024 : (activeField == "NextContinuationToken" ? 16_384 : 32)
+        let bytes = string.utf8.count
+        guard bytes <= limit - currentTextBytes else {
+            exceededBounds = true
+            parser.abortParsing()
+            return
+        }
+        currentTextBytes += bytes
+        currentText += string
     }
 
     func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+        depth -= 1
         if elementName == "Key" && activeField == "Key" {
             activeField = nil
             let trimmed = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { keys.append(trimmed) }
+            if !trimmed.isEmpty {
+                guard keys.count < 1_000 else { exceededBounds = true; parser.abortParsing(); return }
+                keys.append(trimmed)
+            }
         } else if elementName == "IsTruncated" && activeField == "IsTruncated" {
             activeField = nil
             isTruncated = currentText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "true"

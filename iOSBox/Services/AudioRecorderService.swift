@@ -24,6 +24,14 @@ enum AudioMeteringNormalizer {
 @MainActor
 @Observable
 final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlayerDelegate {
+    private struct WeakRecorder { weak var value: AudioRecorderService? }
+    private static var registered: [WeakRecorder] = []
+
+    static func pauseAllForPrivacyLock() {
+        registered.removeAll { $0.value == nil }
+        for entry in registered { entry.value?.pauseForPrivacyLock() }
+    }
+
     private(set) var isRecording = false
     private(set) var isPaused = false
     private(set) var elapsedSeconds = 0
@@ -38,6 +46,8 @@ final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlay
     @ObservationIgnored private var activeSubticks = 0
     @ObservationIgnored private var startToken: UUID?
     @ObservationIgnored private var previewToken: UUID?
+    @ObservationIgnored private var resetObserver: NotificationObserverToken?
+    @ObservationIgnored private var mediaWasReset = false
     @ObservationIgnored private var interruptionObserver: NotificationObserverToken?
 
     @ObservationIgnored private let audioSession: VoiceAudioSession
@@ -49,6 +59,22 @@ final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlay
     init(audioSession: VoiceAudioSession) {
         self.audioSession = audioSession
         super.init()
+        Self.registered.removeAll { $0.value == nil }
+        Self.registered.append(WeakRecorder(value: self))
+        resetObserver = NotificationObserverToken(name: AVAudioSession.mediaServicesWereResetNotification, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.stopPreviewPlayback()
+                if self.isRecording {
+                    // An invalidated recorder cannot safely append to its encoded file. Keep it available for Stop.
+                    self.mediaWasReset = true
+                    self.isPaused = true
+                    self.errorMessage = String(localized: "录音编码失败。")
+                } else if self.startToken != nil {
+                    self.cancelAndDelete()
+                }
+            }
+        }
         interruptionObserver = NotificationObserverToken(
             name: AVAudioSession.interruptionNotification,
             queue: .main
@@ -68,7 +94,7 @@ final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlay
     }
 
     func startRecording() {
-        guard !isRecording, startToken == nil else { return }
+        guard !AppLockController.shared.effectiveIsLocked(), !isRecording, startToken == nil else { return }
         errorMessage = nil
         stopPreviewPlayback()
         SpeechService.shared.stopDictation()
@@ -80,6 +106,7 @@ final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlay
             guard let self, self.startToken == token else { return }
             let granted = await AVAudioApplication.requestRecordPermission()
             guard self.startToken == token else { return }
+            guard !AppLockController.shared.effectiveIsLocked() else { self.pauseForPrivacyLock(); return }
             guard granted else {
                 self.startToken = nil
                 self.errorMessage = String(localized: "请在系统设置中允许麦克风权限后再录音。")
@@ -92,6 +119,7 @@ final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlay
                     session.release(owner: token)
                     return
                 }
+                guard !AppLockController.shared.effectiveIsLocked() else { self.pauseForPrivacyLock(); return }
                 if let error {
                     self.cancelAndDelete()
                     if !(error is CancellationError) { self.errorMessage = error.localizedDescription }
@@ -109,9 +137,15 @@ final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlay
     }
 
     func resumeRecording() {
-        guard isRecording, isPaused, let activeRecorder = recorder else { return }
-        if activeRecorder.record() {
-            isPaused = false
+        guard !AppLockController.shared.effectiveIsLocked(), isRecording, isPaused, let activeRecorder = recorder else { return }
+        guard !mediaWasReset, let token = startToken else { return }
+        audioSession.activate(owner: token, category: .playAndRecord, mode: .default,
+                              options: [.defaultToSpeaker, .allowBluetoothHFP]) { [weak self] error in
+            guard let self, self.startToken == token, self.recorder === activeRecorder, self.isPaused,
+                  !self.mediaWasReset, !AppLockController.shared.effectiveIsLocked() else { return }
+            if let error { self.errorMessage = error.localizedDescription; return }
+            if activeRecorder.record() { self.isPaused = false }
+            else { self.errorMessage = String(localized: "无法启动音频录制。") }
         }
     }
 
@@ -120,7 +154,7 @@ final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlay
             stopPreviewPlayback()
             return
         }
-        guard startToken == nil, url != nil || data != nil else { return }
+        guard !AppLockController.shared.effectiveIsLocked(), startToken == nil, url != nil || data != nil else { return }
         let token = UUID()
         previewToken = token
         errorMessage = nil
@@ -129,6 +163,7 @@ final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlay
                 audioSession.release(owner: token)
                 return
             }
+            guard !AppLockController.shared.effectiveIsLocked() else { self.pauseForPrivacyLock(); return }
             do {
                 if let error { throw error }
                 let created: AVAudioPlayer
@@ -160,6 +195,12 @@ final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlay
             previewToken = nil
             audioSession.release(owner: token)
         }
+    }
+
+    func pauseForPrivacyLock() {
+        if isRecording { pauseRecording() }
+        else { releaseRecordingSession() }
+        stopPreviewPlayback()
     }
 
     private static var recordingDirectory: URL {
@@ -197,6 +238,7 @@ final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlay
             guard created.prepareToRecord(), created.record() else {
                 throw LLMError.apiError(String(localized: "无法启动音频录制。"))
             }
+            self.mediaWasReset = false
             self.recorder = created
             self.currentFileURL = fileURL
             self.elapsedSeconds = 0
@@ -209,6 +251,7 @@ final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlay
             self.timerTask = Task { @MainActor [weak self] in
                 while let self, self.isRecording, !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(100))
+                    if AppLockController.shared.effectiveIsLocked() { self.pauseForPrivacyLock() }
                     if !Task.isCancelled && self.isRecording && !self.isPaused {
                         self.sampleMeterAndTick()
                     }

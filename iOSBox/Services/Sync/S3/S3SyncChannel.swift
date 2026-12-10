@@ -4,6 +4,29 @@ import FuguePersistence
 import Observation
 import SwiftData
 
+struct S3AuthorizedTransport: SyncObjectTransport {
+    let base: any SyncObjectTransport
+    let validate: @MainActor @Sendable () throws -> Void
+
+    func headObject(relativePath: String) async throws -> SyncObjectMetadata {
+        try await validate(); let value = try await base.headObject(relativePath: relativePath); try await validate(); return value
+    }
+    func getObject(relativePath: String, maxBytes: Int) async throws -> (data: Data, metadata: SyncObjectMetadata) {
+        try await validate(); let value = try await base.getObject(relativePath: relativePath, maxBytes: maxBytes); try await validate(); return value
+    }
+    func putObject(relativePath: String, data: Data, contentType: String, ifMatch: String?, ifNoneMatch: String?) async throws -> SyncObjectMetadata {
+        try await validate()
+        let value = try await base.putObject(relativePath: relativePath, data: data, contentType: contentType, ifMatch: ifMatch, ifNoneMatch: ifNoneMatch)
+        try await validate(); return value
+    }
+    func listObjects(prefix: String, maxKeys: Int) async throws -> [String] {
+        try await validate(); let value = try await base.listObjects(prefix: prefix, maxKeys: maxKeys); try await validate(); return value
+    }
+    func deleteObject(relativePath: String, ifMatch: String?) async throws {
+        try await validate(); try await base.deleteObject(relativePath: relativePath, ifMatch: ifMatch); try await validate()
+    }
+}
+
 /// Independent `@Observable` S3 / R2 encrypted sync channel (`Fugue/v2` via `FugueV2S3SyncEngine`).
 /// Never reaches into peer sync channels directly; cross-channel coordination lives solely in `CloudSyncRuntime`.
 @MainActor
@@ -32,6 +55,13 @@ final class S3SyncChannel {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let keychain: KeychainService
     @ObservationIgnored private let coldCache: ColdArchiveCache
+    @ObservationIgnored private var syncAuthorizationGeneration: UInt64 = 0
+    @ObservationIgnored private var activeAuthorizationCheck: (@MainActor @Sendable () throws -> Void)?
+    @ObservationIgnored private var cancelActiveSync: (() -> Void)?
+    @ObservationIgnored private var activeRequiresAuto = false
+    @ObservationIgnored private var credentialObserver: NotificationObserverToken?
+    @ObservationIgnored private var authorizationObserver: NotificationObserverToken?
+    @ObservationIgnored private var mcpObserver: NotificationObserverToken?
     private let changeTracker: CloudSyncChangeTracker
 
     var isSyncing = false
@@ -40,7 +70,13 @@ final class S3SyncChannel {
     var lastError: String?
 
     var autoSyncEnabled: Bool {
-        didSet { defaults.set(autoSyncEnabled, forKey: StorageKeys.autoSyncEnabled) }
+        didSet {
+            if oldValue != autoSyncEnabled {
+                syncAuthorizationGeneration &+= 1
+                if !autoSyncEnabled && activeRequiresAuto { cancelActiveSync?() }
+            }
+            defaults.set(autoSyncEnabled, forKey: StorageKeys.autoSyncEnabled)
+        }
     }
 
     var autoSyncIntervalMinutes: Int {
@@ -85,6 +121,20 @@ final class S3SyncChannel {
             localGenerationKey: StorageKeys.localChangeGeneration,
             syncedGenerationKey: StorageKeys.syncedChangeGeneration
         )
+        credentialObserver = NotificationObserverToken(name: .iosBoxCredentialsChanged, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.cancelIfAuthorizationChanged() }
+        }
+        authorizationObserver = NotificationObserverToken(name: .iosBoxS3AuthorizationChanged, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.cancelIfAuthorizationChanged() }
+        }
+        mcpObserver = NotificationObserverToken(name: .iosBoxMCPAuthorizationChanged, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.cancelIfAuthorizationChanged() }
+        }
+    }
+
+    private func cancelIfAuthorizationChanged() {
+        guard let check = activeAuthorizationCheck else { return }
+        if (try? check()) == nil { cancelActiveSync?() }
     }
 
     func resetInMemoryMetadata() {
@@ -97,10 +147,40 @@ final class S3SyncChannel {
         changeTracker.markLocalChanged()
     }
 
+    private var checkpoints: SyncCheckpointStore { .init(channel: .s3, defaults: defaults) }
+
+    func trustedSnapshotCode(for config: S3SyncConfig) throws -> UUID? {
+        try checkpoints.read(FugueV2S3SyncEngine.cacheScope(for: config))
+    }
+
     func testConnection(config: S3SyncConfig, accessKey: String, secretKey: String) async throws -> Bool {
         let transport = try S3SyncTransport(config: config, accessKeyID: accessKey, secretAccessKey: secretKey)
         let meta = try await transport.headObject(relativePath: FugueV2Constants.manifestEncryptedFileName)
         return meta.exists
+    }
+
+    private func configurationValidator(
+        config: S3SyncConfig?, accessKey: String?, secretKey: String?, passphrase: String?, requireAuto: Bool
+    ) -> @MainActor @Sendable () throws -> Void {
+        let revision = S3SyncCredentialsStore.authorizationRevision(defaults: defaults)
+        let generation = syncAuthorizationGeneration
+        let lockGeneration = AppLockController.shared.lockGeneration
+        return { [weak self] in
+            guard let self, !AppLockController.shared.effectiveIsLocked(),
+                  AppLockController.shared.lockGeneration == lockGeneration,
+                  !requireAuto || (self.autoSyncEnabled && self.syncAuthorizationGeneration == generation) else {
+                throw AppCompliance.RequestChanged()
+            }
+            if let config, let accessKey, let secretKey, let passphrase {
+                let current = try S3SyncCredentialsStore.snapshot(defaults: self.defaults, keychain: self.keychain)
+                guard !S3SyncCredentialsStore.hasPendingCredentialPair(defaults: self.defaults, keychain: self.keychain),
+                      S3SyncCredentialsStore.authorizationRevision(defaults: self.defaults) == revision,
+                      current.config == config,
+                      current.accessKey == accessKey, current.secretKey == secretKey, current.passphrase == passphrase else {
+                    throw AppCompliance.RequestChanged()
+                }
+            }
+        }
     }
 
     @discardableResult
@@ -110,13 +190,12 @@ final class S3SyncChannel {
         transportOverride: (any SyncObjectTransport)? = nil,
         passphraseOverride: String? = nil,
         casStore: CASBlobStore = .shared,
-        now: Date = .now
+        now: Date = .now,
+        pushVerification: CloudSyncPushVerification = .strict
     ) async -> CloudSyncDecision {
         guard !isSyncing else { return .skipCooldown }
         guard !AppLockController.shared.effectiveIsLocked() else { return .skipCooldown }
-        if transportOverride == nil {
-            guard PersistenceController.canCommitUserData(in: context) else { return .skipCooldown }
-        }
+        guard PersistenceController.canCommitUserData(in: context) else { return .skipCooldown }
         if trigger != .manualSmart {
             guard autoSyncEnabled else { return .skipCooldown }
             if let lastSyncAt,
@@ -125,30 +204,51 @@ final class S3SyncChannel {
             }
         }
 
-        let transport: any SyncObjectTransport
+        let baseTransport: any SyncObjectTransport
         let passphrase: String
         let cacheScope: String
+        let validate: @MainActor @Sendable () throws -> Void
         if let transportOverride, let passphraseOverride {
-            transport = transportOverride
+            baseTransport = transportOverride
             passphrase = passphraseOverride
             cacheScope = "override"
+            validate = configurationValidator(config: nil, accessKey: nil, secretKey: nil, passphrase: nil,
+                                              requireAuto: trigger != .manualSmart)
         } else {
-            let config = S3SyncCredentialsStore.loadConfig(defaults: defaults)
-            let creds = S3SyncCredentialsStore.loadCredentials(keychain: keychain)
-            guard !creds.accessKey.isEmpty,
-                  !creds.secretKey.isEmpty,
-                  FugueV2Crypto.isValidExportPassword(creds.passphrase),
-                  let built = try? S3SyncTransport(
-                    config: config,
-                    accessKeyID: creds.accessKey,
-                    secretAccessKey: creds.secretKey
-                  ) else {
+            guard let pair = try? S3SyncCredentialsStore.snapshot(defaults: defaults, keychain: keychain) else {
+                lastError = String(localized: "无法读取 S3 凭据，请解锁设备并重试。")
                 return .skipCooldown
             }
-            transport = built
-            passphrase = creds.passphrase
+            do { _ = try pair.config.validatedEndpointURL() } catch {
+                lastError = error.localizedDescription
+                return .skipCooldown
+            }
+            guard !pair.accessKey.isEmpty, !pair.secretKey.isEmpty,
+                  FugueV2Crypto.isValidExportPassword(pair.passphrase) else {
+                lastError = String(localized: "S3 同步配置或凭据不完整，请在设置中检查。")
+                return .skipCooldown
+            }
+            let config = pair.config
+            let check = configurationValidator(config: config, accessKey: pair.accessKey, secretKey: pair.secretKey,
+                                               passphrase: pair.passphrase, requireAuto: trigger != .manualSmart)
+            let built: S3SyncTransport
+            do {
+                built = try S3SyncTransport(
+                    config: config,
+                    accessKeyID: pair.accessKey,
+                    secretAccessKey: pair.secretKey,
+                    validateBeforeRequest: check
+                )
+            } catch {
+                lastError = error.localizedDescription
+                return .skipCooldown
+            }
+            baseTransport = built
+            passphrase = pair.passphrase
             cacheScope = FugueV2S3SyncEngine.cacheScope(for: config)
+            validate = check
         }
+        let transport = S3AuthorizedTransport(base: baseTransport, validate: validate)
 
         isSyncing = true
         lastError = nil
@@ -162,9 +262,15 @@ final class S3SyncChannel {
                 cacheScope: cacheScope,
                 casStore: casStore,
                 context: context,
-                now: now
+                now: now,
+                pushVerification: trigger == .manualSmart ? pushVerification : .strict,
+                validate: validate
             )
         }
+        activeAuthorizationCheck = validate
+        activeRequiresAuto = trigger != .manualSmart
+        cancelActiveSync = { syncTask.cancel() }
+        defer { activeAuthorizationCheck = nil; cancelActiveSync = nil; activeRequiresAuto = false }
         return await trigger.waitForSync(syncTask, backgroundName: "FugueS3AutoSync")
     }
 
@@ -175,19 +281,34 @@ final class S3SyncChannel {
         cacheScope: String,
         casStore: CASBlobStore,
         context: ModelContext,
-        now: Date
+        now: Date,
+        pushVerification: CloudSyncPushVerification,
+        validate: @escaping @MainActor @Sendable () throws -> Void
     ) async -> CloudSyncDecision {
-        let targetGeneration = localChangeGeneration
-        let localDirty = hasLocalChangesPending
-
         do {
+            try validate()
             try flushPendingDeletionsIfNeeded(in: context)
+            let targetGeneration = localChangeGeneration
+            let localDirty = hasLocalChangesPending
             let remoteMeta = try await transport.headObject(relativePath: FugueV2Constants.manifestEncryptedFileName)
+            var checkpoint = try checkpoints.read(cacheScope)
+            let reuseCheckpoint = pushVerification == .incremental ? checkpoint : nil
+            if remoteMeta.exists && checkpoint == nil {
+                let proof = SyncInitializationProof(kind: "s3", scope: cacheScope)
+                guard let recovered = try await FugueV2S3SyncEngine.recoverInitialCheckpoint(
+                    password: passphrase, transport: transport, proof: proof
+                ) else { throw CloudSyncError.snapshotTrustRequired }
+                try validate()
+                try checkpoints.record(recovered, scope: cacheScope)
+                proof.clear()
+                checkpoint = recovered
+            }
+            if !remoteMeta.exists && checkpoint != nil { throw CloudSyncError.snapshotRollback }
             let remoteETag = remoteMeta.etag?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let knownETag = lastRemoteETag.trimmingCharacters(in: .whitespacesAndNewlines)
             let remoteChanged = remoteMeta.exists && (remoteETag.isEmpty || knownETag.isEmpty || remoteETag != knownETag)
 
-            let decision = CloudSyncDecisionPolicy.decide(
+            var decision = CloudSyncDecisionPolicy.decide(
                 trigger: trigger,
                 remoteExists: remoteMeta.exists,
                 remoteChanged: remoteChanged,
@@ -205,6 +326,11 @@ final class S3SyncChannel {
             }
 
             if decision == .upToDate {
+                if remoteMeta.exists {
+                    let lineage = try await FugueV2S3SyncEngine.readSnapshotLineage(password: passphrase, transport: transport)
+                    guard lineage?.id == checkpoint else { throw CloudSyncError.snapshotRollback }
+                }
+                try validate()
                 recordCompletion(now: now, manifestETag: nil, targetGeneration: nil, summary: String(localized: "云端与本机已是最新状态。"))
                 return .upToDate
             }
@@ -220,17 +346,20 @@ final class S3SyncChannel {
                     cacheScope: cacheScope,
                     casStore: casStore,
                     cachedKey: cachedKey,
-                    context: context
+                    context: context,
+                    validate: validate
                 )
                 pulledCount = pulled.changedCount
                 cachedKey = pulled.derivedKey
                 expectedETag = pulled.manifestETag
+                if pulled.keptLocalProfileChanges && decision == .pullThenMerge { decision = .pullMergeThenPush }
                 if let etag = pulled.manifestETag {
                     lastRemoteETag = etag
                 }
             }
 
             if decision == .pushOnly || decision == .pullMergeThenPush {
+                let pushGeneration = localChangeGeneration
                 let report = try await pushWithConflictRetry(
                     passphrase: passphrase,
                     transport: transport,
@@ -238,15 +367,19 @@ final class S3SyncChannel {
                     casStore: casStore,
                     expectedETag: expectedETag,
                     cachedKey: cachedKey,
-                    context: context
+                    context: context,
+                    reuseCheckpoint: reuseCheckpoint,
+                    validate: validate
                 )
+                try validate()
                 recordCompletion(
                     now: now,
                     manifestETag: report.manifestETag,
-                    targetGeneration: targetGeneration,
+                    targetGeneration: pushGeneration,
                     summary: String(localized: "同步完成：合并 \(pulledCount) 项，上传 \(report.uploadedBlobs) 个新对象（复用 \(report.skippedBlobs) 个）。")
                 )
             } else {
+                try validate()
                 recordCompletion(
                     now: now,
                     manifestETag: nil,
@@ -276,9 +409,13 @@ final class S3SyncChannel {
         cacheScope: String,
         casStore: CASBlobStore,
         cachedKey: FugueV2S3SyncEngine.DerivedKeyContext?,
-        context: ModelContext
-    ) async throws -> (changedCount: Int, derivedKey: FugueV2S3SyncEngine.DerivedKeyContext, manifestETag: String?) {
+        context: ModelContext,
+        trustedSnapshot: UUID? = nil,
+        allowLegacy: Bool = false,
+        validate: @escaping @MainActor @Sendable () throws -> Void
+    ) async throws -> (changedCount: Int, keptLocalProfileChanges: Bool, derivedKey: FugueV2S3SyncEngine.DerivedKeyContext, manifestETag: String?) {
         let staging = BackupBlobStaging()
+        let saved = try checkpoints.read(cacheScope)
         let pulled = try await FugueV2S3SyncEngine.pullPayload(
             password: passphrase,
             transport: transport,
@@ -286,16 +423,30 @@ final class S3SyncChannel {
             reusableStore: casStore,
             coldCache: coldCache,
             coldCacheScope: cacheScope,
-            cachedKey: cachedKey
+            cachedKey: cachedKey,
+            checkpoint: saved ?? trustedSnapshot,
+            allowLegacy: allowLegacy && saved == nil
         )
+        if let trustedSnapshot, let saved, trustedSnapshot != saved {
+            try FugueV2SnapshotLineage.validate(pulled.snapshotLineage, checkpoint: trustedSnapshot)
+        }
+        try validate()
+        try await staging.prepare(for: pulled.payload.archive, drafts: pulled.payload.drafts)
+        try validate()
         let summary = try changeTracker.applyRemotePayload(
             pulled.payload,
             to: context,
             staging: staging,
+            profileScope: "s3:\(cacheScope)",
             refreshOnlyWhenChanged: true
         )
-        let changedCount = summary.conversations + summary.restoredConversations + summary.books
-        return (changedCount, pulled.derivedKey, pulled.manifestETag)
+        guard !summary.originalPDFWriteFailed else { throw BackupError.storageUnavailable }
+        guard summary.failedCredentialWrites == 0 else { throw CloudSyncError.credentialRestorePending }
+        guard !summary.englishCoachWriteFailed, !summary.friendMemoryWriteFailed else { throw CloudSyncError.learningDataRestorePending }
+        if summary.keptLocalProfileChanges && !hasLocalChangesPending { markLocalDataChanged() }
+        if let accepted = pulled.snapshotLineage?.id { try checkpoints.record(accepted, scope: cacheScope) }
+        let changedCount = summary.conversations + summary.restoredConversations + summary.books + summary.deleted
+        return (changedCount, summary.keptLocalProfileChanges, pulled.derivedKey, pulled.manifestETag)
     }
 
     private func recordCompletion(
@@ -322,26 +473,56 @@ final class S3SyncChannel {
         casStore: CASBlobStore,
         expectedETag: String?,
         cachedKey: FugueV2S3SyncEngine.DerivedKeyContext?,
-        context: ModelContext
+        context: ModelContext,
+        allowLegacy: Bool = false,
+        reuseCheckpoint: UUID? = nil,
+        validate: @escaping @MainActor @Sendable () throws -> Void
     ) async throws -> FugueV2S3SyncEngine.PushReport {
         var currentExpected = expectedETag
         var activeKey = cachedKey
         for attempt in 0..<2 {
-            let fullPayload = try await BackupService.makeV2Payload(
+            let snapshot = try await BackupService.makeV2Snapshot(
                 context: context,
                 tombstoneStore: .shared,
                 includeSecrets: true,
                 casStore: casStore
             )
+            let fullPayload = snapshot.payload
+            let mcpGeneration = snapshot.mcpGeneration
+            let validatePayload: @MainActor @Sendable () throws -> Void = {
+                try validate()
+                if let generation = mcpGeneration, MCPServerStore.shared.authorizationGeneration != generation {
+                    throw AppCompliance.RequestChanged()
+                }
+            }
+            try validatePayload()
             do {
-                return try await FugueV2S3SyncEngine.pushPayload(
+                let previousCheck = activeAuthorizationCheck
+                activeAuthorizationCheck = validatePayload
+                defer { activeAuthorizationCheck = previousCheck }
+                let payloadTransport = S3AuthorizedTransport(base: transport, validate: validatePayload)
+                let checkpoint = try checkpoints.read(cacheScope)
+                let report = try await FugueV2S3SyncEngine.pushPayload(
                     fullPayload,
                     password: passphrase,
-                    transport: transport,
+                    transport: payloadTransport,
                     casStore: casStore,
                     expectedManifestETag: currentExpected,
-                    cachedKey: activeKey
+                    cachedKey: activeKey,
+                    checkpoint: checkpoint,
+                    allowLegacy: allowLegacy,
+                    namespaceScope: cacheScope,
+                    initializationProof: SyncInitializationProof(kind: "s3", scope: cacheScope),
+                    pushVerification: attempt == 0 ? .matching(reuseCheckpoint, current: checkpoint) : .strict,
+                    requireExactCheckpoint: reuseCheckpoint != nil
                 )
+                try validatePayload()
+                try checkpoints.record(report.checkpoint, scope: cacheScope)
+                SyncInitializationProof(kind: "s3", scope: cacheScope).clear()
+                try SyncTombstoneStore.shared.profileBaselines.record(
+                    SyncProfileBaseline(archive: fullPayload.archive), scope: "s3:\(cacheScope)"
+                )
+                return report
             } catch S3SyncError.preconditionFailed where attempt == 0 {
                 FugueLog.sync.notice("S3 manifest ETag conflict detected; pulling and merging before retry")
                 // Another device published a newer revision concurrently: pull & merge before retrying push.
@@ -351,7 +532,9 @@ final class S3SyncChannel {
                     cacheScope: cacheScope,
                     casStore: casStore,
                     cachedKey: activeKey,
-                    context: context
+                    context: context,
+                    allowLegacy: allowLegacy,
+                    validate: validate
                 )
                 activeKey = pulled.derivedKey
                 currentExpected = pulled.manifestETag
@@ -365,45 +548,81 @@ final class S3SyncChannel {
         accessKey: String,
         secretKey: String,
         passphrase: String,
-        in context: ModelContext
+        in context: ModelContext,
+        trustedSnapshot: UUID? = nil,
+        allowLegacyRecovery: Bool = false,
+        pushVerification: CloudSyncPushVerification = .strict
     ) async throws -> String {
         guard !isSyncing else { return String(localized: "正在同步中") }
-        guard !AppLockController.shared.effectiveIsLocked() else {
-            throw WebDAVSyncError.credentialRestorePending
-        }
-        if !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
-            guard PersistenceController.canCommitUserData(in: context) else {
-                return String(localized: "正在同步中")
-            }
-        }
-        let transport = try S3SyncTransport(config: config, accessKeyID: accessKey, secretAccessKey: secretKey)
-        let cacheScope = FugueV2S3SyncEngine.cacheScope(for: config)
         isSyncing = true
         lastError = nil
-        defer { isSyncing = false }
+        let task = Task { @MainActor in
+            try await self.performSmartSync(config: config, accessKey: accessKey, secretKey: secretKey,
+                                            passphrase: passphrase, in: context, trustedSnapshot: trustedSnapshot,
+                                            allowLegacyRecovery: allowLegacyRecovery, pushVerification: pushVerification)
+        }
+        cancelActiveSync = { task.cancel() }
+        defer { isSyncing = false; activeAuthorizationCheck = nil; cancelActiveSync = nil; activeRequiresAuto = false }
+        return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+    }
 
-        let targetGeneration = localChangeGeneration
+    private func performSmartSync(
+        config: S3SyncConfig, accessKey: String, secretKey: String, passphrase: String,
+        in context: ModelContext, trustedSnapshot: UUID?, allowLegacyRecovery: Bool,
+        pushVerification: CloudSyncPushVerification
+    ) async throws -> String {
+        guard !AppLockController.shared.effectiveIsLocked() else {
+            throw CloudSyncError.credentialRestorePending
+        }
+        guard PersistenceController.canCommitUserData(in: context) else { throw BackupError.storageUnavailable }
+        let validate = configurationValidator(config: config, accessKey: accessKey.trimmingCharacters(in: .whitespacesAndNewlines),
+            secretKey: secretKey.trimmingCharacters(in: .whitespacesAndNewlines), passphrase: passphrase, requireAuto: false)
+        try validate()
+        activeAuthorizationCheck = validate
+        let base = try S3SyncTransport(config: config, accessKeyID: accessKey, secretAccessKey: secretKey, validateBeforeRequest: validate)
+        let transport = S3AuthorizedTransport(base: base, validate: validate)
+        let cacheScope = FugueV2S3SyncEngine.cacheScope(for: config)
         do {
             try flushPendingDeletionsIfNeeded(in: context)
             let remoteMeta = try await transport.headObject(relativePath: FugueV2Constants.manifestEncryptedFileName)
+            var saved = try checkpoints.read(cacheScope)
+            let reuseCheckpoint = pushVerification == .incremental && trustedSnapshot == nil && !allowLegacyRecovery ? saved : nil
+            if !remoteMeta.exists && saved != nil { throw CloudSyncError.snapshotRollback }
+            if remoteMeta.exists && saved == nil && trustedSnapshot == nil && !allowLegacyRecovery {
+                let proof = SyncInitializationProof(kind: "s3", scope: cacheScope)
+                guard let recovered = try await FugueV2S3SyncEngine.recoverInitialCheckpoint(
+                    password: passphrase, transport: transport, proof: proof
+                ) else { throw CloudSyncError.snapshotTrustRequired }
+                try validate()
+                try checkpoints.record(recovered, scope: cacheScope)
+                proof.clear()
+                saved = recovered
+            }
             var pulledCount = 0
-            var expectedETag: String? = nil
+            var expectedETag = remoteMeta.etag
             var cachedKey: FugueV2S3SyncEngine.DerivedKeyContext? = nil
 
-            if remoteMeta.exists {
+            // The engine confirms the authenticated predecessor again before any object reuse.
+            // A stale or misleading ETag goes through the usual pull-and-merge retry.
+            let tryConditionalPush = reuseCheckpoint != nil && !lastRemoteETag.isEmpty && lastRemoteETag == remoteMeta.etag
+            if remoteMeta.exists && !tryConditionalPush {
                 let pulled = try await pullAndApply(
                     passphrase: passphrase,
                     transport: transport,
                     cacheScope: cacheScope,
                     casStore: .shared,
                     cachedKey: cachedKey,
-                    context: context
+                    context: context,
+                    trustedSnapshot: trustedSnapshot,
+                    allowLegacy: allowLegacyRecovery,
+                    validate: validate
                 )
                 pulledCount = pulled.changedCount
                 cachedKey = pulled.derivedKey
                 expectedETag = pulled.manifestETag
             }
 
+            let pushGeneration = localChangeGeneration
             let report = try await pushWithConflictRetry(
                 passphrase: passphrase,
                 transport: transport,
@@ -411,13 +630,17 @@ final class S3SyncChannel {
                 casStore: .shared,
                 expectedETag: expectedETag,
                 cachedKey: cachedKey,
-                context: context
+                context: context,
+                allowLegacy: allowLegacyRecovery && saved == nil,
+                reuseCheckpoint: reuseCheckpoint,
+                validate: validate
             )
+            try validate()
             let msg = String(localized: "同步完成：合并 \(pulledCount) 项，上传 \(report.uploadedBlobs) 个新对象（复用 \(report.skippedBlobs) 个）。")
             recordCompletion(
                 now: Date(),
                 manifestETag: report.manifestETag,
-                targetGeneration: targetGeneration,
+                targetGeneration: pushGeneration,
                 summary: msg
             )
             return msg

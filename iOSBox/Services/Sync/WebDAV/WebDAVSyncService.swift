@@ -11,16 +11,12 @@ enum WebDAVSyncError: LocalizedError, Equatable {
     case unauthorized
     case remoteNotFound
     case preconditionFailed
+    case unverifiedInitialization
     case missingRemoteValidator
     case locked
     case crossHostRedirect
     case payloadTooLarge
     case notEncryptedBackup
-    case credentialRestorePending
-    case learningDataRestorePending
-    case snapshotTrustRequired
-    case snapshotRollback
-    case unverifiedPublication
     case httpError(Int)
 
     var errorDescription: String? {
@@ -32,16 +28,12 @@ enum WebDAVSyncError: LocalizedError, Equatable {
         case .unauthorized: return String(localized: "WebDAV 身份验证失败，请核对账号或应用专用密码。")
         case .remoteNotFound: return String(localized: "云端尚未找到该同步文件，请先上传一份加密备份。")
         case .missingRemoteValidator: return String(localized: "服务器未提供强 ETag 或可用的独占写锁。本机更改已保留。")
-        case .snapshotTrustRequired: return String(localized: "请在高级同步操作中输入可信设备上的 WebDAV 快照校验码。")
-        case .snapshotRollback: return String(localized: "云端快照无法连接到本机已信任的版本，已停止合并。")
-        case .unverifiedPublication: return String(localized: "无法确认云端已保存完整备份，本机更改已保留。")
         case .locked: return String(localized: "其他设备正在更新云端备份，请稍后重试。")
         case .preconditionFailed: return String(localized: "云端备份在本次上传前已被其他设备更新，需要先合并云端最新版本。")
+        case .unverifiedInitialization: return String(localized: "云端存在未完成的同步初始化，无法验证加密参数；本机数据未上传，请先核实远端状态。")
         case .crossHostRedirect: return String(localized: "服务器返回了跳转重定向，出于凭据安全已拦截。")
         case .payloadTooLarge: return String(localized: "备份文件超过安全体积上限，无法同步。")
         case .notEncryptedBackup: return String(localized: "云端文件不是有效的夜奔加密备份格式。")
-        case .credentialRestorePending: return String(localized: "云端凭据尚未写入系统钥匙串。请解锁设备后重试同步，云端备份仍已保留。")
-        case .learningDataRestorePending: return String(localized: "已合并可以保存的资料。英语学习资料或好友记忆尚未写入，请重新同步。")
         case .httpError(let code): return String(localized: "WebDAV 请求失败（HTTP \(code)）。")
         }
     }
@@ -270,7 +262,7 @@ enum WebDAVSyncService {
         )
 
         let (_, http) = try await boundedResponse(to: head, session: session)
-        guard http.url == resolved.targetURL else { throw WebDAVSyncError.unverifiedPublication }
+        guard http.url == resolved.targetURL else { throw CloudSyncError.unverifiedPublication }
         if http.statusCode == 404 {
             return .missing
         }
@@ -526,7 +518,7 @@ enum WebDAVSyncService {
 
         let parents = resolved.parentDirectories
         let pending = await directories?.unconfirmed(parents) ?? parents
-        try await prepareCollections(pending, auth: auth, session: activeSession)
+        try await prepareCollections(pending, auth: auth, session: activeSession, validateConfiguration: validateConfiguration)
 
         var put = URLRequest(url: resolved.targetURL)
         put.httpMethod = "PUT"
@@ -549,23 +541,27 @@ enum WebDAVSyncService {
         // Let the next push verify the whole snapshot before publishing a new manifest.
         try await validateConfiguration()
         let (_, http) = try await boundedResponse(to: put, session: activeSession, uploadFile: fileURL, allowsRedirects: false)
-        guard http.url == resolved.targetURL else { throw WebDAVSyncError.unverifiedPublication }
+        try await validateConfiguration()
+        guard http.url == resolved.targetURL else { throw CloudSyncError.unverifiedPublication }
         if http.statusCode == 412 {
             throw WebDAVSyncError.preconditionFailed
         }
         try validateStatusCode(http.statusCode, allow207: false)
-        guard [200, 201, 204].contains(http.statusCode) else { throw WebDAVSyncError.unverifiedPublication }
+        guard [200, 201, 204].contains(http.statusCode) else { throw CloudSyncError.unverifiedPublication }
         await directories?.record(parents)
         return metadata(from: http, requestedURL: resolved.targetURL)
     }
 
-    private static func prepareCollections(_ urls: [URL], auth: String, session: URLSession) async throws {
+    private static func prepareCollections(_ urls: [URL], auth: String, session: URLSession,
+                                           validateConfiguration: @MainActor @Sendable () throws -> Void) async throws {
         for dirURL in urls {
             try Task.checkCancellation()
+            try await validateConfiguration()
             var mkcol = URLRequest(url: dirURL)
             mkcol.httpMethod = "MKCOL"
             mkcol.setValue(auth, forHTTPHeaderField: "Authorization")
             let (_, http) = try await boundedResponse(to: mkcol, session: session)
+            try await validateConfiguration()
             if http.statusCode == 401 || http.statusCode == 403 {
                 throw WebDAVSyncError.unauthorized
             }
@@ -684,6 +680,7 @@ struct WebDAVObjectTransport: SyncObjectTransport {
     let password: String
     var session: URLSession? = nil
     var directories: WebDAVSyncService.UploadDirectories? = nil
+    var validateRequest: @MainActor @Sendable () throws -> Void = {}
 
     func fullPath(for relativePath: String) -> String {
         let trimmedRoot = root.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -692,17 +689,23 @@ struct WebDAVObjectTransport: SyncObjectTransport {
     }
 
     func fetchMetadata(relativePath: String, timeout: TimeInterval? = nil) async throws -> WebDAVRemoteMetadata {
-        try await WebDAVSyncService.fetchRemoteMetadata(
+        try await validateRequest()
+        let value = try await WebDAVSyncService.fetchRemoteMetadata(
             serverURL: serverURL, remotePath: fullPath(for: relativePath),
             username: username, password: password, timeout: timeout, session: session
         )
+        try await validateRequest()
+        return value
     }
 
     func download(relativePath: String, maxBytes: Int = BackupService.maximumFileBytes) async throws -> (Data, WebDAVRemoteMetadata) {
-        try await WebDAVSyncService.downloadRawData(
+        try await validateRequest()
+        let value = try await WebDAVSyncService.downloadRawData(
             serverURL: serverURL, remotePath: fullPath(for: relativePath),
             username: username, password: password, maxBytes: maxBytes, session: session
         )
+        try await validateRequest()
+        return value
     }
 
     @discardableResult
@@ -712,33 +715,44 @@ struct WebDAVObjectTransport: SyncObjectTransport {
         writeLock: WebDAVSyncService.WriteLock? = nil,
         validateConfiguration: @MainActor @Sendable () throws -> Void = {}
     ) async throws -> WebDAVRemoteMetadata {
-        try await WebDAVSyncService.uploadRawData(
+        try await validateRequest()
+        let value = try await WebDAVSyncService.uploadRawData(
             data, contentType: contentType, serverURL: serverURL, remotePath: fullPath(for: relativePath),
             username: username, password: password, ifMatchETag: ifMatchETag, ifUnmodifiedSince: ifUnmodifiedSince,
             ifNoneMatchStar: ifNoneMatchStar, writeLock: writeLock, directories: directories,
-            validateConfiguration: validateConfiguration, session: session
+            validateConfiguration: { try validateRequest(); try validateConfiguration() }, session: session
         )
+        try await validateRequest()
+        return value
     }
 
     func listedBlobs(directory: String, wanted: Set<String>? = nil) async throws -> [String: WebDAVBlobListing.File] {
-        try await WebDAVSyncService.listedBlobs(
+        try await validateRequest()
+        let value = try await WebDAVSyncService.listedBlobs(
             serverURL: serverURL, directoryPath: fullPath(for: directory), wanted: wanted,
             username: username, password: password, session: session
         )
+        try await validateRequest()
+        return value
     }
 
     func deleteRetiredRevision(_ revision: WebDAVRevisionRetention.Revision, manifestETag: String) async throws {
+        try await validateRequest()
         try await WebDAVSyncService.deleteRetiredRevision(
             revision, serverURL: serverURL, root: root, username: username, password: password,
             manifestETag: manifestETag, session: session
         )
+        try await validateRequest()
     }
 
     func verifiesRetirementPrecondition(_ revision: WebDAVRevisionRetention.Revision, manifestETag: String) async throws -> Bool {
-        try await WebDAVSyncService.verifiesRetirementPrecondition(
+        try await validateRequest()
+        let value = try await WebDAVSyncService.verifiesRetirementPrecondition(
             revision, serverURL: serverURL, root: root, username: username, password: password,
             manifestETag: manifestETag, session: session
         )
+        try await validateRequest()
+        return value
     }
 
     // MARK: - SyncObjectTransport
@@ -770,6 +784,7 @@ struct WebDAVObjectTransport: SyncObjectTransport {
     }
 
     func deleteObject(relativePath: String, ifMatch: String?) async throws {
+        try await validateRequest()
         let resolved = try WebDAVSyncService.resolvedTarget(serverURL: serverURL, remotePath: fullPath(for: relativePath))
         var request = try WebDAVSyncService.buildAuthorizedRequest(
             url: resolved.targetURL, method: "DELETE", username: username, password: password, noCache: true
@@ -778,6 +793,7 @@ struct WebDAVObjectTransport: SyncObjectTransport {
             request.setValue(ifMatch, forHTTPHeaderField: "If-Match")
         }
         let (_, http) = try await WebDAVSyncService.boundedResponse(to: request, session: session, maxBytes: 16 * 1024, allowsRedirects: false)
+        try await validateRequest()
         guard http.url == request.url else { throw WebDAVSyncError.crossHostRedirect }
         if http.statusCode == 412 { throw WebDAVSyncError.preconditionFailed }
         if http.statusCode == 404 || (200...299).contains(http.statusCode) { return }

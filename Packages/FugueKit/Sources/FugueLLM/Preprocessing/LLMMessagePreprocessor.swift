@@ -61,10 +61,20 @@ public enum LLMMessagePreprocessor {
             idleTimeoutSeconds: request.idleTimeoutSeconds,
             tools: request.tools
         )
+        copy.chatGPTPlanToken = request.chatGPTPlanToken
         copy.outputSchema = request.outputSchema
         copy.wantsImage = request.wantsImage
         copy.validateBeforeSending = request.validateBeforeSending
         return copy
+    }
+
+    static func toolArgumentsJSON(_ value: Any?) throws -> String {
+        guard let value else { return "{}" }
+        guard let object = value as? [String: Any], JSONSerialization.isValidJSONObject(object),
+              let data = try? JSONSerialization.data(withJSONObject: object), data.count <= 64 * 1024 else {
+            throw LLMError.unavailableTool
+        }
+        return String(decoding: data, as: UTF8.self)
     }
 
     public static func composeTextWithDocuments(

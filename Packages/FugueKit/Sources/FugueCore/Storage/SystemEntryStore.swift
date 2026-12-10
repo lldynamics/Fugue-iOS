@@ -231,7 +231,8 @@ public struct SharedDraftEntry: Codable, Sendable {
     public let attachments: [MessageAttachment]
 
     public init(input: ReadingInput, link: String, question: String) throws {
-        let cleanLink = Self.sanitizeSharedLink(link)
+        let linkOnly = input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && input.attachments.isEmpty
+        let cleanLink = linkOnly ? Self.sanitizeLinkOnlyDraft(link) : Self.sanitizeSharedLink(link)
         let parts = [question, cleanLink, input.text].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         text = parts.filter { !$0.isEmpty }.joined(separator: "\n\n")
         attachments = input.attachments
@@ -245,6 +246,25 @@ public struct SharedDraftEntry: Codable, Sendable {
         self.title = title
         self.text = text
         self.attachments = attachments
+    }
+
+    private static func sanitizeLinkOnlyDraft(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.utf8.count <= 4_096,
+              var parts = URLComponents(string: trimmed),
+              let url = parts.url, (try? URLReader.validate(url)) != nil else {
+            return sanitizeSharedLink(raw)
+        }
+        // A query can contain credentials or identify an entirely different article.
+        // Do not turn a parameterized link into an apparently equivalent, fetchable URL.
+        let hadQuery = parts.percentEncodedQuery != nil
+        parts.query = nil
+        parts.fragment = nil
+        guard let safe = parts.url?.absoluteString else { return "" }
+        if hadQuery {
+            return String(localized: "网页来源（已省略参数）：\(safe)。要准确读取，请从 Safari 分享正文或 PDF，或手动粘贴确认后的完整网址。")
+        }
+        return safe
     }
 
     public static func sanitizeSharedLink(_ raw: String) -> String {

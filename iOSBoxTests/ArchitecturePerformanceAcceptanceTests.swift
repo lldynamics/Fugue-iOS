@@ -1,3 +1,4 @@
+import Synchronization
 import os
 import Foundation
 import FugueCore
@@ -9,13 +10,13 @@ import UIKit
 @testable import iOSBox
 
 private final class AcceptanceMockURLProtocol: URLProtocol {
-    nonisolated(unsafe) static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
+    static let handler = MockHTTPHandler()
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        guard let handler = Self.handler else {
+        guard let handler = Self.handler.value else {
             client?.urlProtocol(self, didFailWithError: URLError(.unknown))
             return
         }
@@ -195,61 +196,43 @@ struct ArchitecturePerformanceAcceptanceTests {
         #expect(selected.loadData(forDigest: storedDigest) == imageData)
 
         // 2. Incremental WebDAV push skips previously uploaded immutable CAS blobs
-        final class RemoteState {
+        struct RemoteState: Sendable {
             var files: [String: Data] = [:]
             var etags: [String: String] = [:]
         }
-        let remote = RemoteState()
-        let lock = NSLock()
-        AcceptanceMockURLProtocol.handler = { req in
+        let state = OSAllocatedUnfairLock(initialState: RemoteState())
+        AcceptanceMockURLProtocol.handler.value = { req in
             let method = req.httpMethod ?? "GET"
             let url = req.url!
             let key = FugueV2TestServerHelpers.relativeV2Key(from: url)
-            lock.lock()
-            defer { lock.unlock() }
-
-            func data(for req: URLRequest) -> Data {
-                if let body = req.httpBody { return body }
-                if let stream = req.httpBodyStream {
-                    stream.open()
-                    defer { stream.close() }
-                    var out = Data()
-                    var buf = [UInt8](repeating: 0, count: 4096)
-                    while stream.hasBytesAvailable {
-                        let n = stream.read(&buf, maxLength: buf.count)
-                        if n > 0 { out.append(buf, count: n) } else { break }
+            return state.withLock { remote in
+                switch method {
+                case "MKCOL":
+                    return (HTTPURLResponse(url: url, statusCode: 201, httpVersion: nil, headerFields: nil)!, Data())
+                case "HEAD":
+                    if remote.files[key] != nil {
+                        let headers = remote.etags[key].map { ["ETag": $0] } ?? [:]
+                        return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!, Data())
                     }
-                    return out
-                }
-                return Data()
-            }
-
-            switch method {
-            case "MKCOL":
-                return (HTTPURLResponse(url: url, statusCode: 201, httpVersion: nil, headerFields: nil)!, Data())
-            case "HEAD":
-                if remote.files[key] != nil {
-                    let headers = remote.etags[key].map { ["ETag": $0] } ?? [:]
-                    return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!, Data())
-                }
-                return (HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!, Data())
-            case "GET":
-                guard let payload = remote.files[key] else {
                     return (HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!, Data())
+                case "GET":
+                    guard let payload = remote.files[key] else {
+                        return (HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!, Data())
+                    }
+                    let headers = remote.etags[key].map { ["ETag": $0] } ?? [:]
+                    return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!, payload)
+                case "PUT":
+                    let payload = AuditWebDAVMockURLProtocol.readUploadedBody(from: req)
+                    remote.files[key] = payload
+                    let etag = "\"etag-\(UUID().uuidString)\""
+                    remote.etags[key] = etag
+                    return (HTTPURLResponse(url: url, statusCode: 201, httpVersion: nil, headerFields: ["ETag": etag])!, Data())
+                default:
+                    return (HTTPURLResponse(url: url, statusCode: 405, httpVersion: nil, headerFields: nil)!, Data())
                 }
-                let headers = remote.etags[key].map { ["ETag": $0] } ?? [:]
-                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!, payload)
-            case "PUT":
-                let payload = data(for: req)
-                remote.files[key] = payload
-                let etag = "\"etag-\(UUID().uuidString)\""
-                remote.etags[key] = etag
-                return (HTTPURLResponse(url: url, statusCode: 201, httpVersion: nil, headerFields: ["ETag": etag])!, Data())
-            default:
-                return (HTTPURLResponse(url: url, statusCode: 405, httpVersion: nil, headerFields: nil)!, Data())
             }
         }
-        defer { AcceptanceMockURLProtocol.handler = nil }
+        defer { AcceptanceMockURLProtocol.handler.value = nil }
 
         let sessionConfig = URLSessionConfiguration.ephemeral
         sessionConfig.protocolClasses = [AcceptanceMockURLProtocol.self]
@@ -290,9 +273,9 @@ struct ArchitecturePerformanceAcceptanceTests {
         let oldRevision = "hot-\(firstPush.manifest.hotRevisionDigest).enc"
         let newRevision = "hot-\(secondPush.manifest.hotRevisionDigest).enc"
         #expect(oldRevision != newRevision)
-        #expect(remote.files[oldRevision] != nil && remote.files[newRevision] != nil)
+        #expect(state.withLock { $0.files[oldRevision] != nil && $0.files[newRevision] != nil })
         // A stale but correctly encrypted state must be rejected before it reaches the database.
-        remote.files[newRevision] = remote.files[oldRevision]
+        state.withLock { $0.files[newRevision] = $0.files[oldRevision] }
         await #expect(throws: FugueV2CryptoError.self) {
             _ = try await FugueV2WebDAVSyncEngine.pull(
                 serverURL: "https://dav.example.test", remotePath: "/Fugue/v2/sync",
@@ -314,13 +297,13 @@ struct ArchitecturePerformanceAcceptanceTests {
         context.insert(msg)
         try context.save()
 
-        var swiftDataSaveCount = 0
+        let swiftDataSaveCount = Mutex(0)
         let observer = NotificationCenter.default.addObserver(
             forName: ModelContext.didSave,
             object: context,
             queue: .main
         ) { _ in
-            swiftDataSaveCount += 1
+            swiftDataSaveCount.withLock { $0 += 1 }
         }
         defer { NotificationCenter.default.removeObserver(observer) }
 
@@ -339,7 +322,7 @@ struct ArchitecturePerformanceAcceptanceTests {
             slot.appendContent(i == 100 ? " $E=mc^2$ \n\n" : "词\(i)")
         }
         #expect(slot.checkpointSaveCount == 0)
-        #expect(swiftDataSaveCount == 0)
+        #expect(swiftDataSaveCount.withLock { $0 } == 0)
         #expect(slot.framePublishCount < 200)
 
         slot.complete()
@@ -348,7 +331,7 @@ struct ArchitecturePerformanceAcceptanceTests {
         chat.recomputeSummary()
         try context.save()
 
-        #expect(swiftDataSaveCount == 1)
+        #expect(swiftDataSaveCount.withLock { $0 } == 1)
         #expect(chat.messageCount == 1)
         #expect(!chat.lastMessagePreview.isEmpty)
         #expect(msg.content.contains("$E=mc^2$"))

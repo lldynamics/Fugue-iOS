@@ -194,7 +194,8 @@ final class BookVolume {
         guard !metas.isEmpty, metas.map(\.title) == chapterTitles else { throw BookImportError.invalidBook }
         let pdfURL = BookPDFSourceStore.shared.fileURL(for: id)
         var originalPDF: Data?
-        if BookPDFSourceStore.shared.hasOriginalPDF(for: id) {
+        let hasOriginalPDF = BookPDFSourceStore.shared.hasOriginalPDF(for: id)
+        if includeChapters && hasOriginalPDF {
             guard let size = try pdfURL.resourceValues(forKeys: [.fileSizeKey]).fileSize,
                   size <= BookImporter.maximumFileBytes else { throw BackupError.fileTooLarge }
             originalPDF = try Data(contentsOf: pdfURL, options: .mappedIfSafe)
@@ -210,7 +211,7 @@ final class BookVolume {
                 if let key { Self.backupFingerprints.setObject(fingerprint as NSUUID, forKey: key, cost: key.length) }
             }
             return Snapshot(id: id, title: title, chapterManifest: metas, importedAt: importedAt, manuscriptID: fingerprint,
-                            originalPDFDigest: try originalPDF.map(casStore.storeData))
+                            originalPDFDigest: hasOriginalPDF ? try BookPDFSourceStore.shared.backupDigest(for: id, in: casStore) : nil)
         }
         let chapters = BookChapterCASHelper.loadChapters(manifest: metas, from: casStore)
         guard chapters.count == metas.count else { throw BookImportError.invalidBook }
@@ -491,12 +492,13 @@ extension BookLibrary {
         )
         let isPersistent = !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly)
         try context.transaction {
-            if isPersistent { try PendingSyncDeletions.cancel(kind: .book, id: prepared.id, in: context) }
+            if isPersistent { try PendingSyncDeletions.stageRestorations([(.book, prepared.id)], in: context) }
             context.insert(book)
             try context.save()
         }
         if isPersistent {
-            SyncTombstoneStore.shared.removeTombstone(kind: .book, id: prepared.id)
+            do { try PendingSyncDeletions.flush(in: context.container, to: .shared) }
+            catch { FugueLog.sync.notice("Book restoration remains queued until the tombstone sidecar is writable") }
             SearchIndexer.shared.markBookDirty(prepared.id, in: context.container)
         }
         return book

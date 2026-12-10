@@ -8,6 +8,7 @@
 
 - 首次打开可先体验本地示例书摘。书架搜索结果可直接定位原文，选择段落可存为带出处的阅读笔记，或带入一份可编辑的提问草稿。
 - 在对话首页或 iPad 边栏点「接着学」设定学习目标。练习中点「记录卡点」，可以留下自己的原话，或点「帮我出一道题」，让模型围绕目标和卡点出题。点「用这道题」后可以修改并保存。再次打开「接着学」，就能回到上次保存的题，接着写未完成的回答。
+- 使用自己的 ChatGPT 订阅时，在「连接模型 → OpenAI 官方」点「使用 ChatGPT 继续」。授权后可选择账号支持的模型，订阅凭据仅存于此设备的钥匙串。
 - 点「连接模型」验证服务后，可以新增账号或更新指定账号。个人和工作账号可使用相同端点。在对话中搜索已发现的模型，可直接启用并使用。
 - Safari 分享的链接和选文、图片及支持的 PDF 可以先存为本地草稿，回到首页再继续编辑。草稿附件支持检查原件、校对识别文字和选择发送内容。
 - 在书架点「用一组资料新建对话」，可选择书目和助手，或复用最近讨论过的一组书。资料库也可启用圆桌和英语私教。关闭英语私教后，已有学习日志仍可在「管理可选功能」中查看。
@@ -33,7 +34,7 @@
 2. **单聊切换、多模型并发对比（Arena）与圆桌群聊**
    - **单聊模式**：同一对话内随时切换不同服务商与协议接力回答，自动完成跨协议上下文转换。
    - **多模型并发对比（Arena）**：一次提问同时并发请求 2–4 个模型，支持**标签切换**与**并排横滑**两种视图；可指定上下文追问主回复，或选择任意模型进行**裁判综合汇总（Judge Synthesis）**。
-   - **AI 圆桌群聊、独立人物档案与好友持续记忆**：支持配置多角色群聊、人物参考资料片段、手动从博客选择文章作为人物参考资料、「从书中创建好友」按阅读进度防剧透伴读，以及跨一对一私聊与圆桌群聊共享的好友持续记忆（关系小结 + 最多 25 条共同记忆，严格按角色模型与章节防剧透隔离，并随备份与 WebDAV 加密同步）。
+   - **AI 圆桌群聊、独立人物档案与好友持续记忆**：支持配置多角色群聊、人物参考资料片段、从浏览器粘贴正文或导入本地文件作为人物参考资料、「从书中创建好友」按阅读进度防剧透伴读，以及跨一对一私聊与圆桌群聊共享的好友持续记忆（关系小结 + 最多 25 条共同记忆，严格按角色模型与章节防剧透隔离，并随备份与 WebDAV 加密同步）。
 
 3. **本地书架与 FTS5 全文知识库检索**
    - 导入本地 `TXT` / `MD`（Markdown）/ `EPUB` / `PDF`（支持扫描件本地 `Vision` 离线 OCR）/ `DOCX` / `XLSX` / `PPTX`，按章节分片存储于本地 CAS 文件仓并按需读取；按会话或助手预设绑定最多 12 本参考书目。
@@ -45,8 +46,8 @@
    - 录音面板支持实时波形、暂停续录、Whisper 云端转写与 iOS `SFSpeechRecognizer` 本地免费兜底，以及云端 / 系统语音朗读（TTS）。
 
 5. **联网搜索、智能工具与系统深度集成**
-   - **联网能力**：支持服务商原生联网 Grounding（Gemini / Anthropic / OpenAI）与 **Tavily** 联网搜索（仅发送确认后的搜索词，附带可核对来源卡片）。
-   - **智能工具调用**：单聊可开启 `web_search`、`read_webpage`（直连公开 HTTPS 正文提取，带域名审批门控）、`search_documents` 与 `propose_memory`（经人工确认后写入长期记忆）。
+   - **联网搜索**支持服务商原生 Grounding 和 Tavily、Exa、Brave、SearXNG。选择「读取网址」会将确认的公开 HTTPS 网址交给 Tavily，获取的正文可供回答模型使用。
+   - **智能工具**支持文档检索、联网搜索、经确认的记忆写入和远程 MCP 工具。MCP 调用展示接收地址与参数。启用 BYOK 向量检索后，查询词与候选书籍片段会发送给选定的向量服务。
    - **系统集成**：提供 **Share Extension（`iOSBoxShare`）**、**快捷指令（AppIntents）**、**桌面/锁屏小组件与灵动岛（`iOSBoxWidgets`）**、**Spotlight 深链检索**（默认关闭，显式开启）以及 **Face ID / 密码隐私锁与后台防窥遮罩**。
 
 6. **上下文精细控制、助手预设与用量测速账本**
@@ -60,7 +61,7 @@
    - **流式 `.fuguebackup` 双模备份 + WebDAV `Fugue/v2/` 端到端加密增量同步**：
      - **普通无密备份（`.fuguebackup`，`isEncrypted = false`）**：流式 ZIP 容器（`blobs/` 大对象去重 + 压缩状态清单），包含对话、分支树、附件、书架、摘录、记忆、预设、人物档案与用量账本，强制剥离所有 API Key、敏感请求头与非标准凭据路径（同时兼容导入 JSON 备份归档）。
      - **密码加密完整备份（`.fuguebackup`，`isEncrypted = true`）**：采用 `PBKDF2-HMAC-SHA256`（默认 600,000 次）+ `LZFSE` 压缩 + 逐条目独立随机 Nonce `AES-256-GCM`（绑定 AAD）后台流式打包（峰值堆内存 `< 25 MB`），完整携带数据与钥匙串凭据，可选带走未发送草稿，恢复前可按资料类别预览和选择（同时兼容导入旧版加密备份文件）。
-     - **WebDAV `Fugue/v2/` 冷热分包加密同步**：远端采用与 `.fuguebackup` 同构的 `Fugue/v2/` 目录结构（`kdf.json`、`manifest.enc`、`blobs/<sha256>.enc`、`hot-state.enc` 近 30 天活跃状态、`cold-archive.enc` 历史归档），大对象全局去重永不重传，日常发消息仅增量更新几十 KB 热状态包，并通过 `If-Match` / WebDAV `LOCK` 结合删除墓碑（`SyncTombstone`）实现多端安全合并，详见 [docs/data-interoperability.md](docs/data-interoperability.md)。
+     - **WebDAV 与 S3 兼容对象存储**支持向自选主机同步端到端加密的快照、去重附件和分片章节，包括 AWS S3、R2、B2 和 MinIO。客户端验证快照沿袭关系，通过条件写入发布新清单。[数据格式与并发规则](docs/data-interoperability.md)
 
 ---
 
@@ -78,34 +79,20 @@
 2. 选择 iPhone / iPad 模拟器或真机（真机运行需在 `Signing & Capabilities` 中为 `iOSBox`、`iOSBoxShare`、`iOSBoxWidgets` 选择同一开发团队并配置同一 App Group `group.$(IOSBOX_BUNDLE_ID)`）
 3. 按 `Cmd + R` 运行
 
-### 命令行构建与单元测试
+### 本地回归
+
+运行以下命令检查 FugueKit、Release 元数据、iOS 构建、六张翻译表以及 iOSBoxTests。可用 `IPHONE_DESTINATION` 和 `DERIVED_DATA_PATH` 指定模拟器及构建目录。
 
 ```bash
-swift test --package-path Packages/FugueKit
-
-xcodebuild build-for-testing \
-  -project iOSBox.xcodeproj \
-  -scheme iOSBox \
-  -derivedDataPath build/ci-derived-data \
-  -destination 'platform=iOS Simulator,name=iPhone 18 Pro'
-
-python3 scripts/generate_string_catalogs.py \
-  --extract-from build/ci-derived-data/Build/Intermediates.noindex \
-  --verify-synced
-
-xcodebuild test-without-building \
-  -project iOSBox.xcodeproj \
-  -scheme iOSBox \
-  -derivedDataPath build/ci-derived-data \
-  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
-  -parallel-testing-enabled NO \
-  -only-testing:iOSBoxTests
+./scripts/local_regression.sh
 ```
+
+同时运行完整 UI 测试时，设置 `RUN_UI_TESTS=1` 和 `IPAD_DESTINATION`。脚本先在 iPhone 运行 UI 测试，再在 iPad 运行，设备限定的用例按测试中的条件跳过。GitHub Actions 保持关闭。
 
 ---
 
 ## 多语言（简体中文 / 繁體中文 / English / English (US) / 日本語）
 
-- 代码中的文案以简体中文书写（String Catalog 源语言 `zh-Hans`），各目标语言翻译拆分保存在 `scripts/l10n/`（`zh-Hans.json`、`en.json`、`en-US.json`、`zh-Hant.json`、`ja.json`），统一生成 `iOSBox/Localizable.xcstrings`、`iOSBox/InfoPlist.xcstrings` 与 `iOSBox/AppShortcuts.xcstrings`（主应用、分享扩展与小组件共享）。
+- 代码中的文案以简体中文书写（String Catalog 源语言 `zh-Hans`），各目标语言翻译拆分保存在 `scripts/l10n/`（`zh-Hans.json`、`en.json`、`en-US.json`、`zh-Hant.json`、`ja.json`），统一生成 `iOSBox/Localizable.xcstrings`、`iOSBox/InfoPlist.xcstrings` 与 `iOSBox/AppShortcuts.xcstrings`（主应用、分享扩展与小组件共享）。功能专用的 `ChatGPTConnection`、`TurnSaveStatus` 和 `MCPApproval` 三张表直接维护在 `iOSBox/*.xcstrings` 中，并随编译结果校验。
 - 系统语言匹配简体中文（`zh-Hans`）、繁体中文（`zh-Hant`）、美式英语（`en-US`）、英语（`en`）或日语（`ja`）时自动切换，其他语言回退到英文（开发区域为 `en`）。
 - 新增或修改文案后，编译工程生成 `.stringsdata`，更新 `scripts/l10n/<lang>.json` 并运行 `python3 scripts/generate_string_catalogs.py --extract-from <DerivedData/Build/Intermediates.noindex>` 校验并重新生成 String Catalog。

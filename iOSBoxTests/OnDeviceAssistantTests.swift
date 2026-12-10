@@ -3,6 +3,15 @@ import SwiftData
 import Testing
 @testable import iOSBox
 
+private actor ManualMemoryCancelGate {
+    private(set) var started = false
+    func wait() async throws -> String {
+        started = true
+        try await Task.sleep(for: .seconds(30))
+        return #"{"relationship_summary":"Unexpected","upsert_memories":[],"obsolete_memories":[]}"#
+    }
+}
+
 @Suite("On-Device FoundationModels Utility Tasks", .serialized)
 @MainActor
 struct OnDeviceAssistantTests {
@@ -20,6 +29,151 @@ struct OnDeviceAssistantTests {
             isEnabled: true,
             models: [ModelSpec(id: modelID, displayName: modelID)]
         )
+    }
+
+    @Test("Manual title generation uses only the approved recipient")
+    func manualTitleRejectsChangedRecipient() async throws {
+        let preferences = AppPreferences.shared
+        let previous = (preferences.preferOnDeviceUtilityTasks, preferences.defaultUtilityTargetID)
+        defer { (preferences.preferOnDeviceUtilityTasks, preferences.defaultUtilityTargetID) = previous }
+        preferences.preferOnDeviceUtilityTasks = false
+        preferences.defaultUtilityTargetID = nil
+        let container = try makeContainer()
+        let context = container.mainContext
+        let first = makeProvider(name: "First", modelID: "first")
+        let second = makeProvider(name: "Second", modelID: "second")
+        context.insert(first); context.insert(second)
+        let approvedTarget = first.makeTarget(for: first.models[0])
+        let chat = Conversation(title: "Untitled", primaryTarget: approvedTarget)
+        context.insert(chat)
+        let question = ChatMessage(role: .user, content: "A question", sortIndex: 1)
+        let answer = ChatMessage(role: .assistant, content: "An answer", sortIndex: 2)
+        answer.parentMessageID = question.id
+        question.conversation = chat; answer.conversation = chat
+        context.insert(question); context.insert(answer)
+        chat.messages = [question, answer]; chat.activeLeafMessageID = answer.id
+        try context.save()
+        let approval = ManualTitleApproval(target: approvedTarget, validate: first.transmissionCheck(for: approvedTarget.modelID))
+        let engine = ChatRuntime(stream: { request in
+            #expect(request.modelID == approvedTarget.modelID)
+            return AsyncThrowingStream { stream in stream.yield(.contentDelta("Approved title")); stream.yield(.done); stream.finish() }
+        })
+        chat.primaryTarget = second.makeTarget(for: second.models[0])
+        #expect(await engine.jobs.generateSmartTitle(for: chat, providers: [first, second], context: context, manualApproval: approval) == nil)
+        chat.primaryTarget = approvedTarget
+        #expect(await engine.jobs.generateSmartTitle(for: chat, providers: [first, second], context: context, manualApproval: approval) == "Approved title")
+    }
+
+    @Test("Manual friend memory requires the approved connection")
+    func manualFriendMemoryRejectsChangedConnection() async throws {
+        let preferences = AppPreferences.shared
+        let previous = (preferences.preferOnDeviceUtilityTasks, preferences.defaultUtilityTargetID)
+        defer { (preferences.preferOnDeviceUtilityTasks, preferences.defaultUtilityTargetID) = previous }
+        preferences.preferOnDeviceUtilityTasks = false
+        preferences.defaultUtilityTargetID = nil
+        let container = try makeContainer()
+        let context = container.mainContext
+        let provider = makeProvider()
+        context.insert(provider)
+        let target = provider.makeTarget(for: provider.models[0])
+        var persona = GroupMember(name: "Friend", avatarEmoji: "📚", rolePrompt: "", target: target)
+        persona.profileID = UUID()
+        let chat = Conversation(title: "Friend", primaryTarget: target)
+        chat.assistanceSettings.privatePersona = persona
+        context.insert(chat)
+        let question = ChatMessage(role: .user, content: "Remember this", sortIndex: 1)
+        let answer = ChatMessage(role: .assistant, content: "I will remember", sortIndex: 2)
+        answer.parentMessageID = question.id; answer.assistanceMetadata.isPersonaSimulation = true
+        question.conversation = chat; answer.conversation = chat
+        context.insert(question); context.insert(answer)
+        chat.messages = [question, answer]; chat.activeLeafMessageID = answer.id
+        try context.save()
+        let subject = try #require(FriendMemorySubject.subjects(in: chat).first)
+        let entry = AutomaticAIRecipientPlan.Entry(purpose: .friendMemory, friendKey: subject.friendKey, targetID: target.id,
+            recipient: "Local", connection: AutomaticAIRecipientPlan.Entry.connectionIdentity(for: provider), requiresConsent: false)
+        let store = FriendMemoryStore(fileURL: nil, notifySyncChanges: false)
+        let engine = ChatRuntime(stream: { _ in
+            AsyncThrowingStream { stream in
+                stream.yield(.contentDelta(#"{"relationship_summary":"A shared plan","upsert_memories":["Remember this"],"obsolete_memories":[]}"#))
+                stream.yield(.done); stream.finish()
+            }
+        })
+        let address = provider.baseURL
+        provider.baseURL = "http://127.0.0.1:12345/v1"
+        do {
+            _ = try await engine.jobs.extractFriendMemoryNow(for: subject, in: chat, providers: [provider], context: context, store: store, manualRecipient: entry)
+            Issue.record("Changed connection was accepted")
+        } catch { }
+        #expect(store.visibleEntries(for: subject).isEmpty)
+        provider.baseURL = address
+        #expect(try await engine.jobs.extractFriendMemoryNow(for: subject, in: chat, providers: [provider], context: context, store: store, manualRecipient: entry))
+    }
+
+    @Test("Voice context includes friend memory only when selected")
+    func voiceFriendMemoryRequiresSelection() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let provider = makeProvider()
+        context.insert(provider)
+        let target = provider.makeTarget(for: provider.models[0])
+        var persona = GroupMember(name: "Friend", avatarEmoji: "📚", rolePrompt: "Role", target: target)
+        persona.profileID = UUID()
+        let chat = Conversation(title: "Friend", primaryTarget: target)
+        chat.assistanceSettings.privatePersona = persona
+        context.insert(chat)
+        try context.save()
+        let subject = try #require(FriendMemorySubject.subjects(in: chat).first)
+        let store = FriendMemoryStore(fileURL: nil, notifySyncChanges: false)
+        _ = store.addEntry("Shared private memory", for: subject)
+        let omitted = ConversationVoiceContext(chat: chat, target: target, omitMemory: false, selectedIDs: [],
+            context: context, includeFriendMemory: false, friendMemoryStore: store)
+        #expect(omitted.friendMemoryText == nil)
+        #expect(!omitted.instructions.contains("Shared private memory"))
+        let included = ConversationVoiceContext(chat: chat, target: target, omitMemory: false, selectedIDs: [],
+            context: context, includeFriendMemory: true, friendMemoryStore: store)
+        #expect(included.friendMemoryText?.contains("Shared private memory") == true)
+        #expect(included.instructions.contains(try #require(included.friendMemoryText)))
+    }
+
+    @Test("Cancelling a manual memory task cancels its actual worker")
+    func cancelManualFriendMemoryWorker() async throws {
+        let previous = AppPreferences.shared.preferOnDeviceUtilityTasks
+        defer { AppPreferences.shared.preferOnDeviceUtilityTasks = previous; OnDeviceAssistantService.resetTestHooks() }
+        AppPreferences.shared.preferOnDeviceUtilityTasks = true
+        let gate = ManualMemoryCancelGate()
+        OnDeviceAssistantService.setTestHooks(availability: .available) { _, _ in try await gate.wait() }
+        let container = try makeContainer()
+        let context = container.mainContext
+        let provider = makeProvider()
+        context.insert(provider)
+        let target = provider.makeTarget(for: provider.models[0])
+        var persona = GroupMember(name: "Friend", avatarEmoji: "📚", rolePrompt: "", target: target)
+        persona.profileID = UUID()
+        let chat = Conversation(title: "Friend", primaryTarget: target)
+        chat.assistanceSettings.privatePersona = persona
+        context.insert(chat)
+        let question = ChatMessage(role: .user, content: "Remember", sortIndex: 1)
+        let answer = ChatMessage(role: .assistant, content: "Yes", sortIndex: 2)
+        answer.parentMessageID = question.id; answer.assistanceMetadata.isPersonaSimulation = true
+        question.conversation = chat; answer.conversation = chat
+        context.insert(question); context.insert(answer)
+        chat.messages = [question, answer]; chat.activeLeafMessageID = answer.id
+        try context.save()
+        let subject = try #require(FriendMemorySubject.subjects(in: chat).first)
+        let store = FriendMemoryStore(fileURL: nil, notifySyncChanges: false)
+        let engine = ChatRuntime(stream: { _ in
+            Issue.record("Cancelled local extraction unexpectedly contacted a provider")
+            return AsyncThrowingStream { $0.finish() }
+        })
+        let task = Task { @MainActor in
+            try await engine.jobs.extractFriendMemoryNow(for: subject, in: chat, providers: [provider], context: context, store: store)
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !(await gate.started) && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await gate.started)
+        await engine.jobs.cancelJobsAndWait(for: chat.id)
+        do { _ = try await task.value; Issue.record("Cancelled extraction completed") } catch { }
+        #expect(store.visibleSummary(for: subject) == nil)
     }
 
     @Test("On-device summary batches advance only past text inside the character budget")

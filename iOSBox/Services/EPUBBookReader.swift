@@ -5,16 +5,23 @@ import ZIPFoundation
 enum EPUBBookReader {
     static func read(_ data: Data, fallbackTitle: String) throws -> BookManuscript {
         let archive: Archive
-        do { archive = try Archive(data: data, accessMode: .read) }
+        let expectedEntries: Int
+        do {
+            expectedEntries = try ZIPArchivePreflight.validate(data)
+            archive = try Archive(data: data, accessMode: .read)
+        }
+        catch is CancellationError { throw CancellationError() }
         catch { throw BookImportError.invalidBook }
         var entries: [String: Entry] = [:]
         var seenEntries = 0
         for entry in archive {
+            try Task.checkCancellation()
             seenEntries += 1
             guard seenEntries <= 40_000 else { throw BookImportError.invalidBook }
             guard entry.type == .file else { continue }
             guard entries.updateValue(entry, forKey: entry.path) == nil else { throw BookImportError.invalidBook }
         }
+        guard seenEntries == expectedEntries else { throw BookImportError.invalidBook }
         var expanded = 0
         func bytes(_ path: String, limit: Int) throws -> Data {
             guard let entry = entries[path] else { throw BookImportError.invalidBook }
@@ -59,17 +66,7 @@ enum EPUBBookReader {
     }
 
     private static func localPath(_ href: String, relativeTo document: String) -> String? {
-        guard let parts = URLComponents(string: href), parts.scheme == nil, parts.host == nil,
-              let path = parts.percentEncodedPath.removingPercentEncoding, !path.isEmpty,
-              !path.hasPrefix("/"), !path.contains("\\") else { return nil }
-        var result = document.split(separator: "/").dropLast().map(String.init)
-        for component in path.split(separator: "/") {
-            if component == ".." {
-                guard !result.isEmpty else { return nil }
-                result.removeLast()
-            } else if component != "." { result.append(String(component)) }
-        }
-        return result.isEmpty ? nil : result.joined(separator: "/")
+        OOXMLPackageReader.resolvePackagePath(href, relativeTo: document, allowAbsolute: false)
     }
 }
 

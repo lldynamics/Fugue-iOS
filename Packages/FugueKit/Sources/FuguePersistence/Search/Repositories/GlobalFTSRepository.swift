@@ -24,7 +24,7 @@ struct GlobalFTSRepository {
         let convStmt = try database.prepare(handle, "SELECT doc_key, updated_at FROM search_meta WHERE entity_type = ?;")
         defer { sqlite3_finalize(convStmt) }
         database.bindText(convStmt, 1, FTSIndexEntityType.conversation.rawValue)
-        while sqlite3_step(convStmt) == SQLITE_ROW {
+        while try database.stepRow(handle, convStmt) {
             convEpochs[database.columnString(convStmt, 0)] = sqlite3_column_double(convStmt, 1)
         }
 
@@ -159,7 +159,7 @@ struct GlobalFTSRepository {
             defer { sqlite3_finalize(selectStmt) }
             database.bindText(selectStmt, 1, FTSIndexEntityType.bookChunk.rawValue)
             database.bindText(selectStmt, 2, volumeKey)
-            while sqlite3_step(selectStmt) == SQLITE_ROW {
+            while try database.stepRow(handle, selectStmt) {
                 existingFingerprints[database.columnString(selectStmt, 0)] = database.columnString(selectStmt, 1)
             }
         }
@@ -248,7 +248,7 @@ struct GlobalFTSRepository {
         defer { sqlite3_finalize(stmt) }
         database.bindText(stmt, 1, Self.missingChaptersPrefix + "*")
         var ready: [UUID] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
+        while try database.stepRow(handle, stmt) {
             let key = database.columnString(stmt, 0)
             let missing = database.columnString(stmt, 1).split(separator: ",")
             if let id = UUID(uuidString: String(key.dropFirst(Self.missingChaptersPrefix.count))),
@@ -277,7 +277,7 @@ struct GlobalFTSRepository {
         let stmt = try database.prepare(handle, "SELECT fingerprint FROM search_meta WHERE doc_key = ?;")
         defer { sqlite3_finalize(stmt) }
         database.bindText(stmt, 1, "chat:\(id.uuidString)")
-        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        guard try database.stepRow(handle, stmt) else { return nil }
         let fingerprint = database.columnString(stmt, 0)
         if fingerprint.hasPrefix("tree:") { return true }
         if fingerprint.hasPrefix("linear:") { return false }
@@ -296,7 +296,7 @@ struct GlobalFTSRepository {
         defer { sqlite3_finalize(selectStmt) }
         database.bindText(selectStmt, 1, parentKey)
         database.bindText(selectStmt, 2, FTSIndexEntityType.bookChunk.rawValue)
-        while sqlite3_step(selectStmt) == SQLITE_ROW {
+        while try database.stepRow(handle, selectStmt) {
             existingFingerprints[database.columnString(selectStmt, 0)] = database.columnString(selectStmt, 1)
         }
 
@@ -318,7 +318,7 @@ struct GlobalFTSRepository {
         defer { sqlite3_finalize(stmt) }
         database.bindText(stmt, 1, FTSIndexEntityType.bookChunk.rawValue)
         var result: [String: IndexedBookVolumeSummary] = [:]
-        while sqlite3_step(stmt) == SQLITE_ROW {
+        while try database.stepRow(handle, stmt) {
             let parentID = database.columnString(stmt, 0)
             let title = database.columnString(stmt, 1)
             let count = Int(sqlite3_column_int(stmt, 2))
@@ -334,7 +334,7 @@ struct GlobalFTSRepository {
         let sStmt = try database.prepare(handle, "SELECT doc_key, fingerprint FROM search_meta WHERE entity_type = ?;")
         defer { sqlite3_finalize(sStmt) }
         database.bindText(sStmt, 1, entityType.rawValue)
-        while sqlite3_step(sStmt) == SQLITE_ROW {
+        while try database.stepRow(handle, sStmt) {
             existingFingerprints[database.columnString(sStmt, 0)] = database.columnString(sStmt, 1)
         }
 
@@ -354,7 +354,7 @@ struct GlobalFTSRepository {
         let sStmt = try database.prepare(handle, "SELECT doc_key, parent_id, fingerprint FROM search_meta WHERE entity_type = ?;")
         defer { sqlite3_finalize(sStmt) }
         database.bindText(sStmt, 1, FTSIndexEntityType.bookChunk.rawValue)
-        while sqlite3_step(sStmt) == SQLITE_ROW {
+        while try database.stepRow(handle, sStmt) {
             existingEntries.append((
                 docKey: database.columnString(sStmt, 0),
                 parentID: database.columnString(sStmt, 1),
@@ -497,7 +497,7 @@ struct GlobalFTSRepository {
         bindParams(findStmt)
 
         var rowIDs: [Int64] = []
-        while sqlite3_step(findStmt) == SQLITE_ROW {
+        while try database.stepRow(handle, findStmt) {
             rowIDs.append(sqlite3_column_int64(findStmt, 0))
         }
         guard !rowIDs.isEmpty else { return }
@@ -539,7 +539,7 @@ struct GlobalFTSRepository {
                 for key in deletedKeys {
                     sqlite3_reset(findRowID)
                     database.bindText(findRowID, 1, key)
-                    guard sqlite3_step(findRowID) == SQLITE_ROW else { continue }
+                    guard try database.stepRow(handle, findRowID) else { continue }
                     let rid = sqlite3_column_int64(findRowID, 0)
 
                     sqlite3_reset(delFTS)
@@ -583,7 +583,7 @@ struct GlobalFTSRepository {
                 for doc in changedDocs {
                     sqlite3_reset(findRowID)
                     database.bindText(findRowID, 1, doc.docKey)
-                    let existingRowID: Int64? = sqlite3_step(findRowID) == SQLITE_ROW ? sqlite3_column_int64(findRowID, 0) : nil
+                    let existingRowID: Int64? = try database.stepRow(handle, findRowID) ? sqlite3_column_int64(findRowID, 0) : nil
 
                     let targetRowID: Int64
                     if let existingRowID {

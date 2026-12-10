@@ -9,10 +9,13 @@ struct ModelCatalogRequest: Equatable {
     var extraKeys: [String] = []
     var headers: [CustomHeader] = []
 
+    var planCredentialID: UUID?
+
     static func saved(for provider: ProviderConfig) -> Self {
         Self(protocolType: provider.protocolType, baseURL: provider.baseURL,
              apiKey: provider.apiKey,
-             extraKeys: provider.extraAPIKeys, headers: provider.resolvedCustomHeaders)
+             extraKeys: provider.extraAPIKeys, headers: provider.resolvedCustomHeaders,
+             planCredentialID: provider.usesChatGPTPlan ? provider.credentialID : nil)
     }
 
     var canFetch: Bool {
@@ -23,13 +26,17 @@ struct ModelCatalogRequest: Equatable {
     }
 
     var fetchOnOpen: Bool {
-        canFetch && (!apiKey.isEmpty || !extraKeys.isEmpty || headers.contains { $0.isEnabled && !$0.value.isEmpty }
+        canFetch && (planCredentialID != nil || !apiKey.isEmpty || !extraKeys.isEmpty || headers.contains { $0.isEnabled && !$0.value.isEmpty }
                      || NetworkLocation.isLocalOrPrivate(baseURL: baseURL) || OpenAICompatibleAdapter.isOpenRouter(baseURL))
     }
 
-    func fetch() async throws -> [ModelSpec] {
-        try await LLMTransportRuntime.shared.fetchModels(providerName: "", protocolType: protocolType, baseURL: baseURL, apiKey: apiKey,
-                                        apiKeys: extraKeys, customHeaders: headers)
+    func fetch(validateBeforeSending: (@MainActor @Sendable () throws -> Void)? = nil) async throws -> [ModelSpec] {
+        if let planCredentialID {
+            guard baseURL == ChatGPTPlan.resource, protocolType == .openAIResponses else { throw ChatGPTPlanError.authorization }
+            return try await ChatGPTPlan.catalog(for: planCredentialID, validateBeforeSending: validateBeforeSending)
+        }
+        return try await LLMTransportRuntime.shared.fetchModels(providerName: "", protocolType: protocolType, baseURL: baseURL, apiKey: apiKey,
+                                        apiKeys: extraKeys, customHeaders: headers, validateBeforeSending: validateBeforeSending)
     }
 }
 
@@ -230,7 +237,8 @@ final class ChatModelDirectory {
     private func refresh(_ provider: ProviderConfig, request: ModelCatalogRequest, in context: ModelContext) {
         let catalog = catalogs[provider.id] ?? ProviderModelCatalog()
         catalogs[provider.id] = catalog
-        catalog.refresh(request: request, onSuccess: { models in
+        let validate = provider.transmissionCheck()
+        catalog.refresh(request: request, load: { try await $0.fetch(validateBeforeSending: validate) }, onSuccess: { models in
             guard provider.modelContext != nil, provider.hasConfiguredChatAPI,
                   ModelCatalogRequest.saved(for: provider) == request else { throw CancellationError() }
             try ProviderModelCatalog.save(models, to: provider, in: context)

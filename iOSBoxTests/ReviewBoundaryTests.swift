@@ -1,10 +1,15 @@
 import XCTest
+import Synchronization
 import UIKit
 import PDFKit
 import SwiftData
 @testable import iOSBox
 
-private final class ReadCounter { var count = 0 }
+private final class ReadCounter: Sendable {
+    private let reads = Mutex(0)
+    var count: Int { reads.withLock { $0 } }
+    func increment() { reads.withLock { $0 += 1 } }
+}
 private struct FixtureBytes: AsyncSequence {
     typealias Element = UInt8
     let data: [UInt8]
@@ -18,7 +23,7 @@ private struct FixtureBytes: AsyncSequence {
         mutating func next() async throws -> UInt8? {
             guard index < data.count else { return nil }
             defer { index += 1 }
-            counter.count += 1
+            counter.increment()
             return data[index]
         }
     }
@@ -50,12 +55,12 @@ final class ReviewBoundaryTests: XCTestCase {
 
     func testSSECancellationStopsBeforeReading() async {
         let counter = ReadCounter()
-        let task = Task { @MainActor in
+        let task = Task.detached {
+            withUnsafeCurrentTask { $0?.cancel() }
             var iterator = SSEDecoder.events(FixtureBytes("data: hello\n\n", counter: counter)).makeAsyncIterator()
             do { _ = try await iterator.next(); return false }
             catch { return error is CancellationError }
         }
-        task.cancel()
         let cancelled = await task.value
         XCTAssertTrue(cancelled)
         XCTAssertEqual(counter.count, 0)

@@ -21,10 +21,8 @@ struct ReadingComposerView: View {
     @State private var language = Self.defaultTargetLanguage
     @State private var customQuestion = ""
     @State private var urlText = ""
-    @State private var isReading = false
     @State private var copiedResult = false
     @State private var error: String?
-    @State private var readTask: Task<Void, Never>?
     @State private var session = ReadingSession()
 
     private static var defaultTargetLanguage: String {
@@ -43,7 +41,7 @@ struct ReadingComposerView: View {
 
     private var hasPDF: Bool { input.attachments.contains { $0.mimeType == "application/pdf" } }
 
-    private var needsURLFetchBeforeProcessing: Bool {
+    private var hasOnlySourceLink: Bool {
         !urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
         input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
         input.attachments.isEmpty
@@ -88,14 +86,8 @@ struct ReadingComposerView: View {
                     Section {
                         TextField("https://example.com/article", text: $urlText)
                             .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                        Button {
-                            readPage()
-                        } label: {
-                            if isReading { HStack { ProgressView(); Text("正在读取网页…") } }
-                            else { Label("读取网页正文", systemImage: "doc.text.magnifyingglass") }
-                        }.disabled(isReading || urlText.isEmpty)
                     } header: { Text("网页链接（可选）") } footer: {
-                        Text("读取公开网页，不使用浏览器登录状态。读取失败时可直接粘贴或分享正文。")
+                        Text("保留浏览器分享的链接。夜奔不会自行下载网页；可分享已打开页面的正文或 PDF。")
                     }
 
                     Section("发送内容预览") {
@@ -130,7 +122,7 @@ struct ReadingComposerView: View {
                             Text("内容较长，仅发送前 60000 个字符。")
                                 .font(.caption).foregroundStyle(.orange)
                         }
-                    }.disabled(isReading)
+                    }
                     Section {
                         Button("存为草稿，稍后提问") {
                             do {
@@ -139,15 +131,20 @@ struct ReadingComposerView: View {
                                 close(draft.id)
                             } catch { self.error = error.localizedDescription }
                         }
-                        .disabled(isReading || (input.text.isEmpty && urlText.isEmpty && input.attachments.isEmpty && customQuestion.isEmpty))
+                        .disabled((input.text.isEmpty && urlText.isEmpty && input.attachments.isEmpty && customQuestion.isEmpty))
                         .accessibilityIdentifier("share.saveDraft")
                         if !hasPDF {
                             Button("开始处理") { start() }
-                                .disabled(isReading || models.isEmpty || (input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && input.attachments.isEmpty))
-                            if needsURLFetchBeforeProcessing {
-                                Text("已填入网页链接，请先点击上方「读取网页正文」，或直接「存为草稿」稍后在「夜奔」中处理。")
+                                .disabled(models.isEmpty || (input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && input.attachments.isEmpty))
+                            if hasOnlySourceLink {
+                                Text("这里只收到了网址。可存为草稿，再在夜奔中选择联网读取。为保护隐私，草稿不会保留网址查询参数；也可以从浏览器分享正文或 PDF。")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
+                                if URLComponents(string: urlText)?.percentEncodedQuery != nil {
+                                    Text("这个网址带有参数。草稿不会把省略参数后的地址当成原网页自动读取；请分享正文或 PDF，或手动粘贴确认后的完整网址。")
+                                        .font(.caption)
+                                        .foregroundStyle(.orange)
+                                }
                             }
                         }
                     } footer: {
@@ -221,7 +218,6 @@ struct ReadingComposerView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(session.isRunning ? String(localized: "停止并关闭") : String(localized: "完成")) {
-                        readTask?.cancel()
                         Task {
                             session.cancel()
                             await session.wait()
@@ -243,28 +239,8 @@ struct ReadingComposerView: View {
                 }
                 urlText = input.url?.absoluteString ?? ""
             }
-            .onDisappear { readTask?.cancel(); session.cancel() }
+            .onDisappear { session.cancel() }
             .interactiveDismissDisabled(session.isRunning || session.saveError != nil)
-        }
-    }
-
-    private func readPage() {
-        let enteredURL = urlText
-        guard let url = URL(string: enteredURL.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-            error = URLReaderError.unsafeURL.localizedDescription; return
-        }
-        isReading = true
-        error = nil
-        readTask = Task {
-            defer { isReading = false }
-            do {
-                let page = try await URLReader.read(url)
-                try Task.checkCancellation()
-                guard urlText == enteredURL else { return }
-                input = ReadingInput(text: page.text, url: page.url, title: page.title, isTruncated: page.isTruncated,
-                                     attachments: input.attachments)
-                urlText = page.url.absoluteString
-            } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
         }
     }
 

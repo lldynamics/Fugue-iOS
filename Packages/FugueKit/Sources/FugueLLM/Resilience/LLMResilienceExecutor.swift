@@ -64,15 +64,16 @@ public enum LLMResilienceExecutor {
         retryAfter: TimeInterval?,
         message: String
     ) -> TimeInterval? {
+        guard transientRetryStatusCodes.contains(statusCode) else { return nil }
+        if statusCode == 429 && hardQuotaPhrases.contains(where: message.lowercased().contains) { return nil }
         if let retryAfter {
             guard retryAfter <= maxRetryAfterWaitSeconds else { return nil }
             return max(0.05, retryAfter)
         }
         switch statusCode {
         case 429:
-            let lower = message.lowercased()
-            return hardQuotaPhrases.contains(where: { lower.contains($0) }) ? nil : 0.8
-        case 502, 503, 504, 529:
+            return 0.8
+        case 408, 500, 502, 503, 504, 529:
             return 0.5
         default:
             return nil
@@ -107,13 +108,22 @@ public enum LLMResilienceExecutor {
                     }
                     var state = initialState
                     var newlyDisabled = Set<GatewayUnsupportedFeature>()
-                    let orderedKeys = try keyRouter.orderedKeys(
+                    let isPlan = request.chatGPTPlanToken != nil
+                    if isPlan {
+                        guard request.protocolType == .openAIResponses, request.baseURL == "https://api.openai.com/v1",
+                              request.customHeaders.isEmpty, request.apiKey.isEmpty, request.apiKeys.isEmpty else {
+                            throw LLMError.unavailableModel
+                        }
+                    }
+                    let orderedKeys = isPlan ? [""] : try keyRouter.orderedKeys(
                         from: [request.apiKey] + request.apiKeys,
                         protocolType: request.protocolType,
                         baseURL: request.baseURL
                     )
                     var keyIndex = 0
                     var keyRotationsUsed = 0
+                    var retriedPlanAuthorization = false
+                    var rejectedPlanToken: String?
                     var transientRetriesUsed = 0
                     var degradeRetriesUsed = 0
                     let idleTimeout = resolvedIdleTimeout(for: request)
@@ -134,6 +144,17 @@ public enum LLMResilienceExecutor {
 
                         try await request.validateBeforeSending?()
 
+                        var sentPlanToken: String?
+                        if let planToken = request.chatGPTPlanToken {
+                            guard urlRequest.url?.absoluteString == "https://api.openai.com/v1/responses" else { throw LLMError.unavailableModel }
+                            let token = try await planToken(rejectedPlanToken)
+                            rejectedPlanToken = nil
+                            sentPlanToken = token
+                            try await request.validateBeforeSending?()
+                            try Task.checkCancellation()
+                            urlRequest.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+                        }
+
                         let cancelBox = AttemptCancellationBox()
                         let acceptedFlag = AcceptedHTTPFlag()
                         let watchdog = StreamIdleWatchdog(timeoutSeconds: idleTimeout) { cancelBox.cancel() }
@@ -141,7 +162,7 @@ public enum LLMResilienceExecutor {
                         do {
                             let attemptTask = Task<Void, Error> {
                                 let (bytes, response) = try await session.bytes(
-                                    for: urlRequest, delegate: SameOriginRedirectDelegate.shared
+                                    for: urlRequest, delegate: isPlan ? BoundedHTTPRedirectDelegate.disallow : BoundedHTTPRedirectDelegate.sameOrigin
                                 )
                                 cancelBox.bind(urlTask: bytes.task)
                                 defer { bytes.task.cancel() }
@@ -160,7 +181,7 @@ public enum LLMResilienceExecutor {
                             if !newlyDisabled.isEmpty {
                                 capabilityCache.markUnsupported(
                                     newlyDisabled, protocolType: request.protocolType,
-                                    baseURL: request.baseURL, modelID: request.modelID
+                                    baseURL: request.baseURL, modelID: request.modelID, chatGPTPlan: isPlan
                                 )
                             }
                             break
@@ -170,6 +191,12 @@ public enum LLMResilienceExecutor {
                                 throw LLMError.httpError(statusErr.statusCode, statusErr.message)
                             }
                             let code = statusErr.statusCode
+                            if code == 401, let sentPlanToken, !retriedPlanAuthorization {
+                                retriedPlanAuthorization = true
+                                rejectedPlanToken = sentPlanToken
+                                continuation.yield(.retrying(httpStatus: code))
+                                continue
+                            }
                             if (400...422).contains(code), degradeRetriesUsed < 6,
                                degradeOn400(code, statusErr.message, &state, &newlyDisabled) {
                                 degradeRetriesUsed += 1

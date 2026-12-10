@@ -1,13 +1,49 @@
 import AudioToolbox
 import Foundation
 import os
+import Synchronization
+
+/// Preallocated PCM storage. The owner synchronizes its cursors; copies can cross the end once.
+private final class PCMByteBuffer: @unchecked Sendable {
+    let capacity: Int
+    private let storage: UnsafeMutableRawPointer
+
+    init(capacity: Int) {
+        self.capacity = capacity
+        storage = .allocate(byteCount: capacity, alignment: MemoryLayout<Int16>.alignment)
+    }
+
+    deinit { storage.deallocate() }
+
+    func write(_ source: UnsafeRawPointer, at cursor: Int, count: Int, muted: Bool = false) {
+        let start = cursor % capacity
+        let first = min(count, capacity - start)
+        if muted {
+            memset(storage + start, 0, first)
+            if first < count { memset(storage, 0, count - first) }
+        } else {
+            memcpy(storage + start, source, first)
+            if first < count { memcpy(storage, source + first, count - first) }
+        }
+    }
+
+    func read(into destination: UnsafeMutableRawPointer, at cursor: Int, count: Int) {
+        let start = cursor % capacity
+        let first = min(count, capacity - start)
+        memcpy(destination, storage + start, first)
+        if first < count { memcpy(destination + first, storage, count - first) }
+    }
+}
+
+final class VoiceCaptureMute: Sendable {
+    let muted = Atomic(false)
+}
 
 /// A single full-duplex audio unit gives the system echo canceller the exact speaker reference.
 final class VoiceProcessingAudioIO: @unchecked Sendable {
     private struct Playback {
-        var chunks: [Data] = []
-        var head = 0
-        var offset = 0
+        var readOffset = 0
+        var writeOffset = 0
         var queued = 0
         var rendered: Int64 = 0
         var playing = false
@@ -21,7 +57,12 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
     }
 
     private let output = OSAllocatedUnfairLock(initialState: Playback())
-    private let captured = OSAllocatedUnfairLock(initialState: 0)
+    private let captured = Atomic(0)
+    private let captureRead = Atomic(0)
+    private let captureWrite = Atomic(0)
+    private let captureBuffer = PCMByteBuffer(capacity: 96_000)
+    private let playbackBuffer = PCMByteBuffer(capacity: maxQueuedBytes)
+    private var captureDrain: DispatchSourceTimer?
     private let stream = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(32))
     private var unit: AudioUnit?
     private let sampleCapacity = 8192
@@ -30,7 +71,7 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
     private let startupBytes: Int
     private(set) var isRunning = false
     var microphone: AsyncStream<Data> { stream.stream }
-    var capturedFrames: Int { captured.withLock { $0 } }
+    var capturedFrames: Int { captured.load(ordering: .relaxed) }
     var renderedFrames: Int64 { output.withLock { $0.rendered } }
     var longestGapFrames: Int { output.withLock { $0.longestGapFrames } }
     var gapCount: Int { output.withLock { $0.gaps } }
@@ -40,8 +81,8 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
         return last != 0 && DispatchTime.now().uptimeNanoseconds - last < 280_000_000
     }
 
-    private let captureMuted: OSAllocatedUnfairLock<Bool>
-    init(bufferMilliseconds: Int = 240, captureMuted: OSAllocatedUnfairLock<Bool> = .init(initialState: false)) {
+    private let captureMuted: VoiceCaptureMute
+    init(bufferMilliseconds: Int = 240, captureMuted: VoiceCaptureMute = VoiceCaptureMute()) {
         self.captureMuted = captureMuted
         startupBytes = max(1, bufferMilliseconds) * 48
         input = .allocate(capacity: sampleCapacity)
@@ -85,6 +126,11 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
             try set(unit, kAudioOutputUnitProperty_SetInputCallback, kAudioUnitScope_Global, 1, &record)
             try set(unit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &play)
             try check(AudioUnitInitialize(unit))
+            let drain = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "com.iosbox.voice.capture", qos: .userInitiated))
+            drain.schedule(deadline: .now(), repeating: .milliseconds(10))
+            drain.setEventHandler { [weak self] in self?.drainCapture() }
+            captureDrain = drain
+            drain.resume()
             try check(AudioOutputUnitStart(unit))
             isRunning = true
         } catch { stop(); throw error }
@@ -109,28 +155,43 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
         let status = AudioUnitRender(unit, flags, time, bus, frames, &list)
         if status == noErr, list.mBuffers.mDataByteSize > 0, let bytes = list.mBuffers.mData {
             let count = Int(list.mBuffers.mDataByteSize)
-            captured.withLock { $0 += count / 2 }
-            stream.continuation.yield(captureMuted.withLock { $0 } ? Data(repeating: 0, count: count) : Data(bytes: bytes, count: count))
+            captured.wrappingAdd(count / 2, ordering: .relaxed)
+            let write = captureWrite.load(ordering: .relaxed)
+            let read = captureRead.load(ordering: .acquiring)
+            if count <= captureBuffer.capacity - (write - read) {
+                captureBuffer.write(bytes, at: write, count: count, muted: captureMuted.muted.load(ordering: .relaxed))
+                captureWrite.store(write + count, ordering: .releasing)
+            }
         }
         return status
     }
 
-    func enqueue(_ data: Data) {
-        let reclaimed: [Data] = output.withLock { state in
-            var dropped: [Data] = []
-            if state.head > 0 {
-                dropped = Array(state.chunks[..<state.head])
-                state.chunks.removeFirst(state.head)
-                state.head = 0
-            }
-            if state.queued + data.count <= Self.maxQueuedBytes {
-                state.chunks.append(data)
-                state.queued += data.count
-                state.complete = false
-            }
-            return dropped
+    private func drainCapture() {
+        let read = captureRead.load(ordering: .relaxed)
+        let write = captureWrite.load(ordering: .acquiring)
+        let count = min(write - read, sampleCapacity * 2)
+        guard count > 0 else { return }
+        var chunk = Data(count: count)
+        chunk.withUnsafeMutableBytes { destination in
+            captureBuffer.read(into: destination.baseAddress!, at: read, count: count)
         }
-        _ = reclaimed
+        captureRead.store(read + count, ordering: .releasing)
+        stream.continuation.yield(chunk)
+    }
+
+    @discardableResult
+    func enqueue(_ data: Data) -> Int {
+        guard !data.isEmpty, data.count.isMultiple(of: 2) else { return 0 }
+        return output.withLock { state in
+            guard data.count <= playbackBuffer.capacity - state.queued else { return 0 }
+            data.withUnsafeBytes {
+                playbackBuffer.write($0.baseAddress!, at: state.writeOffset, count: data.count)
+            }
+            state.writeOffset = (state.writeOffset + data.count) % playbackBuffer.capacity
+            state.queued += data.count
+            state.complete = false
+            return data.count / 2
+        }
     }
 
     func finishEnqueuing() { output.withLock { $0.complete = true } }
@@ -138,8 +199,8 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
     /// A completed short reply plays immediately. Longer streams first build a reserve against network stalls.
     func render(into destination: UnsafeMutableRawPointer, count: Int) {
         destination.initializeMemory(as: UInt8.self, repeating: 0, count: count)
-        // The render buffer belongs to this callback and is valid for this synchronous lock only.
-        output.withLockUnchecked { state in
+        // A producer copying a packet cannot block CoreAudio. Preserve queued samples for the next callback.
+        _ = output.withLockIfAvailableUnchecked { state in
             if !state.playing { state.playing = state.queued >= startupBytes || (state.complete && state.queued > 0) }
             guard state.playing else {
                 if state.hasRendered && !state.complete { state.gapFrames += count / 2 }
@@ -149,19 +210,9 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
             if state.gapFrames > 0 { state.gaps += 1 }
             state.longestGapFrames = max(state.longestGapFrames, state.gapFrames)
             state.gapFrames = 0
-            var written = 0
-            while written < count && state.head < state.chunks.count {
-                let chunk = state.chunks[state.head]
-                let length = min(chunk.count - state.offset, count - written)
-                chunk.withUnsafeBytes { raw in
-                    if let base = raw.baseAddress {
-                        destination.advanced(by: written).copyMemory(from: base.advanced(by: state.offset), byteCount: length)
-                    }
-                }
-                written += length
-                state.offset += length
-                if state.offset == chunk.count { state.head += 1; state.offset = 0 }
-            }
+            let written = min(count, state.queued)
+            playbackBuffer.read(into: destination, at: state.readOffset, count: written)
+            state.readOffset = (state.readOffset + written) % playbackBuffer.capacity
             state.queued -= written
             state.rendered += Int64(written / 2)
             if written > 0 {
@@ -179,12 +230,7 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
         output.withLock { $0.hasRendered = false; $0.gapFrames = 0; $0.longestGapFrames = 0; $0.gaps = 0; $0.firstOutputTime = nil }
     }
     func discardPlayback() {
-        let old: Playback = output.withLock { state in
-            let previous = state
-            state = Playback()
-            return previous
-        }
-        _ = old
+        output.withLock { $0 = Playback() }
     }
 
     func stop() {
@@ -195,6 +241,8 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
             self.unit = nil
         }
         isRunning = false
+        captureDrain?.cancel()
+        captureDrain = nil
         stream.continuation.finish()
     }
 }

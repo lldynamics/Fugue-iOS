@@ -112,6 +112,45 @@ public final class CASBlobStore: Sendable {
         try writeVerified(data, to: fileURL(forDigest: digest))
     }
 
+    /// A private, verified copy ready for atomic publication.
+    public final class PreparedBlob: Sendable {
+        fileprivate let file: URL
+        fileprivate let digest: String
+
+        fileprivate init(file: URL, digest: String) {
+            self.file = file
+            self.digest = digest
+        }
+
+        deinit { try? FileManager.default.removeItem(at: file) }
+    }
+
+    public func prepareBlob(forDigest digest: String) throws -> PreparedBlob {
+        let source = try fileURL(forDigest: digest)
+        let scratch = rootDirectory.appendingPathComponent(".prepared-" + UUID().uuidString)
+        try FileManager.default.copyItem(at: source, to: scratch)
+        let prepared = PreparedBlob(file: scratch, digest: digest.lowercased())
+        let data = try Data(contentsOf: scratch, options: [.mappedIfSafe])
+        guard Self.sha256Hex(of: data) == prepared.digest else { throw CASBlobStoreError.invalidDigest }
+        return prepared
+    }
+
+    public func publish(_ blob: PreparedBlob) throws {
+        let target = try fileURL(forDigest: blob.digest)
+        let directory = target.deletingLastPathComponent()
+        let temporary = directory.appendingPathComponent(".publish-" + UUID().uuidString)
+        let fm = FileManager.default
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        // A temporary sibling permits atomic replacement, also on cross-volume imports.
+        defer { try? fm.removeItem(at: temporary) }
+        do { try fm.linkItem(at: blob.file, to: temporary) }
+        catch { try fm.copyItem(at: blob.file, to: temporary) }
+        try withFileLock {
+            try fm.setAttributes([.modificationDate: Date()], ofItemAtPath: temporary.path)
+            guard rename(temporary.path, target.path) == 0 else { throw CASBlobStoreError.writeFailed }
+        }
+    }
+
     public func retainVerifiedBlob(digest: String) throws -> Bool {
         let url = try fileURL(forDigest: digest)
         let normalizedDigest = digest.lowercased()

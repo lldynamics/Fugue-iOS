@@ -9,6 +9,7 @@ struct MCPServersSettingsView: View {
     @State private var refreshingID: UUID?
     @State private var statusMessage: String?
     @State private var statusIsError = false
+    @State private var confirmRebuild = false
 
     var body: some View {
         Form {
@@ -51,6 +52,17 @@ struct MCPServersSettingsView: View {
             } footer: {
                 Text("所有 MCP Bearer Token 仅存储于系统钥匙串。默认每次工具调用均会弹出参数预览，经你点击「允许」后才会向远端 MCP 服务发出请求。")
             }
+            .disabled(store.persistenceError != nil)
+
+            if let error = store.persistenceError {
+                Section("配置不可用") {
+                    Text(error)
+                    Button("重新载入已保存的配置") { store.reloadSavedConfiguration() }
+                    if store.canRebuildAfterKeyLoss {
+                        Button("保留旧文件并重建 MCP 配置") { confirmRebuild = true }
+                    }
+                }
+            }
 
             if let statusMessage {
                 Section {
@@ -63,14 +75,31 @@ struct MCPServersSettingsView: View {
         .scrollContentBackground(.hidden)
         .background(DS.Surface.grouped)
         .navigationTitle("MCP 外部工具服务")
+        .alert("重建 MCP 配置？", isPresented: $confirmRebuild) {
+            Button("取消", role: .cancel) { }
+            Button("保留旧文件并重建") {
+                do {
+                    try store.rebuildAfterKeyLoss()
+                    statusIsError = false
+                    statusMessage = String(localized: "已保留旧文件并创建空配置，请从加密备份恢复 MCP 连接。")
+                } catch {
+                    statusIsError = true
+                    statusMessage = error.localizedDescription
+                }
+            }
+        } message: {
+            Text("旧文件会保留在本机。重建后将创建空配置，可从加密备份恢复连接。")
+        }
         .sheet(isPresented: $showingNewServer) {
             MCPServerEditorSheet(server: nil) { config, token in
                 try store.upsert(config, bearerToken: token)
             }
         }
         .sheet(item: $editingServer) { server in
-            MCPServerEditorSheet(server: server, initialToken: store.bearerToken(for: server.id)) { config, token in
-                try store.upsert(config, bearerToken: token)
+            let initialToken = store.bearerToken(for: server.id)
+            let tokenGeneration = store.editorTokenGeneration(for: server.id)
+            MCPServerEditorSheet(server: server, initialToken: initialToken) { config, token in
+                try store.upsert(config, bearerToken: token, expectedOriginal: server, expectedTokenGeneration: tokenGeneration)
             }
         }
     }
@@ -286,7 +315,7 @@ private struct MCPServerEditorSheet: View {
                 Section {
                     Toggle("每次调用前请求人工确认", isOn: $requireApproval)
                 } footer: {
-                    Text("强烈建议保持开启：开启后模型调用外部工具前会在底部展示工具名与完整参数，确认无误后再放行。")
+                    Text("确认时可核对工具名、接收地址和实际发送的参数。长参数需展开并逐页查看。若选择信任此工具，本对话后续调用同一地址的同一工具时不再询问。", tableName: "MCPApproval")
                 }
 
                 if let errorText {

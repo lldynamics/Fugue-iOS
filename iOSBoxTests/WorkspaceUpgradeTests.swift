@@ -33,7 +33,7 @@ final class WorkspaceUpgradeTests: XCTestCase {
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<ChatMessage>()), 0)
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<RequestRecord>()), 0)
         let deleted = try SharedDraftEntry(input: input, link: "", question: "")
-        deletions.recordDeletion(kind: .conversation, id: deleted.id)
+        try deletions.recordDeletion(kind: .conversation, id: deleted.id)
         try ExternalReceiptImporter.importDraft(deleted, context: context, drafts: drafts, tombstones: deletions)
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<Conversation>()), 1)
     }

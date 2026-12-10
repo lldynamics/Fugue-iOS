@@ -16,7 +16,7 @@ struct PadBookGridCard: View {
     let callbacks: PadBookCardCallbacks
 
     var body: some View {
-        let (_, currentIndex, progress) = BookshelfReadingMetrics.chapterProgress(for: book, savedChapter: savedChapter)
+        let position = BookshelfChapterPosition(savedIndex: savedChapter, count: book.chapterTitles.count)
         let coverTint = BookshelfReadingMetrics.coverColor(for: book)
 
         PadBookCardShell(book: book, savedChapter: savedChapter, callbacks: callbacks) {
@@ -59,7 +59,7 @@ struct PadBookGridCard: View {
                 .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: DS.Spacing.xs) {
-                    if let index = currentIndex, !book.chapterTitles.isEmpty {
+                    if let index = position?.index {
                         let title = book.chapterTitles[index]
                         Text("上次读到 \(title.isEmpty ? String(localized: "第 \(index + 1) 节") : title)")
                             .font(.caption)
@@ -72,9 +72,6 @@ struct PadBookGridCard: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
-
-                    ProgressView(value: progress)
-                        .tint(coverTint)
                 }
 
                 HStack(spacing: DS.Spacing.xs) {
@@ -105,7 +102,7 @@ struct PadBookListRow: View {
     let callbacks: PadBookCardCallbacks
 
     var body: some View {
-        let (_, currentIndex, progress) = BookshelfReadingMetrics.chapterProgress(for: book, savedChapter: savedChapter)
+        let position = BookshelfChapterPosition(savedIndex: savedChapter, count: book.chapterTitles.count)
         let coverTint = BookshelfReadingMetrics.coverColor(for: book)
 
         PadBookCardShell(book: book, savedChapter: savedChapter, callbacks: callbacks) {
@@ -129,7 +126,7 @@ struct PadBookListRow: View {
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
 
-                            if let index = currentIndex, !book.chapterTitles.isEmpty {
+                            if let index = position?.index {
                                 let title = book.chapterTitles[index]
                                 Text("上次读到 \(title.isEmpty ? String(localized: "第 \(index + 1) 节") : title) · 共 \(book.chapterTitles.count) 节")
                                     .font(.caption)
@@ -141,10 +138,6 @@ struct PadBookListRow: View {
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
                             }
-
-                            ProgressView(value: progress)
-                                .tint(coverTint)
-                                .frame(maxWidth: 260)
                         }
                         Spacer(minLength: 0)
                     }

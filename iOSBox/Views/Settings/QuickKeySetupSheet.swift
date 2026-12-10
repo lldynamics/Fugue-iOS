@@ -43,6 +43,9 @@ struct QuickKeySetupSheet: View {
             Form {
                 if continuesToGroup { Text("连接后将继续选择群成员。").foregroundStyle(.secondary) }
                 ProviderSetupPicker(draft: $draft)
+                if draft.serviceID == ProviderTemplate.openAIResponses.id {
+                    ChatGPTConnectionSection(onConnected: finishConnection)
+                }
                 if draft.serviceID == "custom_openai" || draft.serviceID == "ollama" {
                     Section {
                         baseURLField("Base URL（如 https://api.example.com/v1）")

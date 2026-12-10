@@ -21,6 +21,7 @@ final class ConversationMutator {
 
     let sessionStore: ConversationSessionStore
     let persistNewTurn: (ModelContext) throws -> Void
+    private let persistFinalTurn: (ModelContext) throws -> Void
     let searchIndexer: SearchIndexer
     let spotlightIndexer: SpotlightIndexService
     let rollingSummaryStore: RollingContextSummaryStore
@@ -33,6 +34,7 @@ final class ConversationMutator {
     init(
         sessionStore: ConversationSessionStore = .shared,
         persistNewTurn: @escaping (ModelContext) throws -> Void = { try $0.save() },
+        persistFinalTurn: @escaping (ModelContext) throws -> Void = { try $0.save() },
         searchIndexer: SearchIndexer = .shared,
         spotlightIndexer: SpotlightIndexService = .shared,
         rollingSummaryStore: RollingContextSummaryStore = .shared,
@@ -40,6 +42,7 @@ final class ConversationMutator {
     ) {
         self.sessionStore = sessionStore
         self.persistNewTurn = persistNewTurn
+        self.persistFinalTurn = persistFinalTurn
         self.searchIndexer = searchIndexer
         self.spotlightIndexer = spotlightIndexer
         self.rollingSummaryStore = rollingSummaryStore
@@ -83,14 +86,149 @@ final class ConversationMutator {
         }
     }
 
+    // Keep the answer independently of SwiftData: a shared context can roll back to its
+    // streaming placeholder between the failed commit and the user's retry.
+    private struct UnsavedReply {
+        let message: ChatMessage
+        let id: UUID
+        let wasInserted: Bool
+        let role: MessageRole
+        let sortIndex: Int
+        let createdAt: Date
+        let parentID: UUID?
+        let comparisonGroupID: UUID?
+        let selectedInGroup: Bool
+        let content: String
+        let reasoning: String
+        let attachmentsData: Data
+        let attachmentCount: Int
+        let assistanceMetadataData: Data?
+        let finishReason: String?
+        let promptTokens: Int?
+        let completionTokens: Int?
+        let cachedTokens: Int?
+        let latencyMs: Int?
+        let thinkingDurationMs: Int?
+        let providerID: UUID?
+        let providerName: String
+        let modelID: String
+        let modelDisplayName: String
+        let accentHex: String
+        let error: String?
+
+        @MainActor init(_ message: ChatMessage, insertedIDs: Set<UUID>) {
+            self.message = message
+            id = message.id
+            wasInserted = insertedIDs.contains(id)
+            role = message.role
+            sortIndex = message.sortIndex
+            createdAt = message.createdAt
+            parentID = message.parentMessageID
+            comparisonGroupID = message.comparisonGroupID
+            selectedInGroup = message.isSelectedInGroup
+            content = message.content
+            reasoning = message.reasoningContent
+            attachmentsData = message.attachmentsData
+            attachmentCount = message.attachmentCount
+            assistanceMetadataData = message.assistanceMetadataData
+            finishReason = message.finishReason
+            promptTokens = message.promptTokens
+            completionTokens = message.completionTokens
+            cachedTokens = message.cachedTokens
+            latencyMs = message.latencyMs
+            thinkingDurationMs = message.thinkingDurationMs
+            providerID = message.providerID
+            providerName = message.providerName
+            modelID = message.modelID
+            modelDisplayName = message.modelDisplayName
+            accentHex = message.accentHex
+            error = message.errorMessage
+        }
+
+        @MainActor func restoreIfRolledBack(in conversation: Conversation, context: ModelContext) throws {
+            let row: ChatMessage
+            if let existing = conversation.messages.first(where: { $0.id == id }) {
+                // A finished row may already contain a later user edit.
+                guard existing.isStreaming else { return }
+                row = existing
+            } else {
+                // Only re-create an insert discarded by rollback. A deleted durable row stays deleted.
+                guard wasInserted, !message.isDeleted else { throw CocoaError(.fileNoSuchFile) }
+                let lookupID = id
+                var descriptor = FetchDescriptor<ChatMessage>(predicate: #Predicate { $0.id == lookupID })
+                descriptor.fetchLimit = 1
+                guard try context.fetch(descriptor).isEmpty else { throw CocoaError(.fileWriteFileExists) }
+                row = ChatMessage(id: id, role: role, comparisonGroupID: comparisonGroupID, isSelectedInGroup: selectedInGroup,
+                                  sortIndex: sortIndex, createdAt: createdAt)
+                row.parentMessageID = parentID
+                context.insert(row)
+                row.conversation = conversation
+                if let parentID, conversation.activeLeafMessageID == parentID { conversation.activeLeafMessageID = id }
+            }
+            row.content = content
+            row.reasoningContent = reasoning
+            row.attachmentsData = attachmentsData
+            row.attachmentCount = attachmentCount
+            row.assistanceMetadataData = assistanceMetadataData
+            row.finishReason = finishReason
+            row.promptTokens = promptTokens
+            row.completionTokens = completionTokens
+            row.cachedTokens = cachedTokens
+            row.latencyMs = latencyMs
+            row.thinkingDurationMs = thinkingDurationMs
+            row.providerID = providerID
+            row.providerName = providerName
+            row.modelID = modelID
+            row.modelDisplayName = modelDisplayName
+            row.accentHex = accentHex
+            row.errorMessage = error
+            row.isStreaming = false
+        }
+    }
+
+    func hasUnsavedTurn(in conversationID: UUID) -> Bool {
+        sessionStore.existingSession(for: conversationID)?.unsavedTurn != nil
+    }
+
+    @discardableResult
     func finishTurnLifecycle(
         conversation: Conversation,
         context: ModelContext,
+        replies: [ChatMessage],
         appendedReply: ChatMessage? = nil
-    ) {
-        guard ChatExecutionUtilities.isAlive(conversation) else { return }
-        sessionStore.finishAllSlots(in: conversation.id)
-        try? saveConversationChanges(conversation, context: context, appendedReply: appendedReply)
+    ) -> Bool {
+        guard ChatExecutionUtilities.isAlive(conversation) else { return false }
+        let session = sessionStore.session(for: conversation.id)
+        defer { sessionStore.finishAllSlots(in: conversation.id) }
+        do {
+            try saveConversationChanges(conversation, context: context, appendedReply: appendedReply)
+            return true
+        } catch {
+            // Do not roll the answer back, mark it as a model error, or send it again.
+            // On cancellation the last group slot may not yet be in the round's list.
+            let ids = Set(replies.filter { ChatExecutionUtilities.isAlive($0) }.map(\.id))
+                .union(session.streamingSlots.keys)
+            let insertedIDs = Set(context.insertedModelsArray.compactMap { ($0 as? ChatMessage)?.id })
+            let snapshots = conversation.sortedMessages
+                .filter { ids.contains($0.id) }
+                .map { UnsavedReply($0, insertedIDs: insertedIDs) }
+            session.unsavedTurn = .init(
+                answerText: snapshots.map(\.content)
+                    .filter { !$0.isEmpty }.joined(separator: "\n\n"),
+                retry: { [weak self] in
+                    guard let self, ChatExecutionUtilities.isAlive(conversation) else { return false }
+                    do {
+                        for snapshot in snapshots { try snapshot.restoreIfRolledBack(in: conversation, context: context) }
+                        try self.saveConversationChanges(conversation, context: context)
+                        return true
+                    } catch {
+                        return false
+                    }
+                }
+            )
+            session.invalidateTimelineSnapshot()
+            return false
+        }
     }
 
     func saveConversationChanges(
@@ -99,13 +237,14 @@ final class ConversationMutator {
         appendedReply: ChatMessage? = nil,
         searchIndexer overrideIndexer: SearchIndexer? = nil
     ) throws {
+        guard PersistenceController.canCommitUserData(in: context) else { throw CocoaError(.fileWriteNoPermission) }
         let indexer = overrideIndexer ?? searchIndexer
         let changedReply = appendedReply.flatMap { reply -> ChatMessage? in
             ChatExecutionUtilities.isAlive(reply) && conversation.finishLinearAppend(reply: reply) ? reply : nil
         }
         if changedReply == nil { conversation.recomputeSummary() }
         conversation.updatedAt = Date()
-        try context.save()
+        try persistFinalTurn(context)
         sessionStore.existingSession(for: conversation.id)?.invalidateTimelineSnapshot()
         if let changedReply {
             indexer.markMessagesChanged([changedReply.id], conversationID: conversation.id, in: context.container)
@@ -126,7 +265,7 @@ final class ConversationMutator {
         editing original: ChatMessage? = nil,
         keepBranch: Bool = false
     ) -> AppendUserTurnResult {
-        guard PersistenceController.canCommitUserData(in: context) else { return .failure(.saveFailed) }
+        guard !hasUnsavedTurn(in: conversation.id), PersistenceController.canCommitUserData(in: context) else { return .failure(.saveFailed) }
         // Commit pre-existing edits first so rollback affects only this turn.
         do {
             if context.hasChanges { try context.save() }
@@ -287,7 +426,7 @@ final class ConversationMutator {
 
     func cleanupInterruptedGroupTail(in conversation: Conversation, context: ModelContext) {
         let active = ConversationTree.activeMessages(in: conversation)
-        guard let last = active.last, last.role == .assistant else { return }
+        guard let last = active.last, last.role == .assistant, !last.isStreaming else { return }
         if last.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && last.reasoningContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && last.attachments.isEmpty {
@@ -371,6 +510,10 @@ final class ConversationMutator {
             await sessionStore.stopGenerationAndWait(for: conversation.id)
         }
         guard PersistenceController.canCommitUserData(in: context) else { return }
+        if let session = sessionStore.existingSession(for: conversation.id), session.unsavedTurn != nil {
+            // The shared context save below must not discard another unsaved reply.
+            guard session.retrySavingTurn() else { return }
+        }
         let deletedID = message.id
         let convID = conversation.id
         if context.hasChanges {

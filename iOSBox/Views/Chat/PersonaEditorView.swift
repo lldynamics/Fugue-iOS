@@ -61,15 +61,13 @@ struct PersonaEditorView: View {
 }
 
 private struct PersonaMaterialSheet: View {
-    enum Source { case writing, chat, article }
+    enum Source { case writing, chat }
     @Environment(\.dismiss) private var dismiss
     let material: PersonaMaterial?
     let onSave: (PersonaMaterial) -> Void
     @State private var source: Source = .writing
     @State private var speaker: String
-    @State private var articles: [PersonaFeedItem] = []
     @State private var raw = ""
-    @State private var address = ""
     @State private var title: String
     @State private var excerpt: String
     @State private var url: URL?
@@ -109,39 +107,17 @@ private struct PersonaMaterialSheet: View {
                         Picker("资料来源", selection: $source) {
                             Text("文字").tag(Source.writing)
                             Text("聊天记录").tag(Source.chat)
-                            Text("博客文章").tag(Source.article)
                         }.pickerStyle(.segmented)
                     }
-                    if source == .article {
-                        Section("博客文章") {
-                            TextField("文章或博客主页的 HTTPS 地址", text: $address).keyboardType(.URL)
-                                .textInputAutocapitalization(.never).autocorrectionDisabled()
-                            Button("查看可导入的文章") {
-                                perform {
-                                    guard let url = URL(string: address.trimmingCharacters(in: .whitespacesAndNewlines)) else { throw URLReaderError.unsafeURL }
-                                    let found = try await PersonaFeedReader().blogEntries(at: url)
-                                    try Task.checkCancellation()
-                                    articles = Array(found.items.prefix(20))
-                                    if articles.isEmpty { error = String(localized: "这个博客暂时没有可选的文章。") }
-                                }
-                            }.disabled(address.isEmpty)
-                            ForEach(articles, id: \.id) { article in
-                                Button { preparePreview(article: article) } label: {
-                                    Label(article.title, systemImage: "doc.plaintext")
-                                }
-                            }
+                    if source == .chat {
+                        Section { TextField("发言人名字", text: $speaker) } footer: {
+                            Text("只提取这位发言人的消息。支持「姓名：内容」或带发言人和正文的 JSON 记录。")
                         }
-                    } else {
-                        if source == .chat {
-                            Section { TextField("发言人名字", text: $speaker) } footer: {
-                                Text("只提取这位发言人的消息。支持「姓名：内容」或带发言人和正文的 JSON 记录。")
-                            }
-                        }
-                        Section {
-                            TextEditor(text: $raw).frame(minHeight: 132).accessibilityLabel("待导入文字")
-                            Button { pickingFile = true } label: { Label("从文件选择", systemImage: "folder") }
-                        } header: { Text("粘贴文字或选择文件") } footer: { Text("支持 TXT、Markdown 和 JSON，文件最大 2 MB。") }
                     }
+                    Section {
+                        TextEditor(text: $raw).frame(minHeight: 132).accessibilityLabel("待导入文字")
+                        Button { pickingFile = true } label: { Label("从文件选择", systemImage: "folder") }
+                    } header: { Text("粘贴文字或选择文件") } footer: { Text("支持 TXT、Markdown 和 JSON，文件最大 2 MB。网页内容请从浏览器复制正文后粘贴。") }
                 }
                 if let error { Text(verbatim: error).font(.footnote).foregroundStyle(DS.StatusText.error) }
                 if busy { ProgressView() }
@@ -156,7 +132,7 @@ private struct PersonaMaterialSheet: View {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("预览") { preparePreview() }
                             .accessibilityLabel("预览提取结果")
-                            .disabled(busy || (source == .article ? address.isEmpty : raw.isEmpty))
+                            .disabled(busy || raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 } else {
                     ToolbarItem(placement: .confirmationAction) {
@@ -181,35 +157,22 @@ private struct PersonaMaterialSheet: View {
                     }
                 } catch { self.error = error.localizedDescription }
             }
-            .onChange(of: address) { _, _ in articles = [] }
             .onDisappear { work?.cancel() }
         }
     }
 
-    private func preparePreview(article: PersonaFeedItem? = nil) {
+    private func preparePreview() {
         perform {
-            let value: String
-            var suggested: String
-            var origin: URL?
-            if source == .article {
-                guard let link = article?.url ?? URL(string: address.trimmingCharacters(in: .whitespacesAndNewlines)) else { throw URLReaderError.unsafeURL }
-                let page = try await URLReader.read(link)
-                value = page.text
-                suggested = article?.title ?? page.title
-                origin = page.url
-            } else {
-                guard raw.utf8.count <= URLReader.maximumBytes else { throw PersonaError.tooLarge }
-                let (input, name, isChat) = (raw, speaker, source == .chat)
-                value = try await Task.detached(priority: .userInitiated) {
-                    try isChat ? PersonaMaterials.chatText(input, speaker: name) : input.trimmingCharacters(in: .whitespacesAndNewlines)
-                }.value
-                suggested = source == .chat ? String(localized: "\(speaker)的聊天记录") : String(value.prefix(24))
-            }
+            guard raw.utf8.count <= URLReader.maximumBytes else { throw PersonaError.tooLarge }
+            let (input, name, isChat) = (raw, speaker, source == .chat)
+            let value = try await Task.detached(priority: .userInitiated) {
+                try isChat ? PersonaMaterials.chatText(input, speaker: name) : input.trimmingCharacters(in: .whitespacesAndNewlines)
+            }.value
             try Task.checkCancellation()
             guard !value.isEmpty else { throw PersonaError.empty }
-            if suggested.isEmpty { suggested = origin?.host ?? String(localized: "参考片段") }
-            if title.isEmpty || source == .article { title = suggested }
-            url = origin
+            if title.isEmpty {
+                title = isChat ? String(localized: "\(name)的聊天记录") : String(value.prefix(24))
+            }
             excerpt = String(value.prefix(PersonaMaterial.maximumCharacters))
             truncated = value.count > PersonaMaterial.maximumCharacters
             preview = true

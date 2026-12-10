@@ -88,6 +88,7 @@ final class SyncTombstoneStore: @unchecked Sendable {
     private let fileURL: URL?
     private var inMemory: [SyncTombstoneKey: Date] = [:]
     private var hasLoadedFromDisk = false
+    private var inMemoryRestorations: [SyncTombstoneKey: Date] = [:]
 
     init(fileURL: URL? = SyncTombstoneStore.defaultFileURL()) {
         self.fileURL = fileURL
@@ -100,14 +101,14 @@ final class SyncTombstoneStore: @unchecked Sendable {
             .appendingPathComponent("sync-tombstones.json")
     }
 
-    func recordDeletion(kind: SyncEntityKind, id: UUID, at date: Date = Date()) {
-        recordDeletions(kind: kind, ids: [id], at: date)
+    func recordDeletion(kind: SyncEntityKind, id: UUID, at date: Date = Date()) throws {
+        try recordDeletions(kind: kind, ids: [id], at: date)
     }
 
-    func recordDeletions(kind: SyncEntityKind, ids: [UUID], at date: Date = Date()) {
+    func recordDeletions(kind: SyncEntityKind, ids: [UUID], at date: Date = Date()) throws {
         guard !ids.isEmpty else { return }
-        lock.withLock {
-            var map = loadLocked(now: date)
+        try lock.withLock {
+            var map = try readableMapLocked(now: date)
             var mutated = false
             for id in ids {
                 let key = SyncTombstoneKey(kind: kind, id: id)
@@ -119,7 +120,7 @@ final class SyncTombstoneStore: @unchecked Sendable {
             }
             if mutated {
                 pruneLocked(&map, now: date)
-                persistLocked(map)
+                try persistLocked(map)
             }
         }
     }
@@ -131,19 +132,19 @@ final class SyncTombstoneStore: @unchecked Sendable {
             for deletion in deletions {
                 map[deletion.key] = max(map[deletion.key] ?? .distantPast, deletion.deletedAt)
             }
-            try writeFile(map)
-            inMemory = map
+            pruneLocked(&map, now: Date())
+            try persistLocked(map)
         }
     }
 
-    func removeTombstone(kind: SyncEntityKind, id: UUID) {
-        removeTombstones([(kind, id)])
+    func removeTombstone(kind: SyncEntityKind, id: UUID) throws {
+        try removeTombstones([(kind, id)])
     }
 
-    func removeTombstones(_ items: [(SyncEntityKind, UUID)]) {
+    func removeTombstones(_ items: [(SyncEntityKind, UUID)]) throws {
         guard !items.isEmpty else { return }
-        lock.withLock {
-            var map = loadLocked(now: Date())
+        try lock.withLock {
+            var map = try readableMapLocked(now: Date())
             var mutated = false
             for (kind, id) in items {
                 if map.removeValue(forKey: SyncTombstoneKey(kind: kind, id: id)) != nil {
@@ -151,7 +152,7 @@ final class SyncTombstoneStore: @unchecked Sendable {
                 }
             }
             if mutated {
-                persistLocked(map)
+                try persistLocked(map)
             }
         }
     }
@@ -172,6 +173,45 @@ final class SyncTombstoneStore: @unchecked Sendable {
         try lock.withLock { try readableMapLocked(now: now) }
     }
 
+    /// Profiles have no per-record modification timestamp. Keep explicit local restores
+    /// newer than an old remote tombstone, even when the same snapshot is seen again.
+    func readableRestorations() throws -> [SyncTombstoneKey: Date] {
+        try lock.withLock { try readRestorationsLocked() }
+    }
+
+    func recordRestorations(_ items: [(SyncEntityKind, UUID)], now: Date = Date()) throws {
+        let protected = items.filter { $0.0 == .preset || $0.0 == .personaProfile }
+        guard !protected.isEmpty else { return }
+        try lock.withLock {
+            var restored = try readRestorationsLocked()
+            let deleted = try readableMapLocked(now: now)
+            for (kind, id) in protected {
+                let key = SyncTombstoneKey(kind: kind, id: id)
+                let afterDeletion = deleted[key]?.addingTimeInterval(0.001) ?? .distantPast
+                restored[key] = max(restored[key] ?? .distantPast, max(now, afterDeletion))
+            }
+            let cutoff = now.addingTimeInterval(-Self.retentionInterval)
+            restored = restored.filter { $0.value >= cutoff }
+            guard restored.count <= Self.maximumEntries else { throw BackupError.fileTooLarge }
+            if let fileURL {
+                let file = fileURL.appendingPathExtension("restorations")
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Self.makeEncoder().encode(Self.sortedList(from: restored)).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            }
+            inMemoryRestorations = restored
+        }
+    }
+
+    private func readRestorationsLocked() throws -> [SyncTombstoneKey: Date] {
+        guard let fileURL else { return inMemoryRestorations }
+        do {
+            let values = try Self.makeDecoder().decode([SyncTombstone].self, from: Data(contentsOf: fileURL.appendingPathExtension("restorations")))
+            return Dictionary(values.map { ($0.key, $0.deletedAt) }, uniquingKeysWith: max)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return [:]
+        }
+    }
+
     func allTombstones(now: Date = Date()) throws -> [SyncTombstone] {
         Self.sortedList(from: try readableMap(now: now))
     }
@@ -181,9 +221,9 @@ final class SyncTombstoneStore: @unchecked Sendable {
     }
 
     @discardableResult
-    func merge(_ incoming: [SyncTombstone], removing cleared: [SyncTombstoneKey] = [], now: Date = Date()) -> [SyncTombstone] {
-        lock.withLock {
-            var map = loadLocked(now: now)
+    func merge(_ incoming: [SyncTombstone], removing cleared: [SyncTombstoneKey] = [], now: Date = Date()) throws -> [SyncTombstone] {
+        try lock.withLock {
+            var map = try readableMapLocked(now: now)
             let cutoff = now.addingTimeInterval(-Self.retentionInterval)
             var mutated = false
             for item in incoming where item.kind.retainsDeletion(at: item.deletedAt, cutoff: cutoff) {
@@ -199,7 +239,7 @@ final class SyncTombstoneStore: @unchecked Sendable {
                 }
             }
             if pruneLocked(&map, now: now) || mutated {
-                persistLocked(map)
+                try persistLocked(map)
             }
             return Self.sortedList(from: map)
         }
@@ -208,9 +248,11 @@ final class SyncTombstoneStore: @unchecked Sendable {
     func clearAll() {
         lock.withLock {
             inMemory.removeAll()
+            inMemoryRestorations.removeAll()
             hasLoadedFromDisk = true
             if let fileURL {
                 try? FileManager.default.removeItem(at: fileURL)
+                try? FileManager.default.removeItem(at: fileURL.appendingPathExtension("restorations"))
             }
         }
     }
@@ -256,25 +298,10 @@ final class SyncTombstoneStore: @unchecked Sendable {
                     },
                     uniquingKeysWith: max
                 )
-                let hadPendingMemory = !inMemory.isEmpty
-                inMemory.merge(diskMap, uniquingKeysWith: max)
+                inMemory = diskMap
                 hasLoadedFromDisk = true
-                if hadPendingMemory {
-                    _ = pruneLocked(&inMemory, now: now)
-                    try? writeFile(inMemory)
-                }
-            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
                 hasLoadedFromDisk = true
-                if !inMemory.isEmpty {
-                    _ = pruneLocked(&inMemory, now: now)
-                    try? writeFile(inMemory)
-                }
-            } catch let nsError as NSError where nsError.domain == NSCocoaErrorDomain && nsError.code == NSFileReadNoSuchFileError {
-                hasLoadedFromDisk = true
-                if !inMemory.isEmpty {
-                    _ = pruneLocked(&inMemory, now: now)
-                    try? writeFile(inMemory)
-                }
             } catch {
                 // Transient IO or file-protection error before first unlock: do NOT mark hasLoadedFromDisk
                 // so a subsequent unlocked access still loads the persisted tombstones rather than wiping them.
@@ -302,15 +329,9 @@ final class SyncTombstoneStore: @unchecked Sendable {
         return map.count != initialCount
     }
 
-    private func persistLocked(_ map: [SyncTombstoneKey: Date]) {
-        if fileURL != nil, !hasLoadedFromDisk {
-            // Preserve existing on-disk tombstones while the file is temporarily unreadable; keep delta in memory.
-            inMemory = map
-            return
-        }
+    private func persistLocked(_ map: [SyncTombstoneKey: Date]) throws {
+        try writeFile(map)
         inMemory = map
-        hasLoadedFromDisk = true
-        try? writeFile(map)
     }
 
     private func writeFile(_ map: [SyncTombstoneKey: Date]) throws {

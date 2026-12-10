@@ -1,3 +1,4 @@
+#if DEBUG
 import Foundation
 import CryptoKit
 
@@ -139,3 +140,5 @@ final class SubscriptionFeedParser: NSObject, XMLParserDelegate {
         return nil
     }
 }
+
+#endif

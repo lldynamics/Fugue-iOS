@@ -247,7 +247,7 @@ private struct QuickLaunchWidgetEntryView: View {
                     .lineLimit(1)
             }
 
-            if entry.snapshot.bookmarkedCount > 0 {
+            if !appLockEnabled && entry.snapshot.bookmarkedCount > 0 {
                 Text("收藏 \(entry.snapshot.bookmarkedCount) 条")
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(.cyan.opacity(0.9))
@@ -413,7 +413,7 @@ private struct QuickLaunchWidgetEntryView: View {
 
     @ViewBuilder
     private var statusBadge: some View {
-        if entry.snapshot.bookmarkedCount > 0 {
+        if !appLockEnabled && entry.snapshot.bookmarkedCount > 0 {
             statusBadgePill(Text("已就绪 \(entry.snapshot.readyModelCount) 模型 · 收藏 \(entry.snapshot.bookmarkedCount)"))
         } else if entry.snapshot.readyModelCount > 0 {
             statusBadgePill(Text("已就绪 \(entry.snapshot.readyModelCount) 模型"))

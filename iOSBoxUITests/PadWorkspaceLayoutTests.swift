@@ -4,8 +4,7 @@ import XCTest
 final class PadWorkspaceLayoutTests: XCTestCase {
     private let app = XCUIApplication()
 
-    override func setUpWithError() throws {
-        try super.setUpWithError()
+    override func setUp() async throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
         continueAfterFailure = false
         let original = XCUIDevice.shared.orientation

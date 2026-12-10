@@ -152,6 +152,44 @@ struct AuditP0ProtocolAndStreamingTests {
         return URLSession(configuration: config)
     }
 
+    @Test("ChatGPT plan streaming binds the token to the Responses endpoint and requires completion")
+    func chatGPTPlanStream() async throws {
+        let host = "api.openai.com"
+        let registry = AuditP0MockRegistry.shared
+        registry.register(host: host) { request, attempt, _, proto, client in
+            if attempt == 1 {
+                let unauthorized = HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!
+                client.urlProtocol(proto, didReceive: unauthorized, cacheStoragePolicy: .notAllowed)
+                client.urlProtocolDidFinishLoading(proto)
+                return
+            }
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil,
+                                           headerFields: ["Content-Type": "text/event-stream"])!
+            client.urlProtocol(proto, didReceive: response, cacheStoragePolicy: .notAllowed)
+            let terminal = attempt == 2 ? #"{"type":"response.completed","response":{"output":[]}}"# : "[DONE]"
+            client.urlProtocol(proto, didLoad: Data(("data: " + terminal + "\n\n").utf8))
+            client.urlProtocolDidFinishLoading(proto)
+        }
+        defer { registry.unregister(host: host) }
+        var request = LLMTransportRuntime.buildPingRequest(providerName: "ChatGPT", protocolType: .openAIResponses,
+            baseURL: ChatGPTPlan.resource, apiKey: "", customHeaders: [], modelID: "visible")
+        request.chatGPTPlanToken = { $0 == "rejected" ? "test-access" : "rejected" }
+        let session = makeSession()
+        for try await _ in OpenAIResponsesAdapter.streamChat(request, session: session) {}
+        #expect(registry.recordedAuth(for: host) == ["Bearer rejected", "Bearer test-access"])
+        #expect(registry.capturedBodies(for: host).first?["store"] as? Bool == false)
+        #expect(registry.capturedBodies(for: host).first?["stream"] as? Bool == true)
+        await #expect(throws: LLMError.self) {
+            for try await _ in OpenAIResponsesAdapter.streamChat(request, session: session) {}
+        }
+        var other = LLMTransportRuntime.buildPingRequest(providerName: "Other", protocolType: .openAIResponses,
+            baseURL: "https://example.org/v1", apiKey: "", customHeaders: [], modelID: "visible")
+        other.chatGPTPlanToken = { _ in Issue.record("Unexpected credential lookup"); return "" }
+        await #expect(throws: LLMError.self) {
+            for try await _ in OpenAIResponsesAdapter.streamChat(other, session: session) {}
+        }
+    }
+
     // MARK: - 1. SSEDecoder Event Cap & Byte Cap
 
     @Test("SSEDecoder allows >12,000 events up to 200,000 and throws above 200,000")
@@ -692,13 +730,11 @@ struct AuditP0ProtocolAndStreamingTests {
                 #"{"type":"refusal","refusal":"Slow non-streaming "#,
                 #"refusal survived watchdog."}]}]}"#
             ]
-            Task {
-                for chunk in chunks {
-                    try? await Task.sleep(for: .milliseconds(55))
-                    client.urlProtocol(proto, didLoad: Data(chunk.utf8))
-                }
-                client.urlProtocolDidFinishLoading(proto)
+            for chunk in chunks {
+                Thread.sleep(forTimeInterval: 0.055)
+                client.urlProtocol(proto, didLoad: Data(chunk.utf8))
             }
+            client.urlProtocolDidFinishLoading(proto)
         }
 
         let slowReq = LLMChatRequest(

@@ -1,11 +1,12 @@
+#if DEBUG
 import Foundation
 
 struct PersonaFeedReader {
     typealias Fetch = @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
-    var fetch: Fetch = { request in
-        guard let origin = request.url else { throw PersonaError.invalidFeed }
-        return try await URLReader.fetch(request, authorizeRedirect: { Self.isSameOrigin(origin, $0) })
-    }
+    // Injectable fixture transport only. No default network implementation.
+    let fetch: Fetch
+
+    init(fetch: @escaping Fetch) { self.fetch = fetch }
 
     static func isSameOrigin(_ lhs: URL, _ rhs: URL) -> Bool {
         guard let lScheme = lhs.scheme?.lowercased(),
@@ -39,11 +40,18 @@ struct PersonaFeedReader {
             let finalURL = response.url ?? url
             try URLReader.validate(finalURL)
             guard Self.isSameOrigin(finalURL, address) else { throw PersonaError.invalidFeed }
-            if var items = try? SubscriptionFeedParser.parse(data, url: finalURL) {
-                if items.allSatisfy({ $0.published != nil }) {
-                    items.sort { ($0.published ?? .distantPast) > ($1.published ?? .distantPast) }
-                }
-                return (finalURL, items)
+            if let items = try? SubscriptionFeedParser.parse(data, url: finalURL) {
+                // Newest dated articles first. A missing date is not an invented timestamp;
+                // undated entries, and entries with the same date, keep their source order.
+                let ordered = items.enumerated().sorted { lhs, rhs in
+                    switch (lhs.element.published, rhs.element.published) {
+                    case let (l?, r?) where l != r: return l > r
+                    case (.some, nil): return true
+                    case (nil, .some): return false
+                    default: return lhs.offset < rhs.offset
+                    }
+                }.map(\.element)
+                return (finalURL, ordered)
             }
             guard attempt == 0,
                   let discovered = SubscriptionFeedParser.discover(in: URLReader.decode(data, charset: response.textEncodingName), at: finalURL),
@@ -54,3 +62,22 @@ struct PersonaFeedReader {
         throw PersonaError.invalidFeed
     }
 }
+
+/// Pages the entries already in memory; revealing more never makes another request.
+struct PersonaFeedSelection {
+    private static let pageSize = 20
+    private let entries: [PersonaFeedItem]
+    private var limit = Self.pageSize
+    var visibleItems: ArraySlice<PersonaFeedItem> { entries.prefix(limit) }
+    var hasMore: Bool { limit < entries.count }
+
+    init(items: [PersonaFeedItem] = []) {
+        entries = Array(items.prefix(SubscriptionFeedParser.maximumParsedItems))
+    }
+
+    mutating func showMore() {
+        limit = min(entries.count, limit + Self.pageSize)
+    }
+}
+
+#endif

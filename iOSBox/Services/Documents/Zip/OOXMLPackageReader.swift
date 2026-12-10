@@ -10,6 +10,11 @@ enum OOXMLPackageLimits {
     static let maxSheets = 200
     static let maxRowsPerSheet = 5_000
     static let maxColsPerRow = 64
+    static let maxSharedStrings = 250_000
+    static let maxSharedStringCacheEntries = 10_000
+    static let maxWordElements = 100_000
+    static let maxReferencePathBytes = 8_192
+    static let maxReferencePathSegments = 256
 }
 
 /// Bounded ZIP package reader for Office Open XML containers (.docx, .xlsx, .pptx).
@@ -28,8 +33,12 @@ final class OOXMLPackageReader {
         try Task.checkCancellation()
         guard !data.isEmpty else { throw BookImportError.invalidBook }
         let archive: Archive
+        let expectedEntries: Int
         do {
+            expectedEntries = try ZIPArchivePreflight.validate(data)
             archive = try Archive(data: data, accessMode: .read)
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             throw BookImportError.invalidBook
         }
@@ -47,6 +56,7 @@ final class OOXMLPackageReader {
                 throw BookImportError.invalidBook
             }
         }
+        guard totalEntriesSeen == expectedEntries else { throw BookImportError.invalidBook }
 
         if map["EncryptedPackage"] != nil {
             throw BookImportError.locked
@@ -89,13 +99,20 @@ final class OOXMLPackageReader {
         return bytes
     }
 
-    static func resolvePackagePath(_ target: String, relativeTo basePart: String) -> String? {
+    static func resolvePackagePath(_ target: String, relativeTo basePart: String, allowAbsolute: Bool = true) -> String? {
+        guard target.utf8.count <= OOXMLPackageLimits.maxReferencePathBytes,
+              basePart.utf8.count <= OOXMLPackageLimits.maxReferencePathBytes,
+              basePart.utf8.lazy.filter({ $0 == 47 }).count <= OOXMLPackageLimits.maxReferencePathSegments,
+              !basePart.contains("\\") else { return nil }
         let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.contains("\\"),
               let parts = URLComponents(string: trimmed),
               parts.scheme == nil, parts.host == nil,
               let decoded = parts.percentEncodedPath.removingPercentEncoding,
-              !decoded.isEmpty else { return nil }
+              !decoded.isEmpty, !decoded.contains("\\"),
+              decoded.utf8.count <= OOXMLPackageLimits.maxReferencePathBytes,
+              decoded.utf8.lazy.filter({ $0 == 47 }).count <= OOXMLPackageLimits.maxReferencePathSegments,
+              allowAbsolute || !decoded.hasPrefix("/") else { return nil }
 
         var components: [String]
         if decoded.hasPrefix("/") {

@@ -29,11 +29,16 @@ public extension CredentialsStore {
 public final class KeychainService: CredentialsStore, Sendable {
     public static let shared = KeychainService()
 
-    private let serviceName = "com.iosbox.app.provider-keys"
+    private let serviceName: String
     private static var accessibilityAttribute: CFString { kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly }
+    private static let migratableMarker = Data("Fugue-migratable-v1".utf8)
+    private struct CachedSecret: Equatable {
+        let value: String
+        let deviceOnly: Bool
+    }
     private struct CacheState {
-        var entries: [String: String] = [:]
-        var generation: UInt64 = 0
+        var entries: [String: CachedSecret] = [:]
+        var revisions: [String: UInt64] = [:]
     }
 
     /// Only holds values that were confirmed by the Keychain (successful read/write or a
@@ -41,7 +46,9 @@ public final class KeychainService: CredentialsStore, Sendable {
     private let cache = Mutex<CacheState>(CacheState())
     private let logger = FugueLog.keychain
 
-    private init() {}
+    public init(serviceName: String = "com.iosbox.app.provider-keys") {
+        self.serviceName = serviceName
+    }
 
     // MARK: - Provider API keys (account = local credential UUID)
 
@@ -130,21 +137,66 @@ public final class KeychainService: CredentialsStore, Sendable {
 
     // MARK: - Generic secrets
 
+    public func secretRevision(account: String) -> UInt64 {
+        cache.withLock { $0.revisions[account, default: 0] }
+    }
+
+    public enum SecretReadState: Equatable {
+        case missing
+        case value(String)
+        case unavailable(OSStatus)
+    }
+
+    /// Distinguishes missing values, unavailable Keychain data, and revocation markers.
+    public func readSecretState(account: String) -> SecretReadState {
+        cache.withLock { _ in
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: serviceName,
+                kSecAttrAccount as String: account,
+                kSecReturnData as String: true,
+                kSecMatchLimit as String: kSecMatchLimitOne
+            ]
+            var item: AnyObject?
+            let status = SecItemCopyMatching(query as CFDictionary, &item)
+            if status == errSecItemNotFound { return .missing }
+            guard status == errSecSuccess else { return .unavailable(status) }
+            guard let data = item as? Data, let value = String(data: data, encoding: .utf8) else {
+                return .unavailable(errSecDecode)
+            }
+            return .value(value)
+        }
+    }
+
     /// Insert-only restore preserves a local credential even during an unavailable read or a concurrent write.
     public func restoreSecretIfMissing(_ value: String, account: String) -> Bool {
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        restoreSecretIfMissing(value, account: account, trimWhitespace: true)
+    }
+
+    public func restoreExactSecretIfMissing(_ value: String, account: String) -> Bool {
+        restoreSecretIfMissing(value, account: account, trimWhitespace: false)
+    }
+
+    /// For keys needed to decrypt application data restored through an encrypted device backup.
+    public func restoreMigratableSecretIfMissing(_ value: String, account: String) -> Bool {
+        restoreSecretIfMissing(value, account: account, trimWhitespace: true, deviceOnly: false)
+    }
+
+    private func restoreSecretIfMissing(_ value: String, account: String, trimWhitespace: Bool, deviceOnly: Bool = true) -> Bool {
+        let trimmed = trimWhitespace ? value.trimmingCharacters(in: .whitespacesAndNewlines) : value
         guard !trimmed.isEmpty else { return true }
         let item: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: serviceName,
             kSecAttrAccount as String: account,
-            kSecAttrAccessible as String: Self.accessibilityAttribute,
+            kSecAttrAccessible as String: deviceOnly ? Self.accessibilityAttribute : kSecAttrAccessibleAfterFirstUnlock,
+            kSecAttrGeneric as String: deviceOnly ? Data() : Self.migratableMarker,
             kSecValueData as String: Data(trimmed.utf8)
         ]
         let status = cache.withLock { store -> OSStatus in
             let status = SecItemAdd(item as CFDictionary, nil)
-            store.entries[account] = status == errSecSuccess ? trimmed : nil
-            store.generation &+= 1
+            store.entries[account] = status == errSecSuccess ? CachedSecret(value: trimmed, deviceOnly: deviceOnly) : nil
+            if status == errSecSuccess { store.revisions[account, default: 0] &+= 1 }
             return status
         }
         return status == errSecSuccess || status == errSecDuplicateItem
@@ -163,10 +215,21 @@ public final class KeychainService: CredentialsStore, Sendable {
         saveSecret(rawValue, account: account, retainEmpty: true)
     }
 
-    private func saveSecret(_ rawValue: String, account: String, retainEmpty: Bool) -> Bool {
-        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    @discardableResult
+    public func saveRevocableExactSecret(_ rawValue: String, account: String) -> Bool {
+        saveSecret(rawValue, account: account, retainEmpty: true, trimWhitespace: false)
+    }
+
+    @discardableResult
+    public func saveMigratableRevocableSecret(_ rawValue: String, account: String) -> Bool {
+        saveSecret(rawValue, account: account, retainEmpty: true, deviceOnly: false)
+    }
+
+    private func saveSecret(_ rawValue: String, account: String, retainEmpty: Bool, trimWhitespace: Bool = true, deviceOnly: Bool = true) -> Bool {
+        let trimmed = trimWhitespace ? rawValue.trimmingCharacters(in: .whitespacesAndNewlines) : rawValue
         let result: (alreadyEqual: Bool, ok: Bool, status: OSStatus) = cache.withLock { store in
-            if !trimmed.isEmpty, store.entries[account] == trimmed {
+            let cached = CachedSecret(value: trimmed, deviceOnly: deviceOnly)
+            if !trimmed.isEmpty, store.entries[account] == cached {
                 return (true, true, errSecSuccess)
             }
             let baseQuery: [String: Any] = [
@@ -179,28 +242,30 @@ public final class KeychainService: CredentialsStore, Sendable {
             if trimmed.isEmpty && !retainEmpty {
                 status = SecItemDelete(baseQuery as CFDictionary)
                 ok = status == errSecSuccess || status == errSecItemNotFound
-                store.entries[account] = ok ? "" : nil
+                store.entries[account] = ok ? CachedSecret(value: "", deviceOnly: true) : nil
             } else {
                 let data = Data(trimmed.utf8)
                 let updateStatus = SecItemUpdate(
                     baseQuery as CFDictionary,
                     [
                         kSecValueData as String: data,
-                        kSecAttrAccessible as String: Self.accessibilityAttribute
+                        kSecAttrGeneric as String: deviceOnly ? Data() : Self.migratableMarker,
+                        kSecAttrAccessible as String: deviceOnly ? Self.accessibilityAttribute : kSecAttrAccessibleAfterFirstUnlock
                     ] as CFDictionary
                 )
                 if updateStatus == errSecItemNotFound {
                     var addQuery = baseQuery
                     addQuery[kSecValueData as String] = data
-                    addQuery[kSecAttrAccessible as String] = Self.accessibilityAttribute
+                    addQuery[kSecAttrGeneric as String] = deviceOnly ? Data() : Self.migratableMarker
+                    addQuery[kSecAttrAccessible as String] = deviceOnly ? Self.accessibilityAttribute : kSecAttrAccessibleAfterFirstUnlock
                     status = SecItemAdd(addQuery as CFDictionary, nil)
                 } else {
                     status = updateStatus
                 }
                 ok = status == errSecSuccess
-                store.entries[account] = ok ? trimmed : nil
+                store.entries[account] = ok ? cached : nil
             }
-            store.generation &+= 1
+            if ok { store.revisions[account, default: 0] &+= 1 }
             return (false, ok, status)
         }
 
@@ -212,70 +277,45 @@ public final class KeychainService: CredentialsStore, Sendable {
                 logger.error("Keychain save failed: \(result.status)")
             }
         } else {
-            NotificationCenter.default.post(name: .iosBoxCredentialsChanged, object: nil)
+            Self.publishCredentialChange()
         }
         return result.ok
     }
 
     public func loadSecret(account: String) -> String {
-        let initialCheck: (cached: String?, generation: UInt64) = cache.withLock { store in
-            (store.entries[account], store.generation)
-        }
-        if let cached = initialCheck.cached {
-            return cached
-        }
-
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: serviceName,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecReturnAttributes as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        let value: String
-        let shouldCache: Bool
-        switch status {
-        case errSecSuccess:
-            let dict = result as? [String: Any]
-            let data = (dict?[kSecValueData as String] as? Data) ?? (result as? Data)
-            value = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            shouldCache = true
-            if let existingAccessible = dict?[kSecAttrAccessible as String] as? String,
-               existingAccessible != (Self.accessibilityAttribute as String) {
-                let upgradeQuery: [String: Any] = [
-                    kSecClass as String: kSecClassGenericPassword,
-                    kSecAttrService as String: serviceName,
-                    kSecAttrAccount as String: account
-                ]
-                _ = SecItemUpdate(
-                    upgradeQuery as CFDictionary,
-                    [kSecAttrAccessible as String: Self.accessibilityAttribute] as CFDictionary
-                )
+        cache.withLock { store in
+            if let cached = store.entries[account] { return cached.value }
+            let baseQuery: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: serviceName,
+                kSecAttrAccount as String: account
+            ]
+            var query = baseQuery
+            query[kSecReturnData as String] = true
+            query[kSecReturnAttributes as String] = true
+            query[kSecMatchLimit as String] = kSecMatchLimitOne
+            var result: AnyObject?
+            let status = SecItemCopyMatching(query as CFDictionary, &result)
+            if status == errSecItemNotFound {
+                store.entries[account] = CachedSecret(value: "", deviceOnly: true)
+                return ""
             }
-        case errSecItemNotFound:
-            value = ""
-            shouldCache = true
-        default:
-            value = ""
-            shouldCache = false
-        }
-
-        let resolved: String = cache.withLock { store in
-            if let current = store.entries[account] {
-                return current
+            guard status == errSecSuccess, let item = result as? [String: Any],
+                  let data = item[kSecValueData as String] as? Data,
+                  let value = String(data: data, encoding: .utf8) else {
+                logger.error("Keychain read failed: \(status)")
+                return ""
             }
-            if shouldCache && store.generation == initialCheck.generation {
-                store.entries[account] = value
+            // Preserve the accessibility explicitly selected for restoration keys across cache clears.
+            let deviceOnly = item[kSecAttrGeneric as String] as? Data != Self.migratableMarker
+            if deviceOnly, item[kSecAttrAccessible as String] as? String != Self.accessibilityAttribute as String {
+                let upgraded = SecItemUpdate(baseQuery as CFDictionary,
+                                             [kSecAttrAccessible as String: Self.accessibilityAttribute] as CFDictionary)
+                guard upgraded == errSecSuccess else { return value }
             }
+            store.entries[account] = CachedSecret(value: value, deviceOnly: deviceOnly)
             return value
         }
-        if status != errSecSuccess && status != errSecItemNotFound {
-            logger.error("Keychain read failed: \(status)")
-        }
-        return resolved
     }
 
     public func deleteSecret(account: String) {
@@ -287,21 +327,30 @@ public final class KeychainService: CredentialsStore, Sendable {
             ]
             let status = SecItemDelete(query as CFDictionary)
             let ok = status == errSecSuccess || status == errSecItemNotFound
-            store.entries[account] = ok ? "" : nil
-            store.generation &+= 1
+            store.entries[account] = ok ? CachedSecret(value: "", deviceOnly: true) : nil
+            if ok { store.revisions[account, default: 0] &+= 1 }
             return (ok, status)
         }
         if !ok {
             logger.error("Keychain delete failed: \(status)")
         }
-        NotificationCenter.default.post(name: .iosBoxCredentialsChanged, object: nil)
+        Self.publishCredentialChange()
+    }
+
+    private static func publishCredentialChange() {
+        if Thread.isMainThread {
+            NotificationCenter.default.post(name: .iosBoxCredentialsChanged, object: nil)
+        } else {
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .iosBoxCredentialsChanged, object: nil)
+            }
+        }
     }
 
     /// Evicts all in-memory cached secrets (e.g. when privacy lock engages or app enters background).
     public func clearCache() {
         cache.withLock { store in
             store.entries.removeAll(keepingCapacity: false)
-            store.generation &+= 1
         }
     }
 }

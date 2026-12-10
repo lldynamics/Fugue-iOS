@@ -56,13 +56,13 @@ public final class GatewayCapabilityCache: Sendable {
         self.entries = Mutex(initial)
     }
 
-    public static func cacheKey(protocolType: APIProtocolType, baseURL: String, modelID: String) -> String {
+    public static func cacheKey(protocolType: APIProtocolType, baseURL: String, modelID: String, chatGPTPlan: Bool = false) -> String {
         let cleanURL = baseURL
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let cleanModel = modelID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let raw = "\(protocolType.rawValue)|\(cleanURL)|\(cleanModel)"
-        let digest = SHA256.hash(data: Data(raw.utf8))
+        let digest = SHA256.hash(data: Data((chatGPTPlan ? "chatgpt-plan|" + raw : raw).utf8))
         return digest.lowercaseHexString()
     }
 
@@ -70,9 +70,10 @@ public final class GatewayCapabilityCache: Sendable {
         protocolType: APIProtocolType,
         baseURL: String,
         modelID: String,
+        chatGPTPlan: Bool = false,
         now: Date = Date()
     ) -> Set<GatewayUnsupportedFeature> {
-        let key = Self.cacheKey(protocolType: protocolType, baseURL: baseURL, modelID: modelID)
+        let key = Self.cacheKey(protocolType: protocolType, baseURL: baseURL, modelID: modelID, chatGPTPlan: chatGPTPlan)
         return entries.withLock { map in
             guard let entry = map[key] else { return [] }
             if now.timeIntervalSince(entry.updatedAt) > ttlSeconds {
@@ -89,13 +90,14 @@ public final class GatewayCapabilityCache: Sendable {
         protocolType: APIProtocolType,
         baseURL: String,
         modelID: String,
+        chatGPTPlan: Bool = false,
         now: Date = Date()
     ) -> Bool {
         unsupportedFeatures(
             protocolType: protocolType,
             baseURL: baseURL,
             modelID: modelID,
-            now: now
+            chatGPTPlan: chatGPTPlan, now: now
         ).contains(feature)
     }
 
@@ -104,10 +106,11 @@ public final class GatewayCapabilityCache: Sendable {
         protocolType: APIProtocolType,
         baseURL: String,
         modelID: String,
+        chatGPTPlan: Bool = false,
         now: Date = Date()
     ) {
         guard !features.isEmpty else { return }
-        let key = Self.cacheKey(protocolType: protocolType, baseURL: baseURL, modelID: modelID)
+        let key = Self.cacheKey(protocolType: protocolType, baseURL: baseURL, modelID: modelID, chatGPTPlan: chatGPTPlan)
         entries.withLock { map in
             var merged = map[key]?.features ?? []
             merged.formUnion(features)
@@ -129,9 +132,9 @@ public final class GatewayCapabilityCache: Sendable {
         }
     }
 
-    public func degradedModelCount(protocolType: APIProtocolType, baseURL: String, modelIDs: [String], now: Date = Date()) -> Int {
+    public func degradedModelCount(protocolType: APIProtocolType, baseURL: String, modelIDs: [String], chatGPTPlan: Bool = false, now: Date = Date()) -> Int {
         guard !modelIDs.isEmpty else { return 0 }
-        let keys = Set(modelIDs.map { Self.cacheKey(protocolType: protocolType, baseURL: baseURL, modelID: $0) })
+        let keys = Set(modelIDs.map { Self.cacheKey(protocolType: protocolType, baseURL: baseURL, modelID: $0, chatGPTPlan: chatGPTPlan) })
         return entries.withLock { map in
             keys.filter { key in
                 guard let entry = map[key] else { return false }
@@ -141,8 +144,8 @@ public final class GatewayCapabilityCache: Sendable {
     }
 
     @discardableResult
-    public func clear(protocolType: APIProtocolType, baseURL: String, modelIDs: [String]) -> Int {
-        let keys = Set(modelIDs.map { Self.cacheKey(protocolType: protocolType, baseURL: baseURL, modelID: $0) })
+    public func clear(protocolType: APIProtocolType, baseURL: String, modelIDs: [String], chatGPTPlan: Bool = false) -> Int {
+        let keys = Set(modelIDs.map { Self.cacheKey(protocolType: protocolType, baseURL: baseURL, modelID: $0, chatGPTPlan: chatGPTPlan) })
         guard !keys.isEmpty else { return 0 }
         return entries.withLock { map -> Int in
             var removed = 0

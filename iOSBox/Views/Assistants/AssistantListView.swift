@@ -79,8 +79,7 @@ struct AssistantListView: View {
     }
 
     private var usesPadCardStage: Bool {
-        onOpenSpace != nil
-            && horizontalSizeClass == .regular
+        horizontalSizeClass == .regular
             && effectiveEditMode.wrappedValue.isEditing != true
             && !dynamicTypeSize.isAccessibilitySize
             && (activeSection == .presets || activeSection == .roundtables)
@@ -196,11 +195,11 @@ struct AssistantListView: View {
                     effectiveEditMode.wrappedValue = .inactive
                 }
             }
-            .navigationTitle(UIDevice.current.userInterfaceIdiom == .phone ? activeSection.title : String(localized: "工作台"))
-            .navigationBarTitleDisplayMode(UIDevice.current.userInterfaceIdiom == .pad ? .inline : .automatic)
+            .navigationTitle(onOpenSpace != nil ? String(localized: "工作台") : activeSection.title)
+            .navigationBarTitleDisplayMode(horizontalSizeClass == .regular ? .inline : .automatic)
             .toolbar {
                 PadCompactSpaceToolbarContent()
-                if UIDevice.current.userInterfaceIdiom == .pad {
+                if horizontalSizeClass == .regular {
                     ToolbarItem(placement: .topBarTrailing) {
                         OptionalModuleControls(compact: true)
                     }

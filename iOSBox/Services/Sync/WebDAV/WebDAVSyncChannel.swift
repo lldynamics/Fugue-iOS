@@ -33,6 +33,8 @@ final class WebDAVSyncChannel {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let restoreSecret: (String, String) -> Bool
     @ObservationIgnored private var activeConfigurationGeneration: UInt64?
+    @ObservationIgnored private var activeAutoSyncGeneration: UInt64?
+    @ObservationIgnored private var activeLockGeneration: UInt64?
     private let changeTracker: CloudSyncChangeTracker
 
     private(set) var isSyncing = false
@@ -99,46 +101,46 @@ final class WebDAVSyncChannel {
         }
     }
 
-    private func checkpointURL(_ scope: String) throws -> URL? {
-        guard defaults === UserDefaults.standard else { return nil }
-        guard let tombstones = SyncTombstoneStore.defaultFileURL() else { throw BackupError.storageUnavailable }
-        return tombstones.deletingLastPathComponent()
-            .appendingPathComponent("WebDAVCheckpoints", isDirectory: true)
-            .appendingPathComponent(scope)
-    }
+    private var checkpoints: SyncCheckpointStore { .init(channel: .webdav, defaults: defaults) }
 
     func trustedSnapshotCode(serverURL: String, remotePath: String, username: String) throws -> UUID? {
-        let scope = try FugueV2WebDAVSyncEngine.snapshotScope(serverURL: serverURL, remotePath: remotePath, username: username)
-        if let file = try checkpointURL(scope) {
-            do { return try JSONDecoder().decode(UUID.self, from: Data(contentsOf: file)) }
-            catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { return nil }
-        }
-        let stored = defaults.string(forKey: "iosbox.webdav.snapshot.\(scope)")
-        guard let stored else { return nil }
-        guard let id = UUID(uuidString: stored) else { throw WebDAVSyncError.snapshotRollback }
-        return id
+        try checkpoints.read(FugueV2WebDAVSyncEngine.snapshotScope(serverURL: serverURL, remotePath: remotePath, username: username))
     }
 
     private func recordCheckpoint(_ id: UUID, for target: WebDAVSyncTarget) throws {
-        let scope = try target.snapshotScope()
-        if let file = try checkpointURL(scope) {
-            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(id).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        } else {
-            defaults.set(id.uuidString, forKey: "iosbox.webdav.snapshot.\(scope)")
-        }
+        try checkpoints.record(id, scope: target.snapshotScope())
+    }
+
+    private func recoverInitialCheckpoint(for target: WebDAVSyncTarget) async throws -> UUID? {
+        guard let recovered = try await FugueV2WebDAVSyncEngine.recoverInitialCheckpoint(
+            serverURL: target.serverURL, remotePath: target.remotePath, username: target.username,
+            password: target.password, passphrase: target.passphrase,
+            validateConfiguration: { try self.requireCurrentConfiguration(target.preferences) }, session: target.session
+        ) else { return nil }
+        try requireCurrentConfiguration(target.preferences)
+        try recordCheckpoint(recovered, for: target)
+        SyncInitializationProof(kind: "webdav", scope: try target.snapshotScope()).clear()
+        return recovered
     }
 
     private func requireCurrentConfiguration(_ preferences: AppPreferences) throws {
         try Task.checkCancellation()
-        guard activeConfigurationGeneration == preferences.webDAVConfigurationGeneration else { throw CancellationError() }
+        guard !AppLockController.shared.effectiveIsLocked(),
+              activeLockGeneration == AppLockController.shared.lockGeneration,
+              activeConfigurationGeneration == preferences.webDAVConfigurationGeneration else { throw CancellationError() }
+        if let activeAutoSyncGeneration {
+            guard preferences.webDAVAutoSyncEnabled,
+                  activeAutoSyncGeneration == preferences.webDAVAutoSyncGeneration else { throw CancellationError() }
+        }
     }
 
-    private func runSyncSession<T>(preferences: AppPreferences, _ body: () async throws -> T) async rethrows -> T {
+    private func runSyncSession<T>(preferences: AppPreferences, requiresAuto: Bool = false, _ body: () async throws -> T) async rethrows -> T {
         activeConfigurationGeneration = preferences.webDAVConfigurationGeneration
+        activeAutoSyncGeneration = requiresAuto ? preferences.webDAVAutoSyncGeneration : nil
+        activeLockGeneration = AppLockController.shared.lockGeneration
         isSyncing = true
         lastSyncError = nil
-        defer { isSyncing = false; activeConfigurationGeneration = nil }
+        defer { isSyncing = false; activeConfigurationGeneration = nil; activeAutoSyncGeneration = nil; activeLockGeneration = nil }
         return try await body()
     }
 
@@ -188,10 +190,12 @@ final class WebDAVSyncChannel {
         context: ModelContext,
         preferences suppliedPreferences: AppPreferences? = nil,
         credentials suppliedCredentials: (password: String, passphrase: String)? = nil,
-        session: URLSession? = nil
+        session: URLSession? = nil,
+        pushVerification: CloudSyncPushVerification = .strict
     ) async {
         let preferences = suppliedPreferences ?? .shared
         guard !isSyncing else { return }
+        guard !AppLockController.shared.effectiveIsLocked() else { return }
         guard PersistenceController.canCommitUserData(in: context) else { return }
         guard context.container.configurations.allSatisfy({ !$0.isStoredInMemoryOnly }) else { return }
         guard trigger == .manualSmart || preferences.webDAVAutoSyncEnabled else { return }
@@ -219,12 +223,19 @@ final class WebDAVSyncChannel {
             preferences: preferences,
             session: session
         )
-        await runSyncSession(preferences: preferences) {
+        await runSyncSession(preferences: preferences, requiresAuto: trigger != .manualSmart) {
             let syncTask = Task { @MainActor in
                 await WebDAVTransferMeter.measure {
-                    await self.performSync(trigger: trigger, target: target, context: context)
+                    await self.performSync(trigger: trigger, target: target, context: context,
+                                           pushVerification: trigger == .manualSmart ? pushVerification : .strict)
                 }
             }
+            let observer = NotificationObserverToken(name: .iosBoxWebDAVAuthorizationChanged, queue: .main) { _ in
+                Task { @MainActor in
+                    if (try? self.requireCurrentConfiguration(preferences)) == nil { syncTask.cancel() }
+                }
+            }
+            defer { _ = observer }
             await trigger.waitForSync(syncTask, backgroundName: "WebDAVAutoSync")
         }
     }
@@ -232,7 +243,8 @@ final class WebDAVSyncChannel {
     private func performSync(
         trigger: CloudSyncTrigger,
         target: WebDAVSyncTarget,
-        context: ModelContext
+        context: ModelContext,
+        pushVerification: CloudSyncPushVerification
     ) async {
         let preferences = target.preferences
         do {
@@ -248,9 +260,13 @@ final class WebDAVSyncChannel {
             )
             try requireCurrentConfiguration(preferences)
             remoteMetadata = remoteMeta
-            let checkpoint = try trustedSnapshotCode(serverURL: target.serverURL, remotePath: target.remotePath, username: target.username)
-            if remoteMeta.exists && checkpoint == nil { throw WebDAVSyncError.snapshotTrustRequired }
-            if !remoteMeta.exists && checkpoint != nil { throw WebDAVSyncError.snapshotRollback }
+            var checkpoint = try trustedSnapshotCode(serverURL: target.serverURL, remotePath: target.remotePath, username: target.username)
+            let reuseCheckpoint = pushVerification == .incremental ? checkpoint : nil
+            if remoteMeta.exists && checkpoint == nil {
+                checkpoint = try await recoverInitialCheckpoint(for: target)
+                guard checkpoint != nil else { throw CloudSyncError.snapshotTrustRequired }
+            }
+            if !remoteMeta.exists && checkpoint != nil { throw CloudSyncError.snapshotRollback }
 
             let cooldown = TimeInterval(preferences.webDAVAutoSyncIntervalMinutes * 60)
             let requiresRebuildPull = defaults.bool(forKey: StorageKeys.requiresInitialPullAfterRebuild)
@@ -270,7 +286,7 @@ final class WebDAVSyncChannel {
                try !defaults.bool(forKey: target.legacyApprovalKey()),
                try await WebDAVSyncService.fetchRemoteMetadata(serverURL: target.serverURL, remotePath: legacy,
                                                                 username: target.username, password: target.password, session: target.session).exists {
-                throw WebDAVSyncError.snapshotTrustRequired
+                throw CloudSyncError.snapshotTrustRequired
             }
 
             switch decision {
@@ -281,9 +297,10 @@ final class WebDAVSyncChannel {
                 if remoteMeta.exists {
                     let manifest = try await FugueV2WebDAVSyncEngine.fetchManifest(
                         serverURL: target.serverURL, remotePath: target.remotePath, username: target.username,
-                        password: target.password, passphrase: target.passphrase, session: target.session
+                        password: target.password, passphrase: target.passphrase,
+                        validateConfiguration: { try self.requireCurrentConfiguration(preferences) }, session: target.session
                     )
-                    guard manifest?.snapshotLineage?.id == checkpoint else { throw WebDAVSyncError.snapshotRollback }
+                    guard manifest?.snapshotLineage?.id == checkpoint else { throw CloudSyncError.snapshotRollback }
                 }
                 let message = String(localized: "云端备份已处于最新一致状态。")
                 try requireCurrentConfiguration(preferences)
@@ -294,7 +311,7 @@ final class WebDAVSyncChannel {
             case .pullThenMerge:
                 let (summary, pulledMeta) = try await pullAndMerge(target: target, context: context)
                 if summary.keptLocalProfileChanges {
-                    _ = try await pushWithSingleConflictRetry(target: target, expectedRemoteMeta: pulledMeta, alreadyMerged: true, context: context)
+                    _ = try await pushWithSingleConflictRetry(target: target, expectedRemoteMeta: pulledMeta, alreadyMerged: true, reuseCheckpoint: reuseCheckpoint, context: context)
                 } else {
                     try requireCurrentConfiguration(preferences)
                     changeTracker.markSynced(upTo: generationAtStart)
@@ -311,6 +328,7 @@ final class WebDAVSyncChannel {
                         ? WebDAVRemoteMetadata(exists: true, etag: preferences.webDAVLastRemoteETag,
                                                lastModified: preferences.webDAVLastRemoteModifiedAt, contentLength: nil)
                         : .missing,
+                    reuseCheckpoint: reuseCheckpoint,
                     context: context
                 )
                 let message: String
@@ -333,6 +351,7 @@ final class WebDAVSyncChannel {
                     target: target,
                     expectedRemoteMeta: version,
                     alreadyMerged: initialMerge != nil,
+                    reuseCheckpoint: reuseCheckpoint,
                     context: context
                 )
                 let summary = retriedMerge ?? initialMerge ?? ImportSummary()
@@ -344,7 +363,7 @@ final class WebDAVSyncChannel {
         } catch is CancellationError {
             return
         } catch {
-            guard activeConfigurationGeneration == preferences.webDAVConfigurationGeneration else { return }
+            guard (try? requireCurrentConfiguration(preferences)) != nil else { return }
             lastSyncError = error.localizedDescription
             preferences.webDAVLastAutoSyncSummary = error.localizedDescription
         }
@@ -392,8 +411,10 @@ final class WebDAVSyncChannel {
         target: WebDAVSyncTarget,
         expectedRemoteMeta: WebDAVRemoteMetadata,
         alreadyMerged: Bool = false,
+        reuseCheckpoint: UUID? = nil,
         context: ModelContext
     ) async throws -> ImportSummary? {
+        var reusable = reuseCheckpoint
         func pull() async throws -> (ImportSummary, WebDAVRemoteMetadata) {
             try await pullAndMerge(target: target, context: context, updateLastSyncAt: false)
         }
@@ -405,6 +426,7 @@ final class WebDAVSyncChannel {
                 writeLock: lock,
                 overwriteUnconditionally: false,
                 requireTrustedSnapshot: true,
+                reuseCheckpoint: reusable,
                 context: context
             )
         }
@@ -452,6 +474,7 @@ final class WebDAVSyncChannel {
         do {
             return try await push(expectedRemoteMeta, alreadyRead: alreadyMerged)
         } catch WebDAVSyncError.preconditionFailed {
+            reusable = nil
             try requireCurrentConfiguration(target.preferences)
             let latest = try await WebDAVSyncService.fetchRemoteMetadata(
                 serverURL: target.serverURL, remotePath: target.manifestPath,
@@ -468,7 +491,7 @@ final class WebDAVSyncChannel {
         }
     }
 
-    private func runMeasuredTargetSession<T>(
+    private func runMeasuredTargetSession<T: Sendable>(
         serverURL: String,
         remotePath: String,
         username: String,
@@ -477,9 +500,10 @@ final class WebDAVSyncChannel {
         context: ModelContext,
         preferences suppliedPreferences: AppPreferences?,
         session: URLSession?,
-        _ body: (WebDAVSyncTarget) async throws -> T
+        _ body: @escaping @MainActor (WebDAVSyncTarget) async throws -> T
     ) async throws -> T {
         guard !isSyncing else { throw CancellationError() }
+        guard !AppLockController.shared.effectiveIsLocked() else { throw CloudSyncError.credentialRestorePending }
         guard PersistenceController.canCommitUserData(in: context) else { throw BackupError.storageUnavailable }
         let preferences = suppliedPreferences ?? .shared
         let target = WebDAVSyncTarget(
@@ -492,9 +516,16 @@ final class WebDAVSyncChannel {
             session: session
         )
         return try await runSyncSession(preferences: preferences) {
-            try await WebDAVTransferMeter.measure {
-                try await body(target)
+            let operation = Task { @MainActor in
+                try await WebDAVTransferMeter.measure { try await body(target) }
             }
+            let observer = NotificationObserverToken(name: .iosBoxWebDAVAuthorizationChanged, queue: .main) { _ in
+                Task { @MainActor in
+                    if (try? self.requireCurrentConfiguration(preferences)) == nil { operation.cancel() }
+                }
+            }
+            defer { _ = observer }
+            return try await withTaskCancellationHandler { try await operation.value } onCancel: { operation.cancel() }
         }
     }
 
@@ -511,7 +542,7 @@ final class WebDAVSyncChannel {
         try await runMeasuredTargetSession(
             serverURL: serverURL, remotePath: remotePath, username: username, password: password,
             passphrase: passphrase, context: context, preferences: suppliedPreferences, session: session
-        ) { target in
+        ) { [self] target in
             try await exportAndPush(
                 target: target,
                 expectedRemoteMeta: .missing,
@@ -538,7 +569,7 @@ final class WebDAVSyncChannel {
         try await runMeasuredTargetSession(
             serverURL: serverURL, remotePath: remotePath, username: username, password: password,
             passphrase: passphrase, context: context, preferences: suppliedPreferences, session: session
-        ) { target in
+        ) { [self] target in
             let metadata = try await WebDAVSyncService.fetchRemoteMetadata(
                 serverURL: target.serverURL, remotePath: target.manifestPath,
                 username: target.username, password: target.password, session: target.session
@@ -547,7 +578,7 @@ final class WebDAVSyncChannel {
             if !metadata.exists {
                 guard allowLegacyRecovery,
                       try trustedSnapshotCode(serverURL: target.serverURL, remotePath: target.remotePath, username: target.username) == nil else {
-                    throw WebDAVSyncError.snapshotTrustRequired
+                    throw CloudSyncError.snapshotTrustRequired
                 }
                 guard let summary = try await pullLegacyAndMerge(target: target, context: context) else {
                     throw WebDAVSyncError.remoteNotFound
@@ -572,16 +603,14 @@ final class WebDAVSyncChannel {
                 serverURL: target.serverURL, remotePath: legacyPath,
                 username: target.username, password: target.password, session: target.session
             )
-            guard !metadata.wasRedirected else { throw WebDAVSyncError.unverifiedPublication }
+            guard !metadata.wasRedirected else { throw CloudSyncError.unverifiedPublication }
             data = body
         } catch WebDAVSyncError.remoteNotFound {
             return nil
         }
         try requireCurrentConfiguration(target.preferences)
-        let passphrase = target.passphrase
-        let payload = try await Task.detached(priority: .userInitiated) {
-            try EncryptedBackupService.decryptPayload(data: data, password: passphrase)
-        }.value
+        let payload = try await EncryptedBackupService.decryptPayloadAsync(data: data, password: target.passphrase)
+        try Task.checkCancellation()
         try requireCurrentConfiguration(target.preferences)
         return try applyRemotePayload(payload, to: context, scope: target.profileScope)
     }
@@ -592,7 +621,11 @@ final class WebDAVSyncChannel {
         updateLastSyncAt: Bool = true,
         trustedSnapshot: UUID? = nil
     ) async throws -> (ImportSummary, WebDAVRemoteMetadata) {
-        let savedCheckpoint = try trustedSnapshotCode(serverURL: target.serverURL, remotePath: target.remotePath, username: target.username)
+        var savedCheckpoint = try trustedSnapshotCode(serverURL: target.serverURL, remotePath: target.remotePath, username: target.username)
+        if savedCheckpoint == nil && trustedSnapshot == nil {
+            savedCheckpoint = try await recoverInitialCheckpoint(for: target)
+            guard savedCheckpoint != nil else { throw CloudSyncError.snapshotTrustRequired }
+        }
         let checkpoint = savedCheckpoint ?? trustedSnapshot
         let pulled = try await FugueV2WebDAVSyncEngine.pull(
             serverURL: target.serverURL,
@@ -601,19 +634,20 @@ final class WebDAVSyncChannel {
             password: target.password,
             passphrase: target.passphrase,
             coldCache: coldCache,
+            validateConfiguration: { try self.requireCurrentConfiguration(target.preferences) },
             validateSnapshot: { lineage in
                 try self.requireCurrentConfiguration(target.preferences)
-                try FugueV2WebDAVSyncEngine.validateSnapshot(lineage, exists: true, checkpoint: checkpoint)
+                try FugueV2SnapshotLineage.validate(lineage, exists: true, checkpoint: checkpoint)
                 if let trustedSnapshot, trustedSnapshot != checkpoint {
-                    try FugueV2WebDAVSyncEngine.validateSnapshot(lineage, exists: true, checkpoint: trustedSnapshot)
+                    try FugueV2SnapshotLineage.validate(lineage, exists: true, checkpoint: trustedSnapshot)
                 }
             },
             session: target.session
         )
         try requireCurrentConfiguration(target.preferences)
-        guard let accepted = pulled.snapshotLineage?.id else { throw WebDAVSyncError.snapshotRollback }
-        try recordCheckpoint(accepted, for: target)
+        guard let accepted = pulled.snapshotLineage?.id else { throw CloudSyncError.snapshotRollback }
         let summary = try applyRemotePayload(pulled.payload, to: context, scope: target.profileScope)
+        try recordCheckpoint(accepted, for: target)
 
         if summary.keptLocalProfileChanges { markLocalDataChanged() }
         recordSyncedRemoteMetadata(
@@ -638,8 +672,9 @@ final class WebDAVSyncChannel {
             refreshOnlyWhenChanged: false,
             forceWidgetReload: true
         )
-        guard summary.failedCredentialWrites == 0 else { throw WebDAVSyncError.credentialRestorePending }
-        guard !summary.englishCoachWriteFailed, !summary.friendMemoryWriteFailed else { throw WebDAVSyncError.learningDataRestorePending }
+        guard !summary.originalPDFWriteFailed else { throw BackupError.storageUnavailable }
+        guard summary.failedCredentialWrites == 0 else { throw CloudSyncError.credentialRestorePending }
+        guard !summary.englishCoachWriteFailed, !summary.friendMemoryWriteFailed else { throw CloudSyncError.learningDataRestorePending }
         return summary
     }
 
@@ -649,6 +684,7 @@ final class WebDAVSyncChannel {
         writeLock: WebDAVSyncService.WriteLock?,
         overwriteUnconditionally: Bool,
         requireTrustedSnapshot: Bool,
+        reuseCheckpoint: UUID? = nil,
         context: ModelContext
     ) async throws {
         let preferences = target.preferences
@@ -661,13 +697,19 @@ final class WebDAVSyncChannel {
         }
         let pushGen = localChangeGeneration
         let workspaceChangeID = preferences.webDAVWorkspaceChangeID
-        let payload = try await BackupService.makeV2Payload(
+        let snapshot = try await BackupService.makeV2Snapshot(
             context: context,
             tombstoneStore: .shared,
             includeSecrets: true
         )
+        let payload = snapshot.payload
+        let mcpGeneration = snapshot.mcpGeneration
 
-        let pushed = try await FugueV2WebDAVSyncEngine.push(
+        if let generation = mcpGeneration, MCPServerStore.shared.authorizationGeneration != generation {
+            throw AppCompliance.RequestChanged()
+        }
+        let checkpoint = try trustedSnapshotCode(serverURL: target.serverURL, remotePath: target.remotePath, username: target.username)
+        let operation = Task { @MainActor in try await FugueV2WebDAVSyncEngine.push(
             fullPayload: payload,
             serverURL: target.serverURL,
             remotePath: target.remotePath,
@@ -677,15 +719,34 @@ final class WebDAVSyncChannel {
             expectedManifestMeta: expectedRemoteMeta,
             writeLock: writeLock,
             overwriteUnconditionally: overwriteUnconditionally,
-            validateConfiguration: { try self.requireCurrentConfiguration(preferences) },
-            localCheckpoint: try trustedSnapshotCode(serverURL: target.serverURL, remotePath: target.remotePath, username: target.username),
+            validateConfiguration: {
+                try self.requireCurrentConfiguration(preferences)
+                if let generation = mcpGeneration, MCPServerStore.shared.authorizationGeneration != generation {
+                    throw AppCompliance.RequestChanged()
+                }
+            },
+            localCheckpoint: checkpoint,
             requireTrustedSnapshot: requireTrustedSnapshot,
-            session: target.session
-        )
+            session: target.session,
+            pushVerification: .matching(reuseCheckpoint, current: checkpoint)
+        ) }
+        let mcpObserver = NotificationObserverToken(name: .iosBoxMCPAuthorizationChanged, queue: .main) { _ in
+            Task { @MainActor in
+                if let generation = mcpGeneration, MCPServerStore.shared.authorizationGeneration != generation {
+                    operation.cancel()
+                }
+            }
+        }
+        defer { _ = mcpObserver }
+        let pushed = try await withTaskCancellationHandler { try await operation.value } onCancel: { operation.cancel() }
 
         // A later HEAD could already describe a different device's upload.
         try requireCurrentConfiguration(preferences)
+        if let generation = mcpGeneration, MCPServerStore.shared.authorizationGeneration != generation {
+            throw AppCompliance.RequestChanged()
+        }
         try recordCheckpoint(pushed.checkpoint, for: target)
+        SyncInitializationProof(kind: "webdav", scope: try target.snapshotScope()).clear()
         try SyncTombstoneStore.shared.profileBaselines.record(SyncProfileBaseline(archive: payload.archive),
                                                               scope: target.profileScope)
         recordSyncedRemoteMetadata(pushed.metadata, uploadedWorkspaceChangeID: workspaceChangeID, preferences: preferences)

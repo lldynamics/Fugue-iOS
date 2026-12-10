@@ -45,7 +45,7 @@ struct ArenaDecision: Codable, Equatable, Identifiable, Sendable {
                 model: ArenaSynthesis.visibleSpeakerName(for: message), content: message.content,
                 attachments: message.attachments, issue: message.errorMessage == nil ? message.finishReason : String(localized: "请求失败，详细错误仅保留在原设备。"),
                 elapsedMs: request?.durationMs ?? message.latencyMs, tokensPerSecond: request?.tokensPerSecond,
-                estimatedCost: request?.estimatedCost, currency: request?.currency)
+                estimatedCost: request?.estimatedCost, currency: request?.chargeCurrency)
         }
         if let saved = selected.assistanceMetadata.arenaDecisions?.first(where: {
             $0.isDeleted != true && $0.groupID == group && $0.selectedID == selected.id && $0.answers == answers && $0.question == question

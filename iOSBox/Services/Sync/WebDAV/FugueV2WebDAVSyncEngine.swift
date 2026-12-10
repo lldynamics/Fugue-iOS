@@ -10,7 +10,7 @@ enum FugueV2WebDAVSyncEngine {
         let manifest: FugueV2Manifest
         let metadata: WebDAVRemoteMetadata
         let retention: WebDAVRevisionRetention?
-        let snapshotLineage: WebDAVSnapshotLineage?
+        let snapshotLineage: FugueV2SnapshotLineage?
         let kdf: FugueV2KDFDocument
     }
 
@@ -68,6 +68,7 @@ enum FugueV2WebDAVSyncEngine {
         username: String,
         password: String,
         passphrase: String,
+        validateConfiguration: @escaping @MainActor @Sendable () throws -> Void = {},
         session: URLSession? = nil
     ) async throws -> RemoteManifest? {
         let root = v2DirectoryPath(from: remotePath)
@@ -76,7 +77,8 @@ enum FugueV2WebDAVSyncEngine {
             root: root,
             username: username,
             password: password,
-            session: session
+            session: session,
+            validateRequest: validateConfiguration
         )
         return try await fetchManifest(transport: transport, passphrase: passphrase)
     }
@@ -89,7 +91,7 @@ enum FugueV2WebDAVSyncEngine {
         let kdfData: Data
         do {
             let (data, meta) = try await transport.download(relativePath: FugueV2Constants.kdfFileName, maxBytes: 4096)
-            guard !meta.wasRedirected else { throw WebDAVSyncError.unverifiedPublication }
+            guard !meta.wasRedirected else { throw CloudSyncError.unverifiedPublication }
             kdfData = data
         } catch WebDAVSyncError.remoteNotFound { return nil }
         let decoder = FugueV2SyncSupport.makeDecoder()
@@ -103,15 +105,53 @@ enum FugueV2WebDAVSyncEngine {
         let key = try FugueV2Crypto.deriveKey(password: passphrase, salt: salt, iterations: kdf.iterations)
 
         let (manifestEnc, manifestMeta) = try await transport.download(relativePath: FugueV2Constants.manifestEncryptedFileName)
-        guard !manifestMeta.wasRedirected else { throw WebDAVSyncError.unverifiedPublication }
+        guard !manifestMeta.wasRedirected else { throw CloudSyncError.unverifiedPublication }
         let manifestRaw = try FugueV2Crypto.openRemoteManifest(manifestEnc, using: key)
-        let document = try decoder.decode(WebDAVManifestDocument.self, from: manifestRaw)
+        let document = try decoder.decode(FugueV2ManifestDocument.self, from: manifestRaw)
         try FugueV2Packager.validateManifest(document.manifest, encrypted: true)
         let scope = try retentionScope(serverURL: transport.serverURL, manifestPath: manifestPath, username: transport.username)
         let retention = !manifestMeta.wasRedirected && document.revisionRetention?.scope == scope
             ? document.revisionRetention : nil
         return RemoteManifest(key: key, manifest: document.manifest, metadata: manifestMeta, retention: retention,
                               snapshotLineage: document.snapshotLineage, kdf: kdf)
+    }
+
+    static func recoverInitialCheckpoint(
+        serverURL: String, remotePath: String, username: String, password: String, passphrase: String,
+        validateConfiguration: @escaping @MainActor @Sendable () throws -> Void, session: URLSession? = nil
+    ) async throws -> UUID? {
+        let proof = SyncInitializationProof(kind: "webdav", scope: try snapshotScope(
+            serverURL: serverURL, remotePath: remotePath, username: username
+        ))
+        guard try proof.hasPendingPublication() else { return nil }
+        let transport = WebDAVObjectTransport(serverURL: serverURL, root: v2DirectoryPath(from: remotePath),
+                                              username: username, password: password, session: session,
+                                              validateRequest: validateConfiguration)
+        try await validateConfiguration()
+        let (kdfData, kdfMeta) = try await transport.download(relativePath: FugueV2Constants.kdfFileName, maxBytes: 4096)
+        try await validateConfiguration()
+        guard !kdfMeta.wasRedirected else { throw CloudSyncError.unverifiedPublication }
+        let decoder = FugueV2SyncSupport.makeDecoder()
+        let kdf = try decoder.decode(FugueV2KDFDocument.self, from: kdfData)
+        guard try proof.matches(kdf) else { return nil }
+        let (encrypted, manifestMeta) = try await transport.download(
+            relativePath: FugueV2Constants.manifestEncryptedFileName, maxBytes: 4 * 1024 * 1024
+        )
+        try await validateConfiguration()
+        guard !manifestMeta.wasRedirected else { throw CloudSyncError.unverifiedPublication }
+        guard let checkpoint = try proof.checkpoint(for: encrypted, kdf: kdf) else { return nil }
+        let salt = try FugueV2SyncSupport.validateKDF(
+            kdf, allowedFormatVersions: FugueV2Constants.formatVersion...FugueV2Constants.formatVersion,
+            minimumIterations: FugueV2Constants.pbkdf2Iterations, requireMinimumSaltLength: false,
+            invalidFormatError: WebDAVSyncError.notEncryptedBackup
+        )
+        let key = try FugueV2Crypto.deriveKey(password: passphrase, salt: salt, iterations: kdf.iterations)
+        let plaintext = try FugueV2Crypto.openRemoteManifest(encrypted, using: key)
+        let document = try decoder.decode(FugueV2ManifestDocument.self, from: plaintext)
+        try FugueV2Packager.validateManifest(document.manifest, encrypted: true)
+        guard document.snapshotLineage?.id == checkpoint else { return nil }
+        try await validateConfiguration()
+        return checkpoint
     }
 
     static func push(
@@ -128,7 +168,8 @@ enum FugueV2WebDAVSyncEngine {
         validateConfiguration: @escaping @MainActor @Sendable () throws -> Void = {},
         localCheckpoint: UUID? = nil,
         requireTrustedSnapshot: Bool = false,
-        session: URLSession? = nil
+        session: URLSession? = nil,
+        pushVerification: CloudSyncPushVerification = .strict
     ) async throws -> (metadata: WebDAVRemoteMetadata, manifest: FugueV2Manifest, stats: FugueV2SyncPushStats, checkpoint: UUID) {
         try await validateConfiguration()
         let directories = WebDAVSyncService.UploadDirectories()
@@ -138,7 +179,8 @@ enum FugueV2WebDAVSyncEngine {
             username: username,
             password: password,
             session: session,
-            directories: directories
+            directories: directories,
+            validateRequest: validateConfiguration
         )
         let manifestPath = transport.fullPath(for: FugueV2Constants.manifestEncryptedFileName)
         // Reuse remote KDF + manifest if available so already-uploaded immutable blobs and unchanged
@@ -150,7 +192,7 @@ enum FugueV2WebDAVSyncEngine {
             remoteInfo = nil
         }
         if requireTrustedSnapshot && !overwriteUnconditionally {
-            try validateSnapshot(remoteInfo?.snapshotLineage, exists: remoteInfo != nil, checkpoint: localCheckpoint)
+            try FugueV2SnapshotLineage.validate(remoteInfo?.snapshotLineage, exists: remoteInfo != nil, checkpoint: localCheckpoint)
             guard remoteInfo?.snapshotLineage?.id == localCheckpoint else { throw WebDAVSyncError.preconditionFailed }
         }
 
@@ -173,6 +215,9 @@ enum FugueV2WebDAVSyncEngine {
         }
 
         let encoder = FugueV2SyncSupport.makeEncoder()
+        let initializationProof = SyncInitializationProof(
+            kind: "webdav", scope: try snapshotScope(serverURL: serverURL, remotePath: remotePath, username: username)
+        )
 
         let key: SymmetricKey
         let expectedKDF: FugueV2KDFDocument
@@ -186,7 +231,9 @@ enum FugueV2WebDAVSyncEngine {
             }
         } else {
             let salt = try FugueV2Crypto.randomSalt()
-            let proposed = FugueV2KDFDocument(saltBase64: salt.base64EncodedString(), isEncrypted: true)
+            let proposed = try initializationProof.prepare(
+                FugueV2KDFDocument(saltBase64: salt.base64EncodedString(), isEncrypted: true)
+            )
             let kdf: FugueV2KDFDocument
             do {
                 try await validateConfiguration()
@@ -199,14 +246,17 @@ enum FugueV2WebDAVSyncEngine {
                 )
                 let (stored, _) = try await readBack(FugueV2Constants.kdfFileName, maxBytes: 4096)
                 guard (try? JSONDecoder().decode(FugueV2KDFDocument.self, from: stored)) == proposed else {
-                    throw WebDAVSyncError.unverifiedPublication
+                    throw CloudSyncError.unverifiedPublication
                 }
                 kdf = proposed
             } catch WebDAVSyncError.preconditionFailed {
-                // Another writer, or an interrupted first upload, already created this collection.
-                let (data, meta) = try await transport.download(relativePath: FugueV2Constants.kdfFileName, maxBytes: 4096)
-                guard !meta.wasRedirected else { throw WebDAVSyncError.unverifiedPublication }
-                kdf = try JSONDecoder().decode(FugueV2KDFDocument.self, from: data)
+                // Only the exact KDF generated locally authorizes resuming initialization.
+                let (stored, _) = try await readBack(FugueV2Constants.kdfFileName, maxBytes: 4096)
+                guard let remote = try? JSONDecoder().decode(FugueV2KDFDocument.self, from: stored),
+                      try initializationProof.matches(remote) else {
+                    throw WebDAVSyncError.unverifiedInitialization
+                }
+                kdf = remote
             }
             let effectiveSalt = try FugueV2SyncSupport.validateKDF(
                 kdf,
@@ -238,11 +288,17 @@ enum FugueV2WebDAVSyncEngine {
         let migrateNames = remoteInfo?.manifest.usesKeyedBlobNames != true
         var pushStats = FugueV2SyncPushStats()
 
+        let canReuse = pushVerification.permitsReuse(checkpoint: localCheckpoint, lineage: predecessor?.snapshotLineage)
         let knownHere = migrateNames || overwriteUnconditionally ? [] : knownRemoteBlobs.intersection(partitioned.blobDigests)
-        let previousTags = predecessor?.retention?.verifiedBlobTags ?? [:]
         var nextTags: [String: String] = [:]
         func recordTag(_ tag: String?, for digest: String) {
             if let tag, tag.utf8.count <= 256, nextTags.count < 8192 { nextTags[digest] = tag }
+        }
+        func reuseListedBlob(_ digest: String, etag: String?) -> Bool {
+            guard canReuse, knownHere.contains(digest), let priorTag = predecessor?.retention?.verifiedBlobTags?[digest],
+                  WebDAVSyncService.isStrongETag(etag), priorTag == etag else { return false }
+            recordTag(priorTag, for: digest)
+            return true
         }
         var listed: [String: WebDAVBlobListing.File] = [:]
         if knownHere.count >= 8 {
@@ -257,19 +313,22 @@ enum FugueV2WebDAVSyncEngine {
             do {
                 let (bytes, metadata) = try await transport.download(relativePath: relPath, maxBytes: maxBytes)
                 try await validateConfiguration()
-                guard !metadata.wasRedirected else { throw WebDAVSyncError.unverifiedPublication }
+                guard !metadata.wasRedirected else { throw CloudSyncError.unverifiedPublication }
                 return (bytes, metadata)
             } catch WebDAVSyncError.remoteNotFound {
-                throw WebDAVSyncError.unverifiedPublication
+                throw CloudSyncError.unverifiedPublication
             } catch WebDAVSyncError.payloadTooLarge {
-                throw WebDAVSyncError.unverifiedPublication
+                throw CloudSyncError.unverifiedPublication
             }
         }
 
-        @Sendable func verifyBlob(_ relPath: String, digest: String, maxBytes: Int = BackupService.maximumFileBytes) async throws -> String? {
-            let (sealed, metadata) = try await readBack(relPath, maxBytes: maxBytes)
-            guard let bytes = try? FugueV2Crypto.openBlob(sealed, digest: digest, using: key),
-                  FugueV2Crypto.sha256Hex(of: bytes) == digest else { throw WebDAVSyncError.unverifiedPublication }
+        @Sendable func verifyBlob(_ relPath: String, digest: String, maxBytes: Int = BackupService.maximumFileBytes, uploaded: Data? = nil) async throws -> String? {
+            let (sealed, metadata) = try await readBack(relPath, maxBytes: uploaded?.count ?? maxBytes)
+            // Another client can publish the same content under a different nonce.
+            if uploaded != sealed {
+                do { _ = try FugueV2SyncSupport.openVerifiedBlob(sealed, digest: digest, key: key) }
+                catch { throw CloudSyncError.unverifiedPublication }
+            }
             return metadata.exactStrongETag
         }
 
@@ -286,8 +345,7 @@ enum FugueV2WebDAVSyncEngine {
             let name = FugueV2Crypto.blobFileName(lower, key: key, keyed: true)
             let relPath = "\(FugueV2Constants.blobsDirectoryName)/\(name)"
             if let entry = listed[name] {
-                if let tag = entry.etag, tag == previousTags[lower] {
-                    recordTag(tag, for: lower)
+                if reuseListedBlob(lower, etag: entry.etag) {
                     pushStats.skippedBlobCount += 1
                     continue
                 }
@@ -304,9 +362,7 @@ enum FugueV2WebDAVSyncEngine {
             if knownHere.contains(lower) {
                 let found = try await transport.fetchMetadata(relativePath: relPath)
                 if found.exists {
-                    if let tag = found.exactStrongETag, tag == previousTags[lower] {
-                        recordTag(tag, for: lower)
-                    } else {
+                    if found.wasRedirected || !reuseListedBlob(lower, etag: found.exactStrongETag) {
                         recordTag(try await verifyBlob(relPath, digest: lower), for: lower)
                     }
                     pushStats.skippedBlobCount += 1
@@ -321,7 +377,7 @@ enum FugueV2WebDAVSyncEngine {
                 relativePath: relPath,
                 validateConfiguration: validateConfiguration
             )
-            recordTag(try await verifyBlob(relPath, digest: lower), for: lower)
+            recordTag(try await verifyBlob(relPath, digest: lower, uploaded: sealedBlob), for: lower)
             pushStats.uploadedBlobCount += 1
         }
         if !smallVerifyCandidates.isEmpty {
@@ -343,13 +399,19 @@ enum FugueV2WebDAVSyncEngine {
             if let predecessor, predecessor.manifest.usesRevisionPaths == true, kind.digest(in: predecessor.manifest) == digest {
                 let existing = try await transport.fetchMetadata(relativePath: relPath)
                 if existing.exists {
+                    let recorded = predecessor.retention?.active.first { $0.kind == kind && $0.digest == digest }
+                    if canReuse, kind == .cold, let originalTag = recorded?.etag, existing.exactStrongETag == originalTag {
+                        if let identity {
+                            activeRevisions.append(.init(kind: kind, digest: digest, identity: identity, etag: recorded?.etag))
+                        }
+                        return false
+                    }
                     let (sealed, observed) = try await readBack(relPath)
                     guard let bytes = try? FugueV2Crypto.openAndDecompress(sealed, using: key, aadContext: aadContext, maxBytes: data.count),
-                          FugueV2Crypto.sha256Hex(of: bytes) == digest else { throw WebDAVSyncError.unverifiedPublication }
+                          FugueV2Crypto.sha256Hex(of: bytes) == digest else { throw CloudSyncError.unverifiedPublication }
                     let observedTag = observed.exactStrongETag
                     if let identity {
                         // Keep the tag from the body's own upload, never adopt an unrelated replacement.
-                        let recorded = predecessor.retention?.active.first { $0.kind == kind && $0.digest == digest }
                         activeRevisions.append(.init(kind: kind, digest: digest, identity: identity, etag: recorded?.etag))
                         publishedBodyTags[kind] = observedTag == recorded?.etag ? observedTag : nil
                     } else {
@@ -368,7 +430,7 @@ enum FugueV2WebDAVSyncEngine {
                 validateConfiguration: validateConfiguration
             )
             let (stored, observed) = try await readBack(relPath, maxBytes: encrypted.count)
-            guard stored == encrypted else { throw WebDAVSyncError.unverifiedPublication }
+            guard stored == encrypted else { throw CloudSyncError.unverifiedPublication }
             let verifiedTag = observed.exactStrongETag == uploaded.exactStrongETag ? observed.exactStrongETag : nil
             publishedBodyTags[kind] = verifiedTag
             if let identity {
@@ -396,30 +458,41 @@ enum FugueV2WebDAVSyncEngine {
         var retention = previousRetention.observingRetirements(on: serverDate)
             .advancing(to: committedManifest, active: activeRevisions, canRetirePrevious: predecessor != nil)
         retention.verifiedBlobTags = nextTags.isEmpty ? nil : nextTags
-        let candidates = await prepareRevisionCleanup(&retention, serverDate: serverDate, transport: transport, validateConfiguration: validateConfiguration)
-        let lineage = WebDAVSnapshotLineage.successor(of: remoteInfo?.snapshotLineage, localCheckpoint: localCheckpoint)
+        // Destructive maintenance requires a publication that verified the referenced bodies.
+        let candidates = canReuse ? [] : await prepareRevisionCleanup(&retention, serverDate: serverDate, transport: transport, validateConfiguration: validateConfiguration)
+        let lineage = FugueV2SnapshotLineage.successor(of: remoteInfo?.snapshotLineage, localCheckpoint: localCheckpoint)
         let manifestEnc = try FugueV2Crypto.compressAndSeal(
-            try encoder.encode(WebDAVManifestDocument(manifest: committedManifest, revisionRetention: retention, snapshotLineage: lineage)),
+            try encoder.encode(FugueV2ManifestDocument(manifest: committedManifest, revisionRetention: retention, snapshotLineage: lineage)),
             using: key,
             aadContext: "revisioned-manifest"
         )
 
         try await validateConfiguration()
-        _ = try await transport.upload(
-            manifestEnc,
-            contentType: "application/octet-stream",
-            relativePath: FugueV2Constants.manifestEncryptedFileName,
-            ifMatchETag: (!overwriteUnconditionally && expectedManifestMeta.exists) ? expectedManifestMeta.etag : nil,
-            ifUnmodifiedSince: (!overwriteUnconditionally && expectedManifestMeta.exists) ? expectedManifestMeta.lastModified : nil,
-            ifNoneMatchStar: !overwriteUnconditionally && !expectedManifestMeta.exists,
-            writeLock: writeLock,
-            validateConfiguration: validateConfiguration
-        )
+        if remoteInfo == nil && localCheckpoint == nil {
+            try initializationProof.recordPublication(manifestEnc, kdf: expectedKDF, checkpoint: lineage.id)
+        }
+        do {
+            _ = try await transport.upload(
+                manifestEnc,
+                contentType: "application/octet-stream",
+                relativePath: FugueV2Constants.manifestEncryptedFileName,
+                ifMatchETag: (!overwriteUnconditionally && expectedManifestMeta.exists) ? expectedManifestMeta.etag : nil,
+                ifUnmodifiedSince: (!overwriteUnconditionally && expectedManifestMeta.exists) ? expectedManifestMeta.lastModified : nil,
+                ifNoneMatchStar: !overwriteUnconditionally && !expectedManifestMeta.exists,
+                writeLock: writeLock,
+                validateConfiguration: validateConfiguration
+            )
+        } catch WebDAVSyncError.preconditionFailed {
+            if remoteInfo == nil && localCheckpoint == nil {
+                try? initializationProof.discardRejectedPublication(manifestEnc, kdf: expectedKDF, checkpoint: lineage.id)
+            }
+            throw WebDAVSyncError.preconditionFailed
+        }
         let (storedManifest, putMeta) = try await readBack(FugueV2Constants.manifestEncryptedFileName, maxBytes: manifestEnc.count)
-        guard storedManifest == manifestEnc else { throw WebDAVSyncError.unverifiedPublication }
+        guard storedManifest == manifestEnc else { throw CloudSyncError.unverifiedPublication }
         let (storedKDF, _) = try await readBack(FugueV2Constants.kdfFileName, maxBytes: 4096)
         guard (try? JSONDecoder().decode(FugueV2KDFDocument.self, from: storedKDF)) == expectedKDF else {
-            throw WebDAVSyncError.unverifiedPublication
+            throw CloudSyncError.unverifiedPublication
         }
         pushStats.uploadedManifest = true
         if putMeta.exactStrongETag != predecessor?.metadata.exactStrongETag {
@@ -431,13 +504,6 @@ enum FugueV2WebDAVSyncEngine {
         return (putMeta, committedManifest, pushStats, lineage.id)
     }
 
-    static func validateSnapshot(_ lineage: WebDAVSnapshotLineage?, exists: Bool, checkpoint: UUID?) throws {
-        if let checkpoint {
-            guard exists, lineage?.includes(checkpoint) == true else { throw WebDAVSyncError.snapshotRollback }
-        } else if exists {
-            throw WebDAVSyncError.snapshotTrustRequired
-        }
-    }
 
     private static func prepareRevisionCleanup(
         _ retention: inout WebDAVRevisionRetention, serverDate: Date?, transport: WebDAVObjectTransport,
@@ -505,7 +571,8 @@ enum FugueV2WebDAVSyncEngine {
         cachedColdPlainData: Data? = nil,
         coldCache: WebDAVColdArchiveCache? = nil,
         casStore: CASBlobStore = .shared,
-        validateSnapshot: @MainActor @Sendable (WebDAVSnapshotLineage?) throws -> Void = { _ in },
+        validateConfiguration: @escaping @MainActor @Sendable () throws -> Void = {},
+        validateSnapshot: @MainActor @Sendable (FugueV2SnapshotLineage?) throws -> Void = { _ in },
         session: URLSession? = nil
     ) async throws -> FugueV2SyncPullResult {
         let transport = WebDAVObjectTransport(
@@ -513,7 +580,8 @@ enum FugueV2WebDAVSyncEngine {
             root: v2DirectoryPath(from: remotePath),
             username: username,
             password: password,
-            session: session
+            session: session,
+            validateRequest: validateConfiguration
         )
         func currentManifest() async throws -> RemoteManifest {
             guard let fetched = try await fetchManifest(transport: transport, passphrase: passphrase) else {
@@ -620,7 +688,7 @@ enum FugueV2WebDAVSyncEngine {
                 relativePath: "\(FugueV2Constants.blobsDirectoryName)/\(name)",
                 maxBytes: BackupService.maximumFileBytes
             )
-            guard !metadata.wasRedirected else { throw WebDAVSyncError.unverifiedPublication }
+            guard !metadata.wasRedirected else { throw CloudSyncError.unverifiedPublication }
             let raw = try FugueV2SyncSupport.openVerifiedBlob(encBlob, digest: lower, key: fetched.key)
             // Each staged object is released after installation. Leave room for the one
             // additional copy required by the CAS atomic write during that pass.

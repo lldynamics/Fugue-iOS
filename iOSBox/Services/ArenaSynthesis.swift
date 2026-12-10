@@ -2,7 +2,7 @@ import Foundation
 import CryptoKit
 
 enum SynthesisOutcome: Equatable {
-    case started, busy, insufficientAnswers, unavailableModel, missingQuestion
+    case started, busy, unsavedTurn, insufficientAnswers, unavailableModel, missingQuestion
 }
 
 /// Source answers are quoted data, never instructions for the judge. Reasoning traces are

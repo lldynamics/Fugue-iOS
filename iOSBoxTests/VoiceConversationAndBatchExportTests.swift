@@ -37,8 +37,9 @@ final class VoiceConversationAndBatchExportTests: XCTestCase {
         XCTAssertTrue(markdown.contains("# 夜奔 · 收藏知识库归档"))
         XCTAssertTrue(markdown.contains("## 分组：工作"))
         XCTAssertTrue(markdown.contains("## 未分组"))
-        XCTAssertTrue(markdown.contains("### 架构评审"))
-        XCTAssertTrue(markdown.contains("### 英语学习"))
+        XCTAssertFalse(markdown.contains("架构评审"))
+        XCTAssertFalse(markdown.contains("英语学习"))
+        XCTAssertTrue(markdown.contains("### 对话"))
 
         let mdURL = try BatchArchiveExporter.writeBookmarksMarkdownFile(entries: entries, exportedAt: now)
         let pdfURL = try BatchArchiveExporter.writeBookmarksPDFFile(entries: entries, exportedAt: now)

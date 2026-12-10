@@ -2,6 +2,10 @@ import Foundation
 import Observation
 import UIKit
 
+extension Notification.Name {
+    static let iosBoxWebDAVAuthorizationChanged = Notification.Name("IOSBoxWebDAVAuthorizationChanged")
+}
+
 @MainActor
 @Observable
 final class AppPreferences {
@@ -193,8 +197,12 @@ final class AppPreferences {
     }
 
     private(set) var webDAVConfigurationGeneration: UInt64 = 0
+    private(set) var webDAVAutoSyncGeneration: UInt64 = 0
 
-    func didChangeWebDAVConfiguration() { webDAVConfigurationGeneration &+= 1 }
+    func didChangeWebDAVConfiguration() {
+        webDAVConfigurationGeneration &+= 1
+        NotificationCenter.default.post(name: .iosBoxWebDAVAuthorizationChanged, object: nil)
+    }
 
     var webDAVUsesBoundCredentials: Bool {
         get { defaults.bool(forKey: Keys.webDAVUsesBoundCredentials) }
@@ -214,7 +222,15 @@ final class AppPreferences {
         validWebDAVAutoSyncIntervals.contains(minutes) ? minutes : 15
     }
 
-    var webDAVAutoSyncEnabled: Bool { didSet { defaults.set(webDAVAutoSyncEnabled, forKey: Keys.webDAVAutoSyncEnabled) } }
+    var webDAVAutoSyncEnabled: Bool {
+        didSet {
+            defaults.set(webDAVAutoSyncEnabled, forKey: Keys.webDAVAutoSyncEnabled)
+            if oldValue != webDAVAutoSyncEnabled {
+                webDAVAutoSyncGeneration &+= 1
+                NotificationCenter.default.post(name: .iosBoxWebDAVAuthorizationChanged, object: nil)
+            }
+        }
+    }
 
     var webDAVAutoSyncIntervalMinutes: Int {
         didSet {
@@ -322,8 +338,9 @@ final class AppPreferences {
             let epoch = defaults.double(forKey: key)
             return epoch > 0 ? Date(timeIntervalSince1970: epoch) : nil
         }
-        func rawEnum<T: RawRepresentable>(_ key: String, default fallback: T) -> T {
-            (defaults.object(forKey: key) as? T.RawValue).flatMap(T.init(rawValue:)) ?? fallback
+        func rawEnum<T: RawRepresentable>(_ key: String, default fallback: T) -> T where T.RawValue: Sendable {
+            guard let raw = defaults.object(forKey: key) as? T.RawValue else { return fallback }
+            return T(rawValue: raw) ?? fallback
         }
         func choice(_ key: String, options: [Int], fallback: Int) -> Int {
             let parsed = (defaults.object(forKey: key) as? Int) ?? defaults.string(forKey: key).flatMap(Int.init)

@@ -21,8 +21,7 @@ struct PersonalMemoryView: View {
                         Toggle("启用记忆", isOn: Binding(get: { memory.isEnabled }, set: {
                             let old = memory.isEnabled
                             let previousEdit = memory.updatedTimestamp
-                            memory.isEnabled = $0
-                            memory.updatedTimestamp = Date().timeIntervalSince1970
+                            memory.setEnabled($0)
                             do {
                                 try context.save()
                                 CloudSyncRuntime.shared.markWorkspaceChanged(in: context)

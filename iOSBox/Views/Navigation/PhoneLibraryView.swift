@@ -173,7 +173,8 @@ struct PhoneLibraryView: View {
                     }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: 720, alignment: .leading)
+            .frame(maxWidth: .infinity)
             .padding(.horizontal, DS.Spacing.lg)
             .padding(.top, DS.Spacing.xs)
             .padding(.bottom, DS.Spacing.xxl)

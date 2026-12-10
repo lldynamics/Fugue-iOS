@@ -226,7 +226,7 @@ enum PersistenceController {
     @MainActor
     static func makeContainer(defaults: UserDefaults = .standard) -> Result {
         let schema = Schema(versionedSchema: CurrentSchema.self)
-        let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
+        let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false, cloudKitDatabase: .none)
         let protectedAvailable = UIApplication.shared.isProtectedDataAvailable
 
         if !protectedAvailable {
@@ -316,11 +316,12 @@ enum PersistenceController {
     }
 
     static func open(schema: Schema, configuration: ModelConfiguration) throws -> ModelContainer {
-        try LegacyStoreMigration.prepareIfNeeded(configuration)
+        let plan = try LegacyStoreMigration.prepareIfNeeded(configuration)
         let container = try ModelContainer(
-            for: schema,
+            for: schema, migrationPlan: plan,
             configurations: [configuration]
         )
+        try LegacyStoreMigration.completeIfNeeded(in: container, configuration: configuration)
         // Runs exactly once per process, before any UI or generation exists.
         InterruptedStreamRecovery.run(in: container)
         return container

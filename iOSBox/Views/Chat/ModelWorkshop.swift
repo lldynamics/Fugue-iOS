@@ -522,13 +522,12 @@ struct ModelWorkshop: View {
         }.disabled(selectedBooks.isEmpty)
         TextField("字段（逗号分隔）", text: $fields)
     }
-    private func cellValueBinding(id: UUID) -> Binding<String> {
+    private func cellValueBinding(at index: Int, id: UUID) -> Binding<String> {
         Binding(
-            get: { rows.first(where: { $0.id == id })?.value ?? "" },
-            set: { newValue in
-                if let idx = rows.firstIndex(where: { $0.id == id }) {
-                    rows[idx].value = newValue
-                }
+            get: { rows.indices.contains(index) && rows[index].id == id ? rows[index].value : "" },
+            set: { value in
+                guard rows.indices.contains(index), rows[index].id == id else { return }
+                rows[index].value = value
             }
         )
     }
@@ -546,7 +545,7 @@ struct ModelWorkshop: View {
     private var exportCSVButton: some View {
         Button("生成 CSV") {
             do {
-                let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(String(localized: "提取"))-\(UUID()).csv")
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent("Fugue-Extract-\(UUID()).csv")
                 try Data(Self.csv(rows).utf8).write(to: url, options: [.atomic, .completeFileProtection])
                 exportURL = url
             } catch { issue = error.localizedDescription }
@@ -560,10 +559,11 @@ struct ModelWorkshop: View {
                 return firstRowCols.isEmpty ? columns : firstRowCols
             }()
             if horizontalSizeClass == .regular && !columns.isEmpty && !tableColumns.isEmpty {
-                let rowNumbers = Array(Set(rows.map(\.row))).sorted()
+                let indicesByRow = Dictionary(grouping: rows.indices, by: { rows[$0].row })
+                let rowNumbers = indicesByRow.keys.sorted()
                 Section {
                     ScrollView(.horizontal, showsIndicators: true) {
-                        VStack(alignment: .leading, spacing: 0) {
+                        LazyVStack(alignment: .leading, spacing: 0) {
                             HStack(spacing: 0) {
                                 Text(verbatim: "#")
                                     .font(.caption.monospacedDigit().weight(.bold))
@@ -593,8 +593,9 @@ struct ModelWorkshop: View {
                             .background(DS.Surface.subtle)
 
                             ForEach(rowNumbers, id: \.self) { rowNumber in
-                                let rowCells = rows.filter { $0.row == rowNumber }
-                                let citations = rowCitations(in: rowCells)
+                                let indices = indicesByRow[rowNumber] ?? []
+                                let columnsByName = Dictionary(indices.map { (rows[$0].column, $0) }, uniquingKeysWith: { first, _ in first })
+                                let citations = rowCitations(in: indices.map { rows[$0] })
 
                                 Divider().overlay(DS.Surface.hairline)
 
@@ -607,8 +608,8 @@ struct ModelWorkshop: View {
 
                                     ForEach(tableColumns, id: \.self) { col in
                                         Rectangle().fill(DS.Surface.hairline).frame(width: 1)
-                                        if let cell = rowCells.first(where: { $0.column == col }) {
-                                            TextField(cell.column, text: cellValueBinding(id: cell.id))
+                                        if let index = columnsByName[col] {
+                                            TextField(col, text: cellValueBinding(at: index, id: rows[index].id))
                                                 .textFieldStyle(.plain)
                                                 .font(.subheadline)
                                                 .padding(.horizontal, DS.Spacing.sm)

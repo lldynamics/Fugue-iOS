@@ -469,6 +469,114 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         }
     }
 
+    func testWidePhoneReadingCanRevealHistoryAndDockPanels() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        let app = launch(personas: true, sourceLayout: true, extraArguments: ["-ui-test-reading-code-preview"])
+        let window = app.windows.firstMatch
+        try XCTSkipUnless(window.horizontalSizeClass == .regular && window.frame.width >= 800)
+        openReadingConversation(in: app)
+
+        let history = app.descendants(matching: .any).matching(identifier: "chat.history.list").firstMatch
+        let toggle = app.buttons["chat.history"]
+        let location = app.staticTexts["reading.location"]
+        XCTAssertTrue(location.waitForExistence(timeout: 5))
+        XCTAssertFalse(history.isHittable)
+        toggle.tap()
+        XCTAssertTrue(history.waitForExistence(timeout: 5), app.debugDescription)
+        app.buttons["workspace.history.close"].tap()
+        XCTAssertTrue(history.waitForNonExistence(timeout: 5))
+
+        app.buttons["chat.inspector"].tap()
+        let inspector = app.descendants(matching: .any).matching(identifier: "chat.inspectorPanel").firstMatch
+        XCTAssertTrue(inspector.waitForExistence(timeout: 5))
+        inspector.buttons["关闭"].tap()
+        XCTAssertTrue(location.wait(for: \.isHittable, toEqual: true, timeout: 5))
+
+        app.buttons["预览"].firstMatch.tap()
+        let close = app.buttons["artifact.docked.close"]
+        XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertFalse(app.buttons["artifact.docked.popOut"].exists)
+        close.tap()
+        XCTAssertTrue(location.wait(for: \.isHittable, toEqual: true, timeout: 5))
+
+        toggle.tap()
+        history.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "访谈笔记对比")).firstMatch.tap()
+        XCTAssertTrue(history.waitForExistence(timeout: 5))
+        app.buttons["chat.inspector"].tap()
+        XCTAssertTrue(inspector.waitForExistence(timeout: 5))
+        XCTAssertTrue(history.waitForNonExistence(timeout: 5))
+        inspector.buttons["关闭"].tap()
+        XCTAssertTrue(history.waitForExistence(timeout: 5))
+    }
+
+    func testDuoFoldingKeepsStreamingHistoryReadingAndFocusedDraft() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["FUGUE_TEST_DUO_POSES"] == "1")
+        let app = openLongTimeline(extra: ["-ui-test-stream-output", "-ui-test-long-reading-chapter"])
+        let window = app.windows.firstMatch
+        let timeline = app.scrollViews["chat.timeline"]
+        let input = app.descendants(matching: .any).matching(identifier: "chatComposer.input").firstMatch
+        let advance = app.buttons["fixture.advanceOutput"]
+        let chapter = app.staticTexts["reading.location"]
+        func awaitPose(_ sizeClass: XCUIElement.SizeClass, _ step: String) {
+            print("Duo reading awaiting " + step)
+            XCTAssertTrue(window.wait(for: \.horizontalSizeClass, toEqual: sizeClass, timeout: 90), step)
+        }
+        func checkDraft() {
+            XCTAssertEqual(input.value as? String, "7194")
+            let keyboard = app.keyboards.firstMatch
+            XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+            XCTAssertTrue(keyboard.keys["q"].wait(for: \.isHittable, toEqual: true, timeout: 5))
+            print("Duo composer \(input.frame) and keyboard \(keyboard.frame)")
+            XCTAssertLessThanOrEqual(input.frame.maxY, keyboard.frame.minY, "The input must stay visible above the keyboard")
+        }
+
+        awaitPose(.regular, "initial open")
+        app.buttons["reading.nextChapter"].tap()
+        XCTAssertTrue(chapter.label.contains("溪边的旧路"))
+        let reader = app.scrollViews["reading.text"]
+        XCTAssertTrue(reader.waitForExistence(timeout: 5))
+        reader.swipeUp(velocity: .slow)
+        reader.swipeUp(velocity: .slow)
+        let place = try XCTUnwrap(chapter.value as? String)
+        XCTAssertTrue(place.contains(where: { $0.isNumber }))
+        XCTAssertNotEqual(place, "第 1 段")
+        advance.tap()
+        expectVisible(output("Batch 1, observation 8.", in: timeline))
+        scrollToHistory(in: timeline, awayFrom: output("Batch 1, observation 8.", in: timeline))
+        let prompts = timeline.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@ AND label ENDSWITH %@", "第", "次现场记录"))
+        let visiblePrompts = prompts.allElementsBoundByIndex.filter { $0.isHittable }.map(\.label)
+        XCTAssertFalse(visiblePrompts.isEmpty)
+        awaitPose(.compact, "closed on history")
+        XCTAssertTrue(app.buttons["reading.open"].isHittable)
+        XCTAssertTrue(visiblePrompts.contains { timeline.staticTexts[$0].isHittable })
+        XCTAssertEqual(advance.label, "Advance fixture output: 1")
+        advance.tap()
+        XCTAssertTrue(visiblePrompts.contains { timeline.staticTexts[$0].isHittable })
+        app.buttons["chat.latest"].tap()
+        let nextBatch = output("Batch 2, observation", in: timeline)
+        XCTAssertTrue(nextBatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(advance.label, "Advance fixture output: 2")
+        app.buttons["reading.open"].tap()
+        XCTAssertTrue(chapter.waitForExistence(timeout: 5))
+        XCTAssertTrue(chapter.label.contains("溪边的旧路"))
+        func checkPlace() {
+            let restored = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", place), object: chapter)
+            XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 5), .completed, "Expected \(place), found \(String(describing: chapter.value))")
+        }
+        checkPlace()
+        app.buttons["完成"].firstMatch.tap()
+        input.tap()
+        input.typeText("7194")
+        awaitPose(.regular, "reopened with keyboard")
+        checkDraft()
+        XCTAssertTrue(chapter.label.contains("溪边的旧路"))
+        checkPlace()
+        awaitPose(.compact, "refolded with keyboard")
+        checkDraft()
+        app.typeText("2")
+        XCTAssertEqual(input.value as? String, "71942")
+    }
+
     func testStreamingReplyFollowsUntilReadingHistoryAndResumesAtLatest() throws {
         try verifyChangingTimeline(transcript: false)
     }

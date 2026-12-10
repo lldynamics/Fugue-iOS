@@ -9,7 +9,7 @@ extension ChatDetailView {
 
     func loadDraft() { draft.load() }
 
-    func saveDraft() { draft.save() }
+    func saveDraft() { draft.flushForTransition() }
 
     func useModel(_ target: ResolvedModelTarget, exitGroup: Bool) throws {
         activateLandingDraft()
@@ -65,9 +65,21 @@ extension ChatDetailView {
 
         var options = requestOptions.forSend(in: conversation, quote: draft.quotedText)
         options.pickedMentions = draft.pickedMentions
+        let manualQuery = options.searchQuery?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let readsPage = manualQuery.flatMap(TavilySearchClient.explicitPageURL) != nil
+        if requestOptions.readsProviderPage && !readsPage {
+            infoAlert = ChatAlertItem(title: String(localized: "请填写网页网址"),
+                                     message: String(localized: "请在「读取网址」中粘贴完整的公开 HTTPS 链接，或改用分享正文或 PDF。"))
+            return
+        }
+        if readsPage && !WebSearchClient.isConfigured(engine: .tavily) {
+            infoAlert = ChatAlertItem(title: String(localized: "还没配置 Tavily"),
+                                     message: String(localized: "请在「设置 → 联网搜索」配置 Tavily，或从 Safari 分享正文或 PDF。网址未发送。"))
+            return
+        }
         if let query = options.searchQuery {
             let cleaned = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !cleaned.isEmpty, cleaned.count <= TavilySearchClient.maximumQueryCharacters else {
+            guard TavilySearchClient.validManualQuery(cleaned) else {
                 sendBlockedReason = .invalidSearch
                 return
             }
@@ -90,7 +102,9 @@ extension ChatDetailView {
         options.authorizedGroupMentions = plan.mentionOnly ? plan.groupMentions : nil
         let usesTools = usesSingleChatTools
         let usesSearch = options.searchQuery != nil || (usesTools && WebSearchClient.isConfigured)
-        let searchConfigured = WebSearchClient.isConfigured
+        let searchConfigured = WebSearchClient.isConfigured(engine: readsPage ? .tavily : nil)
+        let searchDestination = WebSearchClient.manualDestination(query: manualQuery)
+        let pageModeSnapshot = requestOptions.readsProviderPage
         let reviewedTurns = ConversationTree.reviewSnapshot(in: conversation)
         let recipientSnapshot = recipientIdentities(for: targets)
         let settingsSnapshot = conversation.assistanceSettingsData
@@ -111,7 +125,9 @@ extension ChatDetailView {
                   memorySnapshot == reviewMemories(),
                   recipientSnapshot == recipientIdentities(for: targets),
                   reviewedTurns == ConversationTree.reviewSnapshot(in: conversation),
-                  !usesSearch || WebSearchClient.isConfigured == searchConfigured,
+                  requestOptions.readsProviderPage == pageModeSnapshot,
+                  !usesSearch || WebSearchClient.isConfigured(engine: readsPage ? .tavily : nil) == searchConfigured,
+                  !usesSearch || WebSearchClient.manualDestination(query: latestOptions.searchQuery) == searchDestination,
                   usesTools == usesSingleChatTools,
                   let latest = SendTargetPlanner.sendTargets(text: text, attachments: attachments, in: conversation,
                                                              providers: providers, override: options.overrideTarget,
@@ -133,7 +149,10 @@ extension ChatDetailView {
             var approved = options
             approved.selectedMemoryIDs = selected
             approved.automaticAIPlan = automaticPlan
-            authorize(targets, search: usesSearch, tools: usesTools, automaticPlan: automaticPlan, isCurrent: isCurrent) {
+            approved.approvedSearchDestination = searchDestination
+            approved.searchDestinationWasReviewed = usesSearch
+            authorize(targets, search: usesSearch, tools: usesTools, automaticPlan: automaticPlan,
+                      pageReader: readsPage ? searchDestination : nil, isCurrent: isCurrent) {
                 if conversation.isGroupMode {
                     approved.approvedGroupConnections = GroupConnectionSnapshot.snapshot(for: plan.candidates.flatMap { $0 }, providers: providers)
                 }
@@ -166,7 +185,9 @@ extension ChatDetailView {
         let externalSearch = canSearchWithTools || (searchConfigured && options.searchQuery != nil)
         var searchRecipients: [String] = []
         if externalSearch {
-            searchRecipients.append("Tavily")
+            if let destination = WebSearchClient.manualDestination(query: options.searchQuery) {
+                searchRecipients.append(destination.displayName)
+            }
         } else if options.searchQuery != nil {
             searchRecipients.append(String(localized: "未配置外部搜索服务"))
         }
@@ -273,15 +294,17 @@ extension ChatDetailView {
 
     func authorize(_ targets: [ResolvedModelTarget], search: Bool = false, tools: Bool = false,
                            automaticPlan: AutomaticAIRecipientPlan? = nil,
+                           pageReader: WebSearchDestination? = nil,
                            isCurrent: @escaping () -> Bool = { true },
                            send: @escaping () -> Void) {
         let reviewedTurns = ConversationTree.reviewSnapshot(in: conversation)
-        let shown = recipients(for: targets)
+        let modelRecipients = recipients(for: targets)
+        let shown = modelRecipients + (pageReader.map { [$0.displayName] } ?? [])
         let identities = recipientIdentities(for: targets)
         consent.perform(recipients: shown, search: search, tools: tools,
                         automaticRecipients: automaticPlan?.disclosures ?? [],
                         automaticScopes: automaticPlan?.supplementaryScopes ?? [],
-                        isCurrent: { reviewedTurns == ConversationTree.reviewSnapshot(in: conversation) && recipientIdentities(for: targets) == identities && recipients(for: targets) == shown && isCurrent() }, send: send)
+                        isCurrent: { reviewedTurns == ConversationTree.reviewSnapshot(in: conversation) && recipientIdentities(for: targets) == identities && recipients(for: targets) == modelRecipients && isCurrent() }, send: send)
     }
 
     private func recipientIdentities(for targets: [ResolvedModelTarget]) -> [[String]] {
@@ -391,9 +414,11 @@ extension ChatDetailView {
         if shouldRetitle, let title = SendTargetPlanner.titleTarget(in: conversation, providers: providers) { targets.append(title) }
         let reviewedTurns = ConversationTree.reviewSnapshot(in: conversation)
         let identities = recipientIdentities(for: targets)
+        let reviewedSettings = conversation.assistanceSettingsData
         let stillCurrent = {
             reviewedTurns == ConversationTree.reviewSnapshot(in: conversation)
                 && identities == recipientIdentities(for: targets)
+                && reviewedSettings == conversation.assistanceSettingsData
                 && (!shouldRetitle || targets.last == SendTargetPlanner.titleTarget(in: conversation, providers: providers))
                 && plan.candidates == SendTargetPlanner.sendTargets(text: text, attachments: message.attachments, in: conversation, providers: providers)?.candidates
                 && automaticPlan == self.automaticPlan(for: answerTargets.filter(isReady), omitMemory: omitMemory, includeAutoTitle: shouldRetitle)
@@ -499,6 +524,7 @@ extension ChatDetailView {
         await chat.stopAndWait(for: conversation.id)
         do {
             clearedHistory = try BackupService.clearMessages(in: conversation, context: modelContext)
+            session.unsavedTurn = nil // The user explicitly cleared this conversation.
             SpotlightIndexService.shared.removeConversation(id: conversation.id)
             LiveActivityCoordinator.shared.dismissForDeletion(conversation.id)
         } catch { presentHistoryError(error.localizedDescription) }

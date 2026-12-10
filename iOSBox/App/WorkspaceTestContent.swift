@@ -119,9 +119,15 @@ enum WorkspaceTestContent {
             }
         }
 
+        var creekChapter = "雨停之后，溪水退回石阶下。\n路边的草倒向同一侧，留下昨夜水流的方向。\n小桥尽头，老人重新挂起了晒茶的竹匾。\n\n我沿着青石小路往回走，听见屋檐最后几滴水落进木桶。"
+        if ProcessInfo.processInfo.arguments.contains("-ui-test-long-reading-chapter") {
+            for index in 1...48 {
+                creekChapter += "\n\n沿溪记录 \(index)。石阶上的水印干了，溪里的石头也渐渐露了出来。"
+            }
+        }
         let book = try BookLibrary.store(PreparedBook(BookManuscript(title: "山路手记", chapters: [
             BookChapter(title: "启程", text: "山路从村口开始。"),
-            BookChapter(title: "溪边的旧路", text: "雨停之后，溪水退回石阶下。\n路边的草倒向同一侧，留下昨夜水流的方向。\n小桥尽头，老人重新挂起了晒茶的竹匾。\n\n我沿着青石小路往回走，听见屋檐最后几滴水落进木桶。")
+            BookChapter(title: "溪边的旧路", text: creekChapter)
         ])), in: context)
         if ProcessInfo.processInfo.arguments.contains("-ui-test-large-bookshelf") {
             let manifest = book.chapterManifest

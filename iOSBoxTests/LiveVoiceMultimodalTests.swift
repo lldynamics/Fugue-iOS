@@ -53,6 +53,39 @@ private final class MultimodalVoiceSocketFixture: LiveVoiceSocket, @unchecked Se
 @Suite("Live Voice Vision & In-Call Tool Calling")
 @MainActor
 struct LiveVoiceMultimodalTests {
+    @Test("Suspended and cancelled tool calls consume a bounded session quota")
+    func toolQuotaReservedBeforeExecution() async throws {
+        let state = LiveVoiceCallState()
+        let generation = UUID()
+        state.phase = .active(generation: generation)
+        let dispatcher = LiveVoiceMultimodalDispatcher()
+        let socket = MultimodalVoiceSocketFixture(autoReplyGeminiSetup: true)
+        let transport = LiveVoiceTransport()
+        var started = 0
+        var rejected = 0
+        dispatcher.toolHandler = { _, _, _ in
+            started += 1
+            try? await Task.sleep(for: .seconds(30))
+            return ("", "{}")
+        }
+        for index in 0..<40 {
+            dispatcher.scheduleToolCall(callID: "call-\(index)", name: "search_documents", argumentsJSON: "{}",
+                                        socket: socket, generationID: generation, state: state, transport: transport,
+                                        adapterProvider: { nil }, onFail: { _ in rejected += 1 })
+        }
+        #expect(state.executedToolCallCount == 24)
+        #expect(rejected == 16)
+        try await waitUntil { started == 24 }
+        #expect(started == 24)
+        dispatcher.reset(state: state)
+        #expect(state.executedToolCallCount == 24)
+        dispatcher.scheduleToolCall(callID: "again", name: "search_documents", argumentsJSON: "{}",
+                                    socket: socket, generationID: generation, state: state, transport: transport,
+                                    adapterProvider: { nil }, onFail: { _ in })
+        await Task.yield()
+        #expect(started == 24)
+        dispatcher.reset(state: state)
+    }
     private func makeContainer() throws -> ModelContainer {
         let schema = Schema(versionedSchema: CurrentSchema.self)
         return try ModelContainer(for: schema, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
@@ -107,7 +140,7 @@ struct LiveVoiceMultimodalTests {
 
         let socket = MultimodalVoiceSocketFixture(autoReplyGeminiSetup: true)
         let mic = AsyncStream<Data>.makeStream()
-        let voice = LiveVoiceRuntime(pcmInput: mic.stream) { _, _ in socket }
+        let voice = LiveVoiceRuntime(pcmInput: mic.stream, makeSocket: { _, _ in socket })
         defer { mic.continuation.finish(); voice.stop() }
 
         let tempDBURL = FileManager.default.temporaryDirectory
@@ -165,7 +198,7 @@ struct LiveVoiceMultimodalTests {
                 ]]
             ]
         ])
-        try await waitUntil { voice.state.executedToolCallCount == 1 }
+        try await waitUntil { socket.events.last?["toolResponse"] != nil }
 
         let searchReply = try #require(socket.events.last?["toolResponse"] as? [String: Any])
         let searchResponses = try #require(searchReply["functionResponses"] as? [[String: Any]])
@@ -188,7 +221,7 @@ struct LiveVoiceMultimodalTests {
                 ]]
             ]
         ])
-        try await waitUntil { voice.state.executedToolCallCount == 2 }
+        try await waitUntil { proposedFacts.count == 1 }
         #expect(proposedFacts == ["用户正在备考天体物理期末考试"])
         let storedMemories = try context.fetch(FetchDescriptor<PersonalMemory>())
         #expect(storedMemories.isEmpty)
@@ -216,7 +249,7 @@ struct LiveVoiceMultimodalTests {
 
         let socket = MultimodalVoiceSocketFixture(autoReplyGeminiSetup: false)
         let mic = AsyncStream<Data>.makeStream()
-        let voice = LiveVoiceRuntime(pcmInput: mic.stream) { _, _ in socket }
+        let voice = LiveVoiceRuntime(pcmInput: mic.stream, makeSocket: { _, _ in socket })
         defer { mic.continuation.finish(); voice.stop() }
 
         let tools = LiveVoiceToolCoordinator.definitions(hasBoundBooks: false, allowMemoryProposals: true)
@@ -261,7 +294,10 @@ struct LiveVoiceMultimodalTests {
             "name": "propose_memory",
             "arguments": #"{"fact":"Prefers concise Chinese explanations"}"#
         ])
-        try await waitUntil { voice.state.executedToolCallCount == 1 }
+        try await waitUntil { socket.events.contains { event in
+            guard let item = event["item"] as? [String: Any] else { return false }
+            return item["type"] as? String == "function_call_output" && item["call_id"] as? String == "call_oa_1"
+        } }
         #expect(proposed == ["Prefers concise Chinese explanations"])
 
         let hasFunctionOutput = socket.events.contains { event in

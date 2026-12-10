@@ -107,7 +107,8 @@ enum FugueV2Packager {
         casStore: CASBlobStore = .shared,
         previousRemoteRevision: FugueV2Manifest? = nil,
         previousRetention: WebDAVRevisionRetention? = nil,
-        trackWebDAVRevisions: Bool = false
+        trackWebDAVRevisions: Bool = false,
+        s3RevisionNamespace: String? = nil
     ) throws -> (
         manifest: FugueV2Manifest,
         hotData: Data,
@@ -117,7 +118,7 @@ enum FugueV2Packager {
     ) {
         var mutableArchive = fullPayload.archive
         if !isEncrypted { mutableArchive.removePrivateSubscriptionURLs() }
-        var mutableDrafts = fullPayload.drafts
+        var mutableDrafts = isEncrypted ? fullPayload.drafts : nil
         let digests = try collectAndExternalizeBlobs(
             archive: &mutableArchive,
             drafts: &mutableDrafts,
@@ -176,6 +177,7 @@ enum FugueV2Packager {
         } else {
             var coldPayload = FugueV2ColdArchivePayload(
                 formatVersion: FugueV2Constants.formatVersion,
+                s3RevisionNamespace: s3RevisionNamespace,
                 conversations: coldConvs
             )
             var existingData: Data?
@@ -260,7 +262,10 @@ enum FugueV2Packager {
               CASBlobStore.isValidDigest(manifest.hotRevisionDigest),
               manifest.coldRevisionDigest.map(CASBlobStore.isValidDigest) ?? true,
               manifest.knownBlobDigests.allSatisfy(CASBlobStore.isValidDigest),
-              Set(manifest.knownBlobDigests).count == manifest.knownBlobDigests.count else {
+              Set(manifest.knownBlobDigests).count == manifest.knownBlobDigests.count,
+              manifest.blobPlainSizes.map({ sizes in
+                  sizes.count == manifest.knownBlobDigests.count && sizes.allSatisfy { $0 >= 0 && $0 <= BackupService.maximumFileBytes - 28 }
+              }) ?? true else {
             throw FugueV2CryptoError.invalidManifest
         }
     }
@@ -280,15 +285,27 @@ enum FugueV2Packager {
                 throw FugueV2CryptoError.invalidManifest
             }
         }
+        decoder.userInfo[BackupJSONImportShape.shapeKey] = BackupJSONImportShape.Shape.hot
         let hotShape = try decoder.decode(BackupService.JSONImportShape.self, from: hotData)
         if let coldData, !coldData.isEmpty {
+            decoder.userInfo[BackupJSONImportShape.shapeKey] = BackupJSONImportShape.Shape.cold
             let coldShape = try decoder.decode(BackupService.JSONImportShape.self, from: coldData)
             guard hotShape.recordsUsed + coldShape.recordsUsed <= BackupService.maximumJSONImportRecords,
                   hotShape.revisionsUsed + coldShape.revisionsUsed <= BackupService.maximumArchiveRevisions else {
                 throw BackupError.fileTooLarge
             }
         }
-        let hot = try decoder.decode(FugueV2HotStatePayload.self, from: hotData)
+        var hot = try decoder.decode(FugueV2HotStatePayload.self, from: hotData)
+        if manifest?.isEncrypted != true {
+            hot.providerSecrets = nil
+            hot.tavilyAPIKey = nil
+            hot.extraSearchSecrets = nil
+            hot.searxngBaseURL = nil
+            hot.mcpBearerTokens = nil
+            hot.s3SyncConfig = nil
+            hot.s3SyncSecrets = nil
+            hot.drafts = nil
+        }
         guard hot.formatVersion <= FugueV2Constants.formatVersion else {
             throw BackupError.newerFormat(hot.formatVersion)
         }
@@ -327,6 +344,7 @@ enum FugueV2Packager {
             capabilityProbes: hot.capabilityProbes,
             mcpServers: hot.mcpServers
         )
+        if manifest?.isEncrypted != true { archive.removePrivateSubscriptionURLs() }
         if let manifest {
             let hotIDs = hot.hotConversations.map(\.id)
             let coldIDs = conversations.dropFirst(hotIDs.count).map(\.id)
@@ -386,6 +404,9 @@ enum FugueV2Packager {
         let stagingURL = outputURL.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: stagingURL) }
         let writer = try ZIPFoundationContainerWriter(creatingAt: stagingURL)
+        if !isEncrypted {
+            try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: stagingURL.path)
+        }
 
         if let password {
             let salt = try FugueV2Crypto.randomSalt()
@@ -479,7 +500,9 @@ enum FugueV2Packager {
             throw BackupError.newerFormat(kdf.formatVersion)
         }
 
+        guard password == nil || kdf.isEncrypted else { throw EncryptedBackupError.invalidEnvelope }
         if kdf.isEncrypted {
+            guard kdf.algorithm == FugueV2Constants.kdfAlgorithm else { throw EncryptedBackupError.invalidEnvelope }
             guard let password, !password.isEmpty,
                   let salt = Data(base64Encoded: kdf.saltBase64) else {
                 throw EncryptedBackupError.wrongPasswordOrCorrupted

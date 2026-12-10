@@ -1,23 +1,26 @@
 import FugueCore
 import FugueLLM
 import LocalAuthentication
+import notify
 import UIKit
 import SwiftUI
 
 final class ShareViewController: UIViewController {
     private var authorization: ShareAuthorizationGrant?
     private var expiryTask: Task<Void, Never>?
+    private var authorizationObserver: Int32?
     private var observingContent = false
     private var loadTask: Task<Void, Never>?
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
-        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque(), { _, raw, _, _, _ in
-            guard let raw else { return }
-            let controller = Unmanaged<ShareViewController>.fromOpaque(raw).takeUnretainedValue()
-            DispatchQueue.main.async { [weak controller] in controller?.recheckAuthorization() }
-        }, SystemEntryLocation.sharedAuthorizationNotification.rawValue, nil, .deliverImmediately)
+        let notification = SystemEntryLocation.sharedAuthorizationNotification.rawValue as String
+        var token: Int32 = 0
+        let status = notify_register_dispatch(notification, &token, .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.recheckAuthorization() }
+        }
+        if status == NOTIFY_STATUS_OK { authorizationObserver = token }
         startShareFlow()
     }
 
@@ -183,6 +186,6 @@ final class ShareViewController: UIViewController {
     deinit {
         expiryTask?.cancel()
         loadTask?.cancel()
-        CFNotificationCenterRemoveEveryObserver(CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque())
+        if let authorizationObserver { notify_cancel(authorizationObserver) }
     }
 }

@@ -167,6 +167,16 @@ final class UIFollowupFixTests: XCTestCase {
         XCTAssertTrue(explanation.isHittable, app.debugDescription)
         XCTAssertFalse(app.switches["开启自动静默同步"].isEnabled)
         capture("WebDAV field labels and sync explanation", app: app)
+
+        let advanced = app.buttons["高级同步操作"]
+        reveal(advanced, in: app)
+        XCTAssertTrue(advanced.isHittable, app.debugDescription)
+        advanced.tap()
+        let incremental = app.buttons["sync.incrementalPush"]
+        for _ in 0..<6 where !incremental.exists { app.swipeUp() }
+        XCTAssertTrue(incremental.exists, app.debugDescription)
+        XCTAssertTrue(incremental.label.contains("本次增量推送"))
+        XCTAssertFalse(incremental.isEnabled, "WebDAV upload requires a complete encrypted sync setup.")
     }
 
     func testIncompleteWebDAVConfigurationStillAllowsTurningSyncOff() {

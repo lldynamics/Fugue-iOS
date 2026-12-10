@@ -16,10 +16,12 @@ struct ConversationVoiceContext: Equatable {
 
     let instructions: String
     let history: [Turn]
+    let friendMemoryText: String?
 
     @MainActor
     init(chat: Conversation, target: ResolvedModelTarget, omitMemory: Bool,
-         selectedIDs: Set<UUID>?, context: ModelContext, now: Date = .now) {
+         selectedIDs: Set<UUID>?, context: ModelContext, includeFriendMemory: Bool = true,
+         friendMemoryStore: FriendMemoryStore? = nil, now: Date = .now) {
         let active = ConversationTree.activeMessages(in: chat)
         let eligible = PromptAssembler.eligiblePromptContext(active)
         let memory = PromptAssembler.prepareMemory(conversation: chat, omitMemory: omitMemory,
@@ -43,9 +45,10 @@ struct ConversationVoiceContext: Equatable {
         } else {
             subject = nil
         }
-        if !omitMemory, let subject, let memory = AppEnvironment.shared.chat.jobs.friendMemoryStore.promptBlock(for: subject, preferEnglish: english) {
-            blocks.append(memory.text)
-        }
+        let store = friendMemoryStore ?? AppEnvironment.shared.chat.jobs.friendMemoryStore
+        let friendText = !omitMemory && includeFriendMemory ? subject.flatMap { store.promptBlock(for: $0, preferEnglish: english)?.text } : nil
+        friendMemoryText = friendText
+        if let friendText { blocks.append(friendText) }
         instructions = PromptTemplateEngine.render(blocks.filter { !$0.isEmpty }.joined(separator: "\n\n"), target: target, now: now)
 
         // Bound the recent text sent when opening the socket. Never forward attachment payloads.

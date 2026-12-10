@@ -159,31 +159,33 @@ enum MathRenderer {
         ) else { return nil }
         if let hit = cache.value(forKey: key) { return hit }
 
-        var rendered: Rendered?
-        var byteCost = 64
-        var parseError: NSError?
-        if let font = fontManagerMutex.withLock({ $0.latinModernFont(withSize: roundedSize) }),
-           MTMathListBuilder.build(fromString: trimmed, error: &parseError) != nil, parseError == nil {
-            let textColor = UIColor.label.resolvedColor(with: UITraitCollection(userInterfaceStyle: colorScheme == .dark ? .dark : .light))
-            let mathImage = MTMathImage(
-                latex: trimmed, fontSize: fontSize, textColor: textColor,
-                labelMode: displayStyle ? .display : .text, textAlignment: .left
-            )
-            mathImage.font = font
-            let (renderError, uiImage) = mathImage.asImage()
-            if renderError == nil, let image = uiImage {
-                let size = image.size
-                if size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite,
-                   size.width <= maximumCanvasWidth, size.height <= maximumCanvasHeight,
-                   size.width * size.height <= maximumCanvasArea {
-                    let pixelWidth = max(1, Int(ceil(size.width * image.scale)))
-                    let pixelHeight = max(1, Int(ceil(size.height * image.scale)))
-                    rendered = Rendered(image: image, descent: max(0, size.height / 2.0 - fontSize * 0.25))
-                    byteCost = max(64, pixelWidth * pixelHeight * 4)
+        // MTMathImage construction and rendering both access SwiftMath's shared font manager.
+        return fontManagerMutex.withLock { manager in
+            if let hit = cache.value(forKey: key) { return hit }
+            var rendered: Rendered?
+            var byteCost = 64
+            if let font = manager.latinModernFont(withSize: roundedSize) {
+                let textColor = UIColor.label.resolvedColor(with: UITraitCollection(userInterfaceStyle: colorScheme == .dark ? .dark : .light))
+                let mathImage = MTMathImage(
+                    latex: trimmed, fontSize: fontSize, textColor: textColor,
+                    labelMode: displayStyle ? .display : .text, textAlignment: .left
+                )
+                mathImage.font = font
+                let (renderError, uiImage) = mathImage.asImage()
+                if renderError == nil, let image = uiImage {
+                    let size = image.size
+                    if size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite,
+                       size.width <= maximumCanvasWidth, size.height <= maximumCanvasHeight,
+                       size.width * size.height <= maximumCanvasArea {
+                        let pixelWidth = max(1, Int(ceil(size.width * image.scale)))
+                        let pixelHeight = max(1, Int(ceil(size.height * image.scale)))
+                        rendered = Rendered(image: image, descent: max(0, size.height / 2.0 - fontSize * 0.25))
+                        byteCost = max(64, pixelWidth * pixelHeight * 4)
+                    }
                 }
             }
+            cache.insert(rendered, costBytes: byteCost, forKey: key)
+            return rendered
         }
-        cache.insert(rendered, costBytes: byteCost, forKey: key)
-        return rendered
     }
 }

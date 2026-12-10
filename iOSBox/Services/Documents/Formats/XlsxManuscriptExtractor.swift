@@ -9,8 +9,11 @@ enum XlsxManuscriptExtractor {
     }
 
     final class CleanedSharedStrings {
-        var values: [String?]
-        init(count: Int) { values = [String?](repeating: nil, count: count) }
+        var values: [Int: String] = [:]
+        var remainingNormalizationBytes: Int
+        init(count _: Int, normalizationByteBudget: Int = 48 * 1024 * 1024) {
+            remainingNormalizationBytes = max(0, normalizationByteBudget)
+        }
     }
 
     static func extract(
@@ -81,9 +84,11 @@ enum XlsxManuscriptExtractor {
         var inPhonetic = false
         var inText = false
         var buf = ""
+        let control = OOXMLParseControl()
 
         try OOXMLBoundedXMLParser.parse(
             data,
+            control: control,
             onStart: { name, _ in
                 switch name {
                 case "si": inSi = true; buf = ""
@@ -100,6 +105,10 @@ enum XlsxManuscriptExtractor {
                 case "t": inText = false
                 case "rph": inPhonetic = false
                 case "si":
+                    guard list.count < OOXMLPackageLimits.maxSharedStrings else {
+                        control.abort(with: .textLimit)
+                        return
+                    }
                     list.append(buf)
                     inSi = false
                     inText = false
@@ -205,12 +214,16 @@ enum XlsxManuscriptExtractor {
                                     clean = cached
                                 } else {
                                     let rawShared = sharedStrings[idx]
-                                    if rawShared.utf8.count > maxOutputBytes {
+                                    let inputBytes = rawShared.utf8.count
+                                    if inputBytes > maxOutputBytes || inputBytes > cleanedSharedStrings.remainingNormalizationBytes {
                                         control.abort(with: .textLimit)
                                         return
                                     }
+                                    cleanedSharedStrings.remainingNormalizationBytes -= inputBytes
                                     let normalized = normalizeCellText(rawShared)
-                                    cleanedSharedStrings.values[idx] = normalized
+                                    if cleanedSharedStrings.values.count < OOXMLPackageLimits.maxSharedStringCacheEntries {
+                                        cleanedSharedStrings.values[idx] = normalized
+                                    }
                                     clean = normalized
                                 }
                             } else {
@@ -266,7 +279,7 @@ enum XlsxManuscriptExtractor {
     }
 
     private static func normalizeCellText(_ text: String) -> String {
-        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        OOXMLBoundedXMLParser.collapseWhitespace(text)
     }
 
     static func parseColumnIndex(_ ref: String?) -> Int? {

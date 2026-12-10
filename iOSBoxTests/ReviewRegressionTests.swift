@@ -22,7 +22,7 @@ private actor RedirectFixture {
 // Regression fixtures never contact real providers.
 private final class ReviewFixtureURLProtocol: URLProtocol {
     private static let lock = NSLock()
-    private static var stopExpectations: [String: XCTestExpectation] = [:]
+    nonisolated(unsafe) private static var stopExpectations: [String: XCTestExpectation] = [:]
     static func expectStop(_ expectation: XCTestExpectation, route: String) {
         lock.lock(); defer { lock.unlock() }
         stopExpectations[route] = expectation
@@ -141,7 +141,7 @@ final class ReviewRegressionTests: XCTestCase {
         XCTAssertFalse(integration.isEnabled(restored))
     }
 
-    func testWebpageRedirectChecksAuthorizationBeforeTheSecondRequest() async throws {
+    nonisolated func testWebpageRedirectChecksAuthorizationBeforeTheSecondRequest() async throws {
         let start = URLRequest(url: try XCTUnwrap(URL(string: "https://reader.example.com/article")))
         let denied = RedirectFixture()
         do {

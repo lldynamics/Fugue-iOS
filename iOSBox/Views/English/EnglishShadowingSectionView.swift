@@ -265,7 +265,7 @@ struct EnglishShadowingSectionView: View {
                     speakEnglish(item.expectedWord, slow: true)
                 } label: {
                     Text(item.expectedWord)
-                        .font(.system(size: 17, weight: .semibold, design: .serif))
+                        .font(.system(.body, design: .serif, weight: .semibold))
                         .foregroundStyle(hasEvaluated ? wordTheme.readableText : .primary)
                         .padding(.horizontal, hasEvaluated ? 6 : 2)
                         .padding(.vertical, 2)

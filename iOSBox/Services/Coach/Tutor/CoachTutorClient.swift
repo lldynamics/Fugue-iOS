@@ -263,6 +263,7 @@ enum CoachTutorClient {
             enablePromptCaching: true,
             idleTimeoutSeconds: provider.customIdleTimeout
         )
+        request.chatGPTPlanToken = provider.planToken
         request.validateBeforeSending = {
             try validateTarget()
             try validateReview?()

@@ -9,6 +9,14 @@ final class PersonalMemory {
     var isEnabled: Bool
     var createdAt: Date
     var updatedTimestamp: Double?
+    @Transient private(set) var authorizationEpoch: UInt64 = 0
+
+    func setEnabled(_ enabled: Bool, now: Date = .now) {
+        guard isEnabled != enabled else { return }
+        isEnabled = enabled
+        authorizationEpoch &+= 1
+        updatedTimestamp = max(now.timeIntervalSince1970, (updatedTimestamp ?? 0) + 0.000_001)
+    }
 
     init(id: UUID = UUID(), content: String, isEnabled: Bool = true, createdAt: Date = Date()) {
         self.id = id
@@ -26,7 +34,7 @@ final class PersonalMemory {
         selected.map { ids in scope.map(ids.intersection) ?? ids } ?? scope
     }
 
-    struct Snapshot: Codable {
+    struct Snapshot: Codable, Equatable {
         var id: UUID
         var content: String
         var isEnabled: Bool

@@ -269,7 +269,7 @@ struct FreeLanguagePracticeView: View {
             ForEach(due) { card in
                 HStack {
                     Text(card.expression)
-                        .font(.system(size: 14.5, weight: .semibold, design: .serif))
+                        .font(.system(.subheadline, design: .serif, weight: .semibold))
                     Spacer()
                     Text(card.note)
                         .font(.caption2)

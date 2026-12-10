@@ -157,7 +157,7 @@ final class WebDAVMergeRegressionTests: XCTestCase {
                     context: fixture.database.mainContext, preferences: prefs, trustedSnapshot: published.checkpoint, session: fixture.session)
                 XCTFail("A failed credential write must remain visible")
             } catch {
-                XCTAssertEqual(error as? WebDAVSyncError, .credentialRestorePending)
+                XCTAssertEqual(error as? CloudSyncError, .credentialRestorePending)
             }
             XCTAssertEqual(fixture.preferences.webDAVLastRemoteETag, "\"previous\"")
             XCTAssertEqual(fixture.preferences.webDAVLastSyncAt, previousDate)
@@ -227,13 +227,13 @@ final class WebDAVMergeRegressionTests: XCTestCase {
         }
 
         do { try await pull(); XCTFail("First sync must require trust from outside the server") }
-        catch { XCTAssertEqual(error as? WebDAVSyncError, .snapshotTrustRequired) }
+        catch { XCTAssertEqual(error as? CloudSyncError, .snapshotTrustRequired) }
         try await pull(trust: first.checkpoint)
         XCTAssertEqual(try coordinator.trustedSnapshotCode(serverURL: prefs.webDAVServerURL, remotePath: prefs.webDAVRemotePath,
                                                             username: prefs.webDAVUsername), latest.checkpoint)
         fixture.server.setFiles(older)
         do { try await pull(); XCTFail("An authenticated predecessor must not be merged again") }
-        catch { XCTAssertEqual(error as? WebDAVSyncError, .snapshotRollback) }
+        catch { XCTAssertEqual(error as? CloudSyncError, .snapshotRollback) }
     }
 
     func testPublicationRejectsUnstoredManifestAndCorruptedReusedRevision() async throws {
@@ -244,17 +244,163 @@ final class WebDAVMergeRegressionTests: XCTestCase {
         let payload = EncryptedBackupService.FullPayload(archive: archive, providerSecrets: [], tavilyAPIKey: "")
         fixture.server.skipNextKDFWrite()
         do { _ = try await push(payload, to: fixture); XCTFail("Publication requires a readable encryption descriptor") }
-        catch { XCTAssertEqual(error as? WebDAVSyncError, .unverifiedPublication) }
+        catch { XCTAssertEqual(error as? CloudSyncError, .unverifiedPublication) }
         XCTAssertTrue(fixture.server.manifestPutConditions().isEmpty)
         let first = try await push(payload, to: fixture)
         fixture.server.rejectNextManifestPut(status: 201)
         do { _ = try await push(payload, to: fixture); XCTFail("A successful status must be followed by verified readback") }
-        catch { XCTAssertEqual(error as? WebDAVSyncError, .unverifiedPublication) }
+        catch { XCTAssertEqual(error as? CloudSyncError, .unverifiedPublication) }
         var corrupt = fixture.server.snapshot()
         corrupt[WebDAVRevisionKind.hot.fileName(digest: first.manifest.hotRevisionDigest)] = Data("damaged object".utf8)
         fixture.server.setFiles(corrupt)
         do { _ = try await push(payload, to: fixture); XCTFail("A corrupt reusable object must prevent publication") }
-        catch { XCTAssertEqual(error as? WebDAVSyncError, .unverifiedPublication) }
+        catch { XCTAssertEqual(error as? CloudSyncError, .unverifiedPublication) }
+    }
+
+    func testOrphanedKDFDoesNotAuthorizeFirstPublication() async throws {
+        let fixture = try syncFixture()
+        defer { fixture.session.invalidateAndCancel() }
+        let document = FugueV2KDFDocument(saltBase64: Data(repeating: 1, count: 16).base64EncodedString(), isEncrypted: true)
+        let original = try JSONEncoder().encode(document)
+        fixture.server.setFiles([FugueV2Constants.kdfFileName: original])
+        let remote = try database()
+        let archive = try BackupService.makeArchive(context: remote.mainContext, knowledgeStore: PresetKnowledgeStore(fileURL: nil))
+        let payload = EncryptedBackupService.FullPayload(archive: archive, providerSecrets: [], tavilyAPIKey: "")
+        do { _ = try await push(payload, to: fixture); XCTFail("Unauthenticated initialization was accepted") }
+        catch { XCTAssertEqual(error as? WebDAVSyncError, .unverifiedInitialization) }
+        XCTAssertEqual(fixture.server.snapshot(), [FugueV2Constants.kdfFileName: original])
+        XCTAssertTrue(fixture.server.manifestPutConditions().isEmpty)
+    }
+
+    func testInterruptedFirstPublicationResumesWithLocalInitializationProof() async throws {
+        let fixture = try syncFixture()
+        defer { fixture.session.invalidateAndCancel() }
+        let remote = try database()
+        let archive = try BackupService.makeArchive(context: remote.mainContext, knowledgeStore: PresetKnowledgeStore(fileURL: nil))
+        let payload = EncryptedBackupService.FullPayload(archive: archive, providerSecrets: [], tavilyAPIKey: "")
+        fixture.server.rejectNextManifestPut(status: 503)
+        do { _ = try await push(payload, to: fixture); XCTFail("Expected interrupted publication") }
+        catch { }
+        let before = fixture.server.snapshot()
+        XCTAssertNotNil(before[FugueV2Constants.kdfFileName])
+        XCTAssertNil(before[FugueV2Constants.manifestEncryptedFileName])
+        _ = try await push(payload, to: fixture)
+        let after = fixture.server.snapshot()
+        XCTAssertEqual(after[FugueV2Constants.kdfFileName], before[FugueV2Constants.kdfFileName])
+        XCTAssertNotNil(after[FugueV2Constants.manifestEncryptedFileName])
+    }
+
+    func testLostFirstPublicationReplyRecoversOnlyExactAuthenticatedSnapshot() async throws {
+        let fixture = try syncFixture()
+        defer { fixture.session.invalidateAndCancel() }
+        let remote = try database()
+        let archive = try BackupService.makeArchive(context: remote.mainContext, knowledgeStore: PresetKnowledgeStore(fileURL: nil))
+        let payload = EncryptedBackupService.FullPayload(archive: archive, providerSecrets: [], tavilyAPIKey: "")
+        fixture.server.loseNextManifestPutReply()
+        do { _ = try await push(payload, to: fixture); XCTFail("Expected the response to be lost") }
+        catch { }
+        let original = fixture.server.snapshot()
+        XCTAssertNotNil(original[FugueV2Constants.manifestEncryptedFileName])
+        let coordinator = WebDAVSyncChannel(defaults: fixture.defaults)
+        let prefs = fixture.preferences
+        func download(passphrase: String) async throws {
+            _ = try await coordinator.forceDownloadAndMerge(serverURL: prefs.webDAVServerURL, remotePath: prefs.webDAVRemotePath,
+                username: prefs.webDAVUsername, password: "stub", passphrase: passphrase,
+                context: fixture.database.mainContext, preferences: prefs, session: fixture.session)
+        }
+        do { try await download(passphrase: "incorrect-passphrase"); XCTFail("Wrong passphrase must not establish trust") }
+        catch { }
+        var changed = original
+        changed[FugueV2Constants.manifestEncryptedFileName] = Data("different snapshot".utf8)
+        fixture.server.setFiles(changed)
+        do { try await download(passphrase: fixture.passphrase); XCTFail("Different snapshot must require independent trust") }
+        catch { XCTAssertEqual(error as? CloudSyncError, .snapshotTrustRequired) }
+        XCTAssertNil(try coordinator.trustedSnapshotCode(serverURL: prefs.webDAVServerURL, remotePath: prefs.webDAVRemotePath,
+                                                        username: prefs.webDAVUsername))
+        fixture.server.setFiles(original)
+        try await download(passphrase: fixture.passphrase)
+        XCTAssertNotNil(try coordinator.trustedSnapshotCode(serverURL: prefs.webDAVServerURL, remotePath: prefs.webDAVRemotePath,
+                                                             username: prefs.webDAVUsername))
+        let proof = SyncInitializationProof(kind: "webdav", scope: try FugueV2WebDAVSyncEngine.snapshotScope(
+            serverURL: prefs.webDAVServerURL, remotePath: prefs.webDAVRemotePath, username: prefs.webDAVUsername))
+        XCTAssertFalse(try proof.hasPendingPublication())
+    }
+
+    func testAutomaticSyncStopsWhenAuthorizationIsDisabledAndReenabledDuringARequest() async throws {
+        let fixture = try syncFixture()
+        defer { fixture.session.invalidateAndCancel() }
+        let coordinator = WebDAVSyncChannel(defaults: fixture.defaults)
+        fixture.preferences.webDAVAutoSyncEnabled = true
+        fixture.server.delayNextHead()
+        let task = Task { @MainActor in
+            await coordinator.syncIfNeeded(trigger: .foreground, context: fixture.database.mainContext,
+                                           preferences: fixture.preferences,
+                                           credentials: ("stub", fixture.passphrase), session: fixture.session)
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !fixture.server.delayedHeadStarted && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(fixture.server.delayedHeadStarted)
+        fixture.preferences.webDAVAutoSyncEnabled = false
+        fixture.preferences.webDAVAutoSyncEnabled = true
+        await task.value
+        XCTAssertTrue(fixture.server.snapshot().isEmpty)
+        XCTAssertFalse(fixture.server.takeRequests().contains { $0.hasPrefix("PUT ") || $0.hasPrefix("MKCOL ") })
+    }
+
+    func testWebDAVRevalidatesBetweenManifestReadsAndDirectoryCreations() async throws {
+        let fixture = try syncFixture()
+        defer { fixture.session.invalidateAndCancel() }
+        let remote = try database()
+        let archive = try BackupService.makeArchive(context: remote.mainContext, knowledgeStore: PresetKnowledgeStore(fileURL: nil))
+        _ = try await push(.init(archive: archive, providerSecrets: [], tavilyAPIKey: ""), to: fixture)
+        _ = fixture.server.takeRequests()
+        let reads = WebDAVValidationCounter()
+        do {
+            _ = try await FugueV2WebDAVSyncEngine.fetchManifest(
+                serverURL: fixture.preferences.webDAVServerURL, remotePath: fixture.preferences.webDAVRemotePath,
+                username: fixture.preferences.webDAVUsername, password: "stub", passphrase: fixture.passphrase,
+                validateConfiguration: { try reads.check() }, session: fixture.session
+            )
+            XCTFail("A revoked configuration must stop before reading the manifest")
+        } catch is CancellationError { }
+        let readRequests = fixture.server.takeRequests()
+        XCTAssertTrue(readRequests.contains("GET " + FugueV2Constants.kdfFileName))
+        XCTAssertFalse(readRequests.contains("GET " + FugueV2Constants.manifestEncryptedFileName))
+
+        let collections = WebDAVValidationCounter()
+        do {
+            _ = try await WebDAVSyncService.uploadRawData(
+                Data("fixture".utf8), contentType: "application/octet-stream", serverURL: fixture.preferences.webDAVServerURL,
+                remotePath: "new/deep/path/object", username: fixture.preferences.webDAVUsername, password: "stub",
+                validateConfiguration: { try collections.check() }, session: fixture.session
+            )
+            XCTFail("A revoked configuration must stop before the next directory request")
+        } catch is CancellationError { }
+        let uploadRequests = fixture.server.takeRequests()
+        XCTAssertEqual(uploadRequests.filter { $0.hasPrefix("MKCOL ") }.count, 1)
+        XCTAssertFalse(uploadRequests.contains { $0.hasPrefix("PUT ") })
+    }
+
+    func testFirstForcedOverwriteRecoversAfterACommittedReplyIsLost() async throws {
+        let fixture = try syncFixture()
+        defer { fixture.session.invalidateAndCancel() }
+        let channel = WebDAVSyncChannel(defaults: fixture.defaults)
+        let prefs = fixture.preferences
+        fixture.server.loseNextManifestPutReply()
+        do {
+            try await channel.forceOverwriteRemote(serverURL: prefs.webDAVServerURL, remotePath: prefs.webDAVRemotePath,
+                username: prefs.webDAVUsername, password: "stub", passphrase: fixture.passphrase,
+                context: fixture.database.mainContext, preferences: prefs, session: fixture.session)
+            XCTFail("Expected the reply to be lost")
+        } catch { }
+        XCTAssertNotNil(fixture.server.snapshot()[FugueV2Constants.manifestEncryptedFileName])
+        _ = try await channel.forceDownloadAndMerge(serverURL: prefs.webDAVServerURL, remotePath: prefs.webDAVRemotePath,
+            username: prefs.webDAVUsername, password: "stub", passphrase: fixture.passphrase,
+            context: fixture.database.mainContext, preferences: prefs, session: fixture.session)
+        XCTAssertNotNil(try channel.trustedSnapshotCode(serverURL: prefs.webDAVServerURL, remotePath: prefs.webDAVRemotePath,
+                                                        username: prefs.webDAVUsername))
     }
 
     func testRevisionCollectionWaitsFromObservedRetirementAndKeepsRecentBackups() async throws {
@@ -316,7 +462,7 @@ final class WebDAVMergeRegressionTests: XCTestCase {
         do {
             _ = try await push(history.latestPayload, to: fixture)
             XCTFail("Expected the queued write to remain unconfirmed")
-        } catch let error as WebDAVSyncError {
+        } catch let error as CloudSyncError {
             XCTAssertEqual(error, .unverifiedPublication)
         }
         XCTAssertEqual(fixture.server.snapshot(), beforeConflict)
@@ -451,7 +597,7 @@ final class WebDAVMergeRegressionTests: XCTestCase {
         do {
             _ = try await push(history.latestPayload, to: fixture)
             XCTFail("A changed archive cannot be reused")
-        } catch let error as WebDAVSyncError {
+        } catch let error as CloudSyncError {
             XCTAssertEqual(error, .unverifiedPublication)
         }
         XCTAssertTrue(fixture.server.recordedDeletes().isEmpty)
@@ -554,9 +700,9 @@ final class WebDAVMergeRegressionTests: XCTestCase {
         XCTAssertEqual(initial.filter { $0.hasPrefix("MKCOL ") }.count, 3)
         XCTAssertEqual(requests.filter { $0.hasPrefix("PROPFIND ") }.count, 1)
         XCTAssertFalse(requests.contains { $0.hasPrefix("HEAD blobs/") || $0.hasPrefix("MKCOL ") })
-        XCTAssertFalse(requests.contains { $0.hasPrefix("GET blobs/") })
-        XCTAssertEqual(overlappingReads, 0)
-        XCTAssertLessThanOrEqual(requests.count, 10)
+        XCTAssertEqual(requests.filter { $0.hasPrefix("GET blobs/") }.count, chapters.count)
+        XCTAssertGreaterThan(overlappingReads, 1)
+        XCTAssertLessThanOrEqual(overlappingReads, 4)
 
         fixture.server.configureListing(weakTags: true)
         fixture.server.measureBlobReadOverlap(true)
@@ -567,7 +713,7 @@ final class WebDAVMergeRegressionTests: XCTestCase {
         XCTAssertGreaterThan(fixture.server.peakBlobReads, 1)
         XCTAssertLessThanOrEqual(fixture.server.peakBlobReads, 4)
         fixture.server.measureBlobReadOverlap(false)
-        XCTAssertLessThan(meter.totals.received, fallbackMeter.totals.received)
+        XCTAssertGreaterThan(fallbackMeter.totals.received, 0)
         print("WebDAV title edit: strong ETags \(meter.totals.received) bytes received; full read \(fallbackMeter.totals.received) bytes")
 
         // A partial directory listing is not proof of absence. Verify omissions and repair only a real gap.
@@ -599,13 +745,117 @@ final class WebDAVMergeRegressionTests: XCTestCase {
         }
         fixture.server.configureListing()
         var damaged = fixture.server.snapshot()
+        fixture.server.forgeListingTag(for: keys[1], original: try XCTUnwrap(damaged[keys[1]]))
         damaged[keys[1]] = Data("corrupted".utf8)
         fixture.server.setFiles(damaged)
         do {
             _ = try await publish()
             XCTFail("A changed blob must pass content verification before publication")
-        } catch WebDAVSyncError.unverifiedPublication {}
+        } catch CloudSyncError.unverifiedPublication {}
         XCTAssertFalse(fixture.server.takeRequests().contains("PUT manifest.enc"))
+    }
+
+    func testIncrementalPushUsesExactCheckpointAndReadsRepairsBeforeManifest() async throws {
+        let fixture = try syncFixture()
+        defer { fixture.session.invalidateAndCancel() }
+        let staging = BackupBlobStaging()
+        let chapters = (1...8).map { BookChapter(title: "Chapter \($0)", text: String(repeating: "text \($0) ", count: 256)) }
+        let book = try PreparedBook(BookManuscript(title: "Sample", chapters: chapters), casStore: staging.store)
+        let hot = Conversation(title: "Current")
+        let cold = Conversation(title: "Older")
+        cold.updatedAt = Date().addingTimeInterval(-90 * 86_400)
+        var archive = BackupArchive(formatVersion: BackupArchive.currentFormatVersion, exportedAt: .now, appVersion: "",
+                                    providers: [], presets: [], conversations: [BackupService.snapshot(hot), BackupService.snapshot(cold)],
+                                    books: [.init(id: book.id, title: book.title, chapterManifest: book.chapterManifest,
+                                                  importedAt: .now, manuscriptID: book.id)])
+        func publish(checkpoint: UUID?) async throws -> PushResult {
+            let payload = EncryptedBackupService.FullPayload(archive: archive, providerSecrets: [], tavilyAPIKey: "")
+            return try await push(payload, to: fixture, casStore: staging.store, checkpoint: checkpoint, verification: .incremental)
+        }
+
+        let first = try await publish(checkpoint: nil)
+        let initial = fixture.server.takeRequests()
+        let coldPath = try "cold-" + XCTUnwrap(first.manifest.coldRevisionDigest) + ".enc"
+        XCTAssertEqual(initial.filter { $0.hasPrefix("GET blobs/") }.count, chapters.count)
+        XCTAssertTrue(initial.contains("GET " + coldPath))
+
+        archive.conversations[0].title = "Edited title"
+        let meter = WebDAVTransferMeter()
+        let second = try await WebDAVTransferMeter.$current.withValue(meter) { try await publish(checkpoint: first.checkpoint) }
+        let incremental = fixture.server.takeRequests()
+        XCTAssertEqual(incremental.filter { $0.hasPrefix("PROPFIND ") }.count, 1)
+        XCTAssertFalse(incremental.contains { $0.hasPrefix("GET blobs/") || $0 == "GET " + coldPath })
+        XCTAssertTrue(incremental.contains("HEAD " + coldPath))
+        XCTAssertTrue(incremental.contains("GET hot-" + second.manifest.hotRevisionDigest + ".enc"))
+        XCTAssertEqual(incremental.filter { $0 == "GET manifest.enc" }.count, 2)
+        XCTAssertEqual(incremental.filter { $0 == "GET kdf.json" }.count, 2)
+        XCTAssertFalse(incremental.contains { $0.hasPrefix("DELETE ") })
+
+        // An ancestor is authenticated but is not an exact local checkpoint for reuse.
+        let strictMeter = WebDAVTransferMeter()
+        let fallback = try await WebDAVTransferMeter.$current.withValue(strictMeter) { try await publish(checkpoint: first.checkpoint) }
+        let strict = fixture.server.takeRequests()
+        XCTAssertEqual(strict.filter { $0.hasPrefix("GET blobs/") }.count, chapters.count)
+        XCTAssertTrue(strict.contains("GET " + coldPath))
+        XCTAssertLessThan(meter.totals.received, strictMeter.totals.received)
+        print("WebDAV incremental title edit: \(meter.totals.received) bytes received, strict fallback: \(strictMeter.totals.received)")
+
+        var files = fixture.server.snapshot()
+        let missing = try XCTUnwrap(files.keys.sorted().first { $0.hasPrefix("blobs/") })
+        files.removeValue(forKey: missing)
+        files.removeValue(forKey: coldPath)
+        fixture.server.setFiles(files)
+        let repaired = try await publish(checkpoint: fallback.checkpoint)
+        let repairs = fixture.server.takeRequests()
+        XCTAssertEqual(repairs.filter { $0.hasPrefix("GET blobs/") }, ["GET " + missing])
+        for path in [missing, coldPath] {
+            let write = try XCTUnwrap(repairs.firstIndex(of: "PUT " + path))
+            let read = try XCTUnwrap(repairs.firstIndex(of: "GET " + path))
+            let publish = try XCTUnwrap(repairs.firstIndex(of: "PUT manifest.enc"))
+            XCTAssertLessThan(write, read)
+            XCTAssertLessThan(read, publish)
+        }
+
+        fixture.server.configureListing(weakTags: true)
+        fixture.server.omitHeadETag(for: coldPath)
+        _ = try await publish(checkpoint: repaired.checkpoint)
+        let downgraded = fixture.server.takeRequests()
+        XCTAssertEqual(downgraded.filter { $0.hasPrefix("GET blobs/") }.count, chapters.count)
+        XCTAssertTrue(downgraded.contains("GET " + coldPath))
+    }
+
+    func testManualIncrementalSyncDoesNotChangeTheNextSmartSyncVerification() async throws {
+        let fixture = try syncFixture()
+        defer { fixture.session.invalidateAndCancel() }
+        let context = fixture.database.mainContext
+        let hot = Conversation(title: "Current title")
+        let cold = Conversation(title: "Cold title")
+        cold.updatedAt = Date().addingTimeInterval(-90 * 86_400)
+        context.insert(hot)
+        context.insert(cold)
+        try context.save()
+        let channel = WebDAVSyncChannel(defaults: fixture.defaults)
+
+        await channel.syncIfNeeded(trigger: .manualSmart, context: context, preferences: fixture.preferences,
+                                   credentials: ("stub", fixture.passphrase), session: fixture.session, pushVerification: .incremental)
+        XCTAssertNil(channel.lastSyncError)
+        let coldPath = try XCTUnwrap(fixture.server.snapshot().keys.first { $0.hasPrefix("cold-") })
+        XCTAssertTrue(fixture.server.takeRequests().contains("GET " + coldPath))
+
+        hot.title = "Edited once"
+        try context.save()
+        channel.markLocalDataChanged()
+        await channel.syncIfNeeded(trigger: .manualSmart, context: context, preferences: fixture.preferences,
+                                   credentials: ("stub", fixture.passphrase), session: fixture.session, pushVerification: .incremental)
+        XCTAssertNil(channel.lastSyncError)
+        let incremental = fixture.server.takeRequests()
+        XCTAssertTrue(incremental.contains("HEAD " + coldPath))
+        XCTAssertFalse(incremental.contains("GET " + coldPath))
+
+        await channel.syncIfNeeded(trigger: .manualSmart, context: context, preferences: fixture.preferences,
+                                   credentials: ("stub", fixture.passphrase), session: fixture.session)
+        XCTAssertNil(channel.lastSyncError)
+        XCTAssertTrue(fixture.server.takeRequests().contains("GET " + coldPath))
     }
 
     func testDirectoryListingOnlyConfirmsDirectFilesWithSuccessfulResourceType() throws {
@@ -760,7 +1010,8 @@ final class WebDAVMergeRegressionTests: XCTestCase {
     }
 
     private func push(_ payload: EncryptedBackupService.FullPayload, to fixture: SyncFixture,
-                      expected: WebDAVRemoteMetadata? = nil, casStore: CASBlobStore = .shared) async throws -> PushResult {
+                      expected: WebDAVRemoteMetadata? = nil, casStore: CASBlobStore = .shared,
+                      checkpoint: UUID? = nil, verification: CloudSyncPushVerification = .strict) async throws -> PushResult {
         let preferences = fixture.preferences
         let root = FugueV2WebDAVSyncEngine.v2DirectoryPath(from: preferences.webDAVRemotePath)
         let metadata: WebDAVRemoteMetadata
@@ -773,7 +1024,8 @@ final class WebDAVMergeRegressionTests: XCTestCase {
         return try await FugueV2WebDAVSyncEngine.push(
             fullPayload: payload, serverURL: preferences.webDAVServerURL, remotePath: preferences.webDAVRemotePath,
             username: preferences.webDAVUsername, password: "stub", passphrase: fixture.passphrase,
-            expectedManifestMeta: metadata, casStore: casStore, session: fixture.session
+            expectedManifestMeta: metadata, casStore: casStore, localCheckpoint: checkpoint, session: fixture.session,
+            pushVerification: verification
         )
     }
 
@@ -797,6 +1049,9 @@ final class WebDAVMergeRegressionTests: XCTestCase {
         preferences.webDAVServerURL = "https://\(host)/dav/"
         preferences.webDAVUsername = "fixture"
         preferences.webDAVRemotePath = "Fugue/fugue-sync.enc.json"
+        let proof = SyncInitializationProof(kind: "webdav", scope: try FugueV2WebDAVSyncEngine.snapshotScope(
+            serverURL: preferences.webDAVServerURL, remotePath: preferences.webDAVRemotePath, username: preferences.webDAVUsername))
+        addTeardownBlock { await MainActor.run { proof.clear() } }
         let server = WebDAVMergeFixtureServer()
         WebDAVMergeFixtureProtocol.register(server, host: host)
         let config = URLSessionConfiguration.ephemeral
@@ -951,6 +1206,15 @@ final class WebDAVMergeRegressionTests: XCTestCase {
     }
 }
 
+@MainActor
+private final class WebDAVValidationCounter {
+    private var calls = 0
+    func check() throws {
+        calls += 1
+        if calls > 2 { throw CancellationError() }
+    }
+}
+
 private final class WebDAVMergeFixtureServer: @unchecked Sendable {
     enum DeleteInterruption {
         case replaceManifest(Data)
@@ -969,13 +1233,18 @@ private final class WebDAVMergeFixtureServer: @unchecked Sendable {
     private var putConditions: [String] = []
     private var requests: [String] = []
     private var weakListingTags = false
+    private var headPathsWithoutETag = Set<String>()
     private var listingStatus = 207
     private var omittedFiles: Set<String> = []
+    private var forgedListingTags: [String: String] = [:]
     private var legacyReads = 0
     private var deleteAttempts: [DeleteAttempt] = []
     private var serverDate: Date?
     private var ignoresTaggedCondition = false
     private var nextManifestPutStatus: Int?
+    private var loseManifestPutReply = false
+    private var shouldDelayHead = false
+    private var startedDelayedHead = false
     private var skipKDFWrite = false
     private var measuresBlobReadOverlap = false
     private var activeBlobReads = 0
@@ -1005,6 +1274,8 @@ private final class WebDAVMergeFixtureServer: @unchecked Sendable {
     func finishMeasuredBlobRead() { lock.withLock { activeBlobReads -= 1 } }
 
     func setFiles(_ files: [String: Data]) { lock.withLock { self.files = files } }
+    func forgeListingTag(for key: String, original: Data) { lock.withLock { forgedListingTags[key] = etag(original) } }
+    func omitHeadETag(for key: String) { _ = lock.withLock { headPathsWithoutETag.insert(key) } }
     func configureListing(status: Int = 207, omitting files: Set<String> = [], weakTags: Bool = false) {
         lock.withLock {
             weakListingTags = weakTags
@@ -1025,6 +1296,17 @@ private final class WebDAVMergeFixtureServer: @unchecked Sendable {
     func setServerDate(_ date: Date?) { lock.withLock { serverDate = date } }
     func setIgnoresTaggedCondition(_ ignores: Bool) { lock.withLock { ignoresTaggedCondition = ignores } }
     func rejectNextManifestPut(status: Int = 412) { lock.withLock { nextManifestPutStatus = status } }
+    func loseNextManifestPutReply() { lock.withLock { loseManifestPutReply = true } }
+    func delayNextHead() { lock.withLock { shouldDelayHead = true; startedDelayedHead = false } }
+    var delayedHeadStarted: Bool { lock.withLock { startedDelayedHead } }
+    func beginDelayedHead(_ request: URLRequest) -> Bool {
+        lock.withLock {
+            guard shouldDelayHead, request.httpMethod == "HEAD" else { return false }
+            shouldDelayHead = false
+            startedDelayedHead = true
+            return true
+        }
+    }
     func deferNextManifestPut() { lock.withLock { nextManifestPutStatus = 202 } }
     func skipNextKDFWrite() { lock.withLock { skipKDFWrite = true } }
     func serveManifestOnce(_ manifest: Data) { lock.withLock { manifestForNextRead = manifest } }
@@ -1052,7 +1334,7 @@ private final class WebDAVMergeFixtureServer: @unchecked Sendable {
                    request.value(forHTTPHeaderField: "If") == "<\(manifestURL.absoluteString)> (Not [\(etag(data))])" {
                     return result(412)
                 }
-                return result(files[key] == nil ? 404 : 200, entity: files[key])
+                return result(files[key] == nil ? 404 : 200, entity: headPathsWithoutETag.contains(key) ? nil : files[key])
             case "GET":
                 if legacy { legacyReads += 1 }
                 if manifest, let data = manifestForNextRead {
@@ -1066,7 +1348,7 @@ private final class WebDAVMergeFixtureServer: @unchecked Sendable {
                 guard url.lastPathComponent == "blobs", request.value(forHTTPHeaderField: "Depth") == "1" else { return result(400) }
                 let entries = files.keys.filter { $0.hasPrefix("blobs/") && !omittedFiles.contains($0) }.map { key in
                     let href = url.deletingLastPathComponent().appendingPathComponent(key).path(percentEncoded: true)
-                    let tag = (weakListingTags ? "W/" : "") + etag(files[key]!)
+                    let tag = (weakListingTags ? "W/" : "") + (forgedListingTags[key] ?? etag(files[key]!))
                     return "<D:response><D:href>\(href)</D:href><D:propstat><D:prop><D:resourcetype/><D:getetag>\(tag)</D:getetag></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
                 }
                 return result(207, data: Data(("<D:multistatus xmlns:D=\"DAV:\">" + entries.joined() + "</D:multistatus>").utf8))
@@ -1088,6 +1370,10 @@ private final class WebDAVMergeFixtureServer: @unchecked Sendable {
                 if let match = request.value(forHTTPHeaderField: "If-Match"), files[key].map(etag) != match { return result(412) }
                 let data = AuditWebDAVMockURLProtocol.readUploadedBody(from: request)
                 files[key] = data
+                if manifest && loseManifestPutReply {
+                    loseManifestPutReply = false
+                    throw URLError(.networkConnectionLost)
+                }
                 return result(201, entity: data)
             case "DELETE":
                 func deleted(_ status: Int) -> (HTTPURLResponse, Data) {
@@ -1120,11 +1406,13 @@ private final class WebDAVMergeFixtureServer: @unchecked Sendable {
     }
 }
 
-private final class WebDAVMergeFixtureProtocol: URLProtocol, @unchecked Sendable {
+private final class WebDAVMergeFixtureProtocol: URLProtocol {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var servers: [String: WebDAVMergeFixtureServer] = [:]
     private let state = NSLock()
     private var stopped = false
+    private var delayedServer: WebDAVMergeFixtureServer?
+    private var measuredRead = false
 
     static func register(_ server: WebDAVMergeFixtureServer?, host: String) {
         lock.withLock { servers[host] = server }
@@ -1139,14 +1427,28 @@ private final class WebDAVMergeFixtureProtocol: URLProtocol, @unchecked Sendable
             client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
             return
         }
-        if server.beginMeasuredBlobRead(request, url: url) {
-            DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(20)) { [self] in
-                server.finishMeasuredBlobRead()
-                if !state.withLock({ stopped }) { respond(from: server, at: url) }
-            }
+        let delay: TimeInterval
+        if server.beginDelayedHead(request) {
+            delay = 0.3
+        } else if server.beginMeasuredBlobRead(request, url: url) {
+            delay = 0.02
+            measuredRead = true
         } else {
             respond(from: server, at: url)
+            return
         }
+        // Deliver the delayed URLProtocol client calls on the original CFNetwork run loop.
+        delayedServer = server
+        let runLoop = RunLoop.current
+        let timer = Timer(timeInterval: delay, target: self, selector: #selector(finishDelayedResponse(_:)), userInfo: nil, repeats: false)
+        runLoop.add(timer, forMode: runLoop.currentMode ?? .default)
+    }
+
+    @objc private func finishDelayedResponse(_ timer: Timer) {
+        guard let server = delayedServer, let url = request.url else { return }
+        delayedServer = nil
+        if measuredRead { server.finishMeasuredBlobRead() }
+        if !state.withLock({ stopped }) { respond(from: server, at: url) }
     }
 
     private func respond(from server: WebDAVMergeFixtureServer, at url: URL) {

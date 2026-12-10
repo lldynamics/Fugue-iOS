@@ -28,6 +28,18 @@ struct SearchSettingsKeyManager {
         draftKey.trimmingCharacters(in: .whitespacesAndNewlines) != savedKey.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    static func needsSearXNGTokenReview(draftURL: String, savedURL: String, token: String) -> Bool {
+        !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            !WebSearchClient.sameSearXNGDestination(draftURL, savedURL)
+    }
+
+    static func commitSearXNGConfiguration(token: String, address: String,
+                                          saveToken: (String) -> Bool, saveAddress: (String) -> Void) -> Bool {
+        guard saveToken(token) else { return false }
+        saveAddress(address.trimmingCharacters(in: .whitespacesAndNewlines))
+        return true
+    }
+
     func testDraftKey(
         _ rawDraftKey: String,
         savedKey: String,
@@ -70,6 +82,7 @@ struct SearchSettingsView: View {
     @State private var notice: String?
     @State private var isTesting = false
     @State private var testResult: (isError: Bool, message: String)?
+    @State private var confirmedSearxngTokenTransfer = false
 
     private var keyManager: SearchSettingsKeyManager {
         SearchSettingsKeyManager(engine: preferences.activeWebSearchEngine)
@@ -88,6 +101,11 @@ struct SearchSettingsView: View {
         case .brave: return "Brave Search API Key"
         case .searxng: return String(localized: "可选访问令牌（Bearer Token）")
         }
+    }
+
+    private var needsSearxngTokenReview: Bool {
+        preferences.activeWebSearchEngine == .searxng &&
+            SearchSettingsKeyManager.needsSearXNGTokenReview(draftURL: searxngURL, savedURL: savedSearxngURL, token: apiKey)
     }
 
     var body: some View {
@@ -109,6 +127,7 @@ struct SearchSettingsView: View {
                         .autocorrectionDisabled()
                         .onChange(of: searxngURL) { _, _ in
                             notice = nil
+                            confirmedSearxngTokenTransfer = false
                         }
                         .accessibilityIdentifier("search.searxngURL")
                 }
@@ -125,6 +144,7 @@ struct SearchSettingsView: View {
                     .autocorrectionDisabled()
                     .onChange(of: apiKey) { _, _ in
                         notice = nil
+                        confirmedSearxngTokenTransfer = false
                     }
 
                     Button {
@@ -145,14 +165,22 @@ struct SearchSettingsView: View {
                     .buttonStyle(.borderless)
                 }
 
+                if needsSearxngTokenReview {
+                    Toggle("允许将此令牌发送至所填写的 SearXNG 地址", isOn: $confirmedSearxngTokenTransfer)
+                }
+
                 Button("保存") {
                     let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let ok = keyManager.saveKey(trimmed)
+                    let ok: Bool
                     if preferences.activeWebSearchEngine == .searxng {
-                        let cleanURL = searxngURL.trimmingCharacters(in: .whitespacesAndNewlines)
-                        preferences.searxngBaseURL = cleanURL
-                        searxngURL = cleanURL
-                        savedSearxngURL = cleanURL
+                        ok = SearchSettingsKeyManager.commitSearXNGConfiguration(token: trimmed, address: searxngURL,
+                            saveToken: { keyManager.saveKey($0) }, saveAddress: { cleanURL in
+                                preferences.searxngBaseURL = cleanURL
+                                searxngURL = cleanURL
+                                savedSearxngURL = cleanURL
+                            })
+                    } else {
+                        ok = keyManager.saveKey(trimmed)
                     }
                     NotificationCenter.default.post(name: .iosBoxCredentialsChanged, object: nil)
                     if ok {
@@ -167,6 +195,7 @@ struct SearchSettingsView: View {
                         notice = String(localized: "无法保存到钥匙串，请重试。")
                     }
                 }
+                .disabled(needsSearxngTokenReview && !confirmedSearxngTokenTransfer)
 
                 Button {
                     Task { await runTestSearch() }
@@ -178,7 +207,7 @@ struct SearchSettingsView: View {
                         Text("测试搜索")
                     }
                 }
-                .disabled(isTesting)
+                .disabled(isTesting || (needsSearxngTokenReview && !confirmedSearxngTokenTransfer))
 
                 if let notice {
                     Text(notice)
@@ -235,9 +264,11 @@ struct SearchSettingsView: View {
         savedSearxngURL = loadedURL
         notice = nil
         testResult = nil
+        confirmedSearxngTokenTransfer = false
     }
 
     private func runTestSearch() async {
+        guard !needsSearxngTokenReview || confirmedSearxngTokenTransfer else { return }
         isTesting = true
         testResult = nil
         defer { isTesting = false }

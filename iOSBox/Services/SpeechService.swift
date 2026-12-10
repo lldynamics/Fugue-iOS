@@ -182,6 +182,8 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
                 state.cancel()
                 self.cloudChunkState = nil
                 self.speakLocally(messageID: state.messageID, text: fallbackText(), personaID: state.personaID)
+            } else {
+                state.startPrefetchIfNeeded()
             }
         }
     }
@@ -210,7 +212,6 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
                     pendingTask.cancel()
                 }
                 guard self.cloudChunkState === state, !Task.isCancelled else { return }
-                state.startPrefetchIfNeeded()
                 try self.playCloudChunkAudio(mp3Data, state: state, fallbackText: fallbackText)
             } catch {
                 guard self.cloudChunkState === state else { return }
@@ -479,6 +480,7 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
         }
     }
 
+    #if DEBUG
     func beginSimulatedDictationForTesting(onTranscript: @escaping (String) -> Void) {
         stopDictation()
         speechError = nil
@@ -494,6 +496,8 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
             stopDictation()
         }
     }
+
+    #endif
 
     private func beginAudioCapture() {
         stopSpeaking(deactivateAudioSession: false)

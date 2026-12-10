@@ -117,8 +117,6 @@ actor SearchIndexer {
                 try await driver.indexChangedMessages(ids, conversationID: conversationID, into: index)
             }
             for id in batch.dirtyBooks { try await driver.extractAndIndexBook(id: id, into: index) }
-        } catch is CancellationError {
-            return
         } catch {
             needsRepair = true
             try? await index.setStateValue("0", forKey: Self.bootstrapStateKey)

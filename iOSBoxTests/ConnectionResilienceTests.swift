@@ -7,10 +7,10 @@ private final class ResilienceMockURLProtocol: URLProtocol {
     typealias Handler = @Sendable (URLRequest, Int, URLProtocol, URLProtocolClient) -> Void
 
     private static let lock = NSLock()
-    private static var handlers: [String: Handler] = [:]
-    private static var counts: [String: Int] = [:]
-    private static var authHeaders: [String: [String]] = [:]
-    private static var stopHooks: [String: @Sendable () -> Void] = [:]
+    nonisolated(unsafe) private static var handlers: [String: Handler] = [:]
+    nonisolated(unsafe) private static var counts: [String: Int] = [:]
+    nonisolated(unsafe) private static var authHeaders: [String: [String]] = [:]
+    nonisolated(unsafe) private static var stopHooks: [String: @Sendable () -> Void] = [:]
 
     static func register(
         host: String,
@@ -223,15 +223,13 @@ final class ConnectionResilienceTests: XCTestCase {
         ResilienceMockURLProtocol.register(host: heartbeatHost) { req, _, proto, client in
             let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "text/event-stream"])!
             client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
-            Task {
-                for _ in 0..<3 {
-                    try? await Task.sleep(for: .milliseconds(55))
-                    client.urlProtocol(proto, didLoad: Data(": keep-alive\n\n".utf8))
-                }
-                let donePayload = "data: {\"choices\":[{\"delta\":{\"content\":\"Alive\"}}]}\n\ndata: [DONE]\n\n"
-                client.urlProtocol(proto, didLoad: Data(donePayload.utf8))
-                client.urlProtocolDidFinishLoading(proto)
+            for _ in 0..<3 {
+                Thread.sleep(forTimeInterval: 0.055)
+                client.urlProtocol(proto, didLoad: Data(": keep-alive\n\n".utf8))
             }
+            let donePayload = "data: {\"choices\":[{\"delta\":{\"content\":\"Alive\"}}]}\n\ndata: [DONE]\n\n"
+            client.urlProtocol(proto, didLoad: Data(donePayload.utf8))
+            client.urlProtocolDidFinishLoading(proto)
         }
         let heartbeatReq = LLMChatRequest(
             providerName: "HB",

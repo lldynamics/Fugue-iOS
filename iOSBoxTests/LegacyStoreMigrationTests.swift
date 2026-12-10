@@ -24,11 +24,63 @@ final class LegacyStoreMigrationTests: XCTestCase {
         return try PersistenceController.open(schema: schema, configuration: ModelConfiguration(schema: schema, url: url, cloudKitDatabase: .none))
     }
 
+    func testHistoricalModelChecksumsAndCurrentV16Layout() throws {
+        let versions: [(any VersionedSchema.Type, String)] = [
+            (SchemaV13.self, "rKBJOo0qcTny9EHUEht4Kql4gWiKk4Yy6r+61uFS2aQ="),
+            (SchemaV14.self, "EyHlm5j6tNIBZs+4oVltTQT3pPt7QKj6BsISPcBD+W4="),
+            (SchemaV15.self, "ErQyZXotrLMA9o6PNdZlEUVl6P6SY/1OG9sYuH002tE="),
+            (SchemaV16.self, "qLWd3Gi4UBa328lnMGXl7afbS/l7pl0E+O/uXGN2xFY="),
+            (CurrentSchema.self, "qLWd3Gi4UBa328lnMGXl7afbS/l7pl0E+O/uXGN2xFY=")
+        ]
+        for (version, expected) in versions {
+            let url = try storeURL(useV11Archive: false)
+            _ = try open(version, at: url)
+            let metadata = try NSPersistentStoreCoordinator.metadataForPersistentStore(ofType: NSSQLiteStoreType, at: url)
+            XCTAssertEqual(metadata["NSStoreModelVersionChecksumKey"] as? String, expected, version.versionIdentifier.description)
+        }
+    }
+
+    func testProfileRestoreOutboxFollowsDatabaseCommitAndSurvivesSidecarFailure() throws {
+        let url = try storeURL(useV11Archive: false)
+        let container = try migrate(url)
+        let context = container.mainContext
+        let id = UUID()
+        let deletion = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) - 10)
+        let file = url.deletingLastPathComponent().appendingPathComponent("restore-marks.json")
+        let marks = SyncTombstoneStore(fileURL: file)
+        try marks.recordDeletion(kind: .preset, id: id, at: deletion)
+
+        try PendingSyncDeletions.stageRestorations([(.preset, id)], in: context)
+        context.rollback()
+        try PendingSyncDeletions.flush(in: container, to: marks)
+        XCTAssertEqual(try marks.readableMap()[.init(kind: .preset, id: id)], deletion)
+        XCTAssertTrue(try marks.readableRestorations().isEmpty)
+
+        let preset = AssistantPreset(id: id, name: "Restored")
+        try context.transaction {
+            context.insert(preset)
+            try PendingSyncDeletions.stageRestorations([(.preset, id)], in: context)
+            try context.save()
+        }
+        let blocked = file.appendingPathExtension("restorations")
+        try FileManager.default.createDirectory(at: blocked, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try PendingSyncDeletions.flush(in: container, to: marks))
+        XCTAssertEqual(try ModelContext(container).fetchCount(FetchDescriptor<PendingSyncEntityDeletion>()), 1)
+        try FileManager.default.removeItem(at: blocked)
+        let reopened = try migrate(url)
+        try PendingSyncDeletions.flush(in: reopened, to: marks)
+        XCTAssertEqual(try ModelContext(reopened).fetchCount(FetchDescriptor<PendingSyncEntityDeletion>()), 0)
+        XCTAssertNotNil(try marks.readableRestorations()[.init(kind: .preset, id: id)])
+        XCTAssertNil(try marks.readableMap()[.init(kind: .preset, id: id)])
+    }
+
     func testV15PresetDeletionSurvivesSidecarFailureAndReopen() throws {
         let url = try storeURL(useV11Archive: false)
         let presetID = try autoreleasepool {
             let old = try open(SchemaV15.self, at: url)
-            let preset = AssistantPreset(name: "Preset fixture", systemPrompt: "Local context")
+            let preset = HistoricalStoreModels.AssistantPreset()
+            preset.name = "Preset fixture"
+            preset.systemPrompt = "Local context"
             old.mainContext.insert(preset)
             try old.mainContext.save()
             return preset.id
@@ -55,7 +107,7 @@ final class LegacyStoreMigrationTests: XCTestCase {
     enum BoundCredentialRelease: VersionedSchema {
         static let versionIdentifier = Schema.Version(1, 0, 0)
         static var models: [any PersistentModel.Type] {
-            SchemaV13.models.filter { $0 != iOSBox.BookVolume.self } + [BookVolume.self]
+            CurrentSchema.coreModels.filter { $0 != iOSBox.BookVolume.self } + [BookVolume.self]
         }
         @Model final class BookVolume {
             @Attribute(.unique) var id: UUID
@@ -190,10 +242,12 @@ final class LegacyStoreMigrationTests: XCTestCase {
         let id = UUID()
         let saved = try autoreleasepool {
             let old = try open(SchemaV13.self, at: url)
-            let chat = Conversation(id: id, title: "Before deleting")
+            let chat = HistoricalStoreModels.Conversation()
+            chat.id = id
+            chat.title = "Before deleting"
             old.mainContext.insert(chat)
             try old.mainContext.save()
-            return BackupService.snapshot(chat)
+            return BackupService.snapshot(Conversation(id: id, title: chat.title))
         }
         let remote = BackupService.DecodedBackup.full(BackupArchive(formatVersion: BackupArchive.currentFormatVersion,
             exportedAt: Date(), appVersion: "", providers: [], presets: [], conversations: [saved]))
@@ -235,11 +289,18 @@ final class LegacyStoreMigrationTests: XCTestCase {
         let deletion = Date(timeIntervalSince1970: 1_800_000_000.125)
         let saved = try autoreleasepool {
             let old = try open(SchemaV14.self, at: url)
-            let memory = PersonalMemory(id: id, content: "Remove this preference", createdAt: deletion.addingTimeInterval(-10))
+            let memory = HistoricalStoreModels.PersonalMemory()
+            memory.id = id
+            memory.content = "Remove this preference"
+            memory.createdAt = deletion.addingTimeInterval(-10)
+            memory.isEnabled = true
             old.mainContext.insert(memory)
-            old.mainContext.insert(PendingConversationDeletion(conversationID: id, deletedAt: deletion))
+            let mark = HistoricalStoreModels.PendingConversationDeletion()
+            mark.conversationID = id
+            mark.deletedAt = deletion
+            old.mainContext.insert(mark)
             try old.mainContext.save()
-            return memory.snapshot
+            return PersonalMemory.Snapshot(id: id, content: memory.content, isEnabled: true, createdAt: memory.createdAt)
         }
         let remote = BackupService.DecodedBackup.full(BackupArchive(formatVersion: BackupArchive.currentFormatVersion,
             exportedAt: deletion, appVersion: "", providers: [], presets: [], conversations: [], memories: [saved]))
@@ -350,7 +411,7 @@ final class LegacyStoreMigrationTests: XCTestCase {
             let bridge = try open(ManuscriptBridgeSchema.self, at: url)
             let book = try XCTUnwrap(bridge.mainContext.fetch(FetchDescriptor<ManuscriptBridgeSchema.BookVolume>()).first)
             XCTAssertEqual(book.manuscript, damaged)
-            XCTAssertEqual(try bridge.mainContext.fetch(FetchDescriptor<Conversation>()).first?.title, "仍然可恢复")
+            XCTAssertEqual(try bridge.mainContext.fetch(FetchDescriptor<HistoricalStoreModels.Conversation>()).first?.title, "仍然可恢复")
             book.manuscript = try JSONEncoder().encode([chapter])
             try bridge.mainContext.save()
         }

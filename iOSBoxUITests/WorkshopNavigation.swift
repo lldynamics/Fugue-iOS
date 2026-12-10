@@ -3,7 +3,7 @@ import XCTest
 @MainActor
 extension XCUIApplication {
     func openWorkspaceDrawerIfNeeded(file: StaticString = #filePath, line: UInt = #line) {
-        if navigationBars["历史"].exists || navigationBars["夜奔"].exists { return }
+        if navigationBars["历史"].isHittable || navigationBars["夜奔"].isHittable { return }
         if UIDevice.current.userInterfaceIdiom == .phone {
             let inbox = buttons["inbox.search"]
             let chatsTab = buttons["workspace.tab.conversation"]
@@ -11,7 +11,7 @@ extension XCUIApplication {
                 if chatsTab.isHittable { chatsTab.tap() }
                 else { navigationBars.buttons.element(boundBy: 0).tap() }
             }
-            if !navigationBars["历史"].exists {
+            if !navigationBars["历史"].isHittable {
                 let archive = buttons["inbox.archive"]
                 (archive.isHittable ? archive : inbox).tap()
             }
@@ -28,15 +28,20 @@ extension XCUIApplication {
             }
         }
         let list = navigationBars.matching(NSPredicate(format: "identifier IN %@", ["历史", "夜奔"])).firstMatch
-        if !list.exists {
-            XCTAssertTrue(list.waitForExistence(timeout: 5), debugDescription, file: file, line: line)
+        if !list.isHittable {
+            XCTAssertTrue(list.wait(for: \.isHittable, toEqual: true, timeout: 5), debugDescription, file: file, line: line)
         }
     }
 
     func expandPadWorkspacesIfNeeded(file: StaticString = #filePath, line: UInt = #line) {
         openWorkspaceDrawerIfNeeded(file: file, line: line)
+        let history = collectionViews["chat.history.list"]
+        let disclosure = descendants(matching: .any).matching(identifier: "pad.space.disclosure").firstMatch
+        for _ in 0..<4 where !buttons["pad.space.chat"].isHittable && !disclosure.isHittable && history.exists {
+            history.swipeDown()
+        }
         if !buttons["pad.space.chat"].isHittable {
-            descendants(matching: .any).matching(identifier: "pad.space.disclosure").firstMatch.tap()
+            disclosure.tap()
         }
     }
 

@@ -1,4 +1,6 @@
 import Foundation
+import FugueCore
+import FuguePersistence
 import PDFKit
 import UIKit
 
@@ -29,6 +31,55 @@ final class BookPDFSourceStore: Sendable {
         FileManager.default.fileExists(atPath: fileURL(for: volumeID).path)
     }
 
+    private struct FileStamp: Codable, Equatable {
+        let inode: UInt64
+        let size: Int64
+        let modified: Date
+
+        init(at url: URL) throws {
+            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+            guard attributes[.type] as? FileAttributeType == .typeRegular,
+                  let inode = attributes[.systemFileNumber] as? NSNumber,
+                  let size = attributes[.size] as? NSNumber,
+                  let modified = attributes[.modificationDate] as? Date else { throw BackupError.unrecognizedFormat }
+            self.inode = inode.uint64Value
+            self.size = size.int64Value
+            self.modified = modified
+        }
+    }
+
+    private struct StoredDigest: Codable {
+        let digest: String
+        let source: FileStamp
+        let blob: FileStamp
+    }
+
+    private func digestURL(for id: UUID) -> URL { fileURL(for: id).appendingPathExtension("digest") }
+
+    /// Both files are immutable and atomically replaced. A changed or missing file
+    /// invalidates its cached digest and is revalidated on the next snapshot.
+    func cachedDigest(for id: UUID, in cas: CASBlobStore) -> String? {
+        guard let bytes = try? Data(contentsOf: digestURL(for: id)),
+              let cached = try? JSONDecoder().decode(StoredDigest.self, from: bytes),
+              let blob = try? cas.fileURL(forDigest: cached.digest),
+              (try? FileStamp(at: fileURL(for: id))) == cached.source,
+              (try? FileStamp(at: blob)) == cached.blob else { return nil }
+        return cached.digest
+    }
+
+    func backupDigest(for id: UUID, in cas: CASBlobStore) throws -> String {
+        if let digest = cachedDigest(for: id, in: cas) { return digest }
+        let file = fileURL(for: id)
+        let source = try FileStamp(at: file)
+        guard source.size <= BookImporter.maximumFileBytes else { throw BackupError.fileTooLarge }
+        let data = try Data(contentsOf: file, options: .mappedIfSafe)
+        guard UUID(contentOf: data) == id else { throw BackupError.conflictingIDs }
+        let digest = try cas.storeData(data)
+        let cached = StoredDigest(digest: digest, source: source, blob: try FileStamp(at: cas.fileURL(forDigest: digest)))
+        try? JSONEncoder().encode(cached).write(to: digestURL(for: id), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        return digest
+    }
+
     func save(pdfData: Data, for volumeID: UUID) throws {
         guard !pdfData.isEmpty, pdfData.count <= BookImporter.maximumFileBytes else { throw BookImportError.fileLimit }
         let destination = fileURL(for: volumeID)
@@ -48,6 +99,7 @@ final class BookPDFSourceStore: Sendable {
 
     func remove(volumeID: UUID) {
         try? FileManager.default.removeItem(at: fileURL(for: volumeID))
+        try? FileManager.default.removeItem(at: digestURL(for: volumeID))
     }
 
     /// Renders a normalized sub-rectangle (`0...1` in top-left UIKit coordinates) of a PDF page at high DPI.

@@ -7,7 +7,7 @@ import SwiftData
 
 @ModelActor
 private actor CASDigestScanner {
-    func collectReferencedDigests() throws -> Set<String> {
+    func collectReferencedDigests(in cas: CASBlobStore) throws -> Set<String> {
         var digests = Set<String>()
         guard PersistenceController.canCommitUserData(in: modelContext),
               modelContainer.schema.entities.contains(where: { $0.name == "ChatMessage" }),
@@ -16,9 +16,12 @@ private actor CASDigestScanner {
         }
         for config in modelContainer.configurations where !config.isStoredInMemoryOnly {
             let directory = config.url.deletingLastPathComponent()
-            let files = try FileManager.default.contentsOfDirectory(atPath: directory.path)
-            guard !files.contains(where: { $0.hasPrefix("StoreBackup-") || $0.hasSuffix(".archive-in-progress") }) else {
+            let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            guard !files.contains(where: { $0.lastPathComponent.hasSuffix(".archive-in-progress") }) else {
                 throw CocoaError(.fileReadUnknown)
+            }
+            for folder in files where folder.lastPathComponent.hasPrefix("StoreBackup-") {
+                digests.formUnion(try recoveryDigests(in: folder, cas: cas))
             }
         }
         do {
@@ -52,6 +55,7 @@ private actor CASDigestScanner {
             committed.includePendingChanges = false
             try modelContext.enumerate(committed, batchSize: 64) { book in
                 try Task.checkCancellation()
+                if let pdf = BookPDFSourceStore.shared.cachedDigest(for: book.id, in: cas) { digests.insert(pdf) }
                 if let manifest = book.chapterManifestData, !manifest.isEmpty {
                     let chapters = try JSONDecoder().decode([BookChapterMeta].self, from: manifest)
                     digests.formUnion(chapters.map { $0.blobDigest.lowercased() })
@@ -60,6 +64,38 @@ private actor CASDigestScanner {
         }
         return digests
     }
+    // A damaged archived database cannot enumerate its references. Pin all CAS
+    // objects present on its first maintenance pass, including for legacy archives.
+    // Blobs added by the rebuilt store can then follow normal collection.
+    private func recoveryDigests(in folder: URL, cas: CASBlobStore) throws -> Set<String> {
+        let file = folder.appendingPathComponent(".retained-cas-digests.json")
+        do {
+            let digests = try JSONDecoder().decode(Set<String>.self, from: Data(contentsOf: file))
+            guard digests.allSatisfy(CASBlobStore.isValidDigest) else { throw CocoaError(.fileReadCorruptFile) }
+            return digests
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            // An unreadable existing inventory must stop collection.
+        }
+
+        let fm = FileManager.default
+        var digests = Set<String>()
+        let shards: [URL]
+        do {
+            shards = try fm.contentsOfDirectory(at: cas.blobsDirectory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            shards = []
+        }
+        for shard in shards {
+            try Task.checkCancellation()
+            for blob in try fm.contentsOfDirectory(at: shard, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+                let name = blob.lastPathComponent
+                if CASBlobStore.isValidDigest(name) { digests.insert(name) }
+            }
+        }
+        try JSONEncoder().encode(digests.sorted()).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        return digests
+    }
+
 }
 
 actor ForegroundCASMaintenance {
@@ -102,7 +138,7 @@ enum CASMaintenanceCoordinator {
         let scanStarted = Date()
         let scanner = CASDigestScanner(modelContainer: container)
         do {
-            var referenced = try await scanner.collectReferencedDigests()
+            var referenced = try await scanner.collectReferencedDigests(in: casStore)
             let target = draftDirectory ?? URL.applicationSupportDirectory.appendingPathComponent("Drafts")
             let files: [URL]
             do {
@@ -121,7 +157,10 @@ enum CASMaintenanceCoordinator {
             referenced.formUnion(libraryDigests)
             try Task.checkCancellation()
             return casStore.sweepOrphans(referencedDigests: referenced, gracePeriod: gracePeriod, now: scanStarted)
+        } catch is CancellationError {
+            return nil
         } catch {
+            FugueLog.persistence.error("CAS collection deferred (error code \((error as NSError).code))")
             return nil
         }
     }

@@ -417,7 +417,7 @@ final class ChatArchitectureTests: XCTestCase {
         let repeatedWeb = await tools.requestWebpageApproval(for: pageURL, conversationID: convA)
         XCTAssertEqual(repeatedWeb, .allow)
 
-        // 2. MCP rule: remembered per (conversationID, serverID -> endpointURL)
+        // 2. MCP grants bind the tool name and server endpoint to this conversation.
         let server1 = UUID()
         let server2 = UUID()
         let endpoint1 = URL(string: "https://mcp.example.com/v1/sse")!
@@ -427,7 +427,7 @@ final class ChatArchitectureTests: XCTestCase {
             serverName: "Docs",
             endpointURL: endpoint1,
             toolName: "search",
-            argumentsPreview: "{}",
+            argumentsJSON: "{}",
             requiresApproval: true
         )
 
@@ -444,13 +444,27 @@ final class ChatArchitectureTests: XCTestCase {
         let mcpAuto = await tools.requestMCPToolApproval(for: mcpReq1, conversationID: convA)
         XCTAssertEqual(mcpAuto, .allow)
 
+        let otherTool = MCPToolApprovalRequest(serverID: server1, serverName: "Docs", endpointURL: endpoint1,
+                                              toolName: "write", argumentsJSON: "{}", requiresApproval: true)
+        let otherToolTask = Task { @MainActor in await tools.requestMCPToolApproval(for: otherTool, conversationID: convA) }
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertNotNil(tools.pendingApproval(in: convA))
+        NotificationCenter.default.post(name: .iosBoxMCPAuthorizationChanged, object: nil)
+        let denied = await otherToolTask.value
+        XCTAssertEqual(denied, .deny)
+        let afterChange = Task { @MainActor in await tools.requestMCPToolApproval(for: mcpReq1, conversationID: convA) }
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertNotNil(tools.pendingApproval(in: convA))
+        tools.cancelApprovals(in: convA)
+        _ = await afterChange.value
+
         // Changed endpointURL for same serverID must still prompt.
         let changedEndpointReq = MCPToolApprovalRequest(
             serverID: server1,
             serverName: "Docs",
             endpointURL: endpoint2,
             toolName: "search",
-            argumentsPreview: "{}",
+            argumentsJSON: "{}",
             requiresApproval: true
         )
         let mcpTaskChangedEndpoint = Task { @MainActor in
@@ -468,7 +482,7 @@ final class ChatArchitectureTests: XCTestCase {
             serverName: "Repo",
             endpointURL: endpoint1,
             toolName: "read",
-            argumentsPreview: "{}",
+            argumentsJSON: "{}",
             requiresApproval: true
         )
         let mcpTaskOtherServer = Task { @MainActor in

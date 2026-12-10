@@ -1,3 +1,4 @@
+import Synchronization
 import CryptoKit
 import Foundation
 import SwiftData
@@ -13,15 +14,16 @@ private final class BoundaryMockURLProtocol: URLProtocol {
     }
 
     private static let lock = NSLock()
-    private static var handlers: [String: (URLRequest, Int) -> MockReply] = [:]
-    private static var callCounts: [String: Int] = [:]
-    private static var capturedBodies: [String: [[String: Any]]] = [:]
-    private static var stopHooks: [String: () -> Void] = [:]
+    typealias Handler = @Sendable (URLRequest, Int) -> MockReply
+    nonisolated(unsafe) private static var handlers: [String: Handler] = [:]
+    nonisolated(unsafe) private static var callCounts: [String: Int] = [:]
+    nonisolated(unsafe) private static var capturedBodies: [String: [[String: Any]]] = [:]
+    nonisolated(unsafe) private static var stopHooks: [String: @Sendable () -> Void] = [:]
 
     static func register(
         host: String,
-        onStop: (() -> Void)? = nil,
-        handler: @escaping (URLRequest, Int) -> MockReply
+        onStop: (@Sendable () -> Void)? = nil,
+        handler: @escaping Handler
     ) {
         lock.lock()
         defer { lock.unlock() }
@@ -250,13 +252,13 @@ final class ConnectionBoundaryFixesTests: XCTestCase {
 
         // KeychainService itself skips redundant IOSBoxCredentialsChanged notifications for unchanged confirmed keys
         let testProviderID = UUID()
-        var notificationCount = 0
+        let notificationCount = Mutex(0)
         let token = NotificationCenter.default.addObserver(
             forName: .init("IOSBoxCredentialsChanged"),
             object: nil,
             queue: .main
         ) { _ in
-            notificationCount += 1
+            notificationCount.withLock { $0 += 1 }
         }
         defer {
             NotificationCenter.default.removeObserver(token)
@@ -264,9 +266,9 @@ final class ConnectionBoundaryFixesTests: XCTestCase {
         }
 
         XCTAssertTrue(KeychainService.shared.saveAPIKey("sk-dedup-1", for: testProviderID))
-        XCTAssertEqual(notificationCount, 1)
+        XCTAssertEqual(notificationCount.withLock { $0 }, 1)
         XCTAssertTrue(KeychainService.shared.saveAPIKey("  sk-dedup-1 \n", for: testProviderID))
-        XCTAssertEqual(notificationCount, 1, "Identical trimmed key must not republish credentials")
+        XCTAssertEqual(notificationCount.withLock { $0 }, 1, "Identical trimmed key must not republish credentials")
     }
 
     // MARK: - 3. Gateway Capability Negation Cache Across All Protocols

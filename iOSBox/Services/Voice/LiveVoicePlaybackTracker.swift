@@ -2,6 +2,17 @@
 import Foundation
 import FugueLLM
 
+@MainActor
+protocol LiveVoicePlaybackOutput: AnyObject {
+    func beginPlaybackItem()
+    func finishEnqueuingPlayback()
+    func enqueuePCM24kMonoInt16(_ data: Data) -> Int
+    func playedFrames() -> AVAudioFramePosition
+    func stopAndDiscardPlayback(resumePlayer: Bool)
+}
+
+extension VoiceAudioPipeline: LiveVoicePlaybackOutput {}
+
 /// Tracks rendered vs queued PCM24k playback frames and handles barge-in truncation without
 /// triggering SwiftUI `@Observable` invalidations on every audio packet.
 @MainActor
@@ -33,7 +44,7 @@ final class LiveVoicePlaybackTracker {
         itemID: String,
         contentIndex: Int,
         pcmData: Data,
-        pipeline: VoiceAudioPipeline?,
+        pipeline: (any LiveVoicePlaybackOutput)?,
         meters: LiveVoiceAudioMeters
     ) {
         guard itemID != discardedItem else { return }
@@ -54,14 +65,14 @@ final class LiveVoicePlaybackTracker {
 
     func enqueueDirectPCM(
         _ pcmData: Data,
-        pipeline: VoiceAudioPipeline?
+        pipeline: (any LiveVoicePlaybackOutput)?
     ) {
         outputAudioFrames += pipeline?.enqueuePCM24kMonoInt16(pcmData) ?? 0
     }
 
     func finishItem(
         _ itemID: String,
-        pipeline: VoiceAudioPipeline?,
+        pipeline: (any LiveVoicePlaybackOutput)?,
         meters: LiveVoiceAudioMeters
     ) {
         guard itemID == playbackItem else { return }
@@ -70,21 +81,21 @@ final class LiveVoicePlaybackTracker {
         pipeline?.finishEnqueuingPlayback()
     }
 
-    func renderedItemFrames(pipeline: VoiceAudioPipeline?) -> AVAudioFramePosition {
+    func renderedItemFrames(pipeline: (any LiveVoicePlaybackOutput)?) -> AVAudioFramePosition {
         let played = pipeline?.playedFrames() ?? 0
         return max(0, min(playbackFrames, played - playbackStart))
     }
 
-    func finishedPlayingItem(pipeline: VoiceAudioPipeline?) -> Bool {
+    func finishedPlayingItem(pipeline: (any LiveVoicePlaybackOutput)?) -> Bool {
         receivedPlaybackEnd && playbackFrames > 0 && renderedItemFrames(pipeline: pipeline) == playbackFrames
     }
 
-    func remainingItemFrames(pipeline: VoiceAudioPipeline?) -> AVAudioFramePosition {
+    func remainingItemFrames(pipeline: (any LiveVoicePlaybackOutput)?) -> AVAudioFramePosition {
         playbackFrames - renderedItemFrames(pipeline: pipeline)
     }
 
     func interrupt(
-        pipeline: VoiceAudioPipeline?,
+        pipeline: (any LiveVoicePlaybackOutput)?,
         adapter: (any RealtimeVoiceProtocolAdapter)?,
         transcript: LiveVoiceTranscriptStore,
         meters: LiveVoiceAudioMeters,

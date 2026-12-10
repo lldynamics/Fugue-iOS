@@ -1,6 +1,7 @@
 import Foundation
 import os
 import SwiftData
+import SwiftUI
 import XCTest
 @testable import iOSBox
 
@@ -116,7 +117,7 @@ private final class PracticeSocketFixture: LiveVoiceSocket, @unchecked Sendable 
         }
         let socket = PracticeSocketFixture()
         let input = AsyncStream<Data>.makeStream()
-        let voice = LiveVoiceRuntime(pcmInput: input.stream) { _, _ in socket }
+        let voice = LiveVoiceRuntime(pcmInput: input.stream, makeSocket: { _, _ in socket })
         defer { input.continuation.finish(); voice.stop() }
         defer { withExtendedLifetime(db) {} }
         let instructions = PracticeProfile().instructions(targets: [], helpLanguage: "zh-Hans")
@@ -132,6 +133,80 @@ private final class PracticeSocketFixture: LiveVoiceSocket, @unchecked Sendable 
         await voice.start(provider: provider, model: "fixture-realtime", approval: approval, practiceInstructions: instructions, practiceLanguage: "en", tapToTalk: tapToTalk, practiceCall: call)
         try await eventually { voice.state.isReadyForSpeech && socket.types.contains("response.create") }
         try await body(voice, socket, input.continuation)
+    }
+
+    /// Run on an open Duo with FUGUE_TEST_DUO_POSES=1, then close and reopen it in Device Hub.
+    func testVoiceSheetKeepsItsConnectionAcrossPhysicalSimulatorFolds() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["FUGUE_TEST_DUO_POSES"] == "1")
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        let host = UIViewController()
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            previous?.makeKeyAndVisible()
+        }
+
+        let db = try container()
+        let account = ProviderConfig(name: "Duo test", protocolType: .openAIResponses, baseURL: "https://api.openai.com/v1")
+        db.mainContext.insert(account)
+        let target = account.makeTarget(for: ModelSpec(id: "fixture-realtime"))
+        let chat = Conversation(title: "Duo test", primaryTarget: target)
+        db.mainContext.insert(chat)
+        try db.mainContext.save()
+        let key = AppCompliance.consentKey
+        let defaults = AppCompliance.consentDefaults
+        let priorDisclosure = defaults.object(forKey: key)
+        let scopesKey = "com.iosbox.automaticAIRecipientConsent.v1"
+        let priorScopes = defaults.object(forKey: scopesKey)
+        defer {
+            defaults.set(priorDisclosure, forKey: key)
+            defaults.set(priorScopes, forKey: scopesKey)
+            KeychainService.shared.deleteAPIKey(for: account.credentialID)
+        }
+        AppCompliance.setAcceptedAIDisclosure(true)
+        XCTAssertTrue(KeychainService.shared.saveAPIKey("synthetic-duo-test", for: account.credentialID))
+        let approval = LiveVoicePolicy.microphoneApproval(provider: account, model: target.modelID, coaching: false)
+        AppCompliance.acceptAutomaticRecipients([approval.scope])
+
+        let socket = PracticeSocketFixture()
+        let pcm = AsyncStream<Data>.makeStream()
+        let voice = LiveVoiceRuntime(pcmInput: pcm.stream, makeSocket: { _, _ in socket })
+        defer { pcm.continuation.finish(); voice.stop() }
+        let writer = ConversationVoiceWriter(chat: chat, target: target, context: db.mainContext)
+        let sheet = UIHostingController(rootView: ConversationVoiceView(chat: chat, omitMemory: true, voice: voice, writer: writer) {
+            LiveTranscriptSection(transcript: $0.transcript)
+        }.modelContainer(db))
+        sheet.modalPresentationStyle = .pageSheet
+        host.present(sheet, animated: false)
+        await voice.start(provider: account, model: target.modelID, approval: approval)
+        try await eventually { voice.state.isReadyForSpeech }
+        let generation = try XCTUnwrap(voice.state.phase.generation)
+        let start = try XCTUnwrap(voice.state.connectedAt)
+        let frame = try XCTUnwrap(UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16)).image {
+            UIColor.blue.setFill()
+            $0.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+        }.jpegData(compressionQuality: 0.7))
+        for (index, widthClass) in [UIUserInterfaceSizeClass.regular, .compact, .regular].enumerated() {
+            print("Duo call awaiting pose \(index) with scene width class \(widthClass.rawValue)")
+            let deadline = ContinuousClock.now + .seconds(90)
+            while window.traitCollection.horizontalSizeClass != widthClass && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            XCTAssertEqual(window.traitCollection.horizontalSizeClass, widthClass)
+            XCTAssertTrue(host.presentedViewController === sheet)
+            XCTAssertEqual(voice.state.phase, .active(generation: generation))
+            XCTAssertEqual(voice.state.connectedAt, start)
+            let text = "Duo call frame \(index)"
+            try await voice.sendImageFrame(jpegData: frame, triggerResponse: false)
+            try socket.deliver(["type": "response.output_audio_transcript.done", "item_id": "turn-\(index)", "transcript": text])
+            try await eventually { voice.transcript.lines.last?.text == text }
+            XCTAssertEqual(voice.state.sentImageFrameCount, index + 1)
+            XCTAssertEqual(socket.types.filter { $0 == "session.update" }.count, 1)
+        }
+        host.dismiss(animated: false)
     }
 
     func testEndingManualPracticeDiscardsUnsubmittedAudio() async throws {
@@ -433,10 +508,10 @@ extension LanguagePracticeTests {
         let input = AsyncStream<Data>.makeStream()
         let socket = PracticeSocketFixture()
         var connections = 0
-        let voice = LiveVoiceRuntime(pcmInput: input.stream) { _, _ in
+        let voice = LiveVoiceRuntime(pcmInput: input.stream, makeSocket: { _, _ in
             connections += 1
             return socket
-        }
+        })
         defer { input.continuation.finish(); voice.stop() }
         let approval = LiveVoicePolicy.microphoneApproval(provider: provider, model: "voice-fixture", coaching: false)
         await voice.start(provider: provider, model: "voice-fixture", approval: approval)
@@ -502,7 +577,7 @@ extension LanguagePracticeTests {
             AppCompliance.setAcceptedAIDisclosure(consent)
         }
         let input = AsyncStream<Data>.makeStream(), socket = PracticeSocketFixture()
-        let voice = LiveVoiceRuntime(pcmInput: input.stream) { _, _ in socket }
+        let voice = LiveVoiceRuntime(pcmInput: input.stream, makeSocket: { _, _ in socket })
         let writer = ConversationVoiceWriter(chat: chat, target: target, context: context)
         voice.checkpoint = { lines in try writer.save(lines) }
         defer { input.continuation.finish(); voice.stop() }
@@ -631,7 +706,7 @@ extension LanguagePracticeTests {
         let seed = ConversationVoiceContext(chat: chat, target: target, omitMemory: true, selectedIDs: nil, context: context)
         let input = AsyncStream<Data>.makeStream()
         let socket = PracticeSocketFixture()
-        let voice = LiveVoiceRuntime(pcmInput: input.stream) { _, _ in socket }
+        let voice = LiveVoiceRuntime(pcmInput: input.stream, makeSocket: { _, _ in socket })
         let writer = ConversationVoiceWriter(chat: chat, target: target, context: context)
         voice.checkpoint = { lines in try writer.save(lines) }
         defer { input.continuation.finish(); voice.stop() }
@@ -712,10 +787,10 @@ extension LanguagePracticeTests {
         let sockets = [PracticeSocketFixture(), PracticeSocketFixture(), PracticeSocketFixture()]
         var socketCount = 0
         let mic = AsyncStream<Data>.makeStream()
-        let voice = LiveVoiceRuntime(pcmInput: mic.stream) { _, _ in
+        let voice = LiveVoiceRuntime(pcmInput: mic.stream, makeSocket: { _, _ in
             defer { socketCount += 1 }
             return sockets[min(socketCount, sockets.count - 1)]
-        }
+        })
         defer { mic.continuation.finish(); voice.stop() }
         let approval = LiveVoicePolicy.microphoneApproval(provider: provider, model: model, coaching: true)
         AppCompliance.acceptAutomaticRecipients([approval.scope])
@@ -734,9 +809,14 @@ extension LanguagePracticeTests {
 
         await voice.switchToTapTurns()
         XCTAssertEqual(socketCount, 2, voice.state.lastFailure ?? "Gemini did not rotate the connection.")
-        XCTAssertTrue(voice.state.usesTapTurns)
+        XCTAssertTrue(voice.state.changingTurnMode)
+        var receivedPreSetupAudio = false
+        voice.observeMicrophone = { _ in receivedPreSetupAudio = true }
+        mic.continuation.yield(Data(repeating: 2, count: 9_600))
+        try await eventually { receivedPreSetupAudio }
+        XCTAssertFalse(sockets[1].events.contains { $0["realtimeInput"] != nil })
         try sockets[1].deliver(["setupComplete": [:] as [String: Any]])
-        try await eventually { sockets[1].events.contains { $0["clientContent"] != nil } }
+        try await eventually { voice.state.usesTapTurns && !voice.state.changingTurnMode && sockets[1].events.contains { $0["clientContent"] != nil } }
         await voice.beginManualTurn()
         var capturedAudio = false
         voice.observeMicrophone = { _ in capturedAudio = true }

@@ -2,7 +2,8 @@ import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
 
-private func optionalBinding<T>(_ value: Binding<T?>) -> Binding<Bool> {
+@MainActor
+private func optionalBinding<T: Sendable>(_ value: Binding<T?>) -> Binding<Bool> {
     Binding(get: { value.wrappedValue != nil }, set: { if !$0 { value.wrappedValue = nil } })
 }
 

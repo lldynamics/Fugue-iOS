@@ -89,7 +89,8 @@ enum TokenEstimator {
     /// Lightweight heuristic: CJK characters count ~1.2 tokens, ASCII/Latin ~0.35 tokens per character,
     /// plus a fixed overhead per image attachment. Intended purely as a pre-send magnitude hint.
     static func estimateTokens(for text: String, attachments: [MessageAttachment] = [],
-                               api: APIProtocolType = .openAICompatible, role: MessageRole = .user) -> Int {
+                               api: APIProtocolType = .openAICompatible, role: MessageRole = .user,
+                               estimateStoredDocumentText: Bool = false) -> Int {
         var total = 0.0
         for scalar in text.unicodeScalars {
             if scalar.value >= 0x2E80 {
@@ -117,9 +118,16 @@ enum TokenEstimator {
                     let pages = att.textCoverage?.totalPages ?? max(1, att.byteSize / 45_000)
                     total += Double(max(1, min(pages, 120)) * 1_500)
                     hasPart = true
+                } else if estimateStoredDocumentText, att.extractedText == nil, let digest = att.extractedTextDigest,
+                          api != .openAIResponses || role == .user,
+                          let url = try? CASBlobStore.shared.fileURL(forDigest: digest),
+                          let bytes = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+                    // Outbound requests hydrate this text. Estimate its size without reading the document on the UI thread.
+                    total += Double(min(bytes, MessageAttachment.maximumRequestTextBytes)) / 2
+                    hasPart = true
                 } else if api == .openAIResponses {
                     if role == .user, let extracted = att.extractedText, !extracted.isEmpty {
-                        total += Double(estimateTokens(for: "[\(att.fileName)]\n\(extracted)"))
+                        total += Double(estimateTokens(for: LLMMessagePreprocessor.composeTextWithDocuments(text: "", attachments: [att], includePDFText: true)))
                         hasPart = true
                     }
                 } else {

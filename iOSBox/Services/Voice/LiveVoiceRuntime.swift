@@ -26,11 +26,17 @@ final class LiveVoiceRuntime {
         get { multimodal.toolHandler }
         set { multimodal.toolHandler = newValue }
     }
+    var isToolResultAuthorized: (@MainActor (_ name: String) -> Bool)? {
+        get { multimodal.isToolResultAuthorized }
+        set { multimodal.isToolResultAuthorized = newValue }
+    }
 
     private let pcmInput: AsyncStream<Data>?
+    private let requestMicrophone: @Sendable () async -> Bool
     private var audioPipeline: VoiceAudioPipeline?
     private var activeAdapter: (any RealtimeVoiceProtocolAdapter)?
     private var activeBackend: RealtimeVoiceBackend = .openAI
+    private var modeSetupDeadline: Task<Void, Never>?
     private var initialHistory: [RealtimeHistoryTurn] = []
     private var activeConfig = RealtimeSessionConfiguration(model: "")
 
@@ -40,6 +46,8 @@ final class LiveVoiceRuntime {
     private weak var activeProviderRef: ProviderConfig?
     private var practiceCall: PracticeCall?
     private var checkpointTimer: Task<Void, Never>?
+    private var credentialsObserver: NotificationObserverToken?
+    private var providerAuthorizationObserver: NotificationObserverToken?
 
     private var activeResponse: String?
     private var cancelledResponses = Set<String>()
@@ -48,6 +56,7 @@ final class LiveVoiceRuntime {
     init(
         pcmInput: AsyncStream<Data>? = nil,
         registry: LiveVoiceRegistry = .shared,
+        requestMicrophone: @escaping @Sendable () async -> Bool = { await AVAudioApplication.requestRecordPermission() },
         makeSocket: @escaping LiveVoiceTransport.SocketFactory = { session, request in
             let socket = session.webSocketTask(with: request)
             socket.maximumMessageSize = 4 * 1024 * 1024
@@ -55,8 +64,31 @@ final class LiveVoiceRuntime {
         }
     ) {
         self.pcmInput = pcmInput
+        self.requestMicrophone = requestMicrophone
         self.transport = LiveVoiceTransport(makeSocket: makeSocket)
         registry.register(self)
+        credentialsObserver = NotificationObserverToken(name: .iosBoxCredentialsChanged, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.stopIfProviderAuthorizationChanged()
+            }
+        }
+        providerAuthorizationObserver = NotificationObserverToken(name: .iosBoxProviderAuthorizationChanged, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.stopIfProviderAuthorizationChanged()
+            }
+        }
+    }
+
+    isolated deinit {
+        if state.isRunning { stop() }
+    }
+
+    private func stopIfProviderAuthorizationChanged() {
+        guard state.isRunning, let validate = transport.validateProvider else { return }
+        do { try validate() } catch {
+            stop()
+            state.lastFailure = error.localizedDescription
+        }
     }
 
     var audioReady: Bool { audioPipeline?.isRunning == true }
@@ -106,6 +138,7 @@ final class LiveVoiceRuntime {
         isCurrent: () -> Bool = { true }
     ) async {
         guard !state.isRunning, transcript.lines.isEmpty, !AppLockController.shared.effectiveIsLocked() else { return }
+        let connectionCheck = provider.transmissionCheck()
 
         let id = UUID()
         self.practiceCall = practiceCall
@@ -134,10 +167,11 @@ final class LiveVoiceRuntime {
 
         do {
             try AppCompliance.requireConsent()
-            if pcmInput == nil, !(await AVAudioApplication.requestRecordPermission()) {
+            if pcmInput == nil, !(await requestMicrophone()) {
                 throw ModelTaskError.invalid(String(localized: "请允许麦克风访问"))
             }
             guard state.phase.generation == id, state.isRunning else { return }
+            try connectionCheck()
             let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
             guard let backend = LiveVoicePolicy.backend(for: provider),
                   LiveVoicePolicy.supports(provider),
@@ -148,7 +182,6 @@ final class LiveVoiceRuntime {
             try AppCompliance.requireConsent()
 
             let isCoaching = coaching
-            let connectionCheck = provider.transmissionCheck()
             transport.validateSocketConnection = { [weak provider] in
                 guard let provider,
                       approval == LiveVoicePolicy.microphoneApproval(provider: provider, model: trimmedModel, coaching: isCoaching) else {
@@ -163,9 +196,11 @@ final class LiveVoiceRuntime {
                 guard let provider,
                       provider.modelContext != nil, !provider.isDeleted, provider.isEnabled,
                       provider.baseURL == originalAddress, provider.protocolType == originalProtocol,
-                      provider.credentialID == originalAccount else {
+                      provider.credentialID == originalAccount,
+                      approval == LiveVoicePolicy.microphoneApproval(provider: provider, model: trimmedModel, coaching: isCoaching) else {
                     throw AppCompliance.RequestChanged()
                 }
+                try connectionCheck()
                 try AppCompliance.requireConsent()
                 guard AppCompliance.hasAcceptedAutomaticRecipients([approval.scope]) else { throw AppCompliance.ConsentRequired() }
                 guard !AppLockController.shared.effectiveIsLocked() else { throw AppCompliance.ConsentRequired() }
@@ -276,8 +311,17 @@ final class LiveVoiceRuntime {
             guard requireRunning, let socket, let id else { return }
             if let adapter = activeAdapter {
                 try await transport.sendValidatedFrames(adapter.postSetupFrames(for: activeConfig), to: socket) {
-                    state.isRunning && state.phase.generation == id
+                    state.isRunning && state.phase.generation == id && transport.isCurrentSocket(socket)
                 }
+            }
+            guard state.phase.generation == id, transport.isCurrentSocket(socket), !state.isFinishing else { return }
+            if audioPipeline != nil, state.changingTurnMode, activeAdapter?.supportsInPlaceTurnModeSwitch == false {
+                modeSetupDeadline?.cancel()
+                modeSetupDeadline = nil
+                state.usesTapTurns = activeConfig.usesTapTurns
+                state.manualTurn = .idle
+                state.changingTurnMode = false
+                state.status = state.usesTapTurns ? String(localized: "轮流发言已就绪") : String(localized: "正在通话 · 可以直接插话")
             }
             if audioPipeline == nil {
                 state.status = String(localized: "正在检查麦克风…")
@@ -496,6 +540,23 @@ final class LiveVoiceRuntime {
         guard let adapter = activeAdapter else { return }
         let pipeline = VoiceAudioPipeline(pcmInput: pcmInput, captureMuted: turns.captureMuted)
         audioPipeline = pipeline
+        // The old graph is about to drop queued audio and restart its frame clock.
+        // Measure the heard prefix before teardown and detach the old playback item.
+        pipeline.onPlaybackGraphWillRebuild = { [weak self] in
+            guard let self, self.state.phase.generation == id else { return }
+            let truncate = self.interruptPlayback(resumePlayer: false)
+            if let truncate, let ws = self.transport.socket {
+                Task { @MainActor [weak self] in
+                    guard let self, self.transport.isCurrentSocket(ws), self.state.phase.generation == id else { return }
+                    do {
+                        try self.transport.validateOutbound()
+                        try await self.transport.send(truncate, to: ws)
+                    } catch {
+                        if self.transport.isCurrentSocket(ws) { self.fail(error.localizedDescription) }
+                    }
+                }
+            }
+        }
 
         try await pipeline.start(
             inputSampleRate: adapter.inputSampleRate,
@@ -624,7 +685,15 @@ final class LiveVoiceRuntime {
             .filter { $0.isFinal && !$0.text.isEmpty && !$0.interrupted }
             .map { RealtimeHistoryTurn(role: $0.role, text: $0.text) }
         var updatedConfig = activeConfig
-        updatedConfig.history = initialHistory + currentTurns
+        var remaining = 24_000
+        var recent: [RealtimeHistoryTurn] = []
+        for turn in (initialHistory + currentTurns).reversed() {
+            guard remaining > 0 else { break }
+            let text = String(turn.text.suffix(remaining))
+            recent.append(RealtimeHistoryTurn(role: turn.role, text: text))
+            remaining -= text.count
+        }
+        updatedConfig.history = recent.reversed()
         updatedConfig.usesTapTurns = tapToTalk
         updatedConfig.needsInitialGreeting = false
         activeConfig = updatedConfig
@@ -632,10 +701,15 @@ final class LiveVoiceRuntime {
         let newAdapter = RealtimeVoiceAdapterFactory.makeAdapter(for: activeBackend)
         activeAdapter = newAdapter
         try await openSocketAndStartReceiver(adapter: newAdapter, provider: provider, config: updatedConfig, generationID: id)
-        state.changingTurnMode = false
-        state.usesTapTurns = tapToTalk
-        state.manualTurn = .idle
-        state.status = tapToTalk ? String(localized: "轮流发言已就绪") : String(localized: "正在通话 · 可以直接插话")
+        // The setup-complete event releases capture after postSetupFrames have sent history.
+        guard state.changingTurnMode, let socket = transport.socket else { return }
+        modeSetupDeadline?.cancel()
+        modeSetupDeadline = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            guard let self, self.transport.isCurrentSocket(socket), self.state.phase.generation == id,
+                  self.state.changingTurnMode, !self.state.isFinishing else { return }
+            self.fail(String(localized: "语音服务未确认发言方式。"))
+        }
     }
 
     func beginManualTurn() async {
@@ -753,6 +827,8 @@ final class LiveVoiceRuntime {
         }
         checkpointTimer?.cancel()
         checkpointTimer = nil
+        modeSetupDeadline?.cancel()
+        modeSetupDeadline = nil
         multimodal.reset(state: state)
         if (coaching || inChat) && (turns.waitingForCommit || transcript.hasPendingTranscripts || turns.hasBufferedAudio) {
             transcript.markIncomplete()

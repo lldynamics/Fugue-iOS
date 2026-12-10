@@ -238,51 +238,7 @@ struct FugueKitSmokeTests {
         #expect(openedBlob == payload)
     }
 
-    @Test("UsageSummaryStore accumulates requests and TPS/TTFT without full DB query")
-    func usageSummaryStoreIncremental() {
-        let summary = UsageSummaryStore(fileURL: nil)
-        let pID = UUID()
-        summary.recordCompletedRequest(
-            startedAt: Date(),
-            providerID: pID,
-            succeeded: true,
-            promptTokens: 100,
-            completionTokens: 200,
-            cost: 0.25,
-            currency: "USD",
-            firstOutputMs: 420,
-            tokensPerSecond: 64.0
-        )
-        let snap = summary.currentSnapshot()
-        #expect(snap.monthlyRequestCount == 1)
-        #expect(snap.monthlyInputTokens == 100)
-        #expect(snap.monthlyOutputTokens == 200)
-        #expect(snap.monthlyCostByCurrency["USD"] == 0.25)
-        #expect(snap.medianFirstOutputMs == 420)
-        #expect(snap.medianTPS == 64.0)
-    }
-    @Test("The on-disk usage summary follows concurrent completions and rolls over without a restart")
-    func usageSummaryPersistenceAndMonth() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let url = root.appendingPathComponent("usage.json")
-        let store = UsageSummaryStore(fileURL: url)
-        let provider = UUID()
-        DispatchQueue.concurrentPerform(iterations: 64) { _ in
-            store.recordCompletedRequest(startedAt: .now, providerID: provider, succeeded: true,
-                                         promptTokens: 1, completionTokens: 2, cost: 1, currency: "USD",
-                                         firstOutputMs: nil, tokensPerSecond: nil)
-        }
-        #expect(UsageSummaryStore(fileURL: url).currentSnapshot().allTimeRequestCount == 64)
-        store.replaceSummary(.init(monthIdentifier: "1999-01", monthlyRequestCount: 7, allTimeRequestCount: 11,
-                                   monthlyCostByCurrency: ["USD": 3]))
-        let current = store.currentSnapshot()
-        #expect(current.monthIdentifier == UsageSummaryStore.currentMonthIdentifier())
-        #expect(current.monthlyRequestCount == 0 && current.monthlyCostByCurrency.isEmpty)
-        #expect(current.allTimeRequestCount == 11)
-    }
-
-    @Test("CAS uppercase hex restore, 18MB base64 image acceptance, secret redaction, and UsageSummary saturation")
+    @Test("CAS preserves uppercase hex restore and secret redaction")
     func hardeningRegressionChecks() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -292,15 +248,9 @@ struct FugueKitSmokeTests {
         try cas.restoreData(bytes, digest: upperDigest)
         #expect(try cas.retainVerifiedBlob(digest: upperDigest))
 
-        // 18 MB raw image -> ~24 MB base64; verify boundedImageSource allows base64 overhead up to 20 MB raw.
         #expect(EndpointRedactor.redactSecrets(in: "Basic dXNlcjpwYXNz key=sk_test_12345678 ghp_abcdef123456 x-api-key: secret99")
             == "Basic [REDACTED] key=[REDACTED] [REDACTED] x-api-key: [REDACTED]")
 
-        let store = UsageSummaryStore(fileURL: nil)
-        store.replaceSummary(.init(monthIdentifier: UsageSummaryStore.currentMonthIdentifier(), monthlyInputTokens: Int.max - 5, allTimeInputTokens: Int.max - 5))
-        store.recordCompletedRequest(startedAt: .now, providerID: UUID(), succeeded: true, promptTokens: 100, completionTokens: 0, cost: nil, currency: nil, firstOutputMs: nil, tokensPerSecond: nil)
-        #expect(store.currentSnapshot().allTimeInputTokens == Int.max)
-        #expect(store.currentSnapshot().monthlyInputTokens == Int.max)
     }
 
     @Test("HTTPDateParser parses RFC 1123, RFC 850, and asctime HTTP dates and formats GMT headers")

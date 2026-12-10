@@ -1,6 +1,50 @@
 import SwiftData
 import SwiftUI
 
+struct BookReaderLayoutMetrics: Equatable {
+    let horizontalPadding: CGFloat
+    let verticalPadding: CGFloat
+    let baseReadingSize: CGFloat
+    let usesCompactChapterTitle: Bool
+
+    static func resolve(
+        paneWidth: CGFloat,
+        isRegularWidth: Bool,
+        scaledReadingSize: CGFloat
+    ) -> BookReaderLayoutMetrics {
+        guard paneWidth > 0 else {
+            return BookReaderLayoutMetrics(
+                horizontalPadding: isRegularWidth ? 36 : 20,
+                verticalPadding: isRegularWidth ? 36 : 20,
+                baseReadingSize: isRegularWidth ? scaledReadingSize : max(17, scaledReadingSize - 4),
+                usesCompactChapterTitle: !isRegularWidth
+            )
+        }
+        if paneWidth >= 600 {
+            return BookReaderLayoutMetrics(
+                horizontalPadding: 36,
+                verticalPadding: 32,
+                baseReadingSize: scaledReadingSize,
+                usesCompactChapterTitle: false
+            )
+        }
+        if paneWidth >= 400 {
+            return BookReaderLayoutMetrics(
+                horizontalPadding: 22,
+                verticalPadding: 22,
+                baseReadingSize: max(19, scaledReadingSize - 4),
+                usesCompactChapterTitle: true
+            )
+        }
+        return BookReaderLayoutMetrics(
+            horizontalPadding: 20,
+            verticalPadding: 20,
+            baseReadingSize: max(17, scaledReadingSize - 4),
+            usesCompactChapterTitle: true
+        )
+    }
+}
+
 struct BookOriginalView: View {
     let volumeID: UUID
     let throughChapter: Int?
@@ -41,6 +85,7 @@ struct BookOriginalView: View {
     @State private var scrollID: Int?
     @State private var scrollRevision = 0
     @State private var restoring = false
+    @State private var readerWidth: CGFloat = 0
 
     init(volumeID: UUID, throughChapter: Int?, request: Binding<ReadingRequest?>,
          place: Binding<BookReadingPlace>, companionID: UUID? = nil, showsInlineFollowUp: Bool = false,
@@ -83,6 +128,7 @@ struct BookOriginalView: View {
                     hasPage: page != nil,
                     currentChapterIndex: page?.chapterIndex,
                     currentChapterTitle: currentChapterTitle,
+                    currentParagraph: place.paragraph,
                     chapters: chapters,
                     widthClass: widthClass,
                     typeSize: typeSize,
@@ -126,11 +172,12 @@ struct BookOriginalView: View {
             } else if let page, chapters.indices.contains(page.chapterIndex) {
                 let followUpParagraph = showsInlineFollowUp ? page.paragraphs.last(where: { $0.highlight != nil })?.id : nil
                 let chapterNotes = annotations.filter { $0.chapterIndex == page.chapterIndex }
+                let metrics = readerLayoutMetrics
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 16) {
                             Text(verbatim: chapters[page.chapterIndex].title)
-                                .font(.system(.largeTitle, design: .serif).weight(.bold))
+                                .font(.system(metrics.usesCompactChapterTitle ? .title : .largeTitle, design: .serif).weight(.bold))
                                 .accessibilityAddTraits(.isHeader)
                                 .id("reading.chapterStart")
                             if request?.citation != nil, !page.located {
@@ -163,10 +210,12 @@ struct BookOriginalView: View {
                         }
                         .scrollTargetLayout()
                         .frame(maxWidth: widthClass == .regular && readerNarrowColumn ? 720 : .infinity, alignment: .leading)
-                        .padding(widthClass == .regular ? 36 : 20)
+                        .padding(.horizontal, metrics.horizontalPadding)
+                        .padding(.vertical, metrics.verticalPadding)
                         .frame(maxWidth: .infinity)
                     }
                     .scrollPosition(id: $scrollID, anchor: .top)
+                    .accessibilityIdentifier("reading.text")
                     .onChange(of: scrollID) { _, id in
                         if !restoring, let id, place.volumeID == volumeID { place.paragraph = id }
                     }
@@ -191,6 +240,7 @@ struct BookOriginalView: View {
             } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { readerWidth = $0 }
         .background(DS.Surface.canvas)
         .background {
             if widthClass == .regular {
@@ -236,6 +286,13 @@ struct BookOriginalView: View {
 
     private var clampedFontDelta: Double { min(max(readerFontDelta, -4), 8) }
     private var clampedLineSpacing: Double { min(max(readerLineSpacing, 4), 16) }
+    private var readerLayoutMetrics: BookReaderLayoutMetrics {
+        BookReaderLayoutMetrics.resolve(
+            paneWidth: readerWidth,
+            isRegularWidth: widthClass == .regular,
+            scaledReadingSize: readingSize
+        )
+    }
 
     private func stepChapter(_ delta: Int) {
         if let current = page?.chapterIndex, chapters.indices.contains(current + delta) {
@@ -244,8 +301,7 @@ struct BookOriginalView: View {
     }
 
     private func paragraphText(_ paragraph: BookReadingPage.Paragraph, chapter: Int, chapterNotes: [ReadingAnnotation]) -> some View {
-        let baseReadingSize: CGFloat = widthClass == .regular ? readingSize : max(17, readingSize - 4)
-        let effectiveSize = max(15, baseReadingSize + CGFloat(clampedFontDelta))
+        let effectiveSize = max(15, readerLayoutMetrics.baseReadingSize + CGFloat(clampedFontDelta))
         return Text(formatted(paragraph, chapterNotes: chapterNotes))
             .font(.system(size: effectiveSize, design: .serif))
             .lineSpacing(CGFloat(clampedLineSpacing))

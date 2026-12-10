@@ -55,6 +55,19 @@ struct RealtimeVoiceAdapterTests {
         #expect(replyFrames[1]["type"] as? String == "response.create")
     }
 
+    @Test("An empty final Gemini transcript frame completes the previous utterance only once")
+    func emptyFinalUserTranscription() throws {
+        var adapter = GeminiLiveVoiceAdapter()
+        let partial = adapter.decodeServerFrame(["serverContent": ["inputTranscription": ["text": "hello"]]], rates: nil)
+        let id = try #require(partial.compactMap { event -> String? in
+            if case .transcriptDelta(let item, _, .user, _, _, _) = event { return item }
+            return nil
+        }.first)
+        let end = ["serverContent": ["inputTranscription": ["text": "", "finished": true]]]
+        #expect(adapter.decodeServerFrame(end, rates: nil).contains(.transcriptFinalized(itemID: id, role: .user)))
+        #expect(!adapter.decodeServerFrame(end, rates: nil).contains(.transcriptFinalized(itemID: id, role: .user)))
+    }
+
     @Test("Gemini Live encodes NON_BLOCKING tools for 3.8, realtimeInput.video, and toolCall/toolResponse")
     func geminiLiveToolsAndVision() {
         var adapter = GeminiLiveVoiceAdapter()

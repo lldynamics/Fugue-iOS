@@ -6,9 +6,33 @@ import Testing
 import UIKit
 @testable import iOSBox
 
+@MainActor
+private final class SpotlightRetryState {
+    var available = false
+    var purged = false
+}
+
 @Suite("Audit P0 Security, Export & Privacy Boundary Tests", .serialized)
 @MainActor
 struct AuditP0SecurityExportAndPrivacyTests {
+
+    @Test("Spotlight cleanup retries when indexing becomes available")
+    func spotlightCleanupRetriesAvailability() async throws {
+        let suite = "SpotlightRetry-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = AppPreferences(defaults: defaults)
+        let state = SpotlightRetryState()
+        let service = SpotlightIndexService(defaults: defaults, preferences: preferences,
+            indexingAvailable: { state.available }, purgeIndex: { state.purged = true })
+        service.clearAllIndexedItems()
+        #expect(service.hasPendingCleanup && service.hasScheduledCleanupRetry)
+        state.available = true
+        let deadline = ContinuousClock.now + .seconds(4)
+        while !state.purged && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(25)) }
+        #expect(state.purged)
+        #expect(!service.hasPendingCleanup)
+    }
 
     private func makeInMemoryContainer() throws -> ModelContainer {
         let schema = Schema(versionedSchema: CurrentSchema.self)
@@ -489,11 +513,22 @@ struct AuditP0SecurityExportAndPrivacyTests {
         LocalSpeechTranscriber.configureRecognitionRequest(reqUnsupported, supportsOnDeviceRecognition: false)
         #expect(!reqUnsupported.requiresOnDeviceRecognition)
 
-        // 5. AIDataConsentSheet disclosure covers cloud voice/TTS, English coach, and Web Grounding
+        // Verify the recipients that users see before sending, across all supported locales.
         #expect(AIDataConsentSheet.transmittedDataSummary.contains("Whisper"))
         #expect(AIDataConsentSheet.transmittedDataSummary.contains("TTS"))
-        #expect(AIDataConsentSheet.transmittedDataSummary.contains("英语陪练"))
-        #expect(AIDataConsentSheet.webSearchGroundingSummary.contains("Web Grounding"))
+        let coachDescriptions = ["英语陪练", "英語陪練", "English practice", "英語スピーキング練習"]
+        #expect(coachDescriptions.contains { AIDataConsentSheet.transmittedDataSummary.contains($0) })
+        for recipient in ["Tavily", "Exa", "Brave", "SearXNG"] {
+            #expect(AIDataConsentSheet.webSearchGroundingSummary.contains(recipient))
+        }
+    }
+
+    @Test("SVG export omits ambiguous escapes while retaining ordinary local paint")
+    func svgExportUsesUnambiguousCSS() {
+        let input = ##"<svg><rect style="fill:\5c sample" stroke="url(#paint)"/><style>.shape { fill:\5c sample }</style></svg>"##
+        let output = ArtifactDocumentBuilder.sanitizedSVG(input)
+        #expect(!output.contains("sample"))
+        #expect(output.contains("url(#paint)"))
     }
 
     @Test("SVG sanitizer emits valid sibling xlink XML and preserves security parity on fast path")

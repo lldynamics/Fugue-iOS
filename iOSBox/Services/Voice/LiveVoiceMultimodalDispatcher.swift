@@ -10,6 +10,7 @@ final class LiveVoiceMultimodalDispatcher {
     static let maximumImageFrameBytes = 2 * 1024 * 1024
 
     var toolHandler: (@MainActor (_ callID: String, _ name: String, _ argumentsJSON: String) async -> (label: String, outputJSON: String))?
+    var isToolResultAuthorized: (@MainActor (_ name: String) -> Bool)?
 
     private var activeToolTasks: [String: Task<Void, Never>] = [:]
     private var activeToolLabels: [String: String] = [:]
@@ -60,8 +61,8 @@ final class LiveVoiceMultimodalDispatcher {
         transport: LiveVoiceTransport,
         adapter: (any RealtimeVoiceProtocolAdapter)?
     ) async throws {
-        guard state.isRunning,
-              !state.isFinishing,
+        guard state.isReadyForSpeech,
+              !state.changingTurnMode, !state.isFinishing,
               let socket = transport.socket,
               let adapter,
               let id = state.phase.generation else {
@@ -74,9 +75,9 @@ final class LiveVoiceMultimodalDispatcher {
         let frames = adapter.imageInputFrames(jpegData: jpegData, caption: caption, triggerResponse: triggerResponse)
         guard !frames.isEmpty else { return }
         try await transport.sendValidatedFrames(frames, to: socket) {
-            state.phase.generation == id && state.isRunning && !state.isFinishing
+            state.phase.generation == id && !state.changingTurnMode && state.isReadyForSpeech && transport.isCurrentSocket(socket)
         }
-        guard state.phase.generation == id else { return }
+        guard state.phase.generation == id, transport.isCurrentSocket(socket), !state.changingTurnMode else { return }
         state.sentImageFrameCount += 1
         state.lastSharedImageThumbnail = jpegData
         state.status = String(localized: "已发送画面（第 \(state.sentImageFrameCount) 张）")
@@ -93,7 +94,14 @@ final class LiveVoiceMultimodalDispatcher {
         adapterProvider: @escaping @MainActor () -> (any RealtimeVoiceProtocolAdapter)?,
         onFail: @escaping @MainActor (String) -> Void
     ) {
-        activeToolTasks.removeValue(forKey: callID)?.cancel()
+        guard state.phase.generation == id, state.isRunning, !state.isFinishing,
+              activeToolTasks[callID] == nil else { return }
+        guard activeToolTasks.count < Self.maximumToolCallsPerSession else {
+            onFail(String(localized: "本轮工具调用已达上限。"))
+            return
+        }
+        let permitted = state.executedToolCallCount < Self.maximumToolCallsPerSession
+        if permitted { state.executedToolCallCount += 1 }
         let fallbackLabel = Self.defaultToolDisplayLabel(for: name)
         activeToolLabels[callID] = fallbackLabel
         state.activeToolCallLabel = fallbackLabel
@@ -107,7 +115,7 @@ final class LiveVoiceMultimodalDispatcher {
             }
 
             let outputJSON: String
-            if state.executedToolCallCount >= Self.maximumToolCallsPerSession {
+            if !permitted {
                 outputJSON = #"{"error":"Tool call limit reached for this voice session."}"#
             } else if let handler = self.toolHandler {
                 let result = await handler(callID, name, argumentsJSON)
@@ -134,9 +142,9 @@ final class LiveVoiceMultimodalDispatcher {
                 let replyFrames = adapter.toolResultFrames(callID: callID, name: name, outputJSON: outputJSON)
                 try await transport.sendValidatedFrames(replyFrames, to: socket) {
                     !Task.isCancelled && state.phase.generation == id && state.isRunning && !state.isFinishing
+                        && (self.isToolResultAuthorized?(name) ?? true)
                 }
                 guard !Task.isCancelled, state.phase.generation == id else { return }
-                state.executedToolCallCount += 1
             } catch {
                 if state.phase.generation == id && !Task.isCancelled {
                     onFail(error.localizedDescription)

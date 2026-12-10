@@ -121,48 +121,47 @@ enum DocumentOCRService {
         )
     }
 
-    static func convertImageAttachmentsToOCRDocument(
+    @concurrent static func convertImageAttachmentsToOCRDocument(
         _ attachments: [MessageAttachment]
     ) async -> (document: MessageAttachment?, convertedIDs: [UUID]) {
         let imageItems = attachments.filter { $0.kind == .image && $0.hasBinaryPayload }
         guard !imageItems.isEmpty else { return (nil, []) }
 
-        return await Task.detached(priority: .userInitiated) {
-            var pageTexts: [String] = []
-            var processedIDs: [UUID] = []
+        var pageTexts: [String] = []
+        var processedIDs: [UUID] = []
 
-            for item in imageItems {
-                if Task.isCancelled { break }
-                let fullResImage: UIImage? = {
-                    guard let data = item.hydratedData(from: .shared, maximumBytes: MessageAttachment.maximumEncodedImageBytes),
-                          MessageAttachment.boundedImageSource(data: data) != nil else {
-                        return nil
-                    }
-                    return UIImage(data: data)
-                }()
-                guard let uiImage = fullResImage ?? item.withBoundedImagePayload.cachedImage else {
-                    continue
+        for item in imageItems {
+            if Task.isCancelled { return (nil, []) }
+            let fullResImage: UIImage? = {
+                guard let data = item.hydratedData(from: .shared, maximumBytes: MessageAttachment.maximumEncodedImageBytes),
+                      MessageAttachment.boundedImageSource(data: data) != nil else {
+                    return nil
                 }
-                if let pixels = normalizedCGImage(from: uiImage), let text = try? await recognizePageImage(pixels), !text.isEmpty {
-                    pageTexts.append(text)
-                    processedIDs.append(item.id)
-                }
+                return UIImage(data: data)
+            }()
+            guard let uiImage = fullResImage ?? item.withBoundedImagePayload.cachedImage else {
+                continue
             }
+            if let pixels = normalizedCGImage(from: uiImage), let text = try? await recognizePageImage(pixels), !text.isEmpty {
+                pageTexts.append(text)
+                processedIDs.append(item.id)
+            }
+        }
 
-            let rawTotalChars = pageTexts.reduce(0) { $0 + $1.count }
-            let combined = DocumentOCRFormatter.combinePages(pageTexts)
-            guard !combined.isEmpty else {
-                return (nil, [])
-            }
-            var doc = makeOCRDocumentAttachment(
-                text: combined,
-                sourceFileName: imageItems.first?.fileName,
-                pageCount: imageItems.count
-            )
-            doc.textCoverage = AttachmentTextCoverage(totalPages: imageItems.count, pagesWithText: processedIDs.count,
-                ocrPages: imageItems.count, isTruncated: rawTotalChars > DocumentOCRFormatter.maxOCRCharacters)
-            return (doc, processedIDs)
-        }.value
+        guard !Task.isCancelled else { return (nil, []) }
+        let rawTotalChars = pageTexts.reduce(0) { $0 + $1.count }
+        let combined = DocumentOCRFormatter.combinePages(pageTexts)
+        guard !combined.isEmpty else {
+            return (nil, [])
+        }
+        var doc = makeOCRDocumentAttachment(
+            text: combined,
+            sourceFileName: imageItems.first?.fileName,
+            pageCount: imageItems.count
+        )
+        doc.textCoverage = AttachmentTextCoverage(totalPages: imageItems.count, pagesWithText: processedIDs.count,
+            ocrPages: imageItems.count, isTruncated: rawTotalChars > DocumentOCRFormatter.maxOCRCharacters)
+        return (doc, processedIDs)
     }
 
     private static func normalizedCGImage(from image: UIImage) -> CGImage? {

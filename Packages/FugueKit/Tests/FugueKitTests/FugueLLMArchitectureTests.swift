@@ -4,6 +4,32 @@ import Testing
 @testable import FugueCore
 @testable import FugueLLM
 
+private final class ManualWatchdogClock: Clock {
+    typealias Instant = ContinuousClock.Instant
+    private let instant = Mutex(ContinuousClock.now)
+    let sleeps = AsyncStream<Instant>.makeStream()
+    let cancelledSleeps = AsyncStream<Void>.makeStream()
+    private let ticks = AsyncStream<Void>.makeStream()
+
+    var now: Instant { instant.withLock { $0 } }
+    var minimumResolution: Duration { .nanoseconds(1) }
+
+    func advance(by duration: Duration) {
+        instant.withLock { $0 = $0.advanced(by: duration) }
+        ticks.continuation.yield(())
+    }
+
+    func sleep(until deadline: Instant, tolerance: Duration?) async throws {
+        sleeps.continuation.yield(deadline)
+        var iterator = ticks.stream.makeAsyncIterator()
+        while now < deadline, await iterator.next() != nil {}
+        if Task.isCancelled {
+            cancelledSleeps.continuation.yield(())
+            throw CancellationError()
+        }
+    }
+}
+
 @Suite("FugueLLM Transport & Resilience Architecture")
 struct FugueLLMArchitectureTests {
 
@@ -16,6 +42,17 @@ struct FugueLLMArchitectureTests {
 
     // MARK: - 1. GatewayCapabilityCache
 
+    @Test("Oversized tool arguments cannot become a no-argument invocation")
+    func oversizedToolArguments() throws {
+        let args = ["query": String(repeating: "a", count: 65_536)]
+        let gemini: [String: Any] = ["candidates": [["content": ["parts": [["functionCall": ["name": "lookup", "args": args]]]]]]]
+        let anthropic: [String: Any] = ["content": [["type": "tool_use", "id": "1", "name": "lookup", "input": args]]]
+        let geminiData = try JSONSerialization.data(withJSONObject: gemini)
+        let anthropicData = try JSONSerialization.data(withJSONObject: anthropic)
+        #expect(throws: LLMError.self) { _ = try GeminiAdapter.parseNonStreamingResponse(geminiData) }
+        #expect(throws: LLMError.self) { _ = try AnthropicAdapter.parseNonStreamingResponse(anthropicData) }
+    }
+
     @Test("GatewayCapabilityCache persists negations, expires by TTL, evicts LRU, and supports targeted clear")
     func gatewayCapabilityCacheLifecycle() {
         let (defaults, suite) = makeIsolatedDefaults()
@@ -25,6 +62,8 @@ struct FugueLLMArchitectureTests {
         let cache = GatewayCapabilityCache(defaults: defaults, ttlSeconds: 60, maxEntries: 2)
 
         cache.markUnsupported([.streamOptions, .promptCaching], protocolType: .openAICompatible, baseURL: "https://api.example.com/v1/", modelID: "GPT-4o", now: t0)
+        #expect(!cache.isUnsupported(.streamOptions, protocolType: .openAICompatible, baseURL: "https://api.example.com/v1",
+                                     modelID: "gpt-4o", chatGPTPlan: true, now: t0))
         #expect(cache.isUnsupported(.streamOptions, protocolType: .openAICompatible, baseURL: "https://api.example.com/v1", modelID: "gpt-4o", now: t0.addingTimeInterval(30)))
         #expect(!cache.isUnsupported(.nativeSearch, protocolType: .openAICompatible, baseURL: "https://api.example.com/v1", modelID: "gpt-4o", now: t0.addingTimeInterval(30)))
 
@@ -92,25 +131,38 @@ struct FugueLLMArchitectureTests {
 
     @Test("StreamIdleWatchdog fires on inactivity, resets deadline on touch, and cancels cleanly on stop")
     func streamIdleWatchdogBehavior() async throws {
-        let stopFlag = Mutex(false)
-        let idle = StreamIdleWatchdog(timeoutSeconds: 0.08) {
-            stopFlag.withLock { $0 = true }
+        let clock = ManualWatchdogClock()
+        let start = clock.now
+        let fired = AsyncStream<Void>.makeStream()
+        let active = StreamIdleWatchdog(timeoutSeconds: 10, clock: clock) {
+            fired.continuation.yield(())
         }
-        try await Task.sleep(for: .milliseconds(40))
-        idle.touch()
-        #expect(!idle.didExpire)
-        idle.stop()
-        try await Task.sleep(for: .milliseconds(120))
-        #expect(!idle.didExpire)
-        #expect(!stopFlag.withLock { $0 })
-
-        let fired = Mutex(false)
-        let active = StreamIdleWatchdog(timeoutSeconds: 0.06) {
-            fired.withLock { $0 = true }
-        }
-        try await Task.sleep(for: .milliseconds(180))
+        defer { active.stop() }
+        var sleeps = clock.sleeps.stream.makeAsyncIterator()
+        #expect(await sleeps.next() == start.advanced(by: .seconds(10)))
+        clock.advance(by: .seconds(4))
+        active.touch()
+        clock.advance(by: .seconds(6))
+        #expect(await sleeps.next() == start.advanced(by: .seconds(14)))
+        #expect(!active.didExpire)
+        clock.advance(by: .seconds(4))
+        var callbacks = fired.stream.makeAsyncIterator()
+        #expect(await callbacks.next() != nil)
         #expect(active.didExpire)
-        #expect(fired.withLock { $0 })
+
+        let stopClock = ManualWatchdogClock()
+        let stoppedCallback = Mutex(false)
+        let stopped = StreamIdleWatchdog(timeoutSeconds: 10, clock: stopClock) {
+            stoppedCallback.withLock { $0 = true }
+        }
+        var stoppedSleeps = stopClock.sleeps.stream.makeAsyncIterator()
+        #expect(await stoppedSleeps.next() == stopClock.now.advanced(by: .seconds(10)))
+        stopped.stop()
+        stopClock.advance(by: .seconds(30))
+        var cancelled = stopClock.cancelledSleeps.stream.makeAsyncIterator()
+        #expect(await cancelled.next() != nil)
+        #expect(!stopped.didExpire)
+        #expect(!stoppedCallback.withLock { $0 })
     }
 
     // MARK: - 4. LLMHTTPPolicy
@@ -135,6 +187,10 @@ struct FugueLLMArchitectureTests {
             to: URL(string: "https://api.example.com:9443/v1")
         ))
 
+        #expect(LLMResilienceExecutor.transientRetryDelay(statusCode: 500, retryAfter: nil, message: "temporary") != nil)
+        #expect(LLMResilienceExecutor.transientRetryDelay(statusCode: 408, retryAfter: nil, message: "timeout") != nil)
+        #expect(LLMResilienceExecutor.transientRetryDelay(statusCode: 429, retryAfter: 0.2, message: "insufficient_quota") == nil)
+
         // Retry-After + Request-ID
         let url = try #require(URL(string: "https://api.example.com/v1"))
         let msResp = try #require(HTTPURLResponse(url: url, statusCode: 429, httpVersion: nil, headerFields: ["retry-after-ms": "250", "x-request-id": "req-123"]))
@@ -151,6 +207,16 @@ struct FugueLLMArchitectureTests {
         #expect(req.value(forHTTPHeaderField: "X-Active") == "ok")
         #expect(req.value(forHTTPHeaderField: "X-Disabled") == nil)
         #expect(req.value(forHTTPHeaderField: "X-Empty-Secret") == nil)
+        req.setValue("Bearer bound", forHTTPHeaderField: "Authorization")
+        LLMHTTPPolicy.applyCustomHeaders([
+            CustomHeader(key: "authorization", value: "alternate"),
+            CustomHeader(key: "Content-Length", value: "4"),
+            CustomHeader(key: "invalid name", value: "value"),
+            CustomHeader(key: "X-Invalid-Value", value: "first\nsecond")
+        ], to: &req)
+        #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer bound")
+        #expect(req.value(forHTTPHeaderField: "Content-Length") == nil)
+        #expect(req.value(forHTTPHeaderField: "X-Invalid-Value") == nil)
 
         // Error decoding + secret redaction
         let openAIErr = #"{"error":{"message":"Bad key Bearer sk-secretsecretsecret"}}"#
@@ -387,5 +453,26 @@ struct FugueLLMArchitectureTests {
         #expect(fetchAttempts.withLock { $0 } == ["k1", "k2"])
         #expect(keyRouter.isCooling(key: "k1", protocolType: .openAICompatible, baseURL: "https://api.example.com/v1"))
         #expect(!keyRouter.isCooling(key: "k2", protocolType: .openAICompatible, baseURL: "https://api.example.com/v1"))
+
+        // A key removed while the first catalog request is pending must not be used on retry.
+        let stillApproved = Mutex(true)
+        let attempts = Mutex<[String]>([])
+        let rotatingAdapter = ClosureLLMProtocolAdapter(
+            protocolType: .openAICompatible,
+            streamChat: { _, _, _, _ in AsyncThrowingStream { $0.finish() } },
+            fetchModels: { _, key, _, _ in
+                attempts.withLock { $0.append(key) }
+                stillApproved.withLock { $0 = false }
+                throw LLMError.httpError(429, "fixture")
+            }
+        )
+        let guardedRuntime = LLMTransportRuntime(keyRouter: APIKeyPoolRouter(), adapters: [.openAICompatible: rotatingAdapter])
+        do {
+            _ = try await guardedRuntime.fetchModels(providerName: "Mock", protocolType: .openAICompatible,
+                baseURL: "https://api.example.com/v1", apiKey: "first", apiKeys: ["second"], customHeaders: [],
+                validateBeforeSending: { if !stillApproved.withLock({ $0 }) { throw AppCompliance.RequestChanged() } })
+            Issue.record("Revoked catalog retry was accepted")
+        } catch { }
+        #expect(attempts.withLock { $0 } == ["first"])
     }
 }

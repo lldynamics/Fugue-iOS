@@ -154,7 +154,8 @@ final class PostTurnJobCoordinator {
         providers: [ProviderConfig],
         context: ModelContext,
         expectedUnchangedTitle: String? = nil,
-        automaticApproval: AutoTitleApproval? = nil
+        automaticApproval: AutoTitleApproval? = nil,
+        manualApproval: ManualTitleApproval? = nil
     ) async -> String? {
         await AutoTitleWorker.generateSmartTitle(
             for: conversation,
@@ -162,7 +163,8 @@ final class PostTurnJobCoordinator {
             context: context,
             stream: stream,
             expectedUnchangedTitle: expectedUnchangedTitle,
-            automaticApproval: automaticApproval
+            automaticApproval: automaticApproval,
+            manualApproval: manualApproval
         )
     }
 
@@ -334,7 +336,8 @@ final class PostTurnJobCoordinator {
         in conversation: Conversation,
         providers: [ProviderConfig],
         context: ModelContext?,
-        store: FriendMemoryStore? = nil
+        store: FriendMemoryStore? = nil,
+        manualRecipient: AutomaticAIRecipientPlan.Entry? = nil
     ) async throws -> Bool {
         let store = store ?? friendMemoryStore
         let relevant = FriendMemoryWorker.relevantMessages(subject: subject, in: conversation)
@@ -358,11 +361,16 @@ final class PostTurnJobCoordinator {
                 providers: providers,
                 context: context,
                 store: store,
-                stream: stream
+                stream: stream,
+                manualRecipient: manualRecipient
             )
         }
         activeFriendMemoryTasks[taskKey] = Task { @MainActor in
-            _ = try? await task.value
+            await withTaskCancellationHandler {
+                _ = try? await task.value
+            } onCancel: {
+                task.cancel()
+            }
         }
         refreshBackgroundLease()
         defer {
@@ -373,7 +381,11 @@ final class PostTurnJobCoordinator {
             refreshExtractingFriendKey(subject.friendKey)
             refreshBackgroundLease()
         }
-        return try await task.value
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
     }
 
     // MARK: - Private Lease & Tracking

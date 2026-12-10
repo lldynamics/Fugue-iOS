@@ -5,6 +5,29 @@ import XCTest
 
 @MainActor
 final class ConversationExportSelectionTests: XCTestCase {
+    func testScopedExportDoesNotExposeConversationTitle() throws {
+        let chat = Conversation(title: "Private unselected prompt")
+        let message = ChatMessage(role: .assistant, content: "Selected answer")
+        message.conversation = chat
+        chat.messages = [message]
+        let options = ConversationExporter.Options(messageIDs: [message.id])
+        let markdown = ConversationExporter.makeMarkdown(for: chat, options: options)
+        XCTAssertTrue(markdown.contains("Selected answer"))
+        XCTAssertFalse(markdown.contains("Private unselected prompt"))
+        let url = try ConversationExporter.writeMarkdownFile(for: chat, options: options)
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        XCTAssertFalse(url.lastPathComponent.contains("Private unselected prompt"))
+        XCTAssertTrue(ConversationExporter.makeMarkdown(for: chat).contains("Private unselected prompt"))
+        XCTAssertFalse(ConversationExporter.makeMarkdown(for: chat, options: .init()).contains("Private unselected prompt"))
+        XCTAssertNotEqual(ConversationExporter.exportTitle(chat, selectedIDs: [message.id]), chat.title)
+        chat.setFolderTag("Private folder")
+        for asPDF in [false, true] {
+            let batch = BatchArchiveExporter.makeConversationsMarkdown(conversations: [chat], forPDF: asPDF, options: options)
+            XCTAssertFalse(batch.contains("Private unselected prompt"))
+            XCTAssertFalse(batch.contains("Private folder"))
+            XCTAssertTrue(batch.contains("Selected answer"))
+        }
+    }
     func testSelectedMarkdownPDFAndImageShareTheActiveBranchScope() async throws {
         let schema = Schema(versionedSchema: CurrentSchema.self)
         let container = try ModelContainer(for: schema, configurations: ModelConfiguration(isStoredInMemoryOnly: true))

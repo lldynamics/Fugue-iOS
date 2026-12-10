@@ -56,6 +56,9 @@ enum BackupImportCoordinator {
                     providersAwaitingCredentials: providersAwaitingCredentials,
                     profileScope: profileScope
                 )
+                if isPersistent, case .ignore = tombstonePolicy {
+                    try PendingSyncDeletions.stageRestorations(sidecars.manuallyRestoredItems, in: context)
+                }
                 try BackupPostCommitSidecarApplier.stageDeletionsInTransaction(
                     sidecars,
                     in: context,
@@ -181,10 +184,12 @@ enum BackupImportCoordinator {
         let localMemories = try txContext.fetch(FetchDescriptor<PersonalMemory>())
 
         var mergedTombstones: [SyncTombstoneKey: Date] = [:]
+        var restorations: [SyncTombstoneKey: Date] = [:]
         let enforcingTombstones: Bool
         if case .enforce(let store) = tombstonePolicy {
             enforcingTombstones = true
             mergedTombstones = try store.readableMap()
+            restorations = try store.readableRestorations()
             let cutoff = Date().addingTimeInterval(-SyncTombstoneStore.retentionInterval)
             let incoming = (archive.tombstones ?? []).filter { $0.kind.retainsDeletion(at: $0.deletedAt, cutoff: cutoff) }
             sidecars.incomingTombstones = incoming
@@ -201,6 +206,10 @@ enum BackupImportCoordinator {
         func isBlockedByTombstone(kind: SyncEntityKind, id: UUID, timestamp: Date?) -> Bool {
             guard enforcingTombstones,
                   let deletedAt = mergedTombstones[SyncTombstoneKey(kind: kind, id: id)] else {
+                return false
+            }
+            if let restoredAt = restorations[SyncTombstoneKey(kind: kind, id: id)], restoredAt > deletedAt {
+                clearedTombstones.append(SyncTombstoneKey(kind: kind, id: id))
                 return false
             }
             if let timestamp, timestamp > deletedAt {

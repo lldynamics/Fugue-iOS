@@ -63,11 +63,11 @@ struct BlindCase: Codable, Identifiable, Equatable, Sendable {
     static func merge(_ local: [BlindCase], with incoming: [BlindCase]) -> [BlindCase] {
         guard !incoming.isEmpty else { return local }
         var result = local
-        var indexByID = Dictionary(uniqueKeysWithValues: result.enumerated().map { ($0.element.id, $0.offset) })
+        var indexByID = Dictionary(result.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
         for incomingCase in incoming {
             if let existingIndex = indexByID[incomingCase.id] {
                 var merged = result[existingIndex]
-                var roundIndexByID = Dictionary(uniqueKeysWithValues: merged.rounds.enumerated().map { ($0.element.id, $0.offset) })
+                var roundIndexByID = Dictionary(merged.rounds.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
                 for round in incomingCase.rounds {
                     if let rIdx = roundIndexByID[round.id] {
                         if merged.rounds[rIdx].vote == nil, let vote = round.vote {

@@ -94,6 +94,8 @@ struct GenerationOptions: Equatable, Sendable {
     var omitMemory = false
     var omitKnowledge = false
     var searchQuery: String?
+    var approvedSearchDestination: WebSearchDestination?
+    var searchDestinationWasReviewed = false
     var quotedExcerpt: String?
     var overrideTarget: ResolvedModelTarget?
     var pickedMentions: [PickedGroupMention] = []
@@ -104,6 +106,7 @@ struct GenerationOptions: Equatable, Sendable {
 
 struct ComposerRequestOptions: Equatable {
     var useSearch = false
+    var readsProviderPage = false
     var searchQuery = ""
     var omitMemory = false
     var omitKnowledge = false
@@ -111,8 +114,9 @@ struct ComposerRequestOptions: Equatable {
 
     mutating func setSearch(_ enabled: Bool, draft: String) {
         useSearch = enabled
+        if !enabled { readsProviderPage = false }
         if enabled && searchQuery.isEmpty {
-            searchQuery = String(draft.prefix(400))
+            searchQuery = TavilySearchClient.suggestedManualQuery(draft)
         }
     }
 

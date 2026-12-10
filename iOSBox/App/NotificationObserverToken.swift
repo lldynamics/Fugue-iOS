@@ -5,8 +5,13 @@ import Synchronization
 /// classes can release observers cleanly inside `nonisolated deinit` under Swift 6.
 final class NotificationObserverToken: Sendable {
     private final class TokenBox: @unchecked Sendable {
-        var token: NSObjectProtocol?
-        init(_ token: NSObjectProtocol) { self.token = token }
+        let center: NotificationCenter
+        let token: NSObjectProtocol
+        init(center: NotificationCenter, token: NSObjectProtocol) {
+            self.center = center
+            self.token = token
+        }
+        func remove() { center.removeObserver(token) }
     }
 
     private let state: Mutex<TokenBox?>
@@ -23,7 +28,7 @@ final class NotificationObserverToken: Sendable {
         using handler: @escaping @Sendable (Notification) -> Void
     ) {
         let token = center.addObserver(forName: name, object: object, queue: queue, using: handler)
-        self.state = Mutex(TokenBox(token))
+        self.state = Mutex(TokenBox(center: center, token: token))
     }
 
     func attach(
@@ -33,21 +38,21 @@ final class NotificationObserverToken: Sendable {
         queue: OperationQueue? = nil,
         using handler: @escaping @Sendable (Notification) -> Void
     ) {
-        invalidate()
         let token = center.addObserver(forName: name, object: object, queue: queue, using: handler)
-        state.withLock { box in
-            box = TokenBox(token)
+        let previous = state.withLock { box in
+            let previous = box
+            box = TokenBox(center: center, token: token)
+            return previous
         }
+        previous?.remove()
     }
 
     func invalidate() {
-        let removed = state.withLock { box -> NSObjectProtocol? in
+        let removed = state.withLock { box -> TokenBox? in
             defer { box = nil }
-            return box?.token
+            return box
         }
-        if let removed {
-            NotificationCenter.default.removeObserver(removed)
-        }
+        removed?.remove()
     }
 
     deinit {

@@ -118,12 +118,28 @@ enum RequestLedger {
         let kind: RequestKind
         let records: [RequestRecord]
 
-        var completed: [RequestRecord] { records.filter { $0.status == .succeeded } }
-        var medianFirstOutputMs: Double? { median(completed.compactMap { $0.firstOutputMs.map(Double.init) }) }
-        var medianFirstContentMs: Double? { median(completed.compactMap { $0.firstContentMs.map(Double.init) }) }
-        var medianTPS: Double? { median(completed.compactMap(\.tokensPerSecond)) }
-        var speedSampleCount: Int { completed.compactMap(\.tokensPerSecond).count }
-        var costs: [String: Double] { RequestLedger.costs(records) }
+        let completed: [RequestRecord]
+        let medianFirstOutputMs: Double?
+        let medianFirstContentMs: Double?
+        let medianTPS: Double?
+        let speedSampleCount: Int
+        let costs: [String: Double]
+
+        init(id: String, providerName: String, modelName: String, kind: RequestKind, records: [RequestRecord]) {
+            self.id = id
+            self.providerName = providerName
+            self.modelName = modelName
+            self.kind = kind
+            self.records = records
+            completed = records.filter { $0.status == .succeeded }
+            medianFirstOutputMs = median(completed.compactMap { $0.firstOutputMs.map(Double.init) })
+            medianFirstContentMs = median(completed.compactMap { $0.firstContentMs.map(Double.init) })
+            let speeds = completed.compactMap(\.tokensPerSecond)
+            medianTPS = median(speeds)
+            speedSampleCount = speeds.count
+            costs = RequestLedger.costs(records)
+        }
+
     }
 
     static func groups(_ records: [RequestRecord]) -> [Group] {
@@ -146,10 +162,10 @@ enum RequestLedger {
         return values.count.isMultiple(of: 2) ? (values[mid - 1] + values[mid]) / 2 : values[mid]
     }
 
-    private static func sumByCurrency(_ records: [RequestRecord], amount: (RequestRecord) -> Double?) -> [String: Double] {
+    private static func sumByCurrency(_ records: [RequestRecord], currency: (RequestRecord) -> String?, amount: (RequestRecord) -> Double?) -> [String: Double] {
         var result: [String: Double] = [:]
         for record in records where record.status != .running {
-            if let currency = record.currency, let value = amount(record) {
+            if let currency = currency(record), let value = amount(record) {
                 result[currency, default: 0] += value
             }
         }
@@ -157,11 +173,11 @@ enum RequestLedger {
     }
 
     static func costs(_ records: [RequestRecord]) -> [String: Double] {
-        sumByCurrency(records, amount: \.estimatedCost)
+        sumByCurrency(records, currency: \.chargeCurrency, amount: \.estimatedCost)
     }
 
     static func cacheSavings(_ records: [RequestRecord]) -> [String: Double] {
-        sumByCurrency(records, amount: \.estimatedCacheSavings)
+        sumByCurrency(records, currency: \.currency, amount: \.estimatedCacheSavings)
     }
 
     struct TrendBucket: Identifiable {

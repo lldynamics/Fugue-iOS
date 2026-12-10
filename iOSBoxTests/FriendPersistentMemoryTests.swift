@@ -330,7 +330,7 @@ struct FriendPersistentMemoryTests {
         storeB.deleteEntry(id: e1.id, for: personaSubject, now: Date(timeIntervalSince1970: 2_000))
         _ = storeB.addEntry("最近在研究齐物论", for: personaSubject, now: Date(timeIntervalSince1970: 2_100))
         storeB.removeMemoriesForBook(bookID: bookID, at: Date(timeIntervalSince1970: 2_200))
-        tombstonesB.recordDeletion(kind: .book, id: bookID, at: Date(timeIntervalSince1970: 2_200))
+        try tombstonesB.recordDeletion(kind: .book, id: bookID, at: Date(timeIntervalSince1970: 2_200))
 
         // Sync back from Device B to Device A under .enforce
         let archive2 = try BackupService.makeArchive(

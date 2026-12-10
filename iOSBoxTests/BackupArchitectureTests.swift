@@ -7,6 +7,72 @@ import Testing
 @Suite("Backup Architecture Tests", .serialized)
 @MainActor
 struct BackupArchitectureTests {
+    @Test("Restoring an existing conversation preserves its local context limit")
+    func importedConversationPreservesContextLimit() {
+        let chat = Conversation(title: "Local")
+        chat.contextMessageLimit = 5
+        let local = BackupExportBuilder.snapshot(chat, includeMessages: false)
+        var incoming = local
+        incoming.contextMessageLimit = 0
+        incoming.preserveLocalRecipients(from: local)
+        #expect(incoming.contextMessageLimit == 5)
+    }
+
+    @Test("Import preflight bounds nested message metadata before decoding")
+    func importPreflightBoundsNestedMetadata() throws {
+        func input(_ count: Int) throws -> Data {
+            try JSONSerialization.data(withJSONObject: [
+                "formatVersion": BackupArchive.currentFormatVersion,
+                "conversations": [["messages": [["attachments": [], "assistanceMetadata": [
+                    "fallbackNotices": Array(repeating: "notice", count: count)
+                ]]]]]
+            ])
+        }
+        let decoder = BackupArchiveValidator.makeDecoder()
+        _ = try decoder.decode(BackupJSONImportShape.self, from: input(2))
+        #expect(throws: Error.self) {
+            _ = try decoder.decode(BackupJSONImportShape.self, from: input(2_000))
+        }
+        let manyUnknownFields = Dictionary(uniqueKeysWithValues: (0..<5_000).map { ("ignored-\($0)", 1) })
+        let withUnknownFields = try JSONSerialization.data(withJSONObject: [
+            "formatVersion": BackupArchive.currentFormatVersion,
+            "conversations": [["messages": [["attachments": [], "assistanceMetadata": [
+                "fallbackNotices": ["ok"], "ignored": manyUnknownFields
+            ]]]]]
+        ])
+        _ = try decoder.decode(BackupJSONImportShape.self, from: withUnknownFields)
+    }
+
+    @Test("Import preflight bounds persisted MCP tool denials")
+    func importPreflightBoundsMCPDenials() throws {
+        func input(_ names: [String]) throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["formatVersion": BackupArchive.currentFormatVersion,
+                "conversations": [], "mcpServers": [["disabledToolNames": names, "discoveredTools": []]]])
+        }
+        let decoder = BackupArchiveValidator.makeDecoder()
+        _ = try decoder.decode(BackupJSONImportShape.self, from: input(["read"]))
+        #expect(throws: Error.self) {
+            _ = try decoder.decode(BackupJSONImportShape.self, from: input(Array(repeating: "read", count: 4_097)))
+        }
+        #expect(throws: Error.self) {
+            _ = try decoder.decode(BackupJSONImportShape.self, from: input([String(repeating: "a", count: 129)]))
+        }
+    }
+
+    @Test("Import preflight rejects ambiguous wrappers and conversation arrays")
+    func rejectsAmbiguousImportShapes() throws {
+        let decoder = BackupArchiveValidator.makeDecoder()
+        let ambiguous = Data(#"{"formatVersion":2,"conversations":[],"hotConversations":[]}"#.utf8)
+        #expect(throws: Error.self) { _ = try decoder.decode(BackupJSONImportShape.self, from: ambiguous) }
+        decoder.userInfo[BackupJSONImportShape.shapeKey] = BackupJSONImportShape.Shape.cold
+        #expect(throws: Error.self) { _ = try decoder.decode(BackupJSONImportShape.self, from: ambiguous) }
+        decoder.userInfo[BackupJSONImportShape.shapeKey] = BackupJSONImportShape.Shape.hot
+        #expect(throws: Error.self) { _ = try decoder.decode(BackupJSONImportShape.self, from: ambiguous) }
+        _ = try decoder.decode(BackupJSONImportShape.self, from: Data(#"{"formatVersion":2,"hotConversations":[]}"#.utf8))
+        decoder.userInfo[BackupJSONImportShape.shapeKey] = BackupJSONImportShape.Shape.encrypted
+        let wrappers = Data(#"{"archive":{"formatVersion":8,"conversations":[]},"versionedArchive":{"formatVersion":8,"conversations":[]}}"#.utf8)
+        #expect(throws: Error.self) { _ = try decoder.decode(BackupJSONImportShape.self, from: wrappers) }
+    }
 
     @Test("BackupArchiveValidator enforces portableBaseURL and portableHeader rules")
     func validatorPortableURLAndHeaders() {

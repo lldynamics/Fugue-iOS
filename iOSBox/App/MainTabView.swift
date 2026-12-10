@@ -249,6 +249,7 @@ struct MainTabView: View {
 
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @SceneStorage("iosbox.scene.padSpace") private var scenePadSpaceRaw: String = WorkspaceNavigation.PadSpace.chat.rawValue
     @SceneStorage("iosbox.scene.assistantSection") private var sceneAssistantSectionRaw: String = AssistantListView.WorkshopSection.friends.rawValue
     @SceneStorage("iosbox.scene.detachedBookID") private var sceneDetachedBookIDRaw: String = ""
@@ -259,6 +260,7 @@ struct MainTabView: View {
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
 
     @State private var navigation = WorkspaceNavigation()
+    @State private var modalSettingsDestination: PadSettingsSplitView.Destination = .overview
     @State private var pendingConversationToOpen: Conversation?
     @State private var pendingMessageRouteToOpen: ConversationMessageRoute?
     @State private var showStartupNotice = false
@@ -307,20 +309,44 @@ struct MainTabView: View {
             Group {
                 switch destination {
                 case .workshop:
-                    AssistantListView(
-                        activeSection: $navigation.assistantSection,
-                        onClose: { navigation.closeModal() }
-                    ) { preset in
-                        startChat(with: preset)
+                    if navigation.assistantSection == .books && horizontalSizeClass == .regular {
+                        NavigationStack {
+                            PadBookshelfView()
+                                .toolbar {
+                                    ToolbarItem(placement: .cancellationAction) {
+                                        Button("完成") { navigation.closeModal() }
+                                    }
+                                }
+                        }
+                    } else {
+                        AssistantListView(
+                            activeSection: $navigation.assistantSection,
+                            onClose: { navigation.closeModal() }
+                        ) { preset in
+                            startChat(with: preset)
+                        }
                     }
                 case .settings:
-                    ProviderListView(onClose: { navigation.closeModal() })
+                    if isPad && horizontalSizeClass == .regular {
+                        PadSettingsSplitView(
+                            selection: $modalSettingsDestination,
+                            onClose: { navigation.closeModal() }
+                        )
+                    } else {
+                        ProviderListView(onClose: { navigation.closeModal() })
+                    }
                 case .usage:
                     RequestLedgerView(onClose: { navigation.closeModal() })
                 }
             }
             .environment(navigation)
             .tint(preferences.accentTheme.tintColor)
+            .presentationSizing(.page)
+        }
+        .onChange(of: navigation.activeModal) { _, modal in
+            if modal == .settings {
+                modalSettingsDestination = .overview
+            }
         }
         .onContinueUserActivity(WorkspaceNavigation.openConversationActivityType) { activity in
             handleSceneUserActivity(activity)

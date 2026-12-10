@@ -42,12 +42,26 @@ public enum LLMHTTPPolicy {
         EndpointRedactor.sanitizedAPIKey(raw)
     }
 
+    private static let headerNameBytes = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'*+-.^_`|~".utf8)
+    private static let transportHeaders: Set<String> = [
+        "host", "connection", "content-length", "transfer-encoding", "upgrade",
+        "proxy-authorization", "proxy-connection", "te", "trailer", "keep-alive"
+    ]
+
     public static func applyCustomHeaders(_ headers: [CustomHeader], to urlRequest: inout URLRequest) {
         for header in headers where header.isEnabled {
-            let k = header.key.trimmingCharacters(in: .whitespacesAndNewlines)
-            let v = header.value.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !k.isEmpty && !(header.isSecret && v.isEmpty) {
-                urlRequest.setValue(v, forHTTPHeaderField: k)
+            let name = header.key.trimmingCharacters(in: .whitespaces)
+            let normalized = name.lowercased()
+            guard !name.isEmpty, name.utf8.allSatisfy(headerNameBytes.contains),
+                  !transportHeaders.contains(normalized),
+                  header.value.utf8.allSatisfy({ $0 == 9 || ($0 >= 32 && $0 != 127) }) else { continue }
+            // Some gateways authenticate exclusively with a custom header. Preserve that
+            // mode while preventing an override of the credential bound to this request.
+            if ["authorization", "x-api-key", "x-goog-api-key"].contains(normalized),
+               let bound = urlRequest.value(forHTTPHeaderField: name), !bound.isEmpty { continue }
+            let value = header.value.trimmingCharacters(in: .whitespaces)
+            if !header.isSecret || !value.isEmpty {
+                urlRequest.setValue(value, forHTTPHeaderField: name)
             }
         }
     }

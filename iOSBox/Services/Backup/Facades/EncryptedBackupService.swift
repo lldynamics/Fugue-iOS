@@ -176,6 +176,13 @@ enum EncryptedBackupService {
         )
     }
 
+    @concurrent static func decryptPayloadAsync(data: Data, password: String) async throws -> FullPayload {
+        try Task.checkCancellation()
+        let payload = try decryptPayload(data: data, password: password)
+        try Task.checkCancellation()
+        return payload
+    }
+
     @MainActor
     static func decryptAndApplyAsync(
         data: Data,
@@ -184,9 +191,8 @@ enum EncryptedBackupService {
         knowledgeStore: PresetKnowledgeStore = .shared,
         tombstonePolicy: SyncTombstonePolicy = .ignore
     ) async throws -> ImportSummary {
-        let payload = try await Task.detached(priority: .userInitiated) {
-            try decryptPayload(data: data, password: password)
-        }.value
+        let payload = try await decryptPayloadAsync(data: data, password: password)
+        try Task.checkCancellation()
         return try applyDecryptedPayload(
             payload,
             to: context,

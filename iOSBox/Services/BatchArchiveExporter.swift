@@ -135,7 +135,9 @@ enum BatchArchiveExporter {
         forPDF: Bool = false,
         options: ConversationExporter.Options = .archive
     ) -> String {
-        let sorted = sortedConversations(conversations)
+        let sorted = sortedConversations(conversations).filter { conversation in
+            options.messageIDs == nil || !ConversationExporter.messages(in: conversation, selectedIDs: options.messageIDs).isEmpty
+        }
         let resolvedTitle = nonEmptyTitle(title, fallback: String(localized: "夜奔 · 多会话归档汇总"))
         let formatter = DateFormatter()
         formatter.dateStyle = .medium
@@ -158,17 +160,19 @@ enum BatchArchiveExporter {
         lines.append("## \(String(localized: "目录"))")
         lines.append("")
         for (index, conv) in sorted.enumerated() {
-            let activeCount = ConversationTree.activeMessages(in: conv).filter {
+            let activeCount = ConversationExporter.messages(in: conv, selectedIDs: options.messageIDs).filter {
                 !$0.assistanceMetadata.isContextDivider
                     && (!$0.content.isEmpty || !AttachmentSearchMetadataCache.shared.fileNames(for: $0.id, data: $0.attachmentsData).isEmpty)
             }.count
             var details: [String] = []
-            if let tag = conv.folderTag?.trimmingCharacters(in: .whitespacesAndNewlines), !tag.isEmpty {
+            if options.messageIDs == nil, options.includesAttachmentNames,
+               let tag = conv.folderTag?.trimmingCharacters(in: .whitespacesAndNewlines), !tag.isEmpty {
                 details.append(tag)
             }
             details.append(String(localized: "\(activeCount) 条消息"))
-            details.append(formatter.string(from: conv.updatedAt))
-            lines.append("\(index + 1). \(conv.title)（\(details.joined(separator: " · "))）")
+            if options.messageIDs == nil { details.append(formatter.string(from: conv.updatedAt)) }
+            let safeTitle = ConversationExporter.exportTitle(conv, selectedIDs: options.messageIDs, includesAttachmentNames: options.includesAttachmentNames)
+            lines.append("\(index + 1). \(safeTitle)（\(details.joined(separator: " · "))）")
         }
 
         for (index, conv) in sorted.enumerated() {
@@ -176,7 +180,8 @@ enum BatchArchiveExporter {
             lines.append("---")
             lines.append("")
             let rawMarkdown = ConversationExporter.makeMarkdown(for: conv, options: options, forPDF: forPDF)
-            let markdownWithTitle = forPDF ? "# \(conv.title)\n" + rawMarkdown : rawMarkdown
+            let safeTitle = ConversationExporter.exportTitle(conv, selectedIDs: options.messageIDs, includesAttachmentNames: options.includesAttachmentNames)
+            let markdownWithTitle = forPDF ? "# \(safeTitle)\n" + rawMarkdown : rawMarkdown
             let nested = shiftHeadingsOutsideCodeBlocks(
                 markdownWithTitle,
                 numberingPrefix: "\(index + 1)."
@@ -272,7 +277,7 @@ enum BatchArchiveExporter {
     ) {
         for entry in entries {
             lines.append("")
-            lines.append("### \(entry.conversationTitle)")
+            lines.append("### \(String(localized: "对话"))")
             lines.append("")
             lines.append("*\(entry.speaker) · \(formatter.string(from: entry.createdAt))*")
             lines.append("")

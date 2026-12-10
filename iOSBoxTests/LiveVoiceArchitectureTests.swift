@@ -1,4 +1,6 @@
+import AVFAudio
 import Foundation
+import FugueLLM
 import Observation
 import SwiftData
 import XCTest
@@ -19,6 +21,18 @@ private final class ArchLockedFlag: @unchecked Sendable {
         defer { lock.unlock() }
         return value
     }
+}
+
+private actor ArchPermissionGate {
+    private(set) var started = false
+    private var released = false
+    private var continuation: CheckedContinuation<Bool, Never>?
+    func request() async -> Bool {
+        started = true
+        if released { return true }
+        return await withCheckedContinuation { continuation = $0 }
+    }
+    func release() { released = true; continuation?.resume(returning: true); continuation = nil }
 }
 
 private final class ArchToolGate: @unchecked Sendable {
@@ -182,6 +196,36 @@ final class LiveVoiceArchitectureTests: XCTestCase {
         XCTAssertTrue(condition())
     }
 
+    func testRouteChangeKeepsHeardPrefixAndNewItemUsesFreshClock() {
+        final class Output: LiveVoicePlaybackOutput {
+            var rendered: AVAudioFramePosition = 0
+            func beginPlaybackItem() {}
+            func finishEnqueuingPlayback() {}
+            func enqueuePCM24kMonoInt16(_ data: Data) -> Int { data.count / 2 }
+            func playedFrames() -> AVAudioFramePosition { rendered }
+            func stopAndDiscardPlayback(resumePlayer: Bool) { rendered = 0 }
+        }
+        let output = Output()
+        let tracker = LiveVoicePlaybackTracker()
+        let meters = LiveVoiceAudioMeters()
+        let state = LiveVoiceCallState()
+        let transcript = LiveVoiceTranscriptStore()
+        let second = Data(repeating: 0, count: 48_000)
+        tracker.enqueueAudio(itemID: "previous", contentIndex: 0, pcmData: second, pipeline: output, meters: meters)
+        tracker.finishItem("previous", pipeline: output, meters: meters)
+        output.rendered = 12_000
+        let cut = tracker.interrupt(pipeline: output, adapter: OpenAIRealtimeVoiceAdapter(), transcript: transcript,
+                                    meters: meters, state: state, markTranscriptInterrupted: true, resumePlayer: false)
+        XCTAssertEqual(cut?["audio_end_ms"] as? Int, 500)
+        tracker.enqueueAudio(itemID: "next", contentIndex: 0, pcmData: second, pipeline: output, meters: meters)
+        tracker.finishItem("next", pipeline: output, meters: meters)
+        output.rendered = 24_000
+        XCTAssertTrue(tracker.finishedPlayingItem(pipeline: output))
+        XCTAssertNil(tracker.interrupt(pipeline: output, adapter: OpenAIRealtimeVoiceAdapter(), transcript: transcript,
+                                       meters: meters, state: state, markTranscriptInterrupted: true))
+        XCTAssertEqual(state.interruptedPlaybackCount, 1)
+    }
+
     // MARK: - 1. LiveVoicePhase Lifecycle & Re-entry Guard
 
     func testLiveVoicePhaseTransitionsAndReentryGuard() async throws {
@@ -191,10 +235,10 @@ final class LiveVoiceArchitectureTests: XCTestCase {
         let mic = AsyncStream<Data>.makeStream()
         let sockets = [ArchSocketSpy(), ArchSocketSpy()]
         var socketIndex = 0
-        let runtime = LiveVoiceRuntime(pcmInput: mic.stream) { _, _ in
+        let runtime = LiveVoiceRuntime(pcmInput: mic.stream, makeSocket: { _, _ in
             defer { socketIndex += 1 }
             return sockets[min(socketIndex, sockets.count - 1)]
-        }
+        })
         defer { mic.continuation.finish(); runtime.stop() }
 
         XCTAssertEqual(runtime.state.phase, .idle)
@@ -235,6 +279,50 @@ final class LiveVoiceArchitectureTests: XCTestCase {
         try? sockets[0].deliver(["type": "response.output_audio_transcript.done", "item_id": "stale", "transcript": "Ignored"])
         try await Task.sleep(for: .milliseconds(25))
         XCTAssertTrue(runtime.transcript.lines.isEmpty)
+    }
+
+    func testRevokedLiveVoiceCredentialStopsSubsequentAudio() async throws {
+        let (provider, cleanup) = makeOpenAIProvider()
+        defer { cleanup() }
+        let mic = AsyncStream<Data>.makeStream()
+        let socket = ArchSocketSpy()
+        let runtime = LiveVoiceRuntime(pcmInput: mic.stream, makeSocket: { _, _ in socket })
+        defer { mic.continuation.finish(); runtime.stop() }
+        let approval = LiveVoicePolicy.microphoneApproval(provider: provider, model: "gpt-realtime", coaching: false)
+        await runtime.start(provider: provider, model: "gpt-realtime", approval: approval, tapToTalk: false)
+        try socket.deliver(["type": "session.updated"])
+        try await waitUntil { runtime.state.isReadyForSpeech }
+        mic.continuation.yield(Data(repeating: 1, count: 960))
+        try await waitUntil { socket.sentEvents.contains { $0["type"] as? String == "input_audio_buffer.append" } }
+        let before = socket.sentEvents.filter { $0["type"] as? String == "input_audio_buffer.append" }.count
+        let originalKey = provider.apiKey
+        KeychainService.shared.deleteAPIKey(for: provider.credentialID)
+        XCTAssertTrue(KeychainService.shared.saveAPIKey(originalKey, for: provider.credentialID))
+        mic.continuation.yield(Data(repeating: 2, count: 960))
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(socket.sentEvents.filter { $0["type"] as? String == "input_audio_buffer.append" }.count, before)
+        XCTAssertTrue(socket.closed)
+    }
+
+    func testCredentialRevocationDuringMicrophonePermissionDoesNotStartCall() async throws {
+        let (provider, cleanup) = makeOpenAIProvider()
+        defer { cleanup() }
+        let gate = ArchPermissionGate()
+        let socket = ArchSocketSpy()
+        let runtime = LiveVoiceRuntime(requestMicrophone: { await gate.request() }, makeSocket: { _, _ in socket })
+        let approval = LiveVoicePolicy.microphoneApproval(provider: provider, model: "gpt-realtime", coaching: false)
+        let task = Task { @MainActor in await runtime.start(provider: provider, model: "gpt-realtime", approval: approval) }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !(await gate.started) && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        let started = await gate.started
+        let key = provider.apiKey
+        KeychainService.shared.deleteAPIKey(for: provider.credentialID)
+        XCTAssertTrue(KeychainService.shared.saveAPIKey(key, for: provider.credentialID))
+        await gate.release()
+        await task.value
+        XCTAssertTrue(started)
+        XCTAssertFalse(runtime.state.isRunning)
+        XCTAssertTrue(socket.sentEvents.isEmpty)
     }
 
     // MARK: - 2. 50Hz Audio Meters Observation Isolation
@@ -331,7 +419,7 @@ final class LiveVoiceArchitectureTests: XCTestCase {
 
         let mic = AsyncStream<Data>.makeStream()
         let socket = ArchSocketSpy()
-        let runtime = LiveVoiceRuntime(pcmInput: mic.stream) { _, _ in socket }
+        let runtime = LiveVoiceRuntime(pcmInput: mic.stream, makeSocket: { _, _ in socket })
         defer { mic.continuation.finish(); runtime.stop() }
 
         let gate = ArchToolGate()
@@ -367,7 +455,12 @@ final class LiveVoiceArchitectureTests: XCTestCase {
         XCTAssertEqual(runtime.state.activeToolCallLabel, LiveVoiceMultimodalDispatcher.defaultToolDisplayLabel(for: "propose_memory"))
 
         gate.resolve(callID: "call-2", label: "提议保存记忆", outputJSON: #"{"status":"ok"}"#)
-        try await waitUntil { runtime.state.executedToolCallCount == 1 }
+        try await waitUntil {
+            socket.sentEvents.contains { event in
+                (event["item"] as? [String: Any])?["call_id"] as? String == "call-2"
+            }
+        }
+        XCTAssertEqual(runtime.state.executedToolCallCount, 2, "Cancelled calls still consume quota")
         XCTAssertNil(runtime.state.activeToolCallLabel)
 
         // Exhaust limit up to 24 and verify 25th tool call does not invoke toolHandler and returns error JSON.
@@ -390,6 +483,32 @@ final class LiveVoiceArchitectureTests: XCTestCase {
         XCTAssertTrue(output.contains("Tool call limit reached"))
     }
 
+    func testVoiceToolResultIsDiscardedWhenBookAuthorizationChanges() async throws {
+        let (provider, cleanup) = makeOpenAIProvider()
+        defer { cleanup() }
+        let mic = AsyncStream<Data>.makeStream()
+        let socket = ArchSocketSpy()
+        let runtime = LiveVoiceRuntime(pcmInput: mic.stream, makeSocket: { _, _ in socket })
+        defer { mic.continuation.finish(); runtime.stop() }
+        let gate = ArchToolGate()
+        let authorized = ArchLockedFlag()
+        authorized.set(true)
+        runtime.isToolResultAuthorized = { name in name != "search_documents" || authorized.get() }
+        runtime.toolHandler = { callID, _, _ in await gate.wait(callID: callID) }
+        let approval = LiveVoicePolicy.microphoneApproval(provider: provider, model: "gpt-realtime", coaching: false)
+        await runtime.start(provider: provider, model: "gpt-realtime", approval: approval, tapToTalk: true)
+        try socket.deliver(["type": "session.updated"])
+        mic.continuation.yield(Data(repeating: 1, count: 960))
+        try await waitUntil { runtime.state.isReadyForSpeech }
+        try socket.deliver(["type": "response.function_call_arguments.done", "call_id": "book-call",
+                            "name": "search_documents", "arguments": #"{"query":"fixture"}"#])
+        await gate.waitUntilStarted("book-call")
+        authorized.set(false)
+        gate.resolve(callID: "book-call", label: "Book", outputJSON: #"{"excerpt":"private"}"#)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertFalse(socket.sentEvents.contains { ($0["item"] as? [String: Any])?["call_id"] as? String == "book-call" })
+    }
+
     // MARK: - 5. LiveVoiceRegistry Weak Cleanup & Privacy Lock Shutdown
 
     @inline(never)
@@ -401,6 +520,32 @@ final class LiveVoiceArchitectureTests: XCTestCase {
         }
     }
 
+    func testDroppingAnActiveRuntimeStopsCaptureAndClosesItsSocket() async throws {
+        let (provider, cleanup) = makeOpenAIProvider()
+        defer { cleanup() }
+        let mic = AsyncStream<Data>.makeStream()
+        defer { mic.continuation.finish() }
+        let socket = ArchSocketSpy()
+        var runtime: LiveVoiceRuntime? = LiveVoiceRuntime(pcmInput: mic.stream, makeSocket: { _, _ in socket })
+        let state = try XCTUnwrap(runtime?.state)
+        let captureStopped: @MainActor @Sendable () -> Bool = { [weak turns = runtime?.turns] in
+            state.phase == .ended && turns == nil && socket.closed
+        }
+        let captured = ArchLockedFlag()
+        runtime?.observeMicrophone = { _ in captured.set() }
+        let approval = LiveVoicePolicy.microphoneApproval(provider: provider, model: "gpt-realtime", coaching: false)
+        await runtime?.start(provider: provider, model: "gpt-realtime", approval: approval)
+        try socket.deliver(["type": "session.updated"])
+        try await waitUntil { state.isReadyForSpeech }
+        mic.continuation.yield(Data(repeating: 1, count: 960))
+        try await waitUntil { captured.get() }
+        runtime = nil
+        try await waitUntil(captureStopped)
+        guard case .terminated = mic.continuation.yield(Data(repeating: 1, count: 960)) else {
+            return XCTFail("The capture stream still accepts microphone input")
+        }
+    }
+
     func testLiveVoiceRegistryPrivacyLockAndWeakCleanup() async throws {
         let (provider, cleanup) = makeOpenAIProvider()
         defer { cleanup() }
@@ -408,7 +553,7 @@ final class LiveVoiceArchitectureTests: XCTestCase {
         let registry = LiveVoiceRegistry()
         let mic = AsyncStream<Data>.makeStream()
         let socket = ArchSocketSpy()
-        let activeRuntime = LiveVoiceRuntime(pcmInput: mic.stream, registry: registry) { _, _ in socket }
+        let activeRuntime = LiveVoiceRuntime(pcmInput: mic.stream, registry: registry, makeSocket: { _, _ in socket })
         defer { mic.continuation.finish(); activeRuntime.stop() }
 
         let approval = LiveVoicePolicy.microphoneApproval(provider: provider, model: "gpt-realtime", coaching: false)

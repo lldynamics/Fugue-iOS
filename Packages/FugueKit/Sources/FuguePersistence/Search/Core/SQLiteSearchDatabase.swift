@@ -340,6 +340,12 @@ final class SQLiteSearchDatabase {
         return base == SQLITE_CORRUPT || base == SQLITE_NOTADB
     }
 
+    func stepRow(_ handle: OpaquePointer, _ statement: OpaquePointer) throws -> Bool {
+        let result = sqlite3_step(statement)
+        try checkStepTerminal(handle, result)
+        return result == SQLITE_ROW
+    }
+
     func checkStepTerminal(_ handle: OpaquePointer, _ rc: Int32) throws {
         guard rc != SQLITE_DONE && rc != SQLITE_ROW else { return }
         let message = lastErrorMessage(handle)

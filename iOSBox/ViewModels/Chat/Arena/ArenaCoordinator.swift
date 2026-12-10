@@ -26,7 +26,7 @@ final class ArenaCoordinator {
         providers: [ProviderConfig],
         context: ModelContext
     ) {
-        guard !sessionStore.isGenerating(in: conversation.id),
+        guard !sessionStore.isGenerating(in: conversation.id), !mutator.hasUnsavedTurn(in: conversation.id),
               PersistenceController.canCommitUserData(in: context),
               assistantMessage.role == .assistant,
               assistantMessage.comparisonGroupID == nil,
@@ -72,11 +72,13 @@ final class ArenaCoordinator {
         )
         secondReply.assistanceMetadata.memoryCount = memoryInfo.count
 
-        let slot = StreamSlot(
+        var slot = StreamSlot(
             message: secondReply, candidates: [resolvedSecond], kind: .answer,
             systemPromptOverride: memoryInfo.systemPrompt,
             bookTurn: conversation.activeBookFriend.map { BookTurn(friend: $0, question: topic) }
         )
+        slot.validateMemory = PromptAssembler.memoryValidator(conversation: conversation, omitMemory: meta.omittedMemory,
+            selectedIDs: meta.selectedMemoryIDs, topic: topic, expected: memoryInfo, context: context)
         launchSlot(slot, history: historySnapshot, in: conversation, providers: providers, context: context)
     }
 
@@ -88,6 +90,7 @@ final class ArenaCoordinator {
         context: ModelContext
     ) -> SynthesisOutcome {
         guard !sessionStore.isGenerating(in: conversation.id) else { return .busy }
+        guard !mutator.hasUnsavedTurn(in: conversation.id) else { return .unsavedTurn }
         guard PersistenceController.canCommitUserData(in: context) else { return .unavailableModel }
         guard let resolvedJudge = AssistancePolicy.resolve(target, providers: providers) else {
             return .unavailableModel

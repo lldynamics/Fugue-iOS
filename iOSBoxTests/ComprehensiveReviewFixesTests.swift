@@ -8,7 +8,7 @@ import XCTest
 private final class MockSSEProtocol: URLProtocol {
     typealias Handler = @Sendable (URLRequest) -> (Int, [String: String], Data)
     private static let lock = NSLock()
-    private static var handlers: [String: Handler] = [:]
+    nonisolated(unsafe) private static var handlers: [String: Handler] = [:]
 
     static func register(host: String, handler: @escaping Handler) {
         lock.lock()
@@ -396,7 +396,7 @@ final class ComprehensiveReviewFixesTests: XCTestCase {
 
     // MARK: - 6. Engine Fallback, Webpage Approval Gate, Quiz Index & Pricing Token Boundaries
 
-    func testPrimaryDisabledFallbackWebpageApprovalQuizIndexAndPricingBoundaries() async throws {
+    func testPrimaryDisabledFallbackRejectsRetiredWebpageTools() async throws {
         let db = try makeInMemoryContainer()
         let ctx = db.mainContext
 
@@ -487,12 +487,13 @@ final class ComprehensiveReviewFixesTests: XCTestCase {
         }
         let assistantReply = try XCTUnwrap(chat.sortedMessages.last { $0.role == .assistant })
         XCTAssertEqual(assistantReply.modelID, "live-backup")
-        XCTAssertTrue(assistantReply.content.contains("live-backup"))
+        XCTAssertEqual(roundBox.withLock { $0 }, 1, "The enabled fallback is invoked, but cannot continue with an unadvertised tool")
+        XCTAssertEqual(assistantReply.errorMessage, String(localized: "模型请求了本轮未启用的工具，已停止处理。"))
 
         let gatedURLs = approvalCounter.withLock { $0 }
         XCTAssertEqual(assistantReply.assistanceMetadata.search?.sources.first?.url, reference.url)
-        XCTAssertEqual(gatedURLs.map(\.absoluteString), ["https://reading.example.com/notes", reference.url.absoluteString])
-        XCTAssertEqual(assistantReply.assistanceMetadata.toolCalls.map(\.succeeded), [true, false, false])
+        XCTAssertTrue(gatedURLs.isEmpty, "Retired tool calls must not prompt or fetch")
+        XCTAssertTrue(assistantReply.assistanceMetadata.toolCalls.isEmpty, "Unadvertised tools are rejected before execution")
 
         // 6c. ModelPricingCatalog token boundaries prevent `mistral-nemo3` / `o3-pro` from matching `o3`
         XCTAssertEqual(ModelPricingCatalog.match(modelID: "o3")?.id, "o3")
@@ -500,5 +501,88 @@ final class ComprehensiveReviewFixesTests: XCTestCase {
         XCTAssertEqual(ModelPricingCatalog.match(modelID: "o3-mini")?.id, "o4-mini")
         XCTAssertNil(ModelPricingCatalog.match(modelID: "mistral-nemo3"))
         XCTAssertNil(ModelPricingCatalog.match(modelID: "o3-pro"))
+    }
+}
+
+@MainActor
+final class ProviderPageReadingTests: XCTestCase {
+    func testLinkOnlyBrowserDraftKeepsPublicArticlePath() throws {
+        let entry = try SharedDraftEntry(input: ReadingInput(),
+                                         link: "https://example.com/article#section",
+                                         question: "Summarize")
+        XCTAssertEqual(entry.text, "Summarize\n\nhttps://example.com/article")
+        XCTAssertEqual(TavilySearchClient.suggestedManualQuery(entry.text), "https://example.com/article")
+        let privateLink = try SharedDraftEntry(input: ReadingInput(),
+                                              link: "https://example.com/article?token=private#section",
+                                              question: "Summarize")
+        XCTAssertFalse(privateLink.text.contains("token=private"))
+        XCTAssertFalse(privateLink.text.split(whereSeparator: \.isNewline).contains { TavilySearchClient.explicitPageURL(String($0)) != nil })
+        XCTAssertFalse(TavilySearchClient.validManualQuery("https://127.0.0.1/article"))
+    }
+
+    func testRetiredClientReaderNotAdvertised() {
+        XCTAssertFalse(AgentToolRunner.definitions(hasTavilyKey: true).contains { $0.name == "read_webpage" })
+    }
+
+    func testRetiredClientReaderCannotFetchOrPrompt() async {
+        let staleCall = LLMToolCall(id: "old-reader", name: "read_webpage",
+                                    argumentsJSON: #"{"url":"https://example.com/article"}"#)
+        let result = await AgentToolRunner.execute(
+            staleCall,
+            searchHandler: { _ in XCTFail("Retired reader invoked search"); throw SearchError.noResults },
+            webpageHandler: { _ in XCTFail("Retired reader attempted a direct fetch"); throw SearchError.noResults },
+            webpageApproval: { _ in XCTFail("Retired reader requested approval"); return .deny }
+        )
+        XCTAssertFalse(result.record.succeeded)
+        XCTAssertNil(result.searchEvidence)
+    }
+
+    func testManualPageTargetsTavilyEvenWhenSearchUsesASeparateProvider() throws {
+        let id = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: id))
+        defer { defaults.removePersistentDomain(forName: id) }
+        defaults.set(WebSearchEngine.exa.rawValue, forKey: WebSearchClient.activeEngineDefaultsKey)
+        XCTAssertEqual(WebSearchClient.manualDestination(query: "ordinary keywords", defaults: defaults)?.engine, .exa)
+        let source = try XCTUnwrap(URL(string: "https://example.com/article?id=42#ignored"))
+        let recipient = WebSearchClient.manualDestination(query: source.absoluteString, defaults: defaults)
+        let request = try TavilySearchClient.extractRequest(url: source, apiKey: "synthetic-not-a-secret")
+        XCTAssertEqual(recipient?.engine, .tavily)
+        XCTAssertEqual(recipient?.endpoint, request.url)
+        XCTAssertEqual(request.url?.host, "api.tavily.com")
+        XCTAssertEqual(request.url?.path, "/extract")
+        XCTAssertEqual(request.httpMethod, "POST")
+        let body = try XCTUnwrap(request.httpBody)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertEqual(object["urls"] as? [String], ["https://example.com/article?id=42"])
+        XCTAssertThrowsError(try TavilySearchClient.extractRequest(url: source, apiKey: ""))
+    }
+
+    func testRedirectedOrUnavailablePageCannotBeSubstituted() throws {
+        let source = try XCTUnwrap(URL(string: "https://example.com/article"))
+        let redirected = Data(#"{"results":[{"url":"https://example.com/login","raw_content":"Login"}]}"#.utf8)
+        let unavailable = Data(#"{"results":[],"failed_results":[{"url":"https://example.com/article"}]}"#.utf8)
+        for data in [redirected, unavailable] {
+            XCTAssertThrowsError(try TavilySearchClient.decodeExtract(data, requestedURL: source)) { error in
+                guard case SearchError.noPageText = error else { return XCTFail("Unexpected error: \(error)") }
+            }
+        }
+    }
+
+    func testExtractRequiresMatchingSourceAndBoundsText() throws {
+        let requested = try XCTUnwrap(URL(string: "https://example.com/article?part=2#fragment"))
+        let body = try JSONSerialization.data(withJSONObject: [
+            "results": [
+                ["url": "https://example.com/article?part=1", "raw_content": "Wrong source"],
+                ["url": "https://example.com/article?part=2", "raw_content": String(repeating: "a", count: 12_100)]
+            ]
+        ])
+        let evidence = try TavilySearchClient.decodeExtract(body, requestedURL: requested)
+        XCTAssertEqual(evidence.sources.count, 1)
+        XCTAssertEqual(evidence.sources.first?.url.query, "part=2")
+        XCTAssertTrue(evidence.sources.first?.snippet.hasSuffix("（正文已截断）") == true)
+
+        let missing = try XCTUnwrap(URL(string: "https://example.com/other"))
+        XCTAssertThrowsError(try TavilySearchClient.decodeExtract(body, requestedURL: missing))
+        XCTAssertThrowsError(try TavilySearchClient.decodeExtract(Data(#"{"results":[],"failed_results":[{"url":"https://example.com/article?part=2"}]}"#.utf8), requestedURL: requested))
     }
 }

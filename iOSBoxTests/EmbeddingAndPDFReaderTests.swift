@@ -1,4 +1,5 @@
 import Foundation
+import os
 import FugueCore
 import FugueLLM
 import PDFKit
@@ -36,7 +37,7 @@ struct EmbeddingAndPDFReaderTests {
                     }
                     return [0.0, 0.0, 1.0]
                 }
-            }
+            }, consentValidator: {}
         )
 
         let bookID = UUID()
@@ -65,6 +66,43 @@ struct EmbeddingAndPDFReaderTests {
         let second = try await search.retrieve(from: docs, query: "量子纠缠实验", maxPassages: 1, semantic: true, embeddingTarget: target)
         #expect(second.passages.first?.sectionTitle == "物理")
         #expect(callCounter.value == afterFirstCount + 1)
+    }
+
+    @Test("Local-network embedding requests recheck consent between batches")
+    func embeddingConsentRevocation() async throws {
+        let target = ResolvedEmbeddingTarget(providerID: UUID(), providerName: "Fixture", protocolType: .openAICompatible,
+            baseURL: "https://192.168.1.10/v1", apiKey: "", customHeaders: [], modelID: "test", consentRevision: "first")
+        let consent = OSAllocatedUnfairLock(initialState: (allowed: true, revision: "first"))
+        let calls = CounterBox()
+        let executor = KnowledgeEmbeddingConfig.liveEmbeddingExecutor(targetValidator: { $0.providerID == target.providerID },
+            embedder: { request in calls.increment(request.inputs.count); return request.inputs.map { _ in [1] } },
+            consentValidator: { if !consent.withLock({ $0.allowed }) { throw AppCompliance.ConsentRequired() } },
+            currentConsentRevision: { consent.withLock { $0.revision } })
+        _ = try await executor(["first"], target)
+        consent.withLock { $0.allowed = false; $0.revision = "second" }
+        do {
+            _ = try await executor(["later"], target)
+            Issue.record("A later batch must not be sent after consent is withdrawn")
+        } catch is AppCompliance.ConsentRequired { }
+        consent.withLock { $0.allowed = true }
+        do {
+            _ = try await executor(["old operation after regrant"], target)
+            Issue.record("A new grant must not revive an operation started before revocation")
+        } catch { }
+        #expect(calls.value == 1)
+        var newlyApproved = target
+        newlyApproved.consentRevision = "second"
+        _ = try await executor(["new operation"], newlyApproved)
+        #expect(calls.value == 2)
+
+        let suite = "embedding-consent-revision-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        AppCompliance.setAcceptedAIDisclosure(true, defaults: defaults)
+        let oldRevision = AppCompliance.consentRevision(defaults: defaults)
+        AppCompliance.setAcceptedAIDisclosure(false, defaults: defaults)
+        AppCompliance.setAcceptedAIDisclosure(true, defaults: defaults)
+        #expect(AppCompliance.consentRevision(defaults: defaults) != oldRevision)
     }
 
     @Test("An encrypted backup restores the original PDF bytes into an empty library")

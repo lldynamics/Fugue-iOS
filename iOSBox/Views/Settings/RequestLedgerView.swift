@@ -12,7 +12,7 @@ private struct RequestLedgerRecordsProvider<Content: View>: View {
     init(
         period: LedgerPeriod,
         referenceDate: Date,
-        now: Date = Date(),
+        now: Date,
         @ViewBuilder content: @escaping ([RequestRecord], [RequestRecord]) -> Content
     ) {
         self.content = content
@@ -58,6 +58,7 @@ struct RequestLedgerView: View {
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
     @State private var period: LedgerPeriod = .month
     @State private var referenceDate = Date()
+    @State private var currentMonthAnchor = Date()
     @State private var providerID: UUID?
     @State private var modelID: String?
     @State private var visibleLimit = 50
@@ -182,8 +183,14 @@ struct RequestLedgerView: View {
     }
 
     var body: some View {
-        RequestLedgerRecordsProvider(period: period, referenceDate: referenceDate) { records, currentMonthModelRecords in
+        RequestLedgerRecordsProvider(period: period, referenceDate: referenceDate, now: currentMonthAnchor) { records, currentMonthModelRecords in
             ledgerContent(records: records, currentMonthModelRecords: currentMonthModelRecords)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+            currentMonthAnchor = Date()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            if !Calendar.current.isDate(currentMonthAnchor, equalTo: Date(), toGranularity: .month) { currentMonthAnchor = Date() }
         }
     }
 
@@ -191,10 +198,12 @@ struct RequestLedgerView: View {
     private func ledgerContent(records: [RequestRecord], currentMonthModelRecords: [RequestRecord]) -> some View {
         let rows = filteredRecords(in: records)
         let modelRows = rows.filter { $0.kind != .webSearch }
-        let totalPrompt = rows.compactMap { LLMUsage.valid($0.promptTokens) }.reduce(0, LLMUsage.saturatedSum)
-        let totalCompletion = rows.compactMap { LLMUsage.valid($0.completionTokens) }.reduce(0, LLMUsage.saturatedSum)
-        let totalCached = rows.compactMap { LLMUsage.valid($0.cachedTokens) }.reduce(0, LLMUsage.saturatedSum)
-        let succeededCount = rows.filter { $0.status == .succeeded }.count
+        let usage = rows.reduce(into: (prompt: 0, completion: 0, cached: 0, succeeded: 0)) { summary, row in
+            summary.prompt = LLMUsage.saturatedSum(summary.prompt, LLMUsage.valid(row.promptTokens) ?? 0)
+            summary.completion = LLMUsage.saturatedSum(summary.completion, LLMUsage.valid(row.completionTokens) ?? 0)
+            summary.cached = LLMUsage.saturatedSum(summary.cached, LLMUsage.valid(row.cachedTokens) ?? 0)
+            if row.status == .succeeded { summary.succeeded += 1 }
+        }
         let totals = RequestLedger.costs(modelRows)
         let savings = RequestLedger.cacheSavings(modelRows)
         let unpricedCount = modelRows.filter(isUnpricedCompletedModelRecord).count
@@ -260,14 +269,14 @@ struct RequestLedgerView: View {
                         )
                         DSMetricTile(
                             title: String(localized: "请求次数"), value: "\(rows.count)",
-                            detail: String(localized: "完整 \(succeededCount)")
+                            detail: String(localized: "完整 \(usage.succeeded)")
                         )
                         if !rows.isEmpty {
                             DSMetricTile(title: String(localized: "中位速率"), value: speedText,
                                          detail: speedDetail, valueTint: theme.readableText)
                             DSMetricTile(title: String(localized: "已知 Token"),
-                                         value: compactTokenText(LLMUsage.saturatedSum(totalPrompt, totalCompletion)),
-                                         detail: totalCached > 0 ? String(localized: "缓存命中 \(compactTokenText(totalCached))") : nil)
+                                         value: compactTokenText(LLMUsage.saturatedSum(usage.prompt, usage.completion)),
+                                         detail: usage.cached > 0 ? String(localized: "缓存命中 \(compactTokenText(usage.cached))") : nil)
                         }
                     }
                     .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
@@ -344,10 +353,10 @@ struct RequestLedgerView: View {
                             .padding(.vertical, DS.Spacing.xxs)
                         }
 
-                        LabeledContent("已知输入 Token", value: formattedTokenCount(totalPrompt))
-                        LabeledContent("已知输出 Token", value: formattedTokenCount(totalCompletion))
-                        if totalCached > 0 {
-                            LabeledContent("缓存命中 Token", value: formattedTokenCount(totalCached))
+                        LabeledContent("已知输入 Token", value: formattedTokenCount(usage.prompt))
+                        LabeledContent("已知输出 Token", value: formattedTokenCount(usage.completion))
+                        if usage.cached > 0 {
+                            LabeledContent("缓存命中 Token", value: formattedTokenCount(usage.cached))
                         }
                         let searchCount = rows.count - modelRows.count
                         if searchCount > 0 { Text("含联网搜索 \(searchCount) 次；搜索费用另计。").font(.caption).foregroundStyle(.secondary) }
@@ -476,7 +485,7 @@ struct RequestLedgerView: View {
                                     HStack {
                                         Text(record.modelDisplayName).lineLimit(1)
                                         Spacer()
-                                        if let cost = record.estimatedCost, let currency = record.currency {
+                                        if let cost = record.estimatedCost, let currency = record.chargeCurrency {
                                             Text(RequestLedger.costText(cost, currency: currency))
                                                 .font(.caption2.monospacedDigit())
                                                 .foregroundStyle(.secondary)
@@ -739,7 +748,7 @@ struct RequestRecordDetailView: View {
             if record.kind == .webSearch {
                 Section("搜索调用") {
                     metric("总耗时", value: record.durationMs)
-                    Text("搜索不使用模型 Token 计价，费用请以 Tavily 账单为准。成功结果的来源与返回额度保存在对应回答中。")
+                    Text("搜索不使用模型 Token 计价，费用请以所选搜索服务商的账单为准。成功结果的来源与返回额度保存在对应回答中。")
                 }
             } else {
                 Section("耗时与用量") {
@@ -776,10 +785,10 @@ struct RequestRecordDetailView: View {
                     if let cacheWritePrice = record.cacheWritePricePerMillion {
                         LabeledContent("每百万缓存写入单价", value: cacheWritePrice.formatted())
                     }
-                    if let cost = record.estimatedCost, let currency = record.currency {
+                    if let cost = record.estimatedCost, let currency = record.chargeCurrency {
                         LabeledContent("预估费用", value: RequestLedger.costText(cost, currency: currency))
-                        if let saved = record.estimatedCacheSavings {
-                            LabeledContent("缓存已节省", value: RequestLedger.costText(saved, currency: currency))
+                        if let saved = record.estimatedCacheSavings, let priceCurrency = record.currency {
+                            LabeledContent("缓存已节省", value: RequestLedger.costText(saved, currency: priceCurrency))
                                 .foregroundStyle(DS.StatusText.success)
                         }
                     } else {

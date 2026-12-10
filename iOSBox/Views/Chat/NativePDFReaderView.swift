@@ -12,6 +12,9 @@ struct NativePDFReaderView: View {
     @Binding var currentPageIndex: Int
     var onCaptureImage: ((MessageAttachment) -> Void)?
 
+    @Environment(\.prefersTwoPagePDF) private var prefersTwoPagePDF
+    @Environment(\.horizontalSizeClass) private var widthClass
+    @State private var viewportWidth: CGFloat = 0
     @State private var displayedPDF: PDFView?
     @State private var totalPages = 0
     @State private var isSelectingRegion = false
@@ -27,6 +30,27 @@ struct NativePDFReaderView: View {
         return totalPages - 1
     }
 
+    private var isShowingSpread: Bool {
+        prefersTwoPagePDF && widthClass == .regular && viewportWidth >= 720
+            && throughChapter == nil && !isSelectingRegion
+    }
+
+    private var displayedPageRange: ClosedRange<Int> {
+        let clampedCurrent = min(max(0, currentPageIndex), maxAllowedPageIndex)
+        guard isShowingSpread else { return clampedCurrent...clampedCurrent }
+        if let view = displayedPDF, view.displayMode == .twoUp, let doc = view.document {
+            let indices = view.visiblePages.map { doc.index(for: $0) }.filter { $0 >= 0 && $0 <= maxAllowedPageIndex }
+            if let first = indices.min(), let last = indices.max(), (first...last).contains(clampedCurrent) {
+                return first...last
+            }
+        }
+        return NativePDFSpreadNavigation.visibleRange(
+            currentPage: clampedCurrent,
+            maxPage: maxAllowedPageIndex,
+            showsSpread: true
+        )
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             ZStack {
@@ -38,6 +62,7 @@ struct NativePDFReaderView: View {
                     ),
                     maxAllowedPageIndex: maxAllowedPageIndex,
                     isScrollLocked: isSelectingRegion,
+                    showsSpread: isShowingSpread,
                     onDocumentLoaded: { view in
                         displayedPDF = view
                         totalPages = view.document?.pageCount ?? 0
@@ -93,30 +118,48 @@ struct NativePDFReaderView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { viewportWidth = $0 }
+            .onChange(of: viewportWidth) {
+                selectionNormalizedRect = nil
+                dragOrigin = nil
+            }
 
             Divider()
 
+            let range = displayedPageRange
             HStack(spacing: DS.Spacing.sm) {
                 Button {
-                    if currentPageIndex > 0 { currentPageIndex -= 1 }
+                    currentPageIndex = NativePDFSpreadNavigation.previousPage(
+                        visibleRange: range,
+                        showsSpread: isShowingSpread
+                    )
                 } label: {
                     Image(systemName: "chevron.left")
                         .frame(minWidth: 40, minHeight: 40)
                 }
-                .disabled(currentPageIndex <= 0)
+                .disabled(range.lowerBound <= 0)
                 .accessibilityLabel("上一页")
 
-                Text("第 \(min(currentPageIndex, maxAllowedPageIndex) + 1) / \(max(1, maxAllowedPageIndex + 1)) 页")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                Group {
+                    if range.lowerBound < range.upperBound {
+                        Text("第 \(range.lowerBound + 1)–\(range.upperBound + 1) / \(max(1, maxAllowedPageIndex + 1)) 页")
+                    } else {
+                        Text("第 \(range.lowerBound + 1) / \(max(1, maxAllowedPageIndex + 1)) 页")
+                    }
+                }
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
 
                 Button {
-                    if currentPageIndex < maxAllowedPageIndex { currentPageIndex += 1 }
+                    currentPageIndex = NativePDFSpreadNavigation.nextPage(
+                        visibleRange: range,
+                        maxPage: maxAllowedPageIndex
+                    )
                 } label: {
                     Image(systemName: "chevron.right")
                         .frame(minWidth: 40, minHeight: 40)
                 }
-                .disabled(currentPageIndex >= maxAllowedPageIndex)
+                .disabled(range.upperBound >= maxAllowedPageIndex)
                 .accessibilityLabel("下一页")
 
                 Spacer()
@@ -155,6 +198,7 @@ struct NativePDFReaderView: View {
             }
             .padding(.horizontal, DS.Spacing.md)
             .padding(.vertical, DS.Spacing.xs)
+            .avoidsControlOcclusion()
             .background(DS.Surface.card)
 
             if let captureFeedback {
@@ -203,11 +247,31 @@ struct NativePDFReaderView: View {
     }
 }
 
+enum NativePDFSpreadNavigation {
+    static func visibleRange(currentPage: Int, maxPage: Int, showsSpread: Bool) -> ClosedRange<Int> {
+        let clampedMax = max(0, maxPage)
+        let clamped = min(max(0, currentPage), clampedMax)
+        guard showsSpread else { return clamped...clamped }
+        let pairStart = clamped - (clamped % 2)
+        let pairEnd = min(clampedMax, pairStart + 1)
+        return pairStart...pairEnd
+    }
+
+    static func previousPage(visibleRange: ClosedRange<Int>, showsSpread: Bool) -> Int {
+        max(0, visibleRange.lowerBound - (showsSpread ? 2 : 1))
+    }
+
+    static func nextPage(visibleRange: ClosedRange<Int>, maxPage: Int) -> Int {
+        min(max(0, maxPage), visibleRange.upperBound + 1)
+    }
+}
+
 private struct PDFKitPageRepresentable: UIViewRepresentable {
     let pdfURL: URL
     @Binding var pageIndex: Int
     let maxAllowedPageIndex: Int
     let isScrollLocked: Bool
+    let showsSpread: Bool
     let onDocumentLoaded: (PDFView) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -243,7 +307,10 @@ private struct PDFKitPageRepresentable: UIViewRepresentable {
         context.coordinator.parent = self
         pdfView.isUserInteractionEnabled = !isScrollLocked
         guard let doc = pdfView.document else { return }
-        let clamped = min(max(0, pageIndex), min(maxAllowedPageIndex, max(0, doc.pageCount - 1)))
+        let mode: PDFDisplayMode = showsSpread ? .twoUp : .singlePage
+        let requestedPage = pageIndex
+        if pdfView.displayMode != mode { pdfView.displayMode = mode }
+        let clamped = min(max(0, requestedPage), min(maxAllowedPageIndex, max(0, doc.pageCount - 1)))
         if let current = pdfView.currentPage, doc.index(for: current) != clamped,
            let target = doc.page(at: clamped) {
             pdfView.go(to: target)

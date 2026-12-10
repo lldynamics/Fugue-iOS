@@ -29,6 +29,11 @@ struct StreamSlot {
     var userProvidedURLs: Set<String> = []
     var approvedRecipientChecks: [String: @MainActor @Sendable () throws -> Void]?
     var validateReviewedHistory: (@MainActor @Sendable () throws -> Void)?
+    var validateMemory: (@MainActor @Sendable () throws -> Void)?
+    var approvedNativeSearch: Bool = false
+    var approvedFallbackEpoch: UInt64 = 0
+    var approvedFallbackOnExtendedErrors: Bool = false
+    var approvedNativeSearchEpoch: UInt64 = 0
 }
 
 /// Shared execution primitive running concurrent streaming slots with fallback chains,
@@ -76,11 +81,18 @@ final class SlotStreamRunner {
         context: ModelContext,
         expectedTitleForAutoGenerate: AutoTitleApproval? = nil,
         appendedReply: ChatMessage? = nil,
-        automaticAIPlan: AutomaticAIRecipientPlan? = nil
+        automaticAIPlan: AutomaticAIRecipientPlan? = nil,
+        approvedSearchDestination: WebSearchDestination? = nil,
+        searchDestinationWasReviewed: Bool = false
     ) {
         let convID = conversation.id
+        let searchDestination = searchDestinationWasReviewed ? approvedSearchDestination : (searchQuery == nil ? nil : WebSearchClient.manualDestination(query: searchQuery))
         let limits = conversation.readingChapterLimits
         let approvedIDs = Set(conversation.assistanceSettings.knowledgeVolumeIDs)
+        let approvedNativeSearch = conversation.assistanceSettings.enableNativeGrounding
+        let fallbackEpoch = conversation.fallbackAuthorizationEpoch
+        let approvedFallbackOnExtendedErrors = conversation.assistanceSettings.fallbackOnExtendedErrors
+        let nativeSearchEpoch = conversation.nativeSearchAuthorizationEpoch
         let outputIDs = Set(slots.map { $0.message.id })
         let reviewed = ConversationTree.reviewSnapshot(in: conversation).filter { !outputIDs.contains($0.id) }
         let validateHistory: @MainActor @Sendable () throws -> Void = { [weak conversation] in
@@ -142,7 +154,8 @@ final class SlotStreamRunner {
                     conversationID: convID,
                     messageID: primaryMessage.id,
                     context: context,
-                    search: self.search
+                    search: self.search,
+                    destination: searchDestination
                 )
                 switch searchResult {
                 case .succeeded(let evidence):
@@ -167,10 +180,11 @@ final class SlotStreamRunner {
                         slot.message.errorMessage = errorText
                         slot.message.isStreaming = false
                     }
-                    if ChatExecutionUtilities.isAlive(conversation) {
-                        conversation.updatedAt = Date()
-                        try? context.save()
-                    }
+                    guard self.sessionStore.activeGenerationToken(for: convID) == token else { return }
+                    self.mutator.finishTurnLifecycle(
+                        conversation: conversation, context: context,
+                        replies: slots.map(\.message), appendedReply: appendedReply
+                    )
                     self.sessionStore.finishGeneration(
                         conversationID: convID,
                         token: token,
@@ -187,6 +201,10 @@ final class SlotStreamRunner {
             for var slot in workingSlots {
                 slot.approvedRecipientChecks = approvedRecipients
                 slot.validateReviewedHistory = validateHistory
+                slot.approvedNativeSearch = approvedNativeSearch
+                slot.approvedFallbackEpoch = fallbackEpoch
+                slot.approvedFallbackOnExtendedErrors = approvedFallbackOnExtendedErrors
+                slot.approvedNativeSearchEpoch = nativeSearchEpoch
                 if usesKnowledge || !slot.tools.isEmpty {
                     slot.knowledgeChapterLimits = limits
                     slot.approvedKnowledgeIDs = approvedIDs
@@ -213,13 +231,11 @@ final class SlotStreamRunner {
                 }
             }
 
-            if ChatExecutionUtilities.isAlive(conversation) {
-                self.mutator.finishTurnLifecycle(
-                    conversation: conversation,
-                    context: context,
-                    appendedReply: appendedReply
-                )
-            }
+            guard self.sessionStore.activeGenerationToken(for: convID) == token else { return }
+            let saved = self.mutator.finishTurnLifecycle(
+                conversation: conversation, context: context,
+                replies: slots.map(\.message), appendedReply: appendedReply
+            )
             self.sessionStore.finishGeneration(
                 conversationID: convID,
                 token: token,
@@ -227,7 +243,7 @@ final class SlotStreamRunner {
                 liveActivity: self.liveActivity
             )
 
-            guard !Task.isCancelled else { return }
+            guard saved, !Task.isCancelled else { return }
             if let expectedTitle = expectedTitleForAutoGenerate, ChatExecutionUtilities.isAlive(conversation) {
                 self.jobs.scheduleAutoTitleGeneration(
                     for: conversation,
@@ -262,6 +278,14 @@ final class SlotStreamRunner {
         context: ModelContext
     ) async -> GroupTurnDirective? {
         let message = slot.message
+        let messageID = message.id
+        let conversationID = conversation.id
+        let generation = sessionStore.activeGenerationToken(for: conversationID)
+        defer {
+            if sessionStore.activeGenerationToken(for: conversationID) == generation {
+                sessionStore.finishSlot(messageID: messageID, conversationID: conversationID)
+            }
+        }
         let operationID = UUID()
         var attemptNumber = 1
 
@@ -476,18 +500,32 @@ final class SlotStreamRunner {
                     enableThinking: slot.kind == .synthesis ? false : conversation.enableThinking,
                     thinkingBudgetTokens: conversation.thinkingBudgetTokens,
                     enablePromptCaching: shouldEnableCache,
-                    enableNativeSearch: slot.kind != .synthesis && !conversation.isGroupMode && conversation.assistanceSettings.enableNativeGrounding,
+                    enableNativeSearch: slot.kind != .synthesis && !conversation.isGroupMode && slot.approvedNativeSearch
+                        && conversation.assistanceSettings.enableNativeGrounding,
                     idleTimeoutSeconds: customTimeout,
                     tools: toolRound < toolRoundLimit && conversation.assistanceSettings.enableAgentTools
                         && !conversation.isGroupMode && !conversation.isArenaMode ? slot.tools : []
                 )
                 let requiresTools = !request.tools.isEmpty || toolRound > 0
+                let requiresNativeSearch = request.enableNativeSearch
+                request.chatGPTPlanToken = provider.planToken
                 request.validateBeforeSending = { [weak conversation] in
                     try validateTarget()
                     try slot.validateReviewedHistory?()
+                    try slot.validateMemory?()
                     if let checks = slot.approvedRecipientChecks {
                         guard let check = checks[target.id] else { throw AppCompliance.RequestChanged() }
                         try check()
+                    }
+                    if candidateIndex > 0 {
+                        guard let conversation, conversation.fallbackAuthorizationEpoch == slot.approvedFallbackEpoch,
+                              conversation.assistanceSettings.fallbackEnabled,
+                              conversation.assistanceSettings.fallbackTargets.prefix(AssistancePolicy.maxFallbackTargets)
+                                  .contains(where: { $0.id == target.id }) else { throw AppCompliance.RequestChanged() }
+                    }
+                    if requiresNativeSearch {
+                        guard let conversation, conversation.nativeSearchAuthorizationEpoch == slot.approvedNativeSearchEpoch,
+                              conversation.assistanceSettings.enableNativeGrounding else { throw AppCompliance.RequestChanged() }
                     }
                     if let allowed = slot.approvedKnowledgeIDs {
                         guard let conversation, Set(conversation.assistanceSettings.knowledgeVolumeIDs) == allowed,
@@ -593,6 +631,7 @@ final class SlotStreamRunner {
                         }
                         if !message.content.isEmpty && !message.content.hasSuffix("\n") {
                             message.content.append("\n\n")
+                            sessionStore.slotState(for: messageID)?.appendContent("\n\n")
                         }
                         toolRound += 1
                         attemptNumber += 1
@@ -609,7 +648,7 @@ final class SlotStreamRunner {
                         error,
                         receivedOutput: receivedOutput,
                         abnormalFinish: hadAbnormalFinish,
-                        includeExtendedErrors: conversation.assistanceSettings.fallbackOnExtendedErrors
+                        includeExtendedErrors: slot.approvedFallbackOnExtendedErrors
                     ) {
                         attemptNumber += 1
                         break roundLoop

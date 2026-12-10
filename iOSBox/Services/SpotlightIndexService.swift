@@ -20,6 +20,9 @@ final class SpotlightIndexService {
     private var purgeRetry: Task<Void, Never>?
     private var purgeRetrySeconds = 2
     private var deleting = false
+    private let indexingAvailable: @MainActor () -> Bool
+    private let purgeIndex: @MainActor () async throws -> Void
+    var hasScheduledCleanupRetry: Bool { purgeRetry != nil }
     var hasPendingCleanup: Bool {
         defaults.bool(forKey: Self.pendingPurgeKey) || !(defaults.stringArray(forKey: Self.pendingDeletesKey) ?? []).isEmpty
     }
@@ -43,9 +46,13 @@ final class SpotlightIndexService {
     private static let maxCachedSnapshotEntries = 400
     private static let maxPersistedIdentifiers = 5000
 
-    init(defaults: UserDefaults = .standard, preferences: AppPreferences? = nil) {
+    init(defaults: UserDefaults = .standard, preferences: AppPreferences? = nil,
+         indexingAvailable: @escaping @MainActor () -> Bool = { CSSearchableIndex.isIndexingAvailable() },
+         purgeIndex: @escaping @MainActor () async throws -> Void = { try await CSSearchableIndex.default().deleteAllSearchableItems() }) {
         self.defaults = defaults
         self.preferences = preferences
+        self.indexingAvailable = indexingAvailable
+        self.purgeIndex = purgeIndex
         let stored = defaults.stringArray(forKey: Self.persistedIdentifiersKey) ?? []
         self.persistedIdentifiers = Set(stored)
     }
@@ -59,7 +66,7 @@ final class SpotlightIndexService {
     }
 
     var needsLegacyPreviewPurge: Bool {
-        CSSearchableIndex.isIndexingAvailable() && defaults.integer(forKey: Self.conversationIndexVersionKey) < 1
+        indexingAvailable() && defaults.integer(forKey: Self.conversationIndexVersionKey) < 1
     }
 
     func setEnabled(_ enabled: Bool) {
@@ -94,7 +101,8 @@ final class SpotlightIndexService {
     }
 
     private func retryPurge() {
-        guard !purging, CSSearchableIndex.isIndexingAvailable() else { return }
+        guard !purging else { return }
+        guard indexingAvailable() else { scheduleCleanupRetry(); return }
         purgeRetry?.cancel()
         purgeRetry = nil
         purging = true
@@ -102,8 +110,9 @@ final class SpotlightIndexService {
             defer { purging = false }
             do {
                 await indexWrites?.value
-                try await CSSearchableIndex.default().deleteAllSearchableItems()
+                try await purgeIndex()
                 defaults.removeObject(forKey: Self.pendingPurgeKey)
+                defaults.removeObject(forKey: Self.pendingDeletesKey)
                 purgeRetrySeconds = 2
                 if isEnabled {
                     let waiting = conversationsAwaitingPurge.allObjects
@@ -114,13 +123,21 @@ final class SpotlightIndexService {
                     }
                 }
             } catch {
-                let delay = purgeRetrySeconds
-                purgeRetrySeconds = min(delay * 2, 60)
-                purgeRetry = Task { @MainActor [weak self] in
-                    do { try await Task.sleep(for: .seconds(delay)) } catch { return }
-                    self?.retryPurge()
-                }
+                scheduleCleanupRetry()
             }
+        }
+    }
+
+    private func scheduleCleanupRetry() {
+        guard purgeRetry == nil else { return }
+        let delay = purgeRetrySeconds
+        purgeRetrySeconds = min(delay * 2, 60)
+        purgeRetry = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            guard let self else { return }
+            self.purgeRetry = nil
+            if self.defaults.bool(forKey: Self.pendingPurgeKey) { self.retryPurge() }
+            else { self.deleteIdentifiers([]) }
         }
     }
 
@@ -137,7 +154,8 @@ final class SpotlightIndexService {
         let pending = Set(defaults.stringArray(forKey: Self.pendingDeletesKey) ?? []).union(ids)
         guard !pending.isEmpty else { return }
         defaults.set(Array(pending), forKey: Self.pendingDeletesKey)
-        guard !deleting, CSSearchableIndex.isIndexingAvailable() else { return }
+        guard !deleting else { return }
+        guard indexingAvailable() else { scheduleCleanupRetry(); return }
         deleting = true
         let previous = indexWrites
         indexWrites = Task { @MainActor in
@@ -148,7 +166,7 @@ final class SpotlightIndexService {
                 defaults.set(Array(remaining), forKey: Self.pendingDeletesKey)
                 deleting = false
                 if !remaining.isEmpty { deleteIdentifiers([]) }
-            } catch { deleting = false }
+            } catch { deleting = false; scheduleCleanupRetry() }
         }
     }
 
@@ -171,7 +189,7 @@ final class SpotlightIndexService {
             return
         }
         deleteIdentifiers(staleMessageKeys)
-        guard CSSearchableIndex.isIndexingAvailable() else { return }
+        guard indexingAvailable() else { return }
         if !items.isEmpty {
             enqueueIndexWrite(items)
         }
@@ -203,8 +221,9 @@ final class SpotlightIndexService {
         }
         entryOrder.removeAll { $0 == convKey || $0.hasPrefix(prefix) }
         deleteIdentifiers(Array(Set(matchingKeys).union([convKey])))
-        guard CSSearchableIndex.isIndexingAvailable() else {
+        guard indexingAvailable() else {
             defaults.set(true, forKey: Self.pendingPurgeKey)
+            scheduleCleanupRetry()
             return
         }
         let previous = indexWrites
@@ -214,6 +233,7 @@ final class SpotlightIndexService {
                 try await CSSearchableIndex.default().deleteSearchableItems(withDomainIdentifiers: ["\(Self.domainIdentifier).\(id.uuidString)"])
             } catch {
                 self.defaults.set(true, forKey: Self.pendingPurgeKey)
+                self.scheduleCleanupRetry()
             }
         }
     }

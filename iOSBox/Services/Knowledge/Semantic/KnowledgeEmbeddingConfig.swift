@@ -12,6 +12,7 @@ struct ResolvedEmbeddingTarget: Sendable, Equatable {
     let apiKey: String
     let customHeaders: [CustomHeader]
     let modelID: String
+    var consentRevision: String = AppCompliance.consentRevision()
 
     var cacheModelKey: String {
         "byok.\(providerID.uuidString.lowercased()).\(CASBlobStore.sha256Hex(of: Data(baseURL.utf8))).\(modelID)"
@@ -73,7 +74,7 @@ final class KnowledgeEmbeddingConfig {
         guard isEnabled,
               let id = providerID,
               let provider = providers.first(where: { $0.id == id && $0.isEnabled && !$0.isDeleted }),
-              provider.protocolType != .anthropic else {
+              !provider.usesChatGPTPlan, provider.protocolType != .anthropic else {
             return nil
         }
         let isLocal = NetworkLocation.isLocalOrPrivate(baseURL: provider.baseURL)
@@ -100,11 +101,12 @@ final class KnowledgeEmbeddingConfig {
         }
     }
 
-    /// Production embedding executor verifying the target has not changed mid-search and enforcing
-    /// third-party AI consent for non-local endpoints before delegating to `EmbeddingClient`.
+    /// Verify the target and current consent before every network embedding request.
     nonisolated static func liveEmbeddingExecutor(
         targetValidator: (@Sendable (ResolvedEmbeddingTarget) async -> Bool)? = nil,
-        embedder: (@Sendable (EmbeddingRequest) async throws -> [[Float]])? = nil
+        embedder: (@Sendable (EmbeddingRequest) async throws -> [[Float]])? = nil,
+        consentValidator: @escaping @Sendable () throws -> Void = { try AppCompliance.requireConsent() },
+        currentConsentRevision: @escaping @Sendable () -> String = { AppCompliance.consentRevision() }
     ) -> KnowledgeEmbeddingExecutor {
         { inputs, target in
             let isStillActive: Bool
@@ -114,9 +116,8 @@ final class KnowledgeEmbeddingConfig {
                 isStillActive = await currentTarget() == target
             }
             guard isStillActive else { throw CancellationError() }
-            if !target.isLocalOrPrivate {
-                try AppCompliance.requireConsent()
-            }
+            try consentValidator()
+            guard target.consentRevision == currentConsentRevision() else { throw CancellationError() }
             let request = EmbeddingRequest(
                 protocolType: target.protocolType,
                 baseURL: target.baseURL,

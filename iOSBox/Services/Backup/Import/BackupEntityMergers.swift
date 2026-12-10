@@ -28,7 +28,10 @@ enum BackupEntityMergers {
             assign(local, \.sortOrder, incoming.sortOrder, changed: &changed)
             assign(local, \.notes, incoming.notes, changed: &changed)
             assign(local, \.models, deduplicatedIncoming, changed: &changed)
-            if !incoming.isEnabled { assign(local, \.isEnabled, false, changed: &changed) }
+            if !incoming.isEnabled && local.isEnabled {
+                local.setEnabled(false)
+                changed = true
+            }
             local.updatedAt = incomingUpdated
             return changed
         }

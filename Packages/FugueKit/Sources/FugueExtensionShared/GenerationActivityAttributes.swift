@@ -12,9 +12,35 @@ public struct IOSBoxGenerationAttributes: ActivityAttributes {
         }
     }
 
+    public enum Phase: String, Codable, Sendable {
+        case generating, thinking, completed, partial, stopped, failed, unsaved
+
+        public var isTerminal: Bool {
+            switch self {
+            case .generating, .thinking: false
+            case .completed, .partial, .stopped, .failed, .unsaved: true
+            }
+        }
+
+        public var symbol: String {
+            switch self {
+            case .generating: "ellipsis.bubble.fill"
+            case .thinking: "brain"
+            case .completed: "checkmark.circle.fill"
+            case .partial, .stopped, .failed, .unsaved: "exclamationmark.circle.fill"
+            }
+        }
+    }
+
     public struct ContentState: Codable, Hashable, Sendable {
         public var speakerOrModel: String
         public var phaseText: String
+        // Older activity payloads supplied only the localized label.
+        public var phase: Phase?
+
+        public var displayedTurn: Int {
+            min(completedTurns + (phase?.isTerminal == true ? 0 : 1), totalTurns)
+        }
         public var completedTurns: Int
         public var totalTurns: Int
         public var previewSnippet: String

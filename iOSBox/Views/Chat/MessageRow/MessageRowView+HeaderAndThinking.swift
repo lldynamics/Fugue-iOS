@@ -97,7 +97,7 @@ extension MessageRowView {
             }
 
             if !currentContent.isEmpty {
-                if ((isReading && !usesPhoneWorkspace) || speaker != nil) && !isCompactCard {
+                if ((isReading && horizontalSizeClass == .regular) || speaker != nil) && !isCompactCard {
                     bodyText
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
@@ -339,7 +339,7 @@ extension MessageRowView {
     }
 
     func exportSinglePDF(speaker: String) {
-        let title = message.conversation?.title ?? speaker
+        let title = ConversationExporter.exportTitle(message.conversation, selectedIDs: [message.id])
         do {
             let url = try MessageExportRenderer.writePDFFile(
                 title: title,
@@ -354,7 +354,7 @@ extension MessageRowView {
     }
 
     func exportSingleShareCard(speaker: String) {
-        let title = message.conversation?.title ?? speaker
+        let title = ConversationExporter.exportTitle(message.conversation, selectedIDs: [message.id])
         do {
             if let url = try MessageExportRenderer.writeShareCardFile(
                 title: title,
@@ -383,7 +383,9 @@ extension MessageRowView {
                 isActivelyThinking: activelyThinking,
                 durationMs: displayThinkingDurationMs,
                 externalExpanded: activelyThinking ? nil : arenaReasoningExpanded,
-                onExternalToggle: activelyThinking ? nil : onToggleArenaReasoning
+                onExternalToggle: activelyThinking ? nil : arenaReasoningSelection.map { selection in
+                    { DS.Motion.withAccessibleAnimation(.snappy(duration: 0.25)) { selection.wrappedValue.toggle() } }
+                }
             )
         }
     }

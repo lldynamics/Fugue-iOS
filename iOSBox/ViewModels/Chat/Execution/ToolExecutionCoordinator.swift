@@ -6,9 +6,17 @@ import SwiftData
 /// host/MCP authorization memory) and `AgentToolRunner` / MCP tool execution.
 @MainActor
 final class ToolExecutionCoordinator {
-    private static let tavilySearchURL = URL(string: "https://api.tavily.com/search")
+
+    private struct MCPGrant: Hashable {
+        let serverID: UUID
+        let url: URL
+        let tool: String
+        let authorizationGeneration: UInt64
+        let lockGeneration: UInt64
+    }
 
     private struct QueuedApproval {
+        let mcpGrant: MCPGrant?
         let snapshot: PendingToolApproval
         let continuation: CheckedContinuation<WebpageApprovalDecision, Never>
     }
@@ -20,7 +28,8 @@ final class ToolExecutionCoordinator {
 
     private var approvalQueues: [UUID: [QueuedApproval]] = [:]
     private var approvedWebpageIdentities: [UUID: Set<String>] = [:]
-    private var approvedMCPServers: [UUID: [UUID: URL]] = [:]
+    private var approvedMCPTools: [UUID: Set<MCPGrant>] = [:]
+    private var authorizationObserver: NotificationObserverToken?
 
     init(
         sessionStore: ConversationSessionStore = .shared,
@@ -32,6 +41,14 @@ final class ToolExecutionCoordinator {
         self.searchHandler = searchHandler
         self.webpageReader = webpageReader
         self.customWebpageApprovalHandler = customWebpageApprovalHandler
+        authorizationObserver = NotificationObserverToken(name: .iosBoxMCPAuthorizationChanged, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.approvedMCPTools.removeAll()
+                let prompts = self.approvalQueues.values.flatMap { $0 }.filter { $0.mcpGrant != nil }
+                for prompt in prompts { self.resolveApproval(id: prompt.snapshot.id, decision: .deny, rememberHost: false) }
+            }
+        }
     }
 
     var pendingApprovals: [PendingToolApproval] {
@@ -61,6 +78,7 @@ final class ToolExecutionCoordinator {
     }
 
     func cancelAllApprovals() {
+        approvedMCPTools.removeAll()
         for id in Array(approvalQueues.keys) { cancelApprovals(in: id) }
     }
 
@@ -71,8 +89,8 @@ final class ToolExecutionCoordinator {
             approvalQueues[conversationID] = queue.isEmpty ? nil : queue
             if rememberHost, decision == .allow {
                 switch entry.snapshot.kind {
-                case .mcpTool(let serverID, _, _):
-                    approvedMCPServers[conversationID, default: [:]][serverID] = entry.snapshot.url
+                case .mcpTool:
+                    if let grant = entry.mcpGrant { approvedMCPTools[conversationID, default: []].insert(grant) }
                 case .webpage:
                     approvedWebpageIdentities[conversationID, default: []].insert(URLReader.requestIdentity(entry.snapshot.url))
                 case .webSearch: break
@@ -85,11 +103,15 @@ final class ToolExecutionCoordinator {
     }
 
     func requestMCPToolApproval(for request: MCPToolApprovalRequest, conversationID: UUID) async -> WebpageApprovalDecision {
-        if approvedMCPServers[conversationID]?[request.serverID] == request.endpointURL { return .allow }
+        guard !AppLockController.shared.effectiveIsLocked() else { return .deny }
+        let grant = MCPGrant(serverID: request.serverID, url: request.endpointURL, tool: request.toolName,
+                             authorizationGeneration: MCPServerStore.shared.authorizationGeneration,
+                             lockGeneration: AppLockController.shared.lockGeneration)
+        if approvedMCPTools[conversationID]?.contains(grant) == true { return .allow }
         return await enqueueApproval(PendingToolApproval(
             id: UUID(), conversationID: conversationID, url: request.endpointURL,
-            kind: .mcpTool(serverID: request.serverID, title: "\(request.serverName) · \(request.toolName)", detail: request.argumentsPreview)
-        ))
+            kind: .mcpTool(serverID: request.serverID, title: "\(request.serverName) · \(request.toolName)", detail: request.argumentsJSON)
+        ), mcpGrant: grant)
     }
 
     func requestWebpageApproval(for url: URL, conversationID: UUID, searchQuery: String? = nil) async -> WebpageApprovalDecision {
@@ -105,14 +127,14 @@ final class ToolExecutionCoordinator {
         ))
     }
 
-    private func enqueueApproval(_ snapshot: PendingToolApproval) async -> WebpageApprovalDecision {
+    private func enqueueApproval(_ snapshot: PendingToolApproval, mcpGrant: MCPGrant? = nil) async -> WebpageApprovalDecision {
         let conversationID = snapshot.conversationID
         let promptID = snapshot.id
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 if Task.isCancelled { continuation.resume(returning: .deny); return }
                 var queue = approvalQueues[conversationID] ?? []
-                queue.append(QueuedApproval(snapshot: snapshot, continuation: continuation))
+                queue.append(QueuedApproval(mcpGrant: mcpGrant, snapshot: snapshot, continuation: continuation))
                 approvalQueues[conversationID] = queue
                 sessionStore.setPendingApproval(queue.first?.snapshot, for: conversationID)
             }
@@ -135,7 +157,15 @@ final class ToolExecutionCoordinator {
         let conversationID = conversation.id
         let start = ContinuousClock.now
         if MCPServerStore.isMCPToolName(call.name) {
-            let output = await MCPServerStore.shared.executeToolCall(call) { @MainActor [weak self] req in
+            let authorizationEpoch = conversation.toolAuthorizationEpoch
+            let lockGeneration = AppLockController.shared.lockGeneration
+            let output = await MCPServerStore.shared.executeToolCall(call, isAuthorized: { [weak conversation, weak message] in
+                guard let conversation, let message else { return false }
+                return ChatExecutionUtilities.isAlive(conversation) && ChatExecutionUtilities.isAlive(message)
+                    && conversation.assistanceSettings.enableAgentTools && conversation.toolAuthorizationEpoch == authorizationEpoch
+                    && !AppLockController.shared.effectiveIsLocked() && AppLockController.shared.lockGeneration == lockGeneration
+                    && !conversation.isGroupMode && !conversation.isArenaMode
+            }) { @MainActor [weak self] req in
                 guard let self else { return .deny }
                 return await self.requestMCPToolApproval(for: req, conversationID: conversationID)
             }
@@ -178,34 +208,24 @@ final class ToolExecutionCoordinator {
             knowledgeHandler = nil
         }
 
-        let gate: (@Sendable (URL) async -> WebpageApprovalDecision)?
-        if call.name == "read_webpage" {
-            gate = { @MainActor [weak self] url in
-                if userProvidedURLs.contains(AgentToolRunner.canonicalURLKey(url)) { return .allow }
-                guard let self else { return .deny }
-                return await self.requestWebpageApproval(for: url, conversationID: conversationID)
-            }
-        } else {
-            gate = nil
-        }
-
         let scopedSearchHandler: @Sendable (String) async throws -> SearchEvidence = { @MainActor [weak self, weak message, weak conversation] query in
             @MainActor func canExecute() -> Bool {
                 guard let message, let conversation else { return false }
                 return ChatExecutionUtilities.isAlive(message) && ChatExecutionUtilities.isAlive(conversation) && conversation.assistanceSettings.enableAgentTools
             }
-            guard let self, canExecute(), let recipient = Self.tavilySearchURL,
-                  await self.requestWebpageApproval(for: recipient, conversationID: conversationID, searchQuery: query) == .allow else {
+            guard let self, canExecute(), let destination = WebSearchClient.destination(),
+                  await self.requestWebpageApproval(for: destination.endpoint, conversationID: conversationID, searchQuery: query) == .allow else {
                 throw LLMError.unavailableTool
             }
             try Task.checkCancellation()
-            guard canExecute() else { throw LLMError.unavailableTool }
-            return try await self.searchHandler(query)
+            guard canExecute(), WebSearchClient.destination() == destination else { throw LLMError.unavailableTool }
+            return try await WebSearchClient.$approvedDestination.withValue(destination) {
+                try await self.searchHandler(query)
+            }
         }
 
         let output = await AgentToolRunner.execute(
-            call, searchHandler: scopedSearchHandler, webpageHandler: webpageReader,
-            webpageApproval: gate, knowledgeHandler: knowledgeHandler
+            call, searchHandler: scopedSearchHandler, knowledgeHandler: knowledgeHandler
         )
 
         if let searchRecord {

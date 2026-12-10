@@ -41,7 +41,8 @@ struct NamedMemoryCollection: Identifiable, Codable, Equatable, Sendable {
 /// memory collections without altering frozen SwiftData SQLite schemas.
 final class PresetKnowledgeStore: @unchecked Sendable {
     static let shared = PresetKnowledgeStore()
-    private let lock = NSLock()
+    // SwiftData save observers may synchronously read bindings on the committing thread.
+    private let lock = NSRecursiveLock()
     private var inMemory: [String: [UUID]] = [:]
     private var inMemoryPending: [String: [UUID]] = [:]
     private let fileURL: URL?

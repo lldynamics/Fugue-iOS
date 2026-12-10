@@ -102,6 +102,17 @@ enum PendingSyncDeletions {
         context.insert(PendingSyncEntityDeletion(kind: kind, id: id, deletedAt: date))
     }
 
+    // Restores share the deletion outbox's unique entity key so a later delete supersedes a restore.
+    static func stageRestorations(_ items: [(SyncEntityKind, UUID)], in context: ModelContext, at date: Date = .now) throws {
+        guard !items.isEmpty else { return }
+        guard context.container.schema.entitiesByName["PendingSyncEntityDeletion"] != nil else { throw BackupError.storageUnavailable }
+        for (kind, id) in items {
+            let entry = PendingSyncEntityDeletion(kind: kind, id: id, deletedAt: date)
+            entry.kindRaw = "restore/" + kind.rawValue
+            context.insert(entry)
+        }
+    }
+
     static func delete<T: PersistentModel>(_ entity: T, kind: SyncEntityKind, id: UUID, in context: ModelContext) throws {
         try context.transaction {
             try stage(kind: kind, id: id, in: context)
@@ -126,15 +137,27 @@ enum PendingSyncDeletions {
         let entities = container.schema.entitiesByName["PendingSyncEntityDeletion"] == nil
             ? [] : try context.fetch(FetchDescriptor<PendingSyncEntityDeletion>())
         guard !conversations.isEmpty || !memories.isEmpty || !entities.isEmpty else { return }
-        let marks = try entities.map { entry in
-            guard let kind = SyncEntityKind(rawValue: entry.kindRaw) else { throw BackupError.storageUnavailable }
-            return SyncTombstone(kind: kind, id: entry.entityID, deletedAt: entry.deletedAt)
-        }
-        try store.persistDeletions(conversations.map {
+        var marks = conversations.map {
             SyncTombstone(kind: .conversation, id: $0.conversationID, deletedAt: $0.deletedAt)
         } + memories.map {
             SyncTombstone(kind: .memory, id: $0.memoryID, deletedAt: $0.deletedAt)
-        } + marks)
+        }
+        var restorations: [SyncTombstone] = []
+        for entry in entities {
+            let restoring = entry.kindRaw.hasPrefix("restore/")
+            let kindName = restoring ? String(entry.kindRaw.dropFirst("restore/".count)) : entry.kindRaw
+            guard let kind = SyncEntityKind(rawValue: kindName) else { throw BackupError.storageUnavailable }
+            let mark = SyncTombstone(kind: kind, id: entry.entityID, deletedAt: entry.deletedAt)
+            if restoring { restorations.append(mark) } else { marks.append(mark) }
+        }
+        if !marks.isEmpty { try store.persistDeletions(marks) }
+        let latestDeletes = Dictionary(marks.map { ($0.key, $0.deletedAt) }, uniquingKeysWith: max)
+        let effectiveRestores = restorations.filter { $0.deletedAt > (latestDeletes[$0.key] ?? .distantPast) }
+        for (date, batch) in Dictionary(grouping: effectiveRestores, by: \.deletedAt) {
+            let items = batch.map { ($0.kind, $0.id) }
+            try store.recordRestorations(items, now: date)
+            try store.removeTombstones(items)
+        }
         try knowledgeStore.removeFromMemoryCollections(Set(memories.map(\.memoryID)))
         // A restart may have happened immediately after the original transaction.
         if store === SyncTombstoneStore.shared {

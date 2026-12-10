@@ -495,6 +495,21 @@ final class ChatDraftState {
         } catch { persistenceError = error.localizedDescription }
     }
 
+    private static let backgroundSaves = BackgroundExecutionLease(taskName: "iOSBox.SaveDraft")
+
+    /// Hold the editor through navigation and allow the serial writer to finish across scene suspension.
+    func flushForTransition() {
+        autosaveTask?.cancel()
+        autosaveTask = nil
+        guard let snapshot = currentDraft,
+              snapshot != lastSavedDraft || persistenceError != nil || store.hasPendingWrite(for: id) else { return }
+        let lease = Self.backgroundSaves.acquire {}
+        Task {
+            defer { Self.backgroundSaves.release(lease) }
+            await saveAsync()
+        }
+    }
+
     func saveAsync() async {
         guard isLoaded, !isDeleted else { return }
         let snapshot = ChatDraft(text: text, attachments: attachments, quotedText: quotedText, pickedMentions: pickedMentions)

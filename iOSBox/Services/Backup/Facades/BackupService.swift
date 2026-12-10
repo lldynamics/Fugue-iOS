@@ -61,6 +61,14 @@ enum BackupService {
     }
 
     @MainActor
+    static func makeV2Snapshot(context: ModelContext, knowledgeStore: PresetKnowledgeStore = .shared,
+                               tombstoneStore: SyncTombstoneStore? = nil, includeSecrets: Bool,
+                               draftStore: ChatDraftStore? = nil, casStore: CASBlobStore = .shared) async throws -> BackupExportBuilder.V2Snapshot {
+        try await BackupExportBuilder.makeV2Snapshot(context: context, knowledgeStore: knowledgeStore,
+            tombstoneStore: tombstoneStore, includeSecrets: includeSecrets, draftStore: draftStore, casStore: casStore)
+    }
+
+    @MainActor
     static func stableSnapshot<T>(in context: ModelContext, build: @MainActor (ModelContainer) async throws -> T) async throws -> T {
         try await BackupExportBuilder.stableSnapshot(in: context, build: build)
     }

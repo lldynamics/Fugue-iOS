@@ -68,7 +68,7 @@ actor MonthlySpendProjection {
 
     private func add(_ record: RequestRecord) {
         let cost = record.estimatedCost
-        let entry = Charge(currency: record.currency, amount: cost, missingPrice: cost == nil && !record.hasModelPricing)
+        let entry = Charge(currency: record.chargeCurrency, amount: cost, missingPrice: cost == nil && !record.hasModelPricing)
         charges[record.persistentModelID] = entry
         if entry.missingPrice { missingPrices += 1 }
         if let code = entry.currency, let amount = entry.amount {

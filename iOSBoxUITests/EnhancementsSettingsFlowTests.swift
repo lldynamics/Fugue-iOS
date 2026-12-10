@@ -25,6 +25,20 @@ final class EnhancementsSettingsFlowTests: XCTestCase {
         element.tap()
     }
 
+    func testPhoneSettingsSearchFiltersAndOpensS3Sync() throws {
+        let app = try launchSettings()
+        let search = app.searchFields["搜索设置或服务商"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("R2")
+
+        let storage = app.buttons["settings.s3Sync"]
+        XCTAssertTrue(storage.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["settings.mcpServers"].exists)
+        storage.tap()
+        XCTAssertTrue(app.textFields["s3Sync.endpoint"].waitForExistence(timeout: 5), app.debugDescription)
+    }
+
     func testMCPPresetsAndS3AutoSyncSettingsFlow() throws {
         let app = try launchSettings()
 
@@ -66,6 +80,12 @@ final class EnhancementsSettingsFlowTests: XCTestCase {
         let autoSyncToggle = app.switches["s3Sync.autoSyncToggle"]
         for _ in 0..<4 where !autoSyncToggle.exists { app.swipeUp() }
         XCTAssertTrue(autoSyncToggle.exists, app.debugDescription)
+
+        let incremental = app.buttons["sync.incrementalPush"]
+        for _ in 0..<6 where !incremental.exists { app.swipeUp() }
+        XCTAssertTrue(incremental.exists, app.debugDescription)
+        XCTAssertTrue(incremental.label.contains("本次增量推送"))
+        XCTAssertFalse(incremental.isEnabled, "Choosing a storage preset alone must not enable upload.")
     }
 
     func testMultiSearchKnowledgeEmbeddingAndOnDeviceUtilitySettingsFlow() throws {

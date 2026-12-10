@@ -13,6 +13,8 @@ struct PersonaMaterial: Codable, Equatable, Identifiable, Sendable {
     var title: String
     var text: String
     var url: URL?
+    /// A public backup omitted the URL; preserve a matching local value on merge.
+    var urlRedacted: Bool? = nil
 }
 
 /// Read-only source addresses from older profiles and rooms. Old clients must decode these as disabled.
@@ -79,9 +81,15 @@ enum PersonaError: LocalizedError {
 }
 
 extension GroupMember {
-    /// A public backup replaces legacy blog URLs with empty strings.
+    /// Preserve local source addresses deliberately omitted from a public backup.
     func preservingRedactedFeedAddresses(from existing: GroupMember?) -> Self {
         guard var persona, let existing = existing?.persona else { return self }
+        for index in persona.materials.indices where persona.materials[index].urlRedacted == true && persona.materials[index].url == nil {
+            if let original = existing.materials.first(where: { $0.id == persona.materials[index].id }) {
+                persona.materials[index].url = original.url
+                persona.materials[index].urlRedacted = original.urlRedacted
+            }
+        }
         for index in persona.feeds.indices where persona.feeds[index].address.isEmpty {
             let source = persona.feeds[index]
             if let original = existing.feeds.first(where: { $0.id == source.id && $0.kind == source.kind }) {

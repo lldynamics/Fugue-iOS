@@ -143,6 +143,7 @@ struct RegionImageEditor: View {
                         exportCurrentVersion()
                     }
                 }
+                .avoidsControlOcclusion()
 
                 Spacer(minLength: 0)
 

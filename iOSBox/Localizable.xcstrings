@@ -3775,40 +3775,6 @@
         }
       }
     },
-    "AI 请求访问你未直接输入的外部链接：\n%@": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The AI requested access to an external URL you did not directly enter:\n%@"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The AI requested access to an external URL you did not directly enter:\n%@"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "AIが、あなたが直接入力していない外部リンクへのアクセスを要求しています：\n%@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "AI 请求访问你未直接输入的外部链接：\n%@"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "AI 請求存取你未直接輸入的外部連結：\n%@"
-          }
-        }
-      }
-    },
     "AI 重新排一节新微课": {
       "localizations": {
         "en": {
@@ -4557,6 +4523,40 @@
         }
       }
     },
+    "Bucket": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bucket"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bucket"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bucket"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bucket"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bucket"
+          }
+        }
+      }
+    },
     "Bucket 名称": {
       "localizations": {
         "en": {
@@ -4859,6 +4859,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Embedding 模型 ID"
+          }
+        }
+      }
+    },
+    "Endpoint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Endpoint"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Endpoint"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Endpoint"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Endpoint"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Endpoint"
           }
         }
       }
@@ -5577,36 +5611,36 @@
         }
       }
     },
-    "MCP 服务地址无效，请输入完整的 HTTPS 地址（或局域网 HTTP 地址）。": {
+    "MCP 服务地址无效，请输入完整的 HTTPS 地址（本机回环地址可使用 HTTP）。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Invalid MCP server URL. Enter a full HTTPS URL (or LAN HTTP URL)."
+            "value": "The MCP service address is invalid. Enter a complete HTTPS URL (HTTP is allowed only on loopback)."
           }
         },
         "en-US": {
           "stringUnit": {
             "state": "translated",
-            "value": "Invalid MCP server URL. Enter a full HTTPS URL (or LAN HTTP URL)."
+            "value": "The MCP service address is invalid. Enter a complete HTTPS URL (HTTP is allowed only on loopback)."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "MCP サーバーのURLが無効です。完全な HTTPS URL（または LAN 内の HTTP URL）を入力してください。"
+            "value": "MCP サービスのアドレスが無効です。完全な HTTPS URL を入力してください（HTTP はループバックのみ使用できます）。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "MCP 服务地址无效，请输入完整的 HTTPS 地址（或局域网 HTTP 地址）。"
+            "value": "MCP 服务地址无效，请输入完整的 HTTPS 地址（本机回环地址可使用 HTTP）。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "MCP 服務位址無效，請輸入完整的 HTTPS 位址（或區域網路 HTTP 位址）。"
+            "value": "MCP 服務地址無效，請輸入完整的 HTTPS 地址（本機迴路地址可使用 HTTP）。"
           }
         }
       }
@@ -6155,6 +6189,40 @@
         }
       }
     },
+    "Region": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Region"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Region"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Region"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Region"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Region"
+          }
+        }
+      }
+    },
     "Region（R2 填 auto，S3 填 us-east-1）": {
       "localizations": {
         "en": {
@@ -6291,6 +6359,74 @@
         }
       }
     },
+    "S3 同步配置或凭据不完整，请在设置中检查。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The S3 sync configuration or credentials are incomplete. Check Settings."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The S3 sync configuration or credentials are incomplete. Check Settings."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "S3 同期の設定または認証情報が不完全です。設定を確認してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "S3 同步配置或凭据不完整，请在设置中检查。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "S3 同步設定或憑證不完整，請在設定中檢查。"
+          }
+        }
+      }
+    },
+    "S3 和 SearXNG 连接地址不会自动恢复，请在设置中重新确认连接及所需凭据。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "S3 and SearXNG addresses are not restored automatically. Review the connection and credentials in Settings."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "S3 and SearXNG addresses are not restored automatically. Review the connection and credentials in Settings."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "S3 と SearXNG の接続先は自動復元されません。設定で接続先と資格情報を確認してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "S3 和 SearXNG 连接地址不会自动恢复，请在设置中重新确认连接及所需凭据。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "S3 和 SearXNG 連線地址不會自動還原，請在設定中重新確認連線及所需憑證。"
+          }
+        }
+      }
+    },
     "S3 签名认证失败（401/403），请核对 Access Key、Secret Key 与 Region。": {
       "localizations": {
         "en": {
@@ -6355,6 +6491,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "SQLite FTS5 全文與知識庫索引"
+          }
+        }
+      }
+    },
+    "SearXNG 令牌目标未确认": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SearXNG token destination unconfirmed"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SearXNG token destination unconfirmed"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SearXNG トークンの送信先が未確認です"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SearXNG 令牌目标未确认"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SearXNG 權杖的目的地尚未確認"
           }
         }
       }
@@ -6525,6 +6695,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "System Prompt（系統提示詞）"
+          }
+        }
+      }
+    },
+    "Tavily 没有返回这个网址的正文。链接可能跳转、需要登录或无法读取；可改用 Safari 分享正文或 PDF。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tavily couldn't retrieve the page text. The link may redirect or require sign-in. Share the text or a PDF from Safari instead."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tavily couldn't retrieve the page text. The link may redirect or require sign-in. Share the text or a PDF from Safari instead."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tavily は本文を取得できませんでした。リンク先にリダイレクトやログインが必要な場合があります。Safari から本文または PDF を共有してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tavily 没有返回这个网址的正文。链接可能跳转、需要登录或无法读取；可改用 Safari 分享正文或 PDF。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tavily 無法取得網頁內文。連結可能會重新導向、需要登入或無法讀取。你可以從 Safari 分享內文或 PDF。"
           }
         }
       }
@@ -12071,6 +12275,40 @@
         }
       }
     },
+    "云端存在未完成的同步初始化，无法验证加密参数；本机数据未上传，请先核实远端状态。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "An unfinished sync initialization exists remotely, so its encryption parameters cannot be verified. No local data was uploaded; check the remote state first."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "An unfinished sync initialization exists remotely, so its encryption parameters cannot be verified. No local data was uploaded; check the remote state first."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クラウドに未完了の同期初期化があり、暗号化パラメータを検証できません。ローカルデータはアップロードされていません。先に接続先の状態を確認してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "云端存在未完成的同步初始化，无法验证加密参数；本机数据未上传，请先核实远端状态。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "雲端存在未完成的同步初始化，無法驗證加密參數；本機資料未上傳，請先核實遠端狀態。"
+          }
+        }
+      }
+    },
     "云端尚未找到该同步文件。": {
       "localizations": {
         "en": {
@@ -13257,40 +13495,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "僅向該模型傳送一則極短測試請求，用於核對模型 ID 權限及首字回應延遲。"
-          }
-        }
-      }
-    },
-    "仅在你首次确认数据出境/第三方传输披露后，你主动发送的会话上下文、所选附件、已启用的个人记忆或联网搜索关键词才会从你的设备直接发送至你所配置的模型 API 地址（如 OpenAI、Anthropic、Google Gemini、DeepSeek、OpenRouter、Tavily 或局域网服务）。相关数据的留存与使用受对应服务商自身的隐私条款约束。你可随时在本页点击「撤回发送授权」。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Only after you confirm the third-party data disclosure will your active conversation context, selected attachments, enabled personal memories, or web search queries be sent directly from your device to the API endpoints you configured (such as OpenAI, Anthropic, Google Gemini, DeepSeek, OpenRouter, Tavily, or LAN services). Retention and use of sent data are governed by each provider's own privacy policy. You can revoke permission here at any time."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Only after you confirm the third-party data disclosure will your active conversation context, selected attachments, enabled personal memories, or web search queries be sent directly from your device to the API endpoints you configured (such as OpenAI, Anthropic, Google Gemini, DeepSeek, OpenRouter, Tavily, or LAN services). Retention and use of sent data are governed by each provider's own privacy policy. You can revoke permission here at any time."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "サードパーティへのデータ送信に関する開示を初めて確認いただいた後に限り、送信するチャットコンテキスト、選択した添付ファイル、有効なパーソナルメモリ、ウェブ検索キーワードが、デバイスから設定済みのモデル API エンドポイント（OpenAI、Anthropic、Google Gemini、DeepSeek、OpenRouter、Tavily、またはローカルネットワークサービスなど）へ直接送信されます。送信データの保持および利用は各プロバイダーのプライバシーポリシーに従います。このページでいつでも「送信許可を取り消す」ことができます。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "仅在你首次确认数据出境/第三方传输披露后，你主动发送的会话上下文、所选附件、已启用的个人记忆或联网搜索关键词才会从你的设备直接发送至你所配置的模型 API 地址（如 OpenAI、Anthropic、Google Gemini、DeepSeek、OpenRouter、Tavily 或局域网服务）。相关数据的留存与使用受对应服务商自身的隐私条款约束。你可随时在本页点击「撤回发送授权」。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "僅在你首次確認資料出境/第三方傳輸揭露後，你主動傳送的對話上下文、所選附件、已啟用的個人記憶或聯網搜尋關鍵字才會從你的裝置直接傳送至你所設定的模型 API 位址（如 OpenAI、Anthropic、Google Gemini、DeepSeek、OpenRouter、Tavily 或區域網路服務）。相關資料的留存與使用受對應服務商自身的隱私權條款約束。你可隨時在本頁點按「撤回傳送授權」。"
           }
         }
       }
@@ -16967,6 +17171,40 @@
         }
       }
     },
+    "使用远程 MCP 工具时，已批准的工具名和参数会发送至所选服务器。工具返回的数据可能发给回答模型。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When you use a remote MCP tool, the selected server receives the approved tool name and arguments. The tool's results may be sent to the answering model."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When you use a remote MCP tool, the selected server receives the approved tool name and arguments. The tool's results may be sent to the answering model."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リモート MCP ツールを使うと、承認したツール名と引数が選択したサーバーに送信されます。結果は回答用モデルに送られる場合があります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用远程 MCP 工具时，已批准的工具名和参数会发送至所选服务器。工具返回的数据可能发给回答模型。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用遠端 MCP 工具時，核准的工具名稱和參數會傳送至所選伺服器。工具傳回的資料可能傳給回答模型。"
+          }
+        }
+      }
+    },
     "例如：Fugue/fugue-sync.enc.json（v2 同步写入同级 v2/ 目录）": {
       "localizations": {
         "en": {
@@ -17841,6 +18079,108 @@
         }
       }
     },
+    "保留旧文件并重建": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep old file and rebuild"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep old file and rebuild"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "古いファイルを保持して再作成"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留旧文件并重建"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留舊檔案並重建"
+          }
+        }
+      }
+    },
+    "保留旧文件并重建 MCP 配置": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep old file and rebuild MCP configuration"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep old file and rebuild MCP configuration"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "古いファイルを保持して MCP 設定を再作成"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留旧文件并重建 MCP 配置"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留舊檔案並重建 MCP 設定"
+          }
+        }
+      }
+    },
+    "保留浏览器分享的链接。夜奔不会自行下载网页；可分享已打开页面的正文或 PDF。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep the link shared from your browser. Fugue doesn't download the page. You can also share the text or PDF of the page you have open."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep the link shared from your browser. Fugue doesn't download the page. You can also share the text or PDF of the page you have open."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ブラウザから共有したリンクを保存します。Fugue がページを直接ダウンロードすることはありません。開いているページの本文または PDF も共有できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留浏览器分享的链接。夜奔不会自行下载网页；可分享已打开页面的正文或 PDF。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留瀏覽器分享的連結。夜奔不會自行下載網頁，也可以分享已開啟頁面的內文或 PDF。"
+          }
+        }
+      }
+    },
     "保留聊天记录，但后续请求不再携带之前上下文": {
       "localizations": {
         "en": {
@@ -17871,6 +18211,108 @@
           "stringUnit": {
             "state": "translated",
             "value": "保留聊天紀錄，但後續請求不再攜帶之前上下文"
+          }
+        }
+      }
+    },
+    "信任并迁移": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trust and migrate"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trust and migrate"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "信頼して移行"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "信任并迁移"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "信任並遷移"
+          }
+        }
+      }
+    },
+    "信任此 S3 连接并恢复凭据": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trust this S3 connection and restore credentials"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trust this S3 connection and restore credentials"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この S3 接続を信頼して資格情報を復元"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "信任此 S3 连接并恢复凭据"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "信任此 S3 連線並還原憑證"
+          }
+        }
+      }
+    },
+    "信任此搜索地址": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trust this search address"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trust this search address"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この検索アドレスを信頼"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "信任此搜索地址"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "信任此搜尋地址"
           }
         }
       }
@@ -18653,6 +19095,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "允許 Apple 連網語音辨識"
+          }
+        }
+      }
+    },
+    "允许将此令牌发送至所填写的 SearXNG 地址": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow this token to be sent to the specified SearXNG address"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow this token to be sent to the specified SearXNG address"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "入力した SearXNG アドレスへのトークン送信を許可"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许将此令牌发送至所填写的 SearXNG 地址"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允許將此權杖傳送至所填寫的 SearXNG 位址"
           }
         }
       }
@@ -19877,40 +20353,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "公式：%@"
-          }
-        }
-      }
-    },
-    "公网对象存储必须使用 HTTPS；仅局域网或本机可使用 HTTP。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Public object storage must use HTTPS; HTTP is allowed only for LAN or localhost."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Public object storage must use HTTPS; HTTP is allowed only for LAN or localhost."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "公開オブジェクトストレージには HTTPS が必須です。HTTP は LAN またはローカルホストのみ許可されます。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "公网对象存储必须使用 HTTPS；仅局域网或本机可使用 HTTP。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "公網物件儲存必須使用 HTTPS；僅區域網路或本機可使用 HTTP。"
           }
         }
       }
@@ -21173,36 +21615,36 @@
         }
       }
     },
-    "出于凭据安全，公网 MCP 服务必须使用 HTTPS。": {
+    "出于凭据安全，非本机 MCP 服务必须使用 HTTPS。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "For credential security, public MCP servers must use HTTPS."
+            "value": "For credential security, MCP services outside this device must use HTTPS."
           }
         },
         "en-US": {
           "stringUnit": {
             "state": "translated",
-            "value": "For credential security, public MCP servers must use HTTPS."
+            "value": "For credential security, MCP services outside this device must use HTTPS."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "認証情報保護のため、公開 MCP サーバーには HTTPS が必須です。"
+            "value": "資格情報を保護するため、この端末以外の MCP サービスには HTTPS が必要です。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "出于凭据安全，公网 MCP 服务必须使用 HTTPS。"
+            "value": "出于凭据安全，非本机 MCP 服务必须使用 HTTPS。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "出於憑證安全，公網 MCP 服務必須使用 HTTPS。"
+            "value": "為保護憑證，非本機 MCP 服務必須使用 HTTPS。"
           }
         }
       }
@@ -21513,36 +21955,36 @@
         }
       }
     },
-    "分享扩展通过本机 App Group 与主应用交换数据。实时活动默认只显示生成进度，你可以在隐私设置中开启或关闭回答预览。网页工具会拦截内网地址，访问未经授权的外部域名时会请你确认。Spotlight 索引默认关闭，开启后才会在本机建立搜索条目。": {
+    "分享扩展通过本机 App Group 与主应用交换数据。实时活动默认只显示生成进度，你可以在隐私设置中开启或关闭回答预览。夜奔不会自行访问网页或订阅源。通过服务商读取时，只接受公开 HTTPS 网址，并在发送前显示目的地。Spotlight 索引默认关闭。脱敏诊断日志在本机生成，分享时由你选择接收方。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The share extension exchanges data with the app through a local App Group. Live Activities show only progress by default. You can turn reply previews on or off in privacy settings. The web tool blocks private network addresses and asks before accessing an unapproved external domain. Spotlight indexing is off by default and creates entries on your device when enabled."
+            "value": "The share extension exchanges data through an on-device App Group. Live Activities show progress by default. Enable reply previews in privacy settings. Fugue doesn't visit webpages or feeds directly. To read a page through a provider, confirm its public HTTPS URL before sending. Spotlight indexing is off by default. Redacted diagnostics are generated locally and shared with the recipient you choose."
           }
         },
         "en-US": {
           "stringUnit": {
             "state": "translated",
-            "value": "The share extension exchanges data with the app through a local App Group. Live Activities show only progress by default. You can turn reply previews on or off in privacy settings. The web tool blocks private network addresses and asks before accessing an unapproved external domain. Spotlight indexing is off by default and creates entries on your device when enabled."
+            "value": "The share extension exchanges data through an on-device App Group. Live Activities show progress by default. Enable reply previews in privacy settings. Fugue doesn't visit webpages or feeds directly. To read a page through a provider, confirm its public HTTPS URL before sending. Spotlight indexing is off by default. Redacted diagnostics are generated locally and shared with the recipient you choose."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "共有拡張はデバイス上の App Group を介して本体アプリとデータをやり取りします。ライブアクティビティではデフォルトで生成の進行状況のみが表示され、プライバシー設定で回答プレビューのオン／オフを切り替えられます。Web ツールはプライベートネットワークアドレスをブロックし、未許可の外部ドメインにアクセスする際は確認を求めます。Spotlight インデックスはデフォルトでオフになっており、オンにした場合のみデバイス上に検索項目を作成します。"
+            "value": "共有機能は端末内の App Group を介してアプリとデータを交換します。ライブアクティビティは初期設定で進捗のみ表示し、返信のプレビューはプライバシー設定で切り替えられます。Fugue がウェブページやフィードを直接取得することはありません。サービス経由で読む場合は送信前に公開 HTTPS URL を確認します。Spotlight 索引は初期設定で無効です。機密情報を除いた診断ログは端末内で生成され、選択した相手に共有されます。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "分享扩展通过本机 App Group 与主应用交换数据。实时活动默认只显示生成进度，你可以在隐私设置中开启或关闭回答预览。网页工具会拦截内网地址，访问未经授权的外部域名时会请你确认。Spotlight 索引默认关闭，开启后才会在本机建立搜索条目。"
+            "value": "分享扩展通过本机 App Group 与主应用交换数据。实时活动默认只显示生成进度，你可以在隐私设置中开启或关闭回答预览。夜奔不会自行访问网页或订阅源。通过服务商读取时，只接受公开 HTTPS 网址，并在发送前显示目的地。Spotlight 索引默认关闭。脱敏诊断日志在本机生成，分享时由你选择接收方。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "分享延伸功能透過本機 App Group 與主 App 交換資料。即時動態預設只顯示生成進度，你可以在隱私權設定中開啟或關閉回答預覽。網頁工具會攔截內部網路位址，存取未經授權的外部網域時會請你確認。Spotlight 索引預設關閉，開啟後才會在本機建立搜尋條目。"
+            "value": "分享延伸功能透過本機 App Group 與主程式交換資料。即時動態預設僅顯示進度，你可在隱私設定中開關回覆預覽。夜奔不會自行存取網頁或訂閱來源。透過服務商讀取時只接受公開 HTTPS 網址，傳送前會顯示目的地。Spotlight 索引預設關閉。脫敏診斷記錄在本機產生，分享時由你選擇接收方。"
           }
         }
       }
@@ -24743,40 +25185,6 @@
         }
       }
     },
-    "博客文章": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Blog article"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Blog article"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ブログ記事"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "博客文章"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "部落格文章"
-          }
-        }
-      }
-    },
     "历史": {
       "localizations": {
         "en": {
@@ -25317,6 +25725,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "原版 PDF"
+          }
+        }
+      }
+    },
+    "原版 PDF 未能写入，可重新导入备份。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The original PDF could not be saved. You can import the backup again."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The original PDF could not be saved. You can import the backup again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "元の PDF を保存できませんでした。バックアップをもう一度読み込むことができます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原版 PDF 未能写入，可重新导入备份。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法寫入原始 PDF。你可以重新匯入備份。"
           }
         }
       }
@@ -27497,6 +27939,40 @@
         }
       }
     },
+    "另一台可信设备的快照代码": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Snapshot code from another trusted device"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Snapshot code from another trusted device"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "別の信頼済み端末のスナップショットコード"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "另一台可信设备的快照代码"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "另一台可信任裝置的快照代碼"
+          }
+        }
+      }
+    },
     "另存原文件并重新建档": {
       "localizations": {
         "en": {
@@ -28007,36 +28483,36 @@
         }
       }
     },
-    "可将以下书目中匹配的原文随本次输入发给 %@：%@": {
+    "可将此技能绑定的 %lld 本书中匹配的原文随本次输入发给 %@。可在「夜奔」中查看绑定书目。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "You can send matching excerpts from these books to %@ along with your input: %@"
+            "value": "Matching passages from %lld books linked to this skill may be sent with this input to %@. View the linked books in Fugue."
           }
         },
         "en-US": {
           "stringUnit": {
             "state": "translated",
-            "value": "You can send matching excerpts from these books to %@ along with your input: %@"
+            "value": "Matching passages from %lld books linked to this skill may be sent with this input to %@. View the linked books in Fugue."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "今回の入力と一緒に、次の本の関連箇所を%@に送信できます：%@"
+            "value": "このスキルに関連付けられた %lld 冊の本から一致する原文が、今回の入力とともに %@ に送信される場合があります。関連する本は「夜奔」で確認できます。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "可将以下书目中匹配的原文随本次输入发给 %@：%@"
+            "value": "可将此技能绑定的 %lld 本书中匹配的原文随本次输入发给 %@。可在「夜奔」中查看绑定书目。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "可將以下書目中相符的原文隨本次輸入傳送給 %@：%@"
+            "value": "可將此技能綁定的 %lld 本書中相符的原文隨本次輸入傳送給 %@。可在「夜奔」中查看綁定書目。"
           }
         }
       }
@@ -28785,6 +29261,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "同步中…"
+          }
+        }
+      }
+    },
+    "同步前缀": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sync prefix"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sync prefix"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同期プレフィックス"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同步前缀"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同步前綴"
           }
         }
       }
@@ -29839,6 +30349,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "啟用 %@"
+          }
+        }
+      }
+    },
+    "启用 WebDAV 或 S3 兼容同步（R2、B2、MinIO）时，所选主机会保存加密快照并接收连接信息。你可关闭同步，并在该主机删除远程副本。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "With WebDAV or S3-compatible sync (R2, B2, MinIO), your chosen host stores encrypted snapshots and receives connection information. You can turn off sync and delete remote copies on that host."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "With WebDAV or S3-compatible sync (R2, B2, MinIO), your chosen host stores encrypted snapshots and receives connection information. You can turn off sync and delete remote copies on that host."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WebDAV または S3 互換の同期（R2、B2、MinIO）を有効にすると、選択したホストが暗号化スナップショットを保存し、接続情報を受け取ります。同期を停止し、そのホストでリモートコピーを削除できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用 WebDAV 或 S3 兼容同步（R2、B2、MinIO）时，所选主机会保存加密快照并接收连接信息。你可关闭同步，并在该主机删除远程副本。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "啟用 WebDAV 或 S3 相容同步（R2、B2、MinIO）時，所選主機會儲存加密快照並接收連線資訊。你可關閉同步，並在該主機刪除遠端副本。"
           }
         }
       }
@@ -34263,6 +34807,40 @@
         }
       }
     },
+    "复用可信快照中的附件和冷归档以节省流量。推送时检查这些文件是否存在，下载时校验内容。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reuse attachments and cold archives from a trusted snapshot to save bandwidth. During upload, Fugue checks that these files exist. Their contents are verified when downloaded."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reuse attachments and cold archives from a trusted snapshot to save bandwidth. During upload, Fugue checks that these files exist. Their contents are verified when downloaded."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "信頼済みのスナップショットにある添付ファイルと低頻度のアーカイブを再利用し、通信量を抑えます。アップロード時にはファイルの存在を確認し、ダウンロード時には内容を検証します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复用可信快照中的附件和冷归档以节省流量。推送时检查这些文件是否存在，下载时校验内容。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重複使用受信任快照中的附件與冷封存以節省傳輸量。上傳時會確認這些檔案存在，下載時會驗證內容。"
+          }
+        }
+      }
+    },
     "复用最近的书目": {
       "localizations": {
         "en": {
@@ -38377,6 +38955,40 @@
         }
       }
     },
+    "对象存储必须使用 HTTPS；仅本机回环地址可使用 HTTP。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Object storage requires HTTPS; HTTP is allowed only on loopback."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Object storage requires HTTPS; HTTP is allowed only on loopback."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オブジェクトストレージには HTTPS が必要です。HTTP はループバックのみ使用できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对象存储必须使用 HTTPS；仅本机回环地址可使用 HTTP。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "物件儲存必須使用 HTTPS；僅本機迴路地址可使用 HTTP。"
+          }
+        }
+      }
+    },
     "对象存储请求失败（HTTP %lld）。": {
       "localizations": {
         "en": {
@@ -41981,6 +42593,40 @@
         }
       }
     },
+    "已保留旧文件并创建空配置，请从加密备份恢复 MCP 连接。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The old file was kept and an empty configuration was created. Restore MCP connections from an encrypted backup."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The old file was kept and an empty configuration was created. Restore MCP connections from an encrypted backup."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "古いファイルを保持し、空の設定を作成しました。暗号化バックアップから MCP 接続を復元してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保留旧文件并创建空配置，请从加密备份恢复 MCP 连接。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保留舊檔案並建立空設定，請從加密備份還原 MCP 連線。"
+          }
+        }
+      }
+    },
     "已停止": {
       "localizations": {
         "en": {
@@ -42079,6 +42725,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "已停用"
+          }
+        }
+      }
+    },
+    "已停用应用内网页抓取": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In-app webpage fetching is disabled"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In-app webpage fetching is disabled"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アプリ内のウェブページ取得は無効です"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已停用应用内网页抓取"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已停用 App 內網頁擷取"
           }
         }
       }
@@ -42695,40 +43375,6 @@
         }
       }
     },
-    "已填入网页链接，请先点击上方「读取网页正文」，或直接「存为草稿」稍后在「夜奔」中处理。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Web link detected. Tap “Read Webpage” above first, or choose “Save Draft” to continue later in Fugue."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Web link detected. Tap “Read Webpage” above first, or choose “Save Draft” to continue later in Fugue."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Webリンクが入力されました。上の「Webページ本文を読み込む」をタップするか、「下書き保存」して後でFugueで処理してください。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已填入网页链接，请先点击上方「读取网页正文」，或直接「存为草稿」稍后在「夜奔」中处理。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已填入網頁連結，請先點擊上方「讀取網頁內文」，或直接「存為草稿」稍後在「夜奔」中處理。"
-          }
-        }
-      }
-    },
     "已复制": {
       "localizations": {
         "en": {
@@ -43307,6 +43953,40 @@
         }
       }
     },
+    "已开启隐私锁：已暂停系统 Spotlight 对话索引。系统清理完成前，已有索引可能仍可搜索。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Privacy lock is on: Spotlight conversation indexing is paused. Existing entries may remain searchable until the system finishes removing them."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Privacy lock is on: Spotlight conversation indexing is paused. Existing entries may remain searchable until the system finishes removing them."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プライバシーロックが有効です。Spotlight の会話索引を停止しました。システムによる削除が完了するまで、既存の索引は検索可能な場合があります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已开启隐私锁：已暂停系统 Spotlight 对话索引。系统清理完成前，已有索引可能仍可搜索。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已開啟隱私鎖：已暫停系統 Spotlight 對話索引。系統清理完成前，現有索引可能仍可搜尋。"
+          }
+        }
+      }
+    },
     "已开启隐私锁：桌面小组件将始终隐藏最近对话标题与收藏数量。": {
       "localizations": {
         "en": {
@@ -43337,40 +44017,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "已開啟隱私鎖：桌面小工具將始終隱藏最近對話標題與收藏數量。"
-          }
-        }
-      }
-    },
-    "已开启隐私锁：系统 Spotlight 对话索引已自动暂停并隐藏。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "App Lock is on: Spotlight indexing for conversations is automatically paused and hidden."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "App Lock is on: Spotlight indexing for conversations is automatically paused and hidden."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "プライバシーロック有効中：Spotlightの会話インデックスは自動的に一時停止・非表示になります。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已开启隐私锁：系统 Spotlight 对话索引已自动暂停并隐藏。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已開啟隱私鎖：系統 Spotlight 對話索引已自動暫停並隱藏。"
           }
         }
       }
@@ -43541,6 +44187,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "已中斷"
+          }
+        }
+      }
+    },
+    "已批准的 MCP 工具名及参数会发送至配置的服务器，结果可交给回答模型。启用 BYOK 向量检索后，检索词和用于建立索引的书籍片段会发往选定的向量接口。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The configured MCP server receives approved tool names and arguments. Its results may be passed to the answering model. With BYOK embeddings enabled, the selected embedding endpoint receives search queries and book passages used for indexing."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The configured MCP server receives approved tool names and arguments. Its results may be passed to the answering model. With BYOK embeddings enabled, the selected embedding endpoint receives search queries and book passages used for indexing."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "承認した MCP ツール名と引数は設定したサーバーに送られ、結果は回答用モデルに渡る場合があります。BYOK ベクトル検索を有効にすると、検索語と索引作成に使う本の抜粋が選択した埋め込み API に送信されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已批准的 MCP 工具名及参数会发送至配置的服务器，结果可交给回答模型。启用 BYOK 向量检索后，检索词和用于建立索引的书籍片段会发往选定的向量接口。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已核准的 MCP 工具名稱及參數會傳至設定的伺服器，結果可交給回答模型。啟用 BYOK 向量檢索後，搜尋詞和用來建立索引的書籍片段會傳至所選向量端點。"
           }
         }
       }
@@ -47183,40 +47863,6 @@
         }
       }
     },
-    "开启联网搜索时，系统会将搜索词发给 Tavily，或启用你所选模型服务商原生的联网搜索（Web Grounding）能力，并将检索摘要交回回答模型。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "When web search is turned on, search queries are sent to Tavily or handled via your selected provider's native web grounding, and search summaries are passed back to the response model."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "When web search is turned on, search queries are sent to Tavily or handled via your selected provider's native web grounding, and search summaries are passed back to the response model."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ウェブ検索をオンにすると、検索クエリがTavilyに送信されるか、選択中のプロバイダーが提供するネイティブのウェブ検索（Web Grounding）が使用され、検索結果の要約が回答モデルに渡されます。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "开启联网搜索时，系统会将搜索词发给 Tavily，或启用你所选模型服务商原生的联网搜索（Web Grounding）能力，并将检索摘要交回回答模型。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "開啟聯網搜尋時，系統會將搜尋詞傳送給 Tavily，或啟用你所選模型服務商原生的聯網搜尋（Web Grounding）能力，並將檢索摘要交回回答模型。"
-          }
-        }
-      }
-    },
     "开启自动静默同步": {
       "localizations": {
         "en": {
@@ -48067,40 +48713,6 @@
         }
       }
     },
-    "强烈建议保持开启：开启后模型调用外部工具前会在底部展示工具名与完整参数，确认无误后再放行。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Strongly recommended: shows the tool name and full arguments at the bottom for your explicit approval before executing any external tool call."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Strongly recommended: shows the tool name and full arguments at the bottom for your explicit approval before executing any external tool call."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "オンのままにすることを強く推奨します。外部ツールを呼び出す前にツール名と引数の全文を下部に表示し、承認後にのみ実行します。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "强烈建议保持开启：开启后模型调用外部工具前会在底部展示工具名与完整参数，确认无误后再放行。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "強烈建議保持開啟：開啟後模型呼叫外部工具前會在底部顯示工具名稱與完整參數，確認無誤後再放行。"
-          }
-        }
-      }
-    },
     "归档损坏的绑定文件并重建": {
       "localizations": {
         "en": {
@@ -48505,6 +49117,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "目前喇叭外放未啟用硬體回音消除，已自動切換為點按輪流發言。"
+          }
+        }
+      }
+    },
+    "当前搜索服务不支持按网址读取。请切换到 Tavily，或分享网页正文或 PDF。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The selected search service can't read a URL. Switch to Tavily or share the page text or a PDF."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The selected search service can't read a URL. Switch to Tavily or share the page text or a PDF."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択中の検索サービスは URL の読み取りに対応していません。Tavily に切り替えるか、ページの本文または PDF を共有してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前搜索服务不支持按网址读取。请切换到 Tavily，或分享网页正文或 PDF。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前的搜尋服務不支援依網址讀取。請切換至 Tavily，或分享網頁內文或 PDF。"
           }
         }
       }
@@ -50851,6 +51497,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "還原會補回缺少的項目。已有對話會合併缺少的訊息和分支，已有草稿會保留。"
+          }
+        }
+      }
+    },
+    "恢复后，本机已有或恢复的搜索令牌可能发送到此地址。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "After restoration, existing or restored search tokens on this device may be sent to this address."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "After restoration, existing or restored search tokens on this device may be sent to this address."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "復元後、この端末の既存または復元された検索トークンがこのアドレスに送信されることがあります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复后，本机已有或恢复的搜索令牌可能发送到此地址。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "還原後，本機已有或還原的搜尋權杖可能傳送到此地址。"
           }
         }
       }
@@ -55717,40 +56397,6 @@
         }
       }
     },
-    "提取": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Extract"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Extract"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "抽出"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "提取"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "擷取"
-          }
-        }
-      }
-    },
     "提取标签": {
       "localizations": {
         "en": {
@@ -56261,36 +56907,36 @@
         }
       }
     },
-    "搜索不使用模型 Token 计价，费用请以 Tavily 账单为准。成功结果的来源与返回额度保存在对应回答中。": {
+    "搜索不使用模型 Token 计价，费用请以所选搜索服务商的账单为准。成功结果的来源与返回额度保存在对应回答中。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Search is not priced by model tokens. Refer to your Tavily bill for charges. Sources and reported credit usage are saved with successful search results in the answer."
+            "value": "Search is billed separately from model tokens. Check the selected search provider's bill for the charge. Sources and any usage credits returned with a successful search are saved with the answer."
           }
         },
         "en-US": {
           "stringUnit": {
             "state": "translated",
-            "value": "Search is not priced by model tokens. Refer to your Tavily bill for charges. Sources and reported credit usage are saved with successful search results in the answer."
+            "value": "Search is billed separately from model tokens. Check the selected search provider's bill for the charge. Sources and any usage credits returned with a successful search are saved with the answer."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "検索ではモデルのトークン課金は行われません。料金はTavilyの請求明細をご確認ください。取得成功時のソースと消費クレジット数は該当の回答に保存されます。"
+            "value": "検索料金はモデルのトークンと別に計算されます。選択した検索サービスの請求書をご確認ください。検索に成功すると、出典と返された利用クレジットが回答に保存されます。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "搜索不使用模型 Token 计价，费用请以 Tavily 账单为准。成功结果的来源与返回额度保存在对应回答中。"
+            "value": "搜索不使用模型 Token 计价，费用请以所选搜索服务商的账单为准。成功结果的来源与返回额度保存在对应回答中。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "搜尋不使用模型 Token 計價，費用請以 Tavily 帳單為準。成功結果的來源與回傳額度會儲存在對應的回答中。"
+            "value": "搜尋費用與模型 Token 分開計算，請以所選搜尋服務商的帳單為準。成功取得的來源與回傳額度會儲存在相應的回覆中。"
           }
         }
       }
@@ -56737,36 +57383,36 @@
         }
       }
     },
-    "搜索词需为 1–400 个字符，请编辑后重试。": {
+    "搜索词会发往你选择的 Tavily、Exa、Brave、SearXNG 或模型服务商。选择「读取网址」会把你确认的链接发给 Tavily；返回的内容可发给回答模型。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The search query must contain 1–400 characters. Edit it and try again."
+            "value": "Your query goes to the selected service: Tavily, Exa, Brave, SearXNG, or your model provider. Read URL sends the link you confirm to Tavily. Retrieved content may be sent to the answering model."
           }
         },
         "en-US": {
           "stringUnit": {
             "state": "translated",
-            "value": "The search query must contain 1–400 characters. Edit it and try again."
+            "value": "Your query goes to the selected service: Tavily, Exa, Brave, SearXNG, or your model provider. Read URL sends the link you confirm to Tavily. Retrieved content may be sent to the answering model."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "検索語句は1〜400文字で入力してください。編集してやり直してください。"
+            "value": "検索語は選択した Tavily、Exa、Brave、SearXNG またはモデル提供元に送信されます。「URL を読み取る」では確認したリンクを Tavily に送信します。取得した内容は回答用モデルに送られる場合があります。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "搜索词需为 1–400 个字符，请编辑后重试。"
+            "value": "搜索词会发往你选择的 Tavily、Exa、Brave、SearXNG 或模型服务商。选择「读取网址」会把你确认的链接发给 Tavily；返回的内容可发给回答模型。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "搜尋詞需為 1–400 個字元，請編輯後重試。"
+            "value": "搜尋詞會傳送給你選擇的 Tavily、Exa、Brave、SearXNG 或模型服務商。選擇「讀取網址」會將確認的連結傳給 Tavily，取得的內容可能傳給回答模型。"
           }
         }
       }
@@ -57723,36 +58369,36 @@
         }
       }
     },
-    "支持 TXT、Markdown 和 JSON，文件最大 2 MB。": {
+    "支持 TXT、Markdown 和 JSON，文件最大 2 MB。网页内容请从浏览器复制正文后粘贴。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Choose a TXT, Markdown, or JSON file up to 2 MB."
+            "value": "Import TXT, Markdown, or JSON files up to 2 MB. For webpages, copy the text from your browser and paste it here."
           }
         },
         "en-US": {
           "stringUnit": {
             "state": "translated",
-            "value": "Choose a TXT, Markdown, or JSON file up to 2 MB."
+            "value": "Import TXT, Markdown, or JSON files up to 2 MB. For webpages, copy the text from your browser and paste it here."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "TXT、Markdown、JSON に対応しています（最大 2 MB）。"
+            "value": "TXT、Markdown、JSON のファイル（最大 2 MB）に対応しています。ウェブページはブラウザから本文をコピーして貼り付けてください。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "支持 TXT、Markdown 和 JSON，文件最大 2 MB。"
+            "value": "支持 TXT、Markdown 和 JSON，文件最大 2 MB。网页内容请从浏览器复制正文后粘贴。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "支援 TXT、Markdown 與 JSON，檔案最大 2 MB。"
+            "value": "支援 TXT、Markdown 和 JSON，檔案上限為 2 MB。請從瀏覽器複製網頁內文後貼上。"
           }
         }
       }
@@ -58709,6 +59355,40 @@
         }
       }
     },
+    "改用 PDF": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use a PDF instead"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use a PDF instead"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PDF を使用"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "改用 PDF"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "改用 PDF"
+          }
+        }
+      }
+    },
     "改用回合精练": {
       "localizations": {
         "en": {
@@ -59321,40 +60001,6 @@
         }
       }
     },
-    "文章或博客主页的 HTTPS 地址": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "HTTPS URL of an article or blog homepage"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "HTTPS URL of an article or blog homepage"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "記事またはブログトップページの HTTPS URL"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "文章或博客主页的 HTTPS 地址"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "文章或部落格首頁的 HTTPS 網址"
-          }
-        }
-      }
-    },
     "新增共同记忆": {
       "localizations": {
         "en": {
@@ -59933,40 +60579,6 @@
         }
       }
     },
-    "无效链接": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Invalid URL"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Invalid URL"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "無効なURL"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无效链接"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "無效連結"
-          }
-        }
-      }
-    },
     "无法保存到钥匙串，请重试。": {
       "localizations": {
         "en": {
@@ -60103,40 +60715,6 @@
         }
       }
     },
-    "无法写入系统钥匙串，请重试。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Could not save to iOS Keychain. Please try again."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Could not save to iOS Keychain. Please try again."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "キーチェーンへの保存に失敗しました。もう一度お試しください。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法写入系统钥匙串，请重试。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "無法寫入系統鑰匙圈，請重試。"
-          }
-        }
-      }
-    },
     "无法初始化离线拦截规则，已切换保护模式。你可以查看或复制源码。": {
       "localizations": {
         "en": {
@@ -60269,6 +60847,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "無法處理分享"
+          }
+        }
+      }
+    },
+    "无法安全保存同步初始化信息，请解锁设备后重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot securely save sync initialization information. Unlock the device and try again."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot securely save sync initialization information. Unlock the device and try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同期の初期化情報を安全に保存できません。デバイスのロックを解除してから再試行してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法安全保存同步初始化信息，请解锁设备后重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法安全儲存同步初始化資訊，請解鎖裝置後重試。"
           }
         }
       }
@@ -60749,6 +61361,40 @@
         }
       }
     },
+    "无法读取 S3 凭据，请解锁设备并重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot read S3 credentials. Unlock the device and try again."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot read S3 credentials. Unlock the device and try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "S3 の認証情報を読み取れません。デバイスのロックを解除してから再試行してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取 S3 凭据，请解锁设备并重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法讀取 S3 憑證，請解鎖裝置並重試。"
+          }
+        }
+      }
+    },
     "无法读取图片，或图片超过 20 MB 限制。": {
       "localizations": {
         "en": {
@@ -60813,6 +61459,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "無法讀取學習資料"
+          }
+        }
+      }
+    },
+    "无法读取或保存 MCP 配置，原文件已保留。请解锁设备后重试，或在原设备查看并导出加密备份。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot read or save the MCP configuration. The original file has been kept. Unlock the device and try again, or view and export an encrypted backup on the original device."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot read or save the MCP configuration. The original file has been kept. Unlock the device and try again, or view and export an encrypted backup on the original device."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP 設定を読み取りまたは保存できません。元のファイルは保持されています。デバイスのロックを解除して再試行するか、元のデバイスで確認し、暗号化バックアップを書き出してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取或保存 MCP 配置，原文件已保留。请解锁设备后重试，或在原设备查看并导出加密备份。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法讀取或儲存 MCP 設定，原始檔案已保留。請解鎖裝置後重試，或在原裝置檢視並匯出加密備份。"
           }
         }
       }
@@ -61157,6 +61837,40 @@
         }
       }
     },
+    "旧文件会保留在本机。重建后将创建空配置，可从加密备份恢复连接。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The old file will be kept on this device. Rebuilding creates an empty configuration; connections can be restored from an encrypted backup."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The old file will be kept on this device. Rebuilding creates an empty configuration; connections can be restored from an encrypted backup."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "古いファイルはこのデバイスに保持されます。再作成すると空の設定が作成され、暗号化バックアップから接続を復元できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "旧文件会保留在本机。重建后将创建空配置，可从加密备份恢复连接。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "舊檔案會保留在本機。重建後將建立空設定，可從加密備份還原連線。"
+          }
+        }
+      }
+    },
     "旧日志只保留了部分对话，独立用过的表达仅统计有原句可查的记录。": {
       "localizations": {
         "en": {
@@ -61221,6 +61935,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "舊版備份沒有可核對的快照驗證碼。請確認此備份來自可信來源，且是你想恢復的版本。"
+          }
+        }
+      }
+    },
+    "旧版快照无法验证是否被回滚。请先确认存储内容可信，迁移后本机将记录可信快照。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Legacy snapshots cannot be checked for rollback. Confirm the stored content is trusted; this device will record a trusted snapshot after migration."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Legacy snapshots cannot be checked for rollback. Confirm the stored content is trusted; this device will record a trusted snapshot after migration."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "旧形式のスナップショットは巻き戻しを検出できません。保存内容が信頼できることを確認してください。移行後、この端末に信頼済みのスナップショットを記録します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "旧版快照无法验证是否被回滚。请先确认存储内容可信，迁移后本机将记录可信快照。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "舊版快照無法驗證是否被回復。請先確認儲存內容可信，遷移後本機將記錄可信任快照。"
           }
         }
       }
@@ -62003,40 +62751,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "智慧增強"
-          }
-        }
-      }
-    },
-    "智能工具可按模型的请求读取公开网址，配置了搜索密钥时还可将模型生成的搜索词发给 Tavily，或配合服务商原生联网能力检索。工具结果会发回模型。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Agent tools can fetch public URLs when requested by the model, send model-generated queries to Tavily when a search key is configured, or use native provider web grounding. Tool results are returned to the model."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Agent tools can fetch public URLs when requested by the model, send model-generated queries to Tavily when a search key is configured, or use native provider web grounding. Tool results are returned to the model."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "スマートツールはモデルの要求に応じて公開 URL を取得し、検索キーが設定されている場合はモデルが生成した検索クエリを Tavily に送信したり、プロバイダーのネイティブウェブ検索を利用したりします。ツールの結果はモデルに返されます。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "智能工具可按模型的请求读取公开网址，配置了搜索密钥时还可将模型生成的搜索词发给 Tavily，或配合服务商原生联网能力检索。工具结果会发回模型。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "智慧工具可依模型的請求讀取公開網址，已設定搜尋金鑰時還可將模型產生的搜尋詞傳送給 Tavily，或搭配服務商原生聯網能力檢索。工具結果會傳回模型。"
           }
         }
       }
@@ -67345,36 +68059,36 @@
         }
       }
     },
-    "本对话信任此 MCP 服务": {
+    "本对话信任此工具": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Trust This MCP Server in This Chat"
+            "value": "Trust this tool for this chat"
           }
         },
         "en-US": {
           "stringUnit": {
             "state": "translated",
-            "value": "Trust This MCP Server in This Chat"
+            "value": "Trust this tool for this chat"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "このチャットでこの MCP サーバーを信頼"
+            "value": "この会話でこのツールを信頼"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "本对话信任此 MCP 服务"
+            "value": "本对话信任此工具"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "本對話信任此 MCP 服務"
+            "value": "本次對話信任此工具"
           }
         }
       }
@@ -67647,6 +68361,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "本月預算資料暫時無法使用。"
+          }
+        }
+      }
+    },
+    "本机可信快照代码": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This device’s trusted snapshot code"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This device’s trusted snapshot code"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この端末の信頼済みスナップショットコード"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本机可信快照代码"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本機可信任快照代碼"
           }
         }
       }
@@ -68157,6 +68905,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "本次及後續主動發起的操作可能傳送：對話訊息、選用的歷史上下文、引用、圖片/文件附件與系統提示詞；啟用個人記憶時適用的記憶條目；圓桌人物參考片段、書中好友選取的原書片段、好友持續記憶中的共同脈絡，以及英語陪練中的口說/文字練習與糾錯請求。若你主動選擇雲端語音轉寫（如 Whisper）或開啟雲端語音朗讀（TTS），相應的錄音音訊或待朗讀回覆文字也會傳送至你指定的語音服務商（裝置本機語音辨識與系統朗讀預設在本機完成）。"
+          }
+        }
+      }
+    },
+    "本次发送好友记忆": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send friend memories this time"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send friend memories this time"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今回は友達の記憶を送信"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本次发送好友记忆"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本次傳送好友記憶"
+          }
+        }
+      }
+    },
+    "本次增量推送": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use incremental upload this time"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use incremental upload this time"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今回のみ差分アップロード"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本次增量推送"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本次增量推送"
           }
         }
       }
@@ -69623,40 +70439,6 @@
         }
       }
     },
-    "查看可导入的文章": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "View articles to import"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "View articles to import"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "読み込める記事を表示"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "查看可导入的文章"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "查看可匯入的文章"
-          }
-        }
-      }
-    },
     "查看图片 %@": {
       "localizations": {
         "en": {
@@ -69687,6 +70469,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "檢視圖片 %@"
+          }
+        }
+      }
+    },
+    "查看完整内容后可放行，也可直接拒绝。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review the full content before allowing, or deny it now."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review the full content before allowing, or deny it now."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内容全体を確認してから許可するか、そのまま拒否できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看完整内容后可放行，也可直接拒绝。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看完整內容後可允許，也可直接拒絕。"
           }
         }
       }
@@ -69793,6 +70609,74 @@
         }
       }
     },
+    "查看并确认 S3 连接": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review and confirm S3 connection"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review and confirm S3 connection"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "S3 接続を確認"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看并确认 S3 连接"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看並確認 S3 連線"
+          }
+        }
+      }
+    },
+    "查看并确认 SearXNG 连接": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review and confirm SearXNG connection"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review and confirm SearXNG connection"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SearXNG 接続を確認"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看并确认 SearXNG 连接"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看並確認 SearXNG 連線"
+          }
+        }
+      }
+    },
     "查看支持的 API 协议说明": {
       "localizations": {
         "en": {
@@ -69823,6 +70707,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "查看支援的 API 協定說明"
+          }
+        }
+      }
+    },
+    "查看旧版或不完整的 S3 配置": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View legacy or incomplete S3 configuration"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View legacy or incomplete S3 configuration"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "古い、または不完全な S3 設定を表示"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看旧版或不完整的 S3 配置"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看舊版或不完整的 S3 設定"
           }
         }
       }
@@ -71629,6 +72547,40 @@
         }
       }
     },
+    "模型评估记录": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model evaluation records"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model evaluation records"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "モデル評価の記録"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型评估记录"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型評估記錄"
+          }
+        }
+      }
+    },
     "模型详情与测速": {
       "localizations": {
         "en": {
@@ -73159,40 +74111,6 @@
         }
       }
     },
-    "正在读取网页…": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reading webpage…"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reading webpage…"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ウェブページを読み込み中…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在读取网页…"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在讀取網頁…"
-          }
-        }
-      }
-    },
     "正在调用工具：%@": {
       "localizations": {
         "en": {
@@ -73597,6 +74515,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "此服務商或模型已停用、刪除或變更，請重新選擇模型。"
+          }
+        }
+      }
+    },
+    "此配置不能直接恢复。请复制需要的字段，在同步设置中手动配置安全连接。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This configuration cannot be restored directly. Copy the fields you need and manually configure a secure connection in Sync Settings."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This configuration cannot be restored directly. Copy the fields you need and manually configure a secure connection in Sync Settings."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この設定は直接復元できません。必要な項目をコピーし、同期設定で安全な接続を手動で設定してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此配置不能直接恢复。请复制需要的字段，在同步设置中手动配置安全连接。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此設定無法直接還原。請複製需要的欄位，在同步設定中手動設定安全連線。"
           }
         }
       }
@@ -79789,6 +80741,40 @@
         }
       }
     },
+    "确认发送后，所选模型会收到消息、上下文、附件及启用的记忆。连接 ChatGPT 会向 OpenAI 授权并在本机钥匙串保存令牌。实时语音将麦克风音频发往所选语音服务。你可在隐私设置中撤回发送授权。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When you confirm sending, your model receives the message, context, attachments, and enabled memories. Connecting ChatGPT authorizes access with OpenAI and stores tokens in the device Keychain. Live voice sends microphone audio to the selected voice service. You can withdraw sending permission in privacy settings."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When you confirm sending, your model receives the message, context, attachments, and enabled memories. Connecting ChatGPT authorizes access with OpenAI and stores tokens in the device Keychain. Live voice sends microphone audio to the selected voice service. You can withdraw sending permission in privacy settings."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "送信に同意すると、選択したモデルにメッセージ、文脈、添付ファイル、有効なメモリが送られます。ChatGPT の接続は OpenAI で承認され、トークンは端末のキーチェーンに保存されます。リアルタイム音声はマイクの音声を選択した音声サービスに送信します。送信の許可はプライバシー設定で取り消せます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认发送后，所选模型会收到消息、上下文、附件及启用的记忆。连接 ChatGPT 会向 OpenAI 授权并在本机钥匙串保存令牌。实时语音将麦克风音频发往所选语音服务。你可在隐私设置中撤回发送授权。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "確認傳送後，所選模型會收到訊息、上下文、附件及已啟用的記憶。連接 ChatGPT 時會向 OpenAI 授權，並將權杖存入本機鑰匙圈。即時語音會將麥克風音訊傳給所選語音服務。你可在隱私設定中撤回傳送授權。"
+          }
+        }
+      }
+    },
     "确认发送搜索词？": {
       "localizations": {
         "en": {
@@ -80057,6 +81043,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "確認呼叫外部 MCP 工具？"
+          }
+        }
+      }
+    },
+    "确认迁移旧版快照？": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Migrate the legacy snapshot?"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Migrate the legacy snapshot?"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "旧形式のスナップショットを移行しますか？"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认迁移旧版快照？"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "確認遷移舊版快照？"
           }
         }
       }
@@ -81285,6 +82305,40 @@
         }
       }
     },
+    "端到端同步加密密码": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "End-to-end sync encryption password"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "End-to-end sync encryption password"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エンドツーエンド同期暗号化パスワード"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "端到端同步加密密码"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "端對端同步加密密碼"
+          }
+        }
+      }
+    },
     "端到端同步加密密码（至少 8 位）": {
       "localizations": {
         "en": {
@@ -81417,6 +82471,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "第 %lld / %lld 頁"
+          }
+        }
+      }
+    },
+    "第 %lld 段": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paragraph %lld"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paragraph %lld"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第%lld段落"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第 %lld 段"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第 %lld 段"
           }
         }
       }
@@ -81621,6 +82709,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "第 %lld 頁"
+          }
+        }
+      }
+    },
+    "第 %lld–%lld / %lld 页": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pages %lld–%lld of %lld"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pages %lld–%lld of %lld"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld～%lld / %lld ページ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第 %lld–%lld / %lld 页"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第 %lld–%lld / %lld 頁"
           }
         }
       }
@@ -82301,6 +83423,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "貼上圖片"
+          }
+        }
+      }
+    },
+    "粘贴完整的公开 HTTPS 网址": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paste the full public HTTPS URL"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paste the full public HTTPS URL"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公開 HTTPS URL 全体を貼り付ける"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "粘贴完整的公开 HTTPS 网址"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "貼上完整的公開 HTTPS 網址"
           }
         }
       }
@@ -85151,6 +86307,40 @@
         }
       }
     },
+    "网址会发给 Tavily。读取成功后，正文会发给你选择的模型。夜奔不会直接下载网页。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The URL is sent to Tavily. If the page is retrieved, its text is sent to your selected model. Fugue doesn't download the page directly."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The URL is sent to Tavily. If the page is retrieved, its text is sent to your selected model. Fugue doesn't download the page directly."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "URL は Tavily に送信されます。取得した本文は選択したモデルに送信されます。Fugue がページを直接ダウンロードすることはありません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网址会发给 Tavily。读取成功后，正文会发给你选择的模型。夜奔不会直接下载网页。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "網址會傳送給 Tavily。成功讀取後，內文會傳送給你選擇的模型。夜奔不會直接下載網頁。"
+          }
+        }
+      }
+    },
     "网页来源 · %lld": {
       "localizations": {
         "en": {
@@ -85181,6 +86371,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "網頁來源 · %lld"
+          }
+        }
+      }
+    },
+    "网页来源（已省略参数）：%@。要准确读取，请从 Safari 分享正文或 PDF，或手动粘贴确认后的完整网址。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Page source (query parameters omitted): %@. To read the correct page, share its text or a PDF from Safari, or check and paste the full URL."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Page source (query parameters omitted): %@. To read the correct page, share its text or a PDF from Safari, or check and paste the full URL."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ページの出典（クエリ省略）：%@。正しいページを読み取るには、Safari から本文か PDF を共有するか、確認した完全な URL を貼り付けてください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网页来源（已省略参数）：%@。要准确读取，请从 Safari 分享正文或 PDF，或手动粘贴确认后的完整网址。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "網頁來源（已略去參數）：%@。若要讀取正確頁面，請從 Safari 分享內文或 PDF，或確認後手動貼上完整網址。"
           }
         }
       }
@@ -87463,6 +88687,40 @@
         }
       }
     },
+    "自托管 MinIO": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Self-hosted MinIO"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Self-hosted MinIO"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "セルフホストの MinIO"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自托管 MinIO"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自架 MinIO"
+          }
+        }
+      }
+    },
     "自由口语练习": {
       "localizations": {
         "en": {
@@ -87697,40 +88955,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "蘇格拉底引導"
-          }
-        }
-      }
-    },
-    "若你在对话中主动开启联网搜索，搜索请求会发往 Tavily 或由所选模型服务商原生联网检索（Web Grounding）处理。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "When you enable web search in a chat, queries are sent to Tavily or handled via your selected provider's native web grounding."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "When you enable web search in a chat, queries are sent to Tavily or handled via your selected provider's native web grounding."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "チャットでウェブ検索を有効にすると、検索クエリは Tavily に送信されるか、選択したプロバイダーのネイティブなウェブグラウンディングで処理されます。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "若你在对话中主动开启联网搜索，搜索请求会发往 Tavily 或由所选模型服务商原生联网检索（Web Grounding）处理。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "若你在對話中主動開啟聯網搜尋，搜尋請求會傳送至 Tavily，或由所選模型服務商的原生聯網檢索（Web Grounding）處理。"
           }
         }
       }
@@ -92427,6 +93651,40 @@
         }
       }
     },
+    "请先输入可信设备上的快照校验码。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter the snapshot verification code from a trusted device first."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter the snapshot verification code from a trusted device first."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先に信頼済み端末のスナップショット確認コードを入力してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先输入可信设备上的快照校验码。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請先輸入可信任裝置上的快照驗證碼。"
+          }
+        }
+      }
+    },
     "请先连接一个可用模型。": {
       "localizations": {
         "en": {
@@ -92695,6 +93953,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "請圍繞上文的核心知識點出 3 題由淺入深的理解與實戰自測題（先出題等我作答，暫不公布答案）。"
+          }
+        }
+      }
+    },
+    "请在「设置 → 联网搜索」配置 Tavily，或从 Safari 分享正文或 PDF。网址未发送。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Set up Tavily in Settings → Web Search, or share text or a PDF from Safari. The URL wasn't sent."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Set up Tavily in Settings → Web Search, or share text or a PDF from Safari. The URL wasn't sent."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「設定 → ウェブ検索」で Tavily を設定するか、Safari から本文または PDF を共有してください。URL は送信されていません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在「设置 → 联网搜索」配置 Tavily，或从 Safari 分享正文或 PDF。网址未发送。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請前往「設定 → 網路搜尋」設定 Tavily，或從 Safari 分享內文或 PDF。網址尚未傳送。"
+          }
+        }
+      }
+    },
+    "请在「读取网址」中粘贴完整的公开 HTTPS 链接，或改用分享正文或 PDF。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paste the full public HTTPS link in Read URL, or share the text or a PDF."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paste the full public HTTPS link in Read URL, or share the text or a PDF."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「URL を読み取る」に公開 HTTPS リンク全体を貼り付けるか、本文または PDF を共有してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在「读取网址」中粘贴完整的公开 HTTPS 链接，或改用分享正文或 PDF。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請在「讀取網址」中貼上完整的公開 HTTPS 連結，或分享內文或 PDF。"
           }
         }
       }
@@ -92971,40 +94297,6 @@
         }
       }
     },
-    "请在高级同步操作中输入可信设备上的 WebDAV 快照校验码。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "In Advanced Sync, enter the WebDAV snapshot verification code from a trusted device."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "In Advanced Sync, enter the WebDAV snapshot verification code from a trusted device."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "詳細な同期操作で、信頼できるデバイスのWebDAVスナップショット確認コードを入力してください。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请在高级同步操作中输入可信设备上的 WebDAV 快照校验码。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "請在進階同步操作中輸入可信任裝置上的 WebDAV 快照驗證碼。"
-          }
-        }
-      }
-    },
     "请填写 API Key（仅本地局域网服务可免 Key）。": {
       "localizations": {
         "en": {
@@ -93137,6 +94429,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "請填寫有效的 HTTPS 端點位址或本機迴路位址。"
+          }
+        }
+      }
+    },
+    "请填写网页网址": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter the webpage URL"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter the webpage URL"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ウェブページの URL を入力してください"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请填写网页网址"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請輸入網頁網址"
           }
         }
       }
@@ -94739,6 +96065,40 @@
         }
       }
     },
+    "请输入 1–400 字搜索词，或不超过 4,096 字符的 HTTPS 网址。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a search query of 1–400 characters or an HTTPS URL of up to 4,096 characters."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a search query of 1–400 characters or an HTTPS URL of up to 4,096 characters."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1〜400 文字の検索語、または 4,096 文字以内の HTTPS URL を入力してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入 1–400 字搜索词，或不超过 4,096 字符的 HTTPS 网址。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請輸入 1–400 個字元的搜尋詞，或不超過 4,096 個字元的 HTTPS 網址。"
+          }
+        }
+      }
+    },
     "请输入内容": {
       "localizations": {
         "en": {
@@ -95351,40 +96711,6 @@
         }
       }
     },
-    "读取公开网页，不使用浏览器登录状态。读取失败时可直接粘贴或分享正文。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reads public webpages without your browser sign-in. If reading fails, paste or share the page text."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reads public webpages without your browser sign-in. If reading fails, paste or share the page text."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ブラウザのログイン状態を使用せずに公開ウェブページを読み込みます。読み込みに失敗した場合は、本文を直接ペーストまたは共有してください。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "读取公开网页，不使用浏览器登录状态。读取失败时可直接粘贴或分享正文。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "讀取公開網頁，不使用瀏覽器登入狀態。讀取失敗時可直接貼上或分享內文。"
-          }
-        }
-      }
-    },
     "读取剪贴板自动识别": {
       "localizations": {
         "en": {
@@ -95453,36 +96779,36 @@
         }
       }
     },
-    "读取网页正文": {
+    "读取网址 · Tavily": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Read Page Text"
+            "value": "Read URL · Tavily"
           }
         },
         "en-US": {
           "stringUnit": {
             "state": "translated",
-            "value": "Read Page Text"
+            "value": "Read URL · Tavily"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ページ本文を読み込む"
+            "value": "URL を読み取る · Tavily"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "读取网页正文"
+            "value": "读取网址 · Tavily"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "讀取網頁內文"
+            "value": "讀取網址 · Tavily"
           }
         }
       }
@@ -98343,6 +99669,40 @@
         }
       }
     },
+    "迁移旧版 S3 快照": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Migrate legacy S3 snapshot"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Migrate legacy S3 snapshot"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "旧形式の S3 スナップショットを移行"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "迁移旧版 S3 快照"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "遷移舊版 S3 快照"
+          }
+        }
+      }
+    },
     "运行 AI 技能": {
       "localizations": {
         "en": {
@@ -98785,36 +100145,104 @@
         }
       }
     },
-    "这个博客暂时没有可选的文章。": {
+    "还没配置 Tavily": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This blog has no articles available to import."
+            "value": "Tavily isn't set up"
           }
         },
         "en-US": {
           "stringUnit": {
             "state": "translated",
-            "value": "This blog has no articles available to import."
+            "value": "Tavily isn't set up"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "このブログには現在、読み込める記事がありません。"
+            "value": "Tavily が未設定です"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这个博客暂时没有可选的文章。"
+            "value": "还没配置 Tavily"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "這個部落格暫時沒有可選的文章。"
+            "value": "Tavily 尚未設定"
+          }
+        }
+      }
+    },
+    "还没配置 Tavily，网址不会发送。可以从 Safari 分享正文，或选择已保存的 PDF。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Set up Tavily before sending this URL. You can also share the text from Safari or select a saved PDF."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Set up Tavily before sending this URL. You can also share the text from Safari or select a saved PDF."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tavily が未設定のため URL は送信されません。Safari から本文を共有するか、保存済みの PDF を選択できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没配置 Tavily，网址不会发送。可以从 Safari 分享正文，或选择已保存的 PDF。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未設定 Tavily，網址不會傳送。你可以從 Safari 分享內文，或選取已儲存的 PDF。"
+          }
+        }
+      }
+    },
+    "这个网址带有参数。草稿不会把省略参数后的地址当成原网页自动读取；请分享正文或 PDF，或手动粘贴确认后的完整网址。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This URL has query parameters. The draft won't automatically read a shortened URL as the original page. Share the text or a PDF, or check and paste the full URL."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This URL has query parameters. The draft won't automatically read a shortened URL as the original page. Share the text or a PDF, or check and paste the full URL."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この URL にはクエリが含まれています。下書きはクエリを除いた URL を元のページとして自動取得しません。本文か PDF を共有するか、確認した完全な URL を貼り付けてください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个网址带有参数。草稿不会把省略参数后的地址当成原网页自动读取；请分享正文或 PDF，或手动粘贴确认后的完整网址。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此網址含有參數。草稿不會將省略參數的網址當成原網頁自動讀取。請分享內文或 PDF，或確認後手動貼上完整網址。"
           }
         }
       }
@@ -99257,6 +100685,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "這條表達已移出複習或原對話已刪除。"
+          }
+        }
+      }
+    },
+    "这里只收到了网址。可存为草稿，再在夜奔中选择联网读取。为保护隐私，草稿不会保留网址查询参数；也可以从浏览器分享正文或 PDF。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only a URL was received. Save it as a draft to read it online in Fugue. The draft omits query parameters for privacy. You can also share the text or a PDF from your browser."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only a URL was received. Save it as a draft to read it online in Fugue. The draft omits query parameters for privacy. You can also share the text or a PDF from your browser."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "URL のみ受け取りました。下書きに保存してから Fugue でオンライン読み取りを選べます。プライバシー保護のためクエリは下書きに保存されません。ブラウザから本文または PDF を共有することもできます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这里只收到了网址。可存为草稿，再在夜奔中选择联网读取。为保护隐私，草稿不会保留网址查询参数；也可以从浏览器分享正文或 PDF。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "僅收到網址。可儲存為草稿，再於夜奔中選擇連線讀取。為保護隱私，草稿會略去網址的查詢參數。也可從瀏覽器分享內文或 PDF。"
           }
         }
       }
@@ -99903,6 +101365,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "連線正常，共同步 %lld 個可用模型（新增 %lld 個）。"
+          }
+        }
+      }
+    },
+    "连接设置": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connection settings"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connection settings"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接続設定"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接设置"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "連線設定"
           }
         }
       }
@@ -102083,6 +103579,74 @@
         }
       }
     },
+    "配置不可用": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configuration unavailable"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configuration unavailable"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "設定を利用できません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配置不可用"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "設定無法使用"
+          }
+        }
+      }
+    },
+    "配置可能已在其他窗口改变，或钥匙串不可用；请重新载入后重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The configuration may have changed in another window, or Keychain may be unavailable. Reload it and try again."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The configuration may have changed in another window, or Keychain may be unavailable. Reload it and try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "別のウインドウで設定が変更されたか、キーチェーンを利用できない可能性があります。再読み込みしてから再試行してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配置可能已在其他窗口改变，或钥匙串不可用；请重新载入后重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "設定可能已在其他視窗變更，或鑰匙圈無法使用；請重新載入後重試。"
+          }
+        }
+      }
+    },
     "配置圆桌群聊角色": {
       "localizations": {
         "en": {
@@ -102249,6 +103813,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "設定已修改，點選「儲存」後生效。"
+          }
+        }
+      }
+    },
+    "配置已写入，但暂时无法重新读取钥匙串；请解锁设备后重新载入。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The configuration was saved, but Keychain cannot currently be read. Unlock the device and reload it."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The configuration was saved, but Keychain cannot currently be read. Unlock the device and reload it."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "設定は保存されましたが、現在キーチェーンを読み取れません。デバイスのロックを解除し、再読み込みしてください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配置已写入，但暂时无法重新读取钥匙串；请解锁设备后重新载入。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "設定已寫入，但暫時無法重新讀取鑰匙圈；請解鎖裝置後重新載入。"
           }
         }
       }
@@ -102559,6 +104157,40 @@
         }
       }
     },
+    "重建 MCP 配置？": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rebuild MCP configuration?"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rebuild MCP configuration?"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP 設定を再作成しますか？"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重建 MCP 配置？"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重建 MCP 設定？"
+          }
+        }
+      }
+    },
     "重新发送": {
       "localizations": {
         "en": {
@@ -102589,6 +104221,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "重新傳送"
+          }
+        }
+      }
+    },
+    "重新载入已保存的配置": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reload saved configuration"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reload saved configuration"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存済みの設定を再読み込み"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新载入已保存的配置"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新載入已儲存的設定"
           }
         }
       }
@@ -106979,36 +108645,36 @@
         }
       }
     },
-    "默认关闭。开启后，最近对话标题与收藏片段会写入本机 CoreSpotlight 以便从系统桌面搜索直达；关闭时会立即清空已写入的系统索引。": {
+    "默认关闭。开启后，最近对话标题与收藏片段会写入本机 CoreSpotlight；关闭后将请求清理，系统暂不可用时会重试，清理完成前已有索引可能仍可搜索。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Off by default. When enabled, recent chat titles and bookmarked excerpts are indexed locally in CoreSpotlight for home-screen search; turning this off immediately clears all indexed entries."
+            "value": "Off by default. When enabled, recent conversation titles and bookmarked excerpts are added to CoreSpotlight on this device. Turning it off requests their removal and retries if the system is unavailable; existing entries may remain searchable until removal finishes."
           }
         },
         "en-US": {
           "stringUnit": {
             "state": "translated",
-            "value": "Off by default. When enabled, recent chat titles and bookmarked excerpts are indexed locally in CoreSpotlight for home-screen search; turning this off immediately clears all indexed entries."
+            "value": "Off by default. When enabled, recent conversation titles and bookmarked excerpts are added to CoreSpotlight on this device. Turning it off requests their removal and retries if the system is unavailable; existing entries may remain searchable until removal finishes."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "デフォルトではオフです。オンにすると、最近のチャットタイトルとブックマークした抜粋がデバイス上のCoreSpotlightにインデックス登録され、ホーム画面の検索から直接開けるようになります。オフにすると、登録済みのインデックスは直ちに消去されます。"
+            "value": "既定ではオフです。有効にすると、最近の会話タイトルと保存した抜粋がこのデバイスの CoreSpotlight に登録されます。オフにすると削除を要求し、システムが利用できない場合は再試行します。削除が完了するまで既存の索引は検索可能な場合があります。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "默认关闭。开启后，最近对话标题与收藏片段会写入本机 CoreSpotlight 以便从系统桌面搜索直达；关闭时会立即清空已写入的系统索引。"
+            "value": "默认关闭。开启后，最近对话标题与收藏片段会写入本机 CoreSpotlight；关闭后将请求清理，系统暂不可用时会重试，清理完成前已有索引可能仍可搜索。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "預設關閉。開啟後，最近對話標題與收藏片段會寫入本機 CoreSpotlight 以便從系統主畫面搜尋直達；關閉時會立即清除已寫入的系統索引。"
+            "value": "預設關閉。開啟後，最近對話標題與收藏片段會寫入本機 CoreSpotlight；關閉後會要求清理，系統暫時無法使用時會重試，清理完成前現有索引可能仍可搜尋。"
           }
         }
       }

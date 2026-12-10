@@ -3,15 +3,27 @@ import Foundation
 import Observation
 
 struct GenerationOutcome {
-    let phase: String
+    let activityPhase: IOSBoxGenerationAttributes.Phase
+    var phase: String {
+        switch activityPhase {
+        case .completed: String(localized: "已完成")
+        case .partial: String(localized: "部分完成")
+        case .stopped: String(localized: "已停止生成")
+        case .failed: String(localized: "生成失败")
+        case .unsaved: String(localized: "回复未保存", table: "TurnSaveStatus")
+        case .generating: String(localized: "正在生成…")
+        case .thinking: String(localized: "深度思考中…")
+        }
+    }
     let completedTurns: Int
 
-    init(statuses: [RequestStatus], stopped: Bool) {
-        completedTurns = statuses.filter { $0 == .succeeded }.count
-        if stopped || statuses.contains(.cancelled) { phase = String(localized: "已停止生成") }
-        else if !statuses.isEmpty && completedTurns == statuses.count { phase = String(localized: "已完成") }
-        else if completedTurns > 0 || statuses.contains(.incomplete) { phase = String(localized: "部分完成") }
-        else { phase = String(localized: "生成失败") }
+    init(statuses: [RequestStatus], stopped: Bool, saveFailed: Bool = false) {
+        completedTurns = saveFailed ? 0 : statuses.filter { $0 == .succeeded }.count
+        if stopped || statuses.contains(.cancelled) { activityPhase = .stopped }
+        else if saveFailed { activityPhase = .unsaved }
+        else if !statuses.isEmpty && completedTurns == statuses.count { activityPhase = .completed }
+        else if completedTurns > 0 || statuses.contains(.incomplete) { activityPhase = .partial }
+        else { activityPhase = .failed }
     }
 }
 
@@ -95,6 +107,7 @@ final class LiveActivityCoordinator {
             previewSnippet: ""
         )
         let allowPreviews = showsPreviews && !isAppLockActive
+        initialState.phase = .generating
         initialState.presentation = allowPreviews ? .preview : .status
         if initialState.presentation == .preview {
             initialState.previewTitle = String(chatTitle.prefix(60))
@@ -124,6 +137,7 @@ final class LiveActivityCoordinator {
 
     func update(
         conversationID: UUID, speakerOrModel: String? = nil, phaseText: String? = nil,
+        phase: IOSBoxGenerationAttributes.Phase = .generating,
         completedTurns: Int? = nil, totalTurns: Int? = nil, previewSnippet: String? = nil, force: Bool = false
     ) {
         guard var current = activeStates[conversationID] else { return }
@@ -131,7 +145,10 @@ final class LiveActivityCoordinator {
         if isAppLockActive, current.presentation == .preview { current.hideDetails() }
         let canExposeDetails = current.presentation == .preview && !isAppLockActive
         if canExposeDetails, let speakerOrModel { current.speakerOrModel = speakerOrModel }
-        if let phaseText { current.phaseText = phaseText }
+        if let phaseText {
+            current.phaseText = phaseText
+            current.phase = phase
+        }
         if let completedTurns { current.completedTurns = completedTurns }
         if let totalTurns { current.totalTurns = max(1, totalTurns) }
         if canExposeDetails, let previewSnippet {
@@ -172,6 +189,7 @@ final class LiveActivityCoordinator {
     func end(conversationID: UUID, outcome: GenerationOutcome) -> IOSBoxGenerationAttributes.ContentState? {
         guard var finalState = activeStates.removeValue(forKey: conversationID) else { return nil }
         lastUpdateTime.removeValue(forKey: conversationID)
+        finalState.phase = outcome.activityPhase
         finalState.phaseText = outcome.phase
         finalState.completedTurns = min(outcome.completedTurns, finalState.totalTurns)
         if let activity = activities.removeValue(forKey: conversationID) {

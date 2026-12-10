@@ -397,6 +397,7 @@ struct ModelPickerSheet: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
 
             Button {
                 toggleFavorite(provider: provider, modelID: spec.id)

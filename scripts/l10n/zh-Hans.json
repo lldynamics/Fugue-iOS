@@ -10,6 +10,9 @@
     "NSSpeechRecognitionUsageDescription": "用于在设备本地使用 Apple 语音识别将你的口述、英语口语练习或会议录音转换为文字（支持离线本地识别时不会上传音频）。"
   },
   "appShortcuts": {
+    "用 ${applicationName} 运行任务组": [
+      "用 ${applicationName} 运行任务组"
+    ],
     "用 ${applicationName} 分析图片": [
       "用 ${applicationName} 分析图片"
     ],

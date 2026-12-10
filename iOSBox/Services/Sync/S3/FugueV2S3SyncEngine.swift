@@ -5,6 +5,12 @@ import FuguePersistence
 
 /// Stateless end-to-end encrypted `Fugue/v2` S3 / R2 push & pull protocol engine.
 enum FugueV2S3SyncEngine {
+    static func coldRevisionNamespace(key: SymmetricKey, scope: String) -> String {
+        let input = Data(("fugue.s3.cold-namespace.v1:" + scope).utf8)
+        return HMAC<SHA256>.authenticationCode(for: input, using: key)
+            .map { String(format: "%02x", $0) }.joined()
+    }
+
     struct DerivedKeyContext: Sendable {
         let kdf: FugueV2KDFDocument
         let key: SymmetricKey
@@ -16,7 +22,7 @@ enum FugueV2S3SyncEngine {
         var uploadedCold: Bool
         var uploadedHot: Bool
         var manifestETag: String?
-        var prunedRevisions: Int = 0
+        var checkpoint: UUID
     }
 
     struct PullResult: Sendable {
@@ -25,6 +31,7 @@ enum FugueV2S3SyncEngine {
         let downloadedBlobs: Int
         let reusedCachedColdArchive: Bool
         let derivedKey: DerivedKeyContext
+        let snapshotLineage: FugueV2SnapshotLineage?
     }
 
     private static let parallelBlobSizeLimit = 2 * 1024 * 1024
@@ -32,8 +39,14 @@ enum FugueV2S3SyncEngine {
     private static let maxListedBlobKeys = 50_000
 
     static func cacheScope(for config: S3SyncConfig) -> String {
+        let raw = config.endpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        var components = URLComponents(string: raw)
+        let scheme = components?.scheme?.lowercased()
+        let host = components?.host?.lowercased()
+        components?.scheme = scheme
+        components?.host = host
         let identity = [
-            config.endpointURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            components?.string ?? raw,
             config.bucket.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
             config.normalizedPrefix
         ]
@@ -70,7 +83,13 @@ enum FugueV2S3SyncEngine {
         transport: any SyncObjectTransport,
         casStore: CASBlobStore = .shared,
         expectedManifestETag: String? = nil,
-        cachedKey: DerivedKeyContext? = nil
+        cachedKey: DerivedKeyContext? = nil,
+        checkpoint: UUID? = nil,
+        allowLegacy: Bool = false,
+        namespaceScope: String = "default",
+        initializationProof: SyncInitializationProof? = nil,
+        pushVerification: CloudSyncPushVerification = .strict,
+        requireExactCheckpoint: Bool = false
     ) async throws -> PushReport {
         guard FugueV2Crypto.isValidExportPassword(password) else {
             throw EncryptedBackupError.emptyPassword
@@ -81,6 +100,7 @@ enum FugueV2S3SyncEngine {
 
         // 1. Load or initialize kdf.json (reusing existing remote salt so all devices share key derivation).
         let kdf: FugueV2KDFDocument
+        var createdKDFHere = false
         let remoteKDFMeta = try await transport.headObject(relativePath: FugueV2Constants.kdfFileName)
         if remoteKDFMeta.exists {
             let (kdfData, _) = try await transport.getObject(relativePath: FugueV2Constants.kdfFileName, maxBytes: 16 * 1024)
@@ -91,11 +111,12 @@ enum FugueV2S3SyncEngine {
             }
         } else {
             let salt = try FugueV2Crypto.randomSalt()
-            let fresh = FugueV2KDFDocument(
+            let proposed = FugueV2KDFDocument(
                 formatVersion: FugueV2Constants.revisionedFormatVersion,
                 saltBase64: salt.base64EncodedString(),
                 isEncrypted: true
             )
+            let fresh = try initializationProof?.prepare(proposed) ?? proposed
             let kdfBytes = try encoder.encode(fresh)
             do {
                 _ = try await transport.putObject(
@@ -106,6 +127,7 @@ enum FugueV2S3SyncEngine {
                     ifNoneMatch: "*"
                 )
                 kdf = fresh
+                createdKDFHere = true
             } catch S3SyncError.preconditionFailed {
                 let (kdfData, _) = try await transport.getObject(relativePath: FugueV2Constants.kdfFileName, maxBytes: 16 * 1024)
                 kdf = try decoder.decode(FugueV2KDFDocument.self, from: kdfData)
@@ -113,11 +135,16 @@ enum FugueV2S3SyncEngine {
             }
         }
 
+        // Apply the publication policy to both existing KDFs and conflict reloads.
+        guard kdf.iterations >= FugueV2Constants.pbkdf2Iterations else {
+            throw FugueV2CryptoError.invalidKDF
+        }
         let keyContext = try resolveKey(password: password, kdf: kdf, cachedKey: cachedKey)
         let key = keyContext.key
 
         // 2. Check existing remote manifest to deduplicate cold archive and blobs.
         var previousManifest: FugueV2Manifest?
+        var previousLineage: FugueV2SnapshotLineage?
         let remoteManifestMeta = try await transport.headObject(relativePath: FugueV2Constants.manifestEncryptedFileName)
         if remoteManifestMeta.exists {
             let (encManifest, meta) = try await transport.getObject(
@@ -129,7 +156,29 @@ enum FugueV2S3SyncEngine {
                 throw S3SyncError.preconditionFailed
             }
             let manifestPlain = try FugueV2Crypto.openRemoteManifest(encManifest, using: key)
-            previousManifest = try decoder.decode(FugueV2Manifest.self, from: manifestPlain)
+            let document = try decoder.decode(FugueV2ManifestDocument.self, from: manifestPlain)
+            try FugueV2SnapshotLineage.validate(document.snapshotLineage, checkpoint: checkpoint, allowLegacy: allowLegacy)
+            if requireExactCheckpoint, checkpoint == nil || document.snapshotLineage?.id != checkpoint {
+                throw S3SyncError.preconditionFailed
+            }
+            try FugueV2Packager.validateManifest(document.manifest, encrypted: true)
+            previousManifest = document.manifest
+            previousLineage = document.snapshotLineage
+        } else if checkpoint != nil {
+            throw CloudSyncError.snapshotRollback
+        } else if !createdKDFHere {
+            // A pre-existing KDF requires evidence of local initialization.
+            guard try initializationProof?.matches(kdf) ?? false else {
+                throw S3SyncError.unverifiedInitialization
+            }
+        }
+
+        let reusableManifest = pushVerification.permitsReuse(checkpoint: checkpoint, lineage: previousLineage) ? previousManifest : nil
+        let reusableBlobSizes: [String: Int]
+        if let reusableManifest, reusableManifest.usesKeyedBlobNames == true, let sizes = reusableManifest.blobPlainSizes {
+            reusableBlobSizes = Dictionary(uniqueKeysWithValues: zip(reusableManifest.knownBlobDigests, sizes))
+        } else {
+            reusableBlobSizes = [:]
         }
 
         // 3. Partition payload into hot, cold, and CAS blob digests.
@@ -137,7 +186,8 @@ enum FugueV2S3SyncEngine {
             fullPayload,
             isEncrypted: true,
             casStore: casStore,
-            previousRemoteRevision: previousManifest
+            previousRemoteRevision: previousManifest,
+            s3RevisionNamespace: coldRevisionNamespace(key: key, scope: namespaceScope)
         )
 
         // 4. Deduplicate existing blobs using paginated ListObjectsV2, then upload missing blobs with bounded concurrency.
@@ -153,49 +203,57 @@ enum FugueV2S3SyncEngine {
 
         var uploadedBlobs = 0
         var skippedBlobs = 0
-        var smallCandidates: [(digest: String, relPath: String)] = []
-        var largeCandidates: [(digest: String, relPath: String)] = []
+        struct BlobCandidate: Sendable {
+            let digest: String
+            let path: String
+            let size: Int
+            let listed: Bool
+        }
+        var smallCandidates: [BlobCandidate] = []
+        var largeCandidates: [BlobCandidate] = []
 
         for digest in partitioned.blobDigests {
             try Task.checkCancellation()
             let blobName = FugueV2Crypto.blobFileName(digest, key: key, keyed: true)
-            let relPath = "\(FugueV2Constants.blobsDirectoryName)/\(blobName)"
-            if knownRemoteBlobPaths.contains(relPath) {
-                skippedBlobs += 1
-                continue
-            }
-            let size = (try? casStore.fileURL(forDigest: digest).resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? Int.max
-            if size <= parallelBlobSizeLimit {
-                smallCandidates.append((digest, relPath))
-            } else {
-                largeCandidates.append((digest, relPath))
-            }
+            let path = "\(FugueV2Constants.blobsDirectoryName)/\(blobName)"
+            let localURL = try casStore.fileURL(forDigest: digest)
+            guard let size = try localURL.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                  size >= 0, size <= BackupService.maximumFileBytes - 28 else { throw BackupError.fileTooLarge }
+            let candidate = BlobCandidate(digest: digest, path: path, size: size, listed: knownRemoteBlobPaths.contains(path))
+            if size <= parallelBlobSizeLimit { smallCandidates.append(candidate) } else { largeCandidates.append(candidate) }
         }
 
         let skipHeadBeforePut = listedSuccessfully && knownRemoteBlobPaths.count < maxListedBlobKeys
 
-        @Sendable func uploadSingleBlob(digest: String, relPath: String) async throws -> Bool {
+        @Sendable func publishBlob(_ blob: BlobCandidate) async throws -> Bool {
             try Task.checkCancellation()
-            if !skipHeadBeforePut {
-                let head = try await transport.headObject(relativePath: relPath)
-                if head.exists {
-                    return false
+            var exists = blob.listed
+            if blob.listed && reusableBlobSizes[blob.digest] == blob.size {
+                let head = try await transport.headObject(relativePath: blob.path)
+                exists = head.exists
+                if exists, head.contentLength == Int64(blob.size + 28) { return false }
+            } else if !exists && !skipHeadBeforePut {
+                exists = try await transport.headObject(relativePath: blob.path).exists
+            }
+            var uploaded: Data?
+            if !exists {
+                let sealed = try FugueV2SyncSupport.loadAndSealBlob(digest: blob.digest, casStore: casStore, key: key)
+                do {
+                    _ = try await transport.putObject(relativePath: blob.path, data: sealed,
+                                                      contentType: "application/octet-stream", ifMatch: nil, ifNoneMatch: "*")
+                    uploaded = sealed
+                } catch S3SyncError.preconditionFailed {
+                    // A concurrent writer's ciphertext uses its own nonce and must be opened.
                 }
             }
-            let sealed = try FugueV2SyncSupport.loadAndSealBlob(digest: digest, casStore: casStore, key: key)
-            do {
-                _ = try await transport.putObject(
-                    relativePath: relPath,
-                    data: sealed,
-                    contentType: "application/octet-stream",
-                    ifMatch: nil,
-                    ifNoneMatch: "*"
-                )
+            let (stored, _) = try await transport.getObject(relativePath: blob.path, maxBytes: blob.size + 28)
+            guard stored.count == blob.size + 28 else { throw EncryptedBackupError.wrongPasswordOrCorrupted }
+            if let uploaded {
+                guard stored == uploaded else { throw CloudSyncError.unverifiedPublication }
                 return true
-            } catch S3SyncError.preconditionFailed {
-                // Immutable content-addressed object already uploaded concurrently.
-                return false
             }
+            _ = try FugueV2SyncSupport.openVerifiedBlob(stored, digest: blob.digest, key: key)
+            return false
         }
 
         // Bounded concurrency for small blobs keeps memory fixed while dramatically speeding up multi-blob pushes.
@@ -204,7 +262,7 @@ enum FugueV2S3SyncEngine {
                 smallCandidates,
                 maxConcurrency: maxBlobConcurrency
             ) { item in
-                try await uploadSingleBlob(digest: item.digest, relPath: item.relPath)
+                try await publishBlob(item)
             }
             for wasUploaded in results {
                 if wasUploaded { uploadedBlobs += 1 } else { skippedBlobs += 1 }
@@ -213,7 +271,7 @@ enum FugueV2S3SyncEngine {
 
         // Keep large blobs serial to maintain bounded peak heap usage.
         for item in largeCandidates {
-            if try await uploadSingleBlob(digest: item.digest, relPath: item.relPath) {
+            if try await publishBlob(item) {
                 uploadedBlobs += 1
             } else {
                 skippedBlobs += 1
@@ -228,7 +286,8 @@ enum FugueV2S3SyncEngine {
                 data: coldData,
                 aadContext: "cold-archive",
                 key: key,
-                transport: transport
+                transport: transport,
+                reuseExisting: reusableManifest?.usesRevisionPaths == true && reusableManifest?.coldRevisionDigest == coldDigest
             )
         }
 
@@ -245,34 +304,53 @@ enum FugueV2S3SyncEngine {
         manifest.formatVersion = FugueV2Constants.revisionedFormatVersion
         manifest.usesKeyedBlobNames = true
         manifest.usesRevisionPaths = true
-        let manifestData = try encoder.encode(manifest)
+        manifest.blobPlainSizes = try manifest.knownBlobDigests.map { digest in
+            let url = try casStore.fileURL(forDigest: digest)
+            guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                  size >= 0, size <= BackupService.maximumFileBytes - 28 else { throw BackupError.fileTooLarge }
+            return size
+        }
+        let lineage = FugueV2SnapshotLineage.successor(of: previousLineage, localCheckpoint: checkpoint)
+        let manifestData = try encoder.encode(FugueV2ManifestDocument(manifest: manifest, revisionRetention: nil, snapshotLineage: lineage))
         let sealedManifest = try FugueV2Crypto.compressAndSeal(
             manifestData,
             using: key,
             aadContext: "revisioned-manifest"
         )
-        let putMeta = try await transport.putObject(
-            relativePath: FugueV2Constants.manifestEncryptedFileName,
-            data: sealedManifest,
-            contentType: "application/octet-stream",
-            ifMatch: expectedManifestETag,
-            ifNoneMatch: expectedManifestETag == nil ? "*" : nil
-        )
-
-        // 7. Best-effort GC of superseded revisioned hot/cold snapshots (retaining active + immediate predecessor).
-        let prunedRevisions = await pruneSupersededRevisions(
-            currentManifest: manifest,
-            previousManifest: previousManifest,
-            transport: transport
-        )
-
+        if previousManifest == nil && checkpoint == nil {
+            try initializationProof?.recordPublication(sealedManifest, kdf: kdf, checkpoint: lineage.id)
+        }
+        let putMeta: SyncObjectMetadata
+        do {
+            putMeta = try await transport.putObject(
+                relativePath: FugueV2Constants.manifestEncryptedFileName,
+                data: sealedManifest,
+                contentType: "application/octet-stream",
+                ifMatch: expectedManifestETag,
+                ifNoneMatch: expectedManifestETag == nil ? "*" : nil
+            )
+        } catch S3SyncError.preconditionFailed {
+            if previousManifest == nil && checkpoint == nil {
+                try? initializationProof?.discardRejectedPublication(sealedManifest, kdf: kdf, checkpoint: lineage.id)
+            }
+            throw S3SyncError.preconditionFailed
+        }
+        let (published, _) = try await transport.getObject(relativePath: FugueV2Constants.manifestEncryptedFileName, maxBytes: 4 * 1024 * 1024)
+        guard published == sealedManifest else { throw CloudSyncError.unverifiedPublication }
+        let (publishedKDF, _) = try await transport.getObject(relativePath: FugueV2Constants.kdfFileName, maxBytes: 16 * 1024)
+        guard (try? decoder.decode(FugueV2KDFDocument.self, from: publishedKDF)) == kdf else {
+            throw CloudSyncError.unverifiedPublication
+        }
+        // Keep revision objects after publication. Readers may still be following an older
+        // manifest, and another device may have staged a revision it has not yet published.
+        // The manifest's conditional write does not make deleting those objects safe.
         return PushReport(
             uploadedBlobs: uploadedBlobs,
             skippedBlobs: skippedBlobs,
             uploadedCold: uploadedCold,
             uploadedHot: uploadedHot,
             manifestETag: putMeta.etag,
-            prunedRevisions: prunedRevisions
+            checkpoint: lineage.id
         )
     }
 
@@ -281,58 +359,62 @@ enum FugueV2S3SyncEngine {
         data: Data,
         aadContext: String,
         key: SymmetricKey,
-        transport: any SyncObjectTransport
+        transport: any SyncObjectTransport,
+        reuseExisting: Bool = false
     ) async throws -> Bool {
         let head = try await transport.headObject(relativePath: relativePath)
-        guard !head.exists else { return false }
-        let sealed = try FugueV2Crypto.compressAndSeal(data, using: key, aadContext: aadContext)
-        _ = try await transport.putObject(
-            relativePath: relativePath,
-            data: sealed,
-            contentType: "application/octet-stream",
-            ifMatch: nil,
-            ifNoneMatch: nil
-        )
-        return true
+        if reuseExisting, head.exists, let length = head.contentLength,
+           length > 28, length <= Int64(FugueV2Constants.maximumArchiveBytes) { return false }
+        var uploaded: Data?
+        if !head.exists {
+            let sealed = try FugueV2Crypto.compressAndSeal(data, using: key, aadContext: aadContext)
+            do {
+                _ = try await transport.putObject(relativePath: relativePath, data: sealed,
+                                                  contentType: "application/octet-stream", ifMatch: nil, ifNoneMatch: "*")
+                uploaded = sealed
+            } catch S3SyncError.preconditionFailed {
+                // Another writer installed this revision. Open its ciphertext before publishing a reference.
+            }
+        }
+        // HEAD and PUT responses are not proof that the revision can be recovered.
+        let (sealed, _) = try await transport.getObject(relativePath: relativePath, maxBytes: FugueV2Constants.maximumArchiveBytes)
+        if let uploaded, uploaded == sealed { return true }
+        let opened = try FugueV2Crypto.openAndDecompress(sealed, using: key, aadContext: aadContext, maxBytes: data.count)
+        guard opened == data else {
+            throw EncryptedBackupError.wrongPasswordOrCorrupted
+        }
+        return uploaded != nil
     }
 
-    private static func pruneSupersededRevisions(
-        currentManifest: FugueV2Manifest,
-        previousManifest: FugueV2Manifest?,
-        transport: any SyncObjectTransport
-    ) async -> Int {
-        var keep = Set<String>()
-        keep.insert("hot-\(currentManifest.hotRevisionDigest).enc")
-        if let currentCold = currentManifest.coldRevisionDigest {
-            keep.insert("cold-\(currentCold).enc")
-        }
-        if let prev = previousManifest {
-            keep.insert("hot-\(prev.hotRevisionDigest).enc")
-            if let prevCold = prev.coldRevisionDigest {
-                keep.insert("cold-\(prevCold).enc")
-            }
-        }
 
-        var pruned = 0
-        for prefix in ["hot-", "cold-"] {
-            guard !Task.isCancelled else { break }
-            guard let existing = try? await transport.listObjects(prefix: prefix, maxKeys: 2000) else { continue }
-            for path in existing {
-                guard !Task.isCancelled else { break }
-                guard path.hasPrefix(prefix),
-                      path.hasSuffix(".enc"),
-                      !path.contains("/"),
-                      path != FugueV2Constants.hotStateEncryptedFileName,
-                      path != FugueV2Constants.coldArchiveEncryptedFileName,
-                      !keep.contains(path) else {
-                    continue
-                }
-                if (try? await transport.deleteObject(relativePath: path, ifMatch: nil)) != nil {
-                    pruned += 1
-                }
-            }
-        }
-        return pruned
+    static func readSnapshotLineage(password: String, transport: any SyncObjectTransport) async throws -> FugueV2SnapshotLineage? {
+        let decoder = FugueV2SyncSupport.makeDecoder()
+        let (data, _) = try await transport.getObject(relativePath: FugueV2Constants.kdfFileName, maxBytes: 16 * 1024)
+        let kdf = try decoder.decode(FugueV2KDFDocument.self, from: data)
+        let key = try resolveKey(password: password, kdf: kdf, cachedKey: nil).key
+        let (encrypted, _) = try await transport.getObject(relativePath: FugueV2Constants.manifestEncryptedFileName, maxBytes: 4 * 1024 * 1024)
+        let plaintext = try FugueV2Crypto.openRemoteManifest(encrypted, using: key)
+        return try decoder.decode(FugueV2ManifestDocument.self, from: plaintext).snapshotLineage
+    }
+
+    /// Recover only the exact initial manifest this installation proposed before
+    /// an interrupted publication, and authenticate its contents before trust.
+    static func recoverInitialCheckpoint(
+        password: String, transport: any SyncObjectTransport, proof: SyncInitializationProof
+    ) async throws -> UUID? {
+        guard try proof.hasPendingPublication() else { return nil }
+        let decoder = FugueV2SyncSupport.makeDecoder()
+        let (kdfData, _) = try await transport.getObject(relativePath: FugueV2Constants.kdfFileName, maxBytes: 16 * 1024)
+        let kdf = try decoder.decode(FugueV2KDFDocument.self, from: kdfData)
+        guard try proof.matches(kdf) else { return nil }
+        let (encrypted, _) = try await transport.getObject(relativePath: FugueV2Constants.manifestEncryptedFileName, maxBytes: 4 * 1024 * 1024)
+        guard let checkpoint = try proof.checkpoint(for: encrypted, kdf: kdf) else { return nil }
+        let key = try resolveKey(password: password, kdf: kdf, cachedKey: nil).key
+        let plaintext = try FugueV2Crypto.openRemoteManifest(encrypted, using: key)
+        let document = try decoder.decode(FugueV2ManifestDocument.self, from: plaintext)
+        try FugueV2Packager.validateManifest(document.manifest, encrypted: true)
+        guard document.snapshotLineage?.id == checkpoint else { return nil }
+        return checkpoint
     }
 
     static func pullPayload(
@@ -342,7 +424,9 @@ enum FugueV2S3SyncEngine {
         reusableStore: CASBlobStore? = nil,
         coldCache: ColdArchiveCache? = nil,
         coldCacheScope: String = "default",
-        cachedKey: DerivedKeyContext? = nil
+        cachedKey: DerivedKeyContext? = nil,
+        checkpoint: UUID? = nil,
+        allowLegacy: Bool = false
     ) async throws -> PullResult {
         guard FugueV2Crypto.isValidExportPassword(password) else {
             throw EncryptedBackupError.emptyPassword
@@ -359,8 +443,13 @@ enum FugueV2S3SyncEngine {
             maxBytes: 4 * 1024 * 1024
         )
         let manifestPlain = try FugueV2Crypto.openRemoteManifest(encManifest, using: key)
-        let manifest = try decoder.decode(FugueV2Manifest.self, from: manifestPlain)
+        let document = try decoder.decode(FugueV2ManifestDocument.self, from: manifestPlain)
+        try FugueV2SnapshotLineage.validate(document.snapshotLineage, checkpoint: checkpoint, allowLegacy: allowLegacy)
+        let manifest = document.manifest
         try FugueV2Packager.validateManifest(manifest, encrypted: true)
+        let authenticatedSizes = manifest.blobPlainSizes.map {
+            Dictionary(uniqueKeysWithValues: zip(manifest.knownBlobDigests, $0))
+        }
 
         let keyedNames = manifest.usesKeyedBlobNames == true
         var missingDigests: [String] = []
@@ -376,19 +465,18 @@ enum FugueV2S3SyncEngine {
         }
 
         var downloadedBlobs = 0
-        if !missingDigests.isEmpty {
-            _ = try await FugueV2SyncSupport.runBoundedConcurrency(
-                missingDigests,
-                maxConcurrency: maxBlobConcurrency
-            ) { digest in
-                try Task.checkCancellation()
-                let blobName = FugueV2Crypto.blobFileName(digest, key: key, keyed: keyedNames)
-                let relPath = "\(FugueV2Constants.blobsDirectoryName)/\(blobName)"
-                let (encBlob, _) = try await transport.getObject(relativePath: relPath, maxBytes: BackupService.maximumFileBytes)
-                let plain = try FugueV2SyncSupport.openVerifiedBlob(encBlob, digest: digest, key: key)
-                try casStore.restoreData(plain, digest: digest)
-            }
-            downloadedBlobs = missingDigests.count
+        // Remote sizes are untrusted. Do not hold several unauthenticated large
+        // objects in memory at once while restoring a snapshot.
+        for digest in missingDigests {
+            try Task.checkCancellation()
+            let blobName = FugueV2Crypto.blobFileName(digest, key: key, keyed: keyedNames)
+            let relPath = "\(FugueV2Constants.blobsDirectoryName)/\(blobName)"
+            let expectedSize = authenticatedSizes?[digest].map { $0 + 28 }
+            let (encBlob, _) = try await transport.getObject(relativePath: relPath, maxBytes: expectedSize ?? BackupService.maximumFileBytes)
+            if let expectedSize, encBlob.count != expectedSize { throw EncryptedBackupError.wrongPasswordOrCorrupted }
+            let plain = try FugueV2SyncSupport.openVerifiedBlob(encBlob, digest: digest, key: key)
+            try casStore.restoreData(plain, digest: digest)
+            downloadedBlobs += 1
         }
 
         let hotPath = manifest.usesRevisionPaths == true
@@ -433,7 +521,8 @@ enum FugueV2S3SyncEngine {
             manifestETag: manifestMeta.etag,
             downloadedBlobs: downloadedBlobs,
             reusedCachedColdArchive: reusedCachedColdArchive,
-            derivedKey: keyContext
+            derivedKey: keyContext,
+            snapshotLineage: document.snapshotLineage
         )
     }
 }

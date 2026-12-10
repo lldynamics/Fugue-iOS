@@ -242,6 +242,7 @@ public struct LLMChatRequest: Sendable {
         guard let outputSchema else { return nil }
         return (try? JSONSerialization.jsonObject(with: Data(outputSchema.utf8))) as? [String: Any]
     }
+    public var chatGPTPlanToken: (@Sendable (_ rejectedToken: String?) async throws -> String)?
     public var validateBeforeSending: (@MainActor @Sendable () throws -> Void)?
 
     public init(

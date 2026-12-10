@@ -10,6 +10,59 @@ import Testing
 @MainActor
 struct CloudSyncArchitectureTests {
 
+    @Test("Backup connection targets require explicit review before restoration")
+    func reviewedBackupConnections() throws {
+        let defaults = UserDefaults.standard
+        let keychain = KeychainService.shared
+        let oldConfig = defaults.data(forKey: S3SyncCredentialsStore.configDefaultsKey)
+        let oldPair = defaults.object(forKey: S3SyncCredentialsStore.pairedRecordKey)
+        let oldSearchAddress = AppPreferences.shared.searxngBaseURL
+        let oldAuto = defaults.object(forKey: "iosbox.pref.s3AutoSyncEnabled")
+        let accounts = [S3SyncCredentialsStore.accessKeyAccount, S3SyncCredentialsStore.secretKeyAccount,
+                        S3SyncCredentialsStore.passphraseAccount, S3SyncCredentialsStore.activePairAccount]
+        let oldSecrets = accounts.map { keychain.readSecretState(account: $0) }
+        try #require(!oldSecrets.contains { if case .unavailable = $0 { return true }; return false })
+        defer {
+            if let oldPair { defaults.set(oldPair, forKey: S3SyncCredentialsStore.pairedRecordKey) }
+            else { defaults.removeObject(forKey: S3SyncCredentialsStore.pairedRecordKey) }
+            if let oldConfig { defaults.set(oldConfig, forKey: S3SyncCredentialsStore.configDefaultsKey) }
+            else { defaults.removeObject(forKey: S3SyncCredentialsStore.configDefaultsKey) }
+            if let oldAuto { defaults.set(oldAuto, forKey: "iosbox.pref.s3AutoSyncEnabled") }
+            else { defaults.removeObject(forKey: "iosbox.pref.s3AutoSyncEnabled") }
+            AppPreferences.shared.searxngBaseURL = oldSearchAddress
+            for (account, state) in zip(accounts, oldSecrets) {
+                switch state {
+                case .missing: keychain.deleteSecret(account: account)
+                case .value(let value): _ = keychain.saveRevocableExactSecret(value, account: account)
+                case .unavailable: break
+                }
+            }
+        }
+        defaults.removeObject(forKey: S3SyncCredentialsStore.configDefaultsKey)
+        defaults.removeObject(forKey: S3SyncCredentialsStore.pairedRecordKey)
+        defaults.set(false, forKey: "iosbox.pref.s3AutoSyncEnabled")
+        for account in accounts { keychain.deleteSecret(account: account) }
+        AppPreferences.shared.searxngBaseURL = ""
+        let db = try makeInMemoryContainer()
+        let archive = BackupArchive(formatVersion: BackupArchive.currentFormatVersion, exportedAt: .now,
+                                    appVersion: "test", providers: [], presets: [], conversations: [])
+        let config = S3SyncConfig(endpointURL: "https://storage.example.invalid", bucket: "test-bucket")
+        let payload = EncryptedBackupService.FullPayload(archive: archive, providerSecrets: [], tavilyAPIKey: "",
+            searxngBaseURL: "https://search.example.invalid", s3SyncConfig: config,
+            s3SyncSecrets: ["accessKey": "fixture-access", "secretKey": "fixture-secret", "passphrase": "fixture-passphrase"])
+        let plan = try BackupRecoveryPlan(.encrypted(payload), in: db.mainContext)
+        _ = try plan.apply([.credentials], in: db.mainContext)
+        #expect(S3SyncCredentialsStore.loadConfig().endpointURL.isEmpty)
+        #expect(S3SyncCredentialsStore.loadCredentials().accessKey.isEmpty)
+        #expect(AppPreferences.shared.searxngBaseURL.isEmpty)
+        let review = BackupRecoveryPlan.ConnectionReview(restoreS3: true, restoreSearxng: true)
+        let summary = try plan.apply([.credentials], in: db.mainContext, connections: review)
+        #expect(summary.credentialConflicts.isEmpty)
+        #expect(S3SyncCredentialsStore.loadConfig() == config)
+        #expect(S3SyncCredentialsStore.loadCredentials().passphrase == "fixture-passphrase")
+        #expect(AppPreferences.shared.searxngBaseURL == "https://search.example.invalid")
+    }
+
     private func makeIsolatedDefaults() -> (UserDefaults, String) {
         let suite = "com.iosbox.tests.cloudsync.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
@@ -164,10 +217,11 @@ struct CloudSyncArchitectureTests {
     @Test("S3SyncCredentialsStore enforces passphrase policy and restores backup credentials non-destructively")
     func s3CredentialsStorePolicyAndNonDestructiveRestore() {
         let (defaults, suite) = makeIsolatedDefaults()
-        let keychain = KeychainService.shared
-        let priorCredentials = S3SyncCredentialsStore.loadCredentials(keychain: keychain)
+        let keychain = KeychainService(serviceName: "com.iosbox.test.cloud-sync.\(UUID().uuidString)")
+        let priorCredentials = S3SyncCredentialsStore.loadCredentials(keychain: keychain, defaults: defaults)
         defer {
             defaults.removePersistentDomain(forName: suite)
+            keychain.deleteSecret(account: S3SyncCredentialsStore.activePairAccount)
             if priorCredentials.accessKey.isEmpty {
                 keychain.deleteSecret(account: S3SyncCredentialsStore.accessKeyAccount)
             } else {
@@ -188,7 +242,7 @@ struct CloudSyncArchitectureTests {
         keychain.deleteSecret(account: S3SyncCredentialsStore.accessKeyAccount)
         keychain.deleteSecret(account: S3SyncCredentialsStore.secretKeyAccount)
         keychain.deleteSecret(account: S3SyncCredentialsStore.passphraseAccount)
-        #expect(S3SyncCredentialsStore.exportCredentialsForBackup(keychain: keychain) == nil)
+        #expect(S3SyncCredentialsStore.exportCredentialsForBackup(keychain: keychain, defaults: defaults) == nil)
 
         let config = S3SyncConfig(
             endpointURL: "https://s3.example.com",
@@ -197,18 +251,18 @@ struct CloudSyncArchitectureTests {
             prefix: "Fugue/v2",
             usePathStyle: true
         )
-        S3SyncCredentialsStore.saveConfig(config, defaults: defaults)
-        #expect(S3SyncCredentialsStore.loadConfig(defaults: defaults) == config)
+        S3SyncCredentialsStore.saveConfig(config, defaults: defaults, keychain: keychain)
+        #expect(S3SyncCredentialsStore.loadConfig(defaults: defaults, keychain: keychain) == config)
 
         // Short passphrase (< 8 chars) is rejected by isConfigured and omitted from backup exports.
         #expect(S3SyncCredentialsStore.saveCredentials(
             accessKey: "AKIA_TEST",
             secretKey: "SECRET_TEST",
             passphrase: "short",
-            keychain: keychain
+            keychain: keychain, defaults: defaults
         ))
         #expect(!S3SyncCredentialsStore.isConfigured(defaults: defaults, keychain: keychain))
-        let partialExport = S3SyncCredentialsStore.exportCredentialsForBackup(keychain: keychain)
+        let partialExport = S3SyncCredentialsStore.exportCredentialsForBackup(keychain: keychain, defaults: defaults)
         #expect(partialExport?["accessKey"] == "AKIA_TEST")
         #expect(partialExport?["secretKey"] == "SECRET_TEST")
         #expect(partialExport?["passphrase"] == nil)
@@ -218,10 +272,10 @@ struct CloudSyncArchitectureTests {
             accessKey: "AKIA_LIVE",
             secretKey: "SECRET_LIVE",
             passphrase: "correct-horse-battery",
-            keychain: keychain
+            keychain: keychain, defaults: defaults
         ))
         #expect(S3SyncCredentialsStore.isConfigured(defaults: defaults, keychain: keychain))
-        let exported = S3SyncCredentialsStore.exportCredentialsForBackup(keychain: keychain)
+        let exported = S3SyncCredentialsStore.exportCredentialsForBackup(keychain: keychain, defaults: defaults)
         #expect(exported?["accessKey"] == "AKIA_LIVE")
         #expect(exported?["secretKey"] == "SECRET_LIVE")
         #expect(exported?["passphrase"] == "correct-horse-battery")
@@ -244,13 +298,13 @@ struct CloudSyncArchitectureTests {
             defaults: defaults,
             keychain: keychain
         )
-        #expect(S3SyncCredentialsStore.loadConfig(defaults: defaults) == config)
-        let afterNoOverwrite = S3SyncCredentialsStore.loadCredentials(keychain: keychain)
+        #expect(S3SyncCredentialsStore.loadConfig(defaults: defaults, keychain: keychain) == config)
+        let afterNoOverwrite = S3SyncCredentialsStore.loadCredentials(keychain: keychain, defaults: defaults)
         #expect(afterNoOverwrite.accessKey == "AKIA_LIVE")
         #expect(afterNoOverwrite.secretKey == "SECRET_LIVE")
         #expect(afterNoOverwrite.passphrase == "correct-horse-battery")
 
-        // When missing, restoreFromEncryptedBackup fills in config and secrets.
+        // Without explicit destination approval, a backup cannot enable S3 sync.
         let (emptyDefaults, emptySuite) = makeIsolatedDefaults()
         defer { emptyDefaults.removePersistentDomain(forName: emptySuite) }
         keychain.deleteSecret(account: S3SyncCredentialsStore.accessKeyAccount)
@@ -267,8 +321,15 @@ struct CloudSyncArchitectureTests {
             defaults: emptyDefaults,
             keychain: keychain
         )
-        #expect(S3SyncCredentialsStore.loadConfig(defaults: emptyDefaults) == backupConfig)
-        let restored = S3SyncCredentialsStore.loadCredentials(keychain: keychain)
+        #expect(S3SyncCredentialsStore.loadConfig(defaults: emptyDefaults, keychain: keychain).endpointURL.isEmpty)
+        #expect(S3SyncCredentialsStore.loadCredentials(keychain: keychain, defaults: emptyDefaults).accessKey.isEmpty)
+        S3SyncCredentialsStore.restoreFromEncryptedBackup(
+            config: backupConfig,
+            secrets: ["accessKey": "AKIA_RESTORED", "secretKey": "SECRET_RESTORED", "passphrase": "restored-passphrase"],
+            defaults: emptyDefaults, keychain: keychain, approvedDestination: true
+        )
+        #expect(S3SyncCredentialsStore.loadConfig(defaults: emptyDefaults, keychain: keychain) == backupConfig)
+        let restored = S3SyncCredentialsStore.loadCredentials(keychain: keychain, defaults: emptyDefaults)
         #expect(restored.accessKey == "AKIA_RESTORED")
         #expect(restored.secretKey == "SECRET_RESTORED")
         #expect(restored.passphrase == "restored-passphrase")
@@ -414,6 +475,24 @@ struct CloudSyncArchitectureTests {
         #expect(!casStore.contains(digest: orphanDigest))
         #expect(casStore.contains(digest: messageDigest))
         #expect(casStore.contains(digest: draftDigest))
+    }
+
+    @Test("Recovery archives pin existing CAS files and allow later orphan collection")
+    func archivedDatabasePreservesItsCASGeneration() async throws {
+        let (container, directory) = try makeOnDiskContainer()
+        let fm = FileManager.default
+        let archive = directory.appendingPathComponent("StoreBackup-legacy", isDirectory: true)
+        try fm.createDirectory(at: archive, withIntermediateDirectories: true)
+        let cas = CASBlobStore(rootDirectory: directory.appendingPathComponent("CAS"))
+        let drafts = directory.appendingPathComponent("Drafts")
+        let old = try cas.storeText("may belong to the recovered database")
+        let first = await CASMaintenanceCoordinator.sweepOrphans(in: container, draftDirectory: drafts, casStore: cas, gracePeriod: 0)
+        #expect(first.deletedCount == 0)
+        let orphan = try cas.storeText("new orphan after database recovery")
+        let second = await CASMaintenanceCoordinator.sweepOrphans(in: container, draftDirectory: drafts, casStore: cas, gracePeriod: 0)
+        #expect(second.deletedCount == 1)
+        #expect(cas.contains(digest: old))
+        #expect(!cas.contains(digest: orphan))
     }
 
     @Test("WebDAVObjectTransport resolves paths and conforms to SyncObjectTransport")

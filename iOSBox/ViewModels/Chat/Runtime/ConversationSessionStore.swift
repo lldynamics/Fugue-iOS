@@ -74,6 +74,7 @@ final class ConversationSessionStore {
         if let previous = activeGenerations.removeValue(forKey: conversationID) {
             previous.onStop?()
             previous.task.cancel()
+            finishAllSlots(in: conversationID)
             backgroundLease.release(previous.leaseID)
         }
         let token = UUID()
@@ -127,7 +128,9 @@ final class ConversationSessionStore {
             session.phase = .idle
             session.activeGroupSpeaker = nil
         }
-        liveActivity.end(conversationID: conversationID, outcome: GenerationOutcome(statuses: statuses, stopped: stopped))
+        liveActivity.end(conversationID: conversationID, outcome: GenerationOutcome(
+            statuses: statuses, stopped: stopped, saveFailed: sessions[conversationID]?.unsavedTurn != nil
+        ))
     }
 
     func stopGeneration(for conversationID: UUID) {

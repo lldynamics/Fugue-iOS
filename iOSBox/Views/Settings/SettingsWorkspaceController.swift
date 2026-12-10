@@ -101,6 +101,15 @@ final class SettingsWorkspaceController {
         return String(localized: "已启用 \(enabledCount)/\(mcpStore.servers.count)")
     }
 
+    func badge(for dest: SettingsDirectory.Destination) -> (text: String, color: Color)? {
+        switch dest {
+        case .webDAV: return webDAVStatusBadge
+        case .s3Sync: return s3StatusBadge
+        case .mcpServers: return (mcpStatusBadge, .secondary)
+        default: return nil
+        }
+    }
+
     func probeTimeMs(for providerID: UUID) -> Int? {
         if case .ok(let ms) = probeStates[providerID] {
             return ms
@@ -112,6 +121,7 @@ final class SettingsWorkspaceController {
         guard let spec = provider.enabledModels.first, provider.hasConfiguredChatAPI else { return }
         probeStates[provider.id] = .testing
         do {
+            let validate = provider.transmissionCheck(for: spec.id)
             let result = try await LLMTransportRuntime.shared.pingModel(
                 providerName: provider.name,
                 protocolType: provider.protocolType,
@@ -121,7 +131,8 @@ final class SettingsWorkspaceController {
                 customHeaders: provider.resolvedCustomHeaders,
                 modelID: spec.id,
                 supportsReasoning: spec.supportsReasoning,
-                idleTimeoutSeconds: provider.customIdleTimeout
+                idleTimeoutSeconds: provider.customIdleTimeout, chatGPTPlanToken: provider.planToken,
+                validateBeforeSending: validate
             )
             probeStates[provider.id] = .ok(ttftMs: result.ttftMs)
         } catch {
@@ -260,13 +271,18 @@ private struct SettingsWorkspaceModalsModifier: ViewModifier {
                 }
             }
             .sheet(item: $controller.recoveryPlan) { plan in
-                BackupRecoverySheet(plan: plan) { selected in
+                BackupRecoverySheet(plan: plan) { selected, connections in
                     controller.recoveryPlan = nil
-                    do {
-                        let summary = try plan.apply(selected, in: modelContext)
-                        controller.actionAlert = .init(title: summary.title, message: summary.description)
-                    } catch {
-                        controller.actionAlert = .init(title: String(localized: "导入失败"), message: error.localizedDescription)
+                    controller.isImporting = true
+                    Task { @MainActor in
+                        defer { controller.isImporting = false }
+                        do {
+                            try await plan.prepareBlobFiles(for: selected)
+                            let summary = try plan.apply(selected, in: modelContext, connections: connections)
+                            controller.actionAlert = .init(title: summary.title, message: summary.description)
+                        } catch {
+                            controller.actionAlert = .init(title: String(localized: "导入失败"), message: error.localizedDescription)
+                        }
                     }
                 }
             }

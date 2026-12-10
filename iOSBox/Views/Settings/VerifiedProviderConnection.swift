@@ -13,7 +13,7 @@ struct VerifiedProviderConnection {
     var additionalEnabledModelIDs: Set<String> = []
 
     static func matches(_ provider: ProviderConfig, draft: ProviderSetupDraft) -> Bool {
-        guard !provider.isDeleted, provider.protocolType == draft.protocolType,
+        guard !provider.isDeleted, !provider.usesChatGPTPlan, provider.protocolType == draft.protocolType,
               let left = try? EndpointResolver.chatEndpoint(baseURL: provider.baseURL, protocolType: provider.protocolType),
               let right = try? EndpointResolver.chatEndpoint(baseURL: draft.baseURL, protocolType: draft.protocolType),
               let leftDirectory = try? EndpointResolver.modelsEndpoint(baseURL: provider.baseURL, protocolType: provider.protocolType),
@@ -75,7 +75,7 @@ struct VerifiedProviderConnection {
             }
         }
         provider.models = models
-        provider.isEnabled = true
+        provider.setEnabled(true)
         if current == nil { context.insert(provider) }
         do {
             try context.save()
@@ -83,7 +83,7 @@ struct VerifiedProviderConnection {
             if current == nil { context.delete(provider) }
             else {
                 provider.models = oldModels
-                provider.isEnabled = oldEnabled
+                provider.setEnabled(oldEnabled)
                 provider.updatedAt = oldUpdated
             }
             if !cleanKey.isEmpty && cleanKey != oldKey {

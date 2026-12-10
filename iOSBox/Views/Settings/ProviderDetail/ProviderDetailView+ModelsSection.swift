@@ -474,9 +474,21 @@ extension ProviderDetailView {
     }
 
     func refreshModels() {
+        guard flushPendingAPIKey() else { return }
         let request = catalogRequest
+        guard request.apiKey == provider.apiKey, request.extraKeys == provider.extraAPIKeys else {
+            fetchBannerIsError = true
+            fetchBannerMessage = AppCompliance.RequestChanged().localizedDescription
+            return
+        }
         fetchBannerMessage = nil
-        catalog.refresh(request: request, onSuccess: { live in
+        let validate = provider.transmissionCheck()
+        catalog.refresh(request: request, load: { value in
+            try await value.fetch(validateBeforeSending: {
+                try validate()
+                guard request == catalogRequest else { throw AppCompliance.RequestChanged() }
+            })
+        }, onSuccess: { live in
             guard request == catalogRequest, provider.modelContext != nil, !provider.isDeleted else { throw CancellationError() }
             let added = try ProviderModelCatalog.save(live, to: provider, in: modelContext)
             fetchBannerIsError = false

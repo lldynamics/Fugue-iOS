@@ -287,7 +287,7 @@ final class BackupServiceTests: XCTestCase {
         // 2. Plain JSON archive preserves v8 schema, uppercase UUIDs, ISO-8601 timestamps, tombstones, and strips secrets.
         let tombstones = SyncTombstoneStore(fileURL: nil)
         let deletedID = UUID()
-        tombstones.recordDeletion(kind: .conversation, id: deletedID, at: Date().addingTimeInterval(-60))
+        try tombstones.recordDeletion(kind: .conversation, id: deletedID, at: Date().addingTimeInterval(-60))
         let kb = PresetKnowledgeStore(fileURL: nil)
         let plainData = try BackupService.encode(
             BackupService.makeArchive(context: source, knowledgeStore: kb, tombstoneStore: tombstones)

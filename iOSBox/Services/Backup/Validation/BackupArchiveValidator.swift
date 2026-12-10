@@ -7,11 +7,30 @@ struct BackupFormatProbe: Decodable {
 
 /// Pre-materialization record & revision budget verifier run before constructing the full object graph.
 struct BackupJSONImportShape: Decodable {
+    enum Shape { case plain, encrypted, hot, cold }
+    static let shapeKey = CodingUserInfoKey(rawValue: "backupImportShape")!
     enum Key: String, CodingKey {
         case archive, versionedArchive, formatVersion, conversations, hotConversations, messages, assistanceMetadata, revisions, attachments
         case providers, presets, requests, memories, books, annotations, tombstones
         case personaProfiles, shelfPositions, memoryCollections, blindCases, capabilityProbes, mcpServers
     }
+
+    private struct AnyKey: CodingKey {
+        var stringValue: String
+        var intValue: Int?
+        init?(stringValue: String) { self.stringValue = stringValue; self.intValue = nil }
+        init?(intValue: Int) { self.stringValue = String(intValue); self.intValue = intValue }
+    }
+    private enum MCPKey: String, CodingKey { case disabledToolNames, discoveredTools }
+
+    // Only fields consumed by the metadata model can contain retained collections.
+    // Avoid enumerating arbitrary unknown JSON object keys during preflight.
+    private static let metadataCollectionFields = [
+        "claimChecks", "statements", "arenaDecisions", "answers", "tags", "selectedMemoryIDs",
+        "fallbackNotices", "revisions", "attachments", "editedVersions", "proposedMemories",
+        "handledMemories", "toolCalls", "personaExcerpts", "groupReactions", "search", "sources",
+        "tavilyQueries", "knowledgeEvidence", "passages", "bookReply", "excerpts"
+    ].compactMap(AnyKey.init(stringValue:))
 
     private static let topLevelArrayKeys: [Key] = [
         .providers, .presets, .requests, .memories, .books, .annotations, .tombstones,
@@ -24,20 +43,47 @@ struct BackupJSONImportShape: Decodable {
     init(from decoder: Decoder) throws {
         var records = BackupArchiveValidator.maximumJSONImportRecords
         var revisionsLeft = BackupArchiveValidator.maximumArchiveRevisions
+        let shape = decoder.userInfo[Self.shapeKey] as? Shape ?? .plain
         if let root = try? decoder.container(keyedBy: Key.self) {
-            let wrapper = [Key.versionedArchive, .archive].first(where: root.contains)
+            let wrapper: Key?
+            if shape == .encrypted {
+                guard !(root.contains(.versionedArchive) && root.contains(.archive)),
+                      !root.contains(.conversations), !root.contains(.hotConversations) else { throw BackupError.unrecognizedFormat }
+                wrapper = root.contains(.versionedArchive) ? .versionedArchive : .archive
+            } else {
+                guard !root.contains(.archive), !root.contains(.versionedArchive) else { throw BackupError.unrecognizedFormat }
+                wrapper = nil
+            }
             let archive = try wrapper.map { try root.nestedContainer(keyedBy: Key.self, forKey: $0) } ?? root
+            guard !(archive.contains(.hotConversations) && archive.contains(.conversations)) else { throw BackupError.unrecognizedFormat }
             let version = try archive.decode(Int.self, forKey: .formatVersion)
             guard version <= BackupArchive.currentFormatVersion else { throw BackupError.newerFormat(version) }
             for key in Self.topLevelArrayKeys {
-                if let items = try Self.nonNilUnkeyed(in: archive, forKey: key) {
+                if var items = try Self.nonNilUnkeyed(in: archive, forKey: key) {
                     try Self.count(items, limit: records, budget: &records)
+                    if key == .mcpServers {
+                        while !items.isAtEnd {
+                            let server = try items.nestedContainer(keyedBy: MCPKey.self)
+                            if server.contains(.disabledToolNames), try !server.decodeNil(forKey: .disabledToolNames) {
+                                var names = try server.nestedUnkeyedContainer(forKey: .disabledToolNames)
+                                try Self.count(names, limit: MCPServerStore.maximumImportedDisabledToolNames, budget: &records)
+                                while !names.isAtEnd {
+                                    guard try names.decode(String.self).utf8.count <= 128 else { throw BackupError.fileTooLarge }
+                                }
+                            }
+                            if server.contains(.discoveredTools), try !server.decodeNil(forKey: .discoveredTools) {
+                                let tools = try server.nestedUnkeyedContainer(forKey: .discoveredTools)
+                                try Self.count(tools, limit: RemoteMCPClient.maximumToolsPerServer, budget: &records)
+                            }
+                        }
+                    }
                 }
             }
-            let key: Key = archive.contains(.hotConversations) ? .hotConversations : .conversations
+            let key: Key = shape == .hot ? .hotConversations : .conversations
             var conversations = try archive.nestedUnkeyedContainer(forKey: key)
             try Self.checkConversations(&conversations, records: &records, revisionsLeft: &revisionsLeft, legacy: false)
         } else {
+            guard shape == .plain else { throw BackupError.unrecognizedFormat }
             var conversations = try decoder.unkeyedContainer()
             try Self.checkConversations(&conversations, records: &records, revisionsLeft: &revisionsLeft, legacy: true)
         }
@@ -56,6 +102,22 @@ struct BackupJSONImportShape: Decodable {
     private static func count(_ items: any UnkeyedDecodingContainer, limit: Int, budget: inout Int) throws {
         guard let count = items.count, count <= limit, count <= budget else { throw BackupError.fileTooLarge }
         budget -= count
+    }
+
+    /// Bound collections retained in assistance metadata before materializing the model graph.
+    private static func checkMetadata(_ decoder: Decoder, field: String = "", depth: Int = 0, records: inout Int) throws {
+        guard depth <= 64 else { throw BackupError.fileTooLarge }
+        if let object = try? decoder.container(keyedBy: AnyKey.self) {
+            for key in metadataCollectionFields where object.contains(key) {
+                try checkMetadata(object.superDecoder(forKey: key), field: key.stringValue, depth: depth + 1, records: &records)
+            }
+        } else if var items = try? decoder.unkeyedContainer() {
+            let limit = field == "attachments" ? AttachmentProcessor.maximumAttachmentCount : 1_024
+            try count(items, limit: limit, budget: &records)
+            while !items.isAtEnd {
+                try checkMetadata(items.superDecoder(), depth: depth + 1, records: &records)
+            }
+        }
     }
 
     private static func checkConversations(
@@ -79,15 +141,10 @@ struct BackupJSONImportShape: Decodable {
                 try count(attachments, limit: AttachmentProcessor.maximumAttachmentCount, budget: &records)
                 if message.contains(.assistanceMetadata), try !message.decodeNil(forKey: .assistanceMetadata) {
                     let meta = try message.nestedContainer(keyedBy: Key.self, forKey: .assistanceMetadata)
-                    if var revisions = try nonNilUnkeyed(in: meta, forKey: .revisions) {
+                    if let revisions = try nonNilUnkeyed(in: meta, forKey: .revisions) {
                         try count(revisions, limit: BackupArchiveValidator.maximumRevisionsPerMessage, budget: &revisionsLeft)
-                        while !revisions.isAtEnd {
-                            let revision = try revisions.nestedContainer(keyedBy: Key.self)
-                            if let items = try nonNilUnkeyed(in: revision, forKey: .attachments) {
-                                try count(items, limit: AttachmentProcessor.maximumAttachmentCount, budget: &records)
-                            }
-                        }
                     }
+                    try checkMetadata(message.superDecoder(forKey: .assistanceMetadata), records: &records)
                 }
             }
         }

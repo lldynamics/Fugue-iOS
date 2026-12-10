@@ -46,6 +46,7 @@ final class ZIPFoundationContainerWriter: FugueV2ArchiveContainerWriter {
 
 final class ZIPFoundationContainerReader: FugueV2ArchiveContainerReader {
     private let archive: Archive
+    private let stagedURL: URL
     private let entries: [String: Entry]
     private let paths: [String]
 
@@ -54,7 +55,11 @@ final class ZIPFoundationContainerReader: FugueV2ArchiveContainerReader {
     init(openingAt url: URL) throws {
         let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize
         guard let size, size <= FugueV2Constants.maximumArchiveBytes else { throw BackupError.fileTooLarge }
-        let archive = try Archive(url: url, accessMode: .read)
+        // Keep the validated bytes stable while ZIPFoundation uses the file.
+        let stagedURL = try BackupFileDecoder.stageImportFile(from: url, maximumBytes: FugueV2Constants.maximumArchiveBytes)
+        do {
+        let expectedEntries = try ZIPArchivePreflight.validate(fileURL: stagedURL)
+        let archive = try Archive(url: stagedURL, accessMode: .read)
         var entries: [String: Entry] = [:]
         var paths: [String] = []
         var remainingPathBytes = maximumBackupZipPathBytes
@@ -67,10 +72,18 @@ final class ZIPFoundationContainerReader: FugueV2ArchiveContainerReader {
             remainingPathBytes -= path.utf8.count
             paths.append(path)
         }
+        guard paths.count == expectedEntries else { throw BackupError.unrecognizedFormat }
         self.archive = archive
+        self.stagedURL = stagedURL
         self.entries = entries
         self.paths = paths
+        } catch {
+            try? FileManager.default.removeItem(at: stagedURL)
+            throw error
+        }
     }
+
+    deinit { try? FileManager.default.removeItem(at: stagedURL) }
 
     static func isZipFile(at url: URL) -> Bool {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return false }

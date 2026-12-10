@@ -6,6 +6,7 @@ struct AIDataConsentSheet: View {
     let includesWebSearch: Bool
     let includesTools: Bool
     let automaticRecipients: [String]
+    var confirmationTitle = String(localized: "同意并继续发送")
     let onAccept: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var showFullDataScope = false
@@ -19,7 +20,7 @@ struct AIDataConsentSheet: View {
     }
 
     static var webSearchGroundingSummary: String {
-        String(localized: "开启联网搜索时，系统会将搜索词发给 Tavily，或启用你所选模型服务商原生的联网搜索（Web Grounding）能力，并将检索摘要交回回答模型。")
+        String(localized: "搜索词会发往你选择的 Tavily、Exa、Brave、SearXNG 或模型服务商。选择「读取网址」会把你确认的链接发给 Tavily；返回的内容可发给回答模型。")
     }
 
     var body: some View {
@@ -80,7 +81,7 @@ struct AIDataConsentSheet: View {
                             detail: Self.webSearchGroundingSummary
                         )
                     } else {
-                        Text("若你在对话中主动开启联网搜索，搜索请求会发往 Tavily 或由所选模型服务商原生联网检索（Web Grounding）处理。")
+                        Text(Self.webSearchGroundingSummary)
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
@@ -88,7 +89,7 @@ struct AIDataConsentSheet: View {
                         disclosureBlock(
                             icon: "wrench.and.screwdriver",
                             title: String(localized: "智能工具读取与检索"),
-                            detail: String(localized: "智能工具可按模型的请求读取公开网址，配置了搜索密钥时还可将模型生成的搜索词发给 Tavily，或配合服务商原生联网能力检索。工具结果会发回模型。")
+                            detail: String(localized: "使用远程 MCP 工具时，已批准的工具名和参数会发送至所选服务器。工具返回的数据可能发给回答模型。")
                         )
                     }
                     Text("同意后，今后主动发起的 AI 操作将使用你选择的服务商。你可以在「关于与隐私声明」中撤回授权。")
@@ -114,7 +115,7 @@ struct AIDataConsentSheet: View {
                     Button {
                         onAccept()
                     } label: {
-                        Text("同意并继续发送")
+                        Text(confirmationTitle)
                             .font(.subheadline.weight(.semibold))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 6)

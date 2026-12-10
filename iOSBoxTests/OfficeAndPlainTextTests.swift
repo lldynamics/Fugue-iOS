@@ -189,6 +189,25 @@ final class OfficeAndPlainTextTests: XCTestCase {
         }
     }
 
+    func testDOCXRejectsInvalidMainRelationshipInsteadOfFallingBack() throws {
+        let invalidPath = String(repeating: "a/", count: 300) + "document.xml"
+        let docx = try makeZip([
+            ("_rels/.rels", "<Relationships><Relationship Id='main' Type='x/officeDocument' Target='\(invalidPath)'/></Relationships>"),
+            ("word/document.xml", "<document><p><t>Fallback content</t></p></document>")
+        ])
+        XCTAssertThrowsError(try OfficeDocumentReader.extractChapters(from: docx, ext: "docx", fallbackTitle: "Fixture"))
+        for relationships in [
+            "<Relationships><Relationship Id='main' Type='x/officeDocument' TargetMode='External' Target='https://fixture.invalid/document'/></Relationships>",
+            "<Relationships><Relationship Id='meta' Type='x/metadata' Target='meta.xml'/></Relationships>"
+        ] {
+            let package = try makeZip([("_rels/.rels", relationships),
+                                       ("word/document.xml", "<document><p><t>Fallback content</t></p></document>")])
+            XCTAssertThrowsError(try OfficeDocumentReader.extractChapters(from: package, ext: "docx", fallbackTitle: "Fixture"))
+        }
+        let withoutRelationships = try makeZip([("word/document.xml", "<document><p><t>Valid text</t></p></document>")])
+        XCTAssertNoThrow(try OfficeDocumentReader.extractChapters(from: withoutRelationships, ext: "docx", fallbackTitle: "Fixture"))
+    }
+
     func testPlainTextFormatterCleansMarkdownForMessaging() {
         let md = """
         ## 今日会议纪要

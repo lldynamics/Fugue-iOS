@@ -101,13 +101,18 @@ final class RequestRecord {
     var cacheWritePricePerMillion: Double? { Self.validPrice(CachePriceSnapshotStore.shared.entry(for: id)?.write) }
     var reportedCostUSD: Double? { Self.validPrice(CachePriceSnapshotStore.shared.entry(for: id)?.reportedCostUSD) }
 
+    var chargeCurrency: String? {
+        if !kind.usesAudioPricing, reportedCostUSD != nil { return "USD" }
+        return currency
+    }
+
     var hasModelPricing: Bool {
         if kind.usesAudioPricing { return estimatedCost != nil }
         if Self.validPrice(inputPricePerMillion) != nil && Self.validPrice(outputPricePerMillion) != nil
             && Self.currencies.contains(currency ?? "") {
             return true
         }
-        return reportedCostUSD != nil && (currency == nil || currency == "USD")
+        return reportedCostUSD != nil
     }
 
     private func resolvedPricingTier(
@@ -128,11 +133,14 @@ final class RequestRecord {
     var estimatedCost: Double? {
         if kind.usesAudioPricing { return practiceMeter?.cost(for: self) }
         let snapshotEntry = CachePriceSnapshotStore.shared.entry(for: id)
+        if let reported = Self.validPrice(snapshotEntry?.reportedCostUSD) {
+            return reported
+        }
         guard let input = LLMUsage.valid(promptTokens), let output = LLMUsage.valid(completionTokens),
               let inPriceRaw = Self.validPrice(inputPricePerMillion),
               let outPriceRaw = Self.validPrice(outputPricePerMillion),
               let currency, Self.currencies.contains(currency) else {
-            return (currency == nil || currency == "USD") ? Self.validPrice(snapshotEntry?.reportedCostUSD) : nil
+            return nil
         }
         let tier = resolvedPricingTier(inputTokens: input, baseInputPrice: inPriceRaw, baseOutputPrice: outPriceRaw, entry: snapshotEntry)
         let outPrice = tier.outPrice ?? outPriceRaw

@@ -91,8 +91,7 @@ public enum GeminiAdapter {
         )
     }
 
-    private static let maxAccumulatedThoughtChars = 512 * 1024
-    private static let maxToolCallArgumentsBytes = 64 * 1024
+    private static let maxAccumulatedThoughtBytes = 512 * 1024
 
     private static func consumeAcceptedResponse(
         bytes: URLSession.AsyncBytes,
@@ -189,14 +188,7 @@ public enum GeminiAdapter {
                 for part in parts {
                     if let fnCall = part["functionCall"] as? [String: Any],
                        let name = fnCall["name"] as? String, !name.isEmpty {
-                        let argsJSON: String
-                        if let argsObj = fnCall["args"], JSONSerialization.isValidJSONObject(argsObj),
-                           let encoded = try? JSONSerialization.data(withJSONObject: argsObj),
-                           encoded.count <= maxToolCallArgumentsBytes {
-                            argsJSON = String(decoding: encoded, as: UTF8.self)
-                        } else {
-                            argsJSON = "{}"
-                        }
+                        let argsJSON = try LLMMessagePreprocessor.toolArgumentsJSON(fnCall["args"])
                         emit(.toolCall(LLMToolCall(
                             id: UUID().uuidString,
                             name: name,
@@ -234,9 +226,19 @@ public enum GeminiAdapter {
 
                     if isThought {
                         if !text.isEmpty {
-                            let remaining = max(0, maxAccumulatedThoughtChars - accumulatedThought.count)
+                            let remaining = max(0, maxAccumulatedThoughtBytes - accumulatedThought.utf8.count)
                             if remaining > 0 {
-                                accumulatedThought += text.count <= remaining ? text : String(text.prefix(remaining))
+                                if text.utf8.count <= remaining {
+                                    accumulatedThought += text
+                                } else {
+                                    let prefix = text.utf8.prefix(remaining)
+                                    for trim in 0...min(3, prefix.count) {
+                                        if let chunk = String(bytes: prefix.dropLast(trim), encoding: .utf8) {
+                                            accumulatedThought += chunk
+                                            break
+                                        }
+                                    }
+                                }
                             }
                             emit(.reasoningDelta(text))
                         }

@@ -26,7 +26,7 @@ public actor SearchIndexerCoalescer {
     public typealias Handler = @Sendable (SearchIndexerBatch) async -> Void
 
     private let debounceDuration: Duration
-    private var handler: Handler
+    private var handler: Handler?
     private var pending = SearchIndexerBatch()
     private var flushTask: Task<Void, Never>?
     private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -35,7 +35,7 @@ public actor SearchIndexerCoalescer {
 
     public init(
         debounceDuration: Duration = .milliseconds(200),
-        handler: @escaping Handler = { _ in }
+        handler: Handler? = nil
     ) {
         self.debounceDuration = debounceDuration
         self.handler = handler
@@ -43,6 +43,7 @@ public actor SearchIndexerCoalescer {
 
     public func setHandler(_ newHandler: @escaping Handler) {
         self.handler = newHandler
+        if !pending.isEmpty { scheduleFlush() }
     }
 
     public func markConversationDirty(_ id: UUID) {
@@ -84,6 +85,7 @@ public actor SearchIndexerCoalescer {
     }
 
     public func flushNow(allowReadsDuringRebuild: Bool = false) async {
+        guard handler != nil else { return }
         if allowReadsDuringRebuild && (pending.fullRebuild || isProcessingFullRebuild) { return }
         flushTask?.cancel()
         flushTask = nil
@@ -101,7 +103,7 @@ public actor SearchIndexerCoalescer {
     }
 
     private func scheduleFlush() {
-        guard flushTask == nil else { return }
+        guard handler != nil, flushTask == nil else { return }
         let delay = debounceDuration
         flushTask = Task { [weak self] in
             try? await Task.sleep(for: delay)
@@ -116,7 +118,7 @@ public actor SearchIndexerCoalescer {
     }
 
     private func drainPending() async {
-        guard !isProcessing else { return }
+        guard let handler, !isProcessing else { return }
         isProcessing = true
         defer {
             isProcessing = false

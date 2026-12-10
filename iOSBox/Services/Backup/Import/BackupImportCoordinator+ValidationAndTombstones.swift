@@ -51,7 +51,7 @@ extension BackupImportCoordinator {
         let blindCases = archive.blindCases ?? []
         guard blindCases.count <= BlindLibrary.maximumCases,
               unique(blindCases.map(\.id)),
-              blindCases.allSatisfy({ $0.rounds.count <= BlindLibrary.maximumRoundsPerCase && MessageAttachment.encodedPayloadSize($0.attachments, in: importBlobStore) != nil }) else {
+              blindCases.allSatisfy({ $0.rounds.count <= BlindLibrary.maximumRoundsPerCase && unique($0.rounds.map(\.id)) && MessageAttachment.encodedPayloadSize($0.attachments, in: importBlobStore) != nil }) else {
             throw BackupError.unrecognizedFormat
         }
         let capabilityProbes = archive.capabilityProbes ?? []

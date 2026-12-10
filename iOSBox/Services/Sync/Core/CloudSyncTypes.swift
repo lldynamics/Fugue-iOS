@@ -109,7 +109,7 @@ final class CloudSyncChangeTracker {
                 restoreSecret: restoreSecret
             )
         }
-        let changedCount = summary.conversations + summary.restoredConversations + summary.books
+        let changedCount = summary.conversations + summary.restoredConversations + summary.books + summary.deleted
         if !refreshOnlyWhenChanged || changedCount > 0 {
             if !refreshOnlyWhenChanged || !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
                 SearchIndexer.shared.scheduleRebuild(in: context.container)

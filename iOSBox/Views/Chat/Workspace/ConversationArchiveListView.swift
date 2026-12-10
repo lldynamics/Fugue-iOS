@@ -3,8 +3,11 @@ import SwiftUI
 import UIKit
 
 extension ConversationListView {
+    enum HistoryLayout { case padSidebar, phoneArchive, phoneSidebar }
+
     @ViewBuilder
-    func conversationSidebarContent(compact: Bool = false) -> some View {
+    func conversationSidebarContent(layout: HistoryLayout = .padSidebar) -> some View {
+        let compact = layout != .padSidebar
         let tags = availableTags
         let filtered = filteredConversations
         let store = ChatDraftStore.shared
@@ -89,12 +92,12 @@ extension ConversationListView {
             if searchQuery.text.isEmpty {
                 if !drafts.isEmpty {
                     Section("草稿") {
-                        ForEach(drafts) { conv in conversationRow(conv, compact: compact) }
+                        ForEach(drafts) { conv in conversationRow(conv, layout: layout) }
                     }
                 }
                 if !pinned.isEmpty {
                     Section {
-                        ForEach(pinned) { conv in conversationRow(conv, compact: compact) }
+                        ForEach(pinned) { conv in conversationRow(conv, layout: layout) }
                     } header: {
                         Text("置顶对话")
                             .font(.caption.weight(.semibold))
@@ -103,7 +106,7 @@ extension ConversationListView {
                 }
                 ForEach(ConversationTimeBucket.group(regular, date: \.updatedAt), id: \.bucket) { group in
                     Section {
-                        ForEach(group.items) { conv in conversationRow(conv, compact: compact) }
+                        ForEach(group.items) { conv in conversationRow(conv, layout: layout) }
                     } header: {
                         Text(group.bucket.title)
                             .font(.caption.weight(.semibold))
@@ -137,6 +140,7 @@ extension ConversationListView {
         }
         .accessibilityIdentifier("chat.history.list")
         .scrollContentBackground(.hidden)
+        .modifier(WideArchiveContentMargins(enabled: layout == .phoneArchive))
         .background(compact ? DS.Surface.canvas : DS.Surface.drawer)
         .task(id: SearchRefresh(query: searchQuery, revision: searchRevision)) {
             await historySearch.update(searchQuery, in: modelContext.container)
@@ -282,18 +286,19 @@ extension ConversationListView {
     }
 
     @ViewBuilder
-    private func conversationRow(_ conv: Conversation, compact: Bool = false) -> some View {
+    private func conversationRow(_ conv: Conversation, layout: HistoryLayout) -> some View {
+        let compact = layout != .padSidebar
         let isSelected = (usesPhoneWorkspace || activePadSpace == .chat) && (splitSelection ?? landingDraft)?.id == conv.id && splitSearchRoute == nil
-        let draftHeading = compact ? nil : ChatDraftStore.shared.previews[conv.id]?.heading(for: conv)
+        let draftHeading = layout == .phoneArchive ? nil : ChatDraftStore.shared.previews[conv.id]?.heading(for: conv)
         let rowBody = HStack(spacing: DS.Spacing.sm) {
-            if compact {
+            if layout == .phoneArchive {
                 let symbol = conv.isArenaMode ? "arrow.left.arrow.right" : (conv.isGroupMode ? "person.2" : "doc.text")
                 Image(systemName: symbol)
                     .font(.body.weight(.medium))
                     .foregroundStyle(theme.readableText)
                     .frame(width: 30)
                     .accessibilityHidden(true)
-            } else {
+            } else if layout == .padSidebar {
                 RoundedRectangle(cornerRadius: 1.5, style: .continuous)
                     .fill(isSelected ? theme.solidFill : Color.clear)
                     .frame(width: 3, height: 28)
@@ -308,7 +313,11 @@ extension ConversationListView {
                 .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 2) {
-                if dynamicTypeSize.isAccessibilitySize {
+                if layout == .phoneSidebar {
+                    Text(verbatim: draftHeading ?? conv.title)
+                        .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                        .lineLimit(2)
+                } else if dynamicTypeSize.isAccessibilitySize {
                     Text(verbatim: draftHeading ?? conv.title)
                         .font(.body.weight(isSelected ? .semibold : .medium))
                         .lineLimit(3)
@@ -343,7 +352,7 @@ extension ConversationListView {
                 conversationPreview(conv, showsDraftSummary: draftHeading == nil)
             }
             .frame(maxWidth: compact ? .infinity : nil, alignment: .leading)
-            if compact && !isBatchSelecting {
+            if layout == .phoneArchive && !isBatchSelecting {
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
@@ -596,6 +605,22 @@ extension ConversationListView {
         isBatchSelecting = false
         batchSelectedIDs.removeAll()
         deleteConversations(targets, allowUndo: allowUndo)
+    }
+}
+
+private struct WideArchiveContentMargins: ViewModifier {
+    let enabled: Bool
+    @State private var width: CGFloat = 0
+
+    private var horizontalMargin: CGFloat? {
+        guard enabled, width > 760 else { return nil }
+        return (width - 720) / 2
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .contentMargins(.horizontal, horizontalMargin, for: .scrollContent)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 }
 

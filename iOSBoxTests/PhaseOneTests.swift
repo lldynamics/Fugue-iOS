@@ -12,7 +12,7 @@ private final class RequestCapture: @unchecked Sendable {
 /// Exercises real adapter HTTP parsing while keeping all traffic inside URLProtocol.
 private final class MeteringURLProtocol: URLProtocol {
     private static let lock = NSLock()
-    private static var counts: [String: Int] = [:]
+    nonisolated(unsafe) private static var counts: [String: Int] = [:]
     static func count(for path: String) -> Int {
         lock.lock(); defer { lock.unlock() }
         return counts[path, default: 0]

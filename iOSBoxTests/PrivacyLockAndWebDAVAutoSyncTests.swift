@@ -1,4 +1,5 @@
 import Foundation
+import os
 import FugueCore
 import FuguePersistence
 import LocalAuthentication
@@ -9,13 +10,13 @@ import XCTest
 @testable import iOSBox
 
 private final class MockWebDAVURLProtocol: URLProtocol {
-    nonisolated(unsafe) static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
+    static let handler = MockHTTPHandler()
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        guard let handler = Self.handler else {
+        guard let handler = Self.handler.value else {
             client?.urlProtocol(self, didFailWithError: URLError(.unknown))
             return
         }
@@ -39,30 +40,42 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
     private var isolatedDefaults: UserDefaults!
     private var isolatedPreferences: AppPreferences!
 
-    override func setUp() {
-        super.setUp()
+    override func setUp() async throws {
         suiteName = "PrivacyLockAndWebDAVAutoSyncTests-\(UUID().uuidString)"
         isolatedDefaults = UserDefaults(suiteName: suiteName)!
         isolatedPreferences = AppPreferences(defaults: isolatedDefaults)
-        MockWebDAVURLProtocol.handler = nil
+        MockWebDAVURLProtocol.handler.value = nil
     }
 
-    override func tearDown() {
-        MockWebDAVURLProtocol.handler = nil
+    override func tearDown() async throws {
+        MockWebDAVURLProtocol.handler.value = nil
         if let suiteName {
             isolatedDefaults?.removePersistentDomain(forName: suiteName)
         }
         isolatedPreferences = nil
         isolatedDefaults = nil
         suiteName = nil
-        super.tearDown()
     }
 
-    private func setCheckpoint(_ lineage: WebDAVSnapshotLineage) throws {
+    private func setCheckpoint(_ lineage: FugueV2SnapshotLineage) throws {
         let scope = try FugueV2WebDAVSyncEngine.snapshotScope(serverURL: isolatedPreferences.webDAVServerURL,
                                                              remotePath: isolatedPreferences.webDAVRemotePath,
                                                              username: isolatedPreferences.webDAVUsername)
         isolatedDefaults.set(lineage.id.uuidString, forKey: "iosbox.webdav.snapshot.\(scope)")
+    }
+
+    func testShortcutAuthorizationExpiresAcrossLockAndUnlock() async throws {
+        isolatedPreferences.appLockEnabled = true
+        let controller = AppLockController()
+        let first = try ShortcutService.lockAuthorization(preferences: isolatedPreferences, lockController: controller)
+        XCTAssertNoThrow(try ShortcutService.requireUnlocked(since: first, preferences: isolatedPreferences, lockController: controller))
+        controller.lockNow()
+        XCTAssertThrowsError(try ShortcutService.requireUnlocked(since: first, preferences: isolatedPreferences, lockController: controller))
+        let unlocked = await controller.authenticate { _ in true }
+        XCTAssertTrue(unlocked)
+        XCTAssertThrowsError(try ShortcutService.requireUnlocked(since: first, preferences: isolatedPreferences, lockController: controller))
+        let fresh = try ShortcutService.lockAuthorization(preferences: isolatedPreferences, lockController: controller)
+        XCTAssertNoThrow(try ShortcutService.requireUnlocked(since: fresh, preferences: isolatedPreferences, lockController: controller))
     }
 
     func testAppLockShouldLockRespectsGracePeriodPolicy() {
@@ -291,7 +304,7 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
         config.protocolClasses = [MockWebDAVURLProtocol.self]
         let session = URLSession(configuration: config)
 
-        MockWebDAVURLProtocol.handler = { req in
+        MockWebDAVURLProtocol.handler.value = { req in
             XCTAssertEqual(req.httpMethod, "HEAD")
             let response = HTTPURLResponse(
                 url: req.url!,
@@ -318,7 +331,7 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
         XCTAssertEqual(meta.contentLength, 4096)
         XCTAssertNotNil(meta.lastModified)
 
-        MockWebDAVURLProtocol.handler = { req in
+        MockWebDAVURLProtocol.handler.value = { req in
             (HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)!, Data())
         }
         let missing = try await WebDAVSyncService.fetchRemoteMetadata(
@@ -330,7 +343,7 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
         )
         XCTAssertFalse(missing.exists)
 
-        MockWebDAVURLProtocol.handler = { req in
+        MockWebDAVURLProtocol.handler.value = { req in
             (HTTPURLResponse(url: req.url!, statusCode: 401, httpVersion: "HTTP/1.1", headerFields: nil)!, Data())
         }
         do {
@@ -346,7 +359,7 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
             XCTAssertEqual(err, .unauthorized)
         }
 
-        MockWebDAVURLProtocol.handler = { req in
+        MockWebDAVURLProtocol.handler.value = { req in
             let code = req.httpMethod == "PUT" ? 201 : 200
             let headers = req.httpMethod == "PUT" ? ["ETag": "\"etag-put-99\""] : nil
             return (HTTPURLResponse(url: req.url!, statusCode: code, httpVersion: "HTTP/1.1", headerFields: headers)!, Data())
@@ -385,7 +398,7 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
         let session = URLSession(configuration: config)
 
         // 1. If-Match header sent and HTTP 412 mapped to .preconditionFailed
-        MockWebDAVURLProtocol.handler = { req in
+        MockWebDAVURLProtocol.handler.value = { req in
             if req.httpMethod == "PUT" {
                 XCTAssertEqual(req.value(forHTTPHeaderField: "If-Match"), "\"etag-v1\"")
                 XCTAssertNil(req.value(forHTTPHeaderField: "If-None-Match"))
@@ -409,7 +422,7 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
         }
 
         // 2. If-None-Match: * sent for initial creation
-        MockWebDAVURLProtocol.handler = { req in
+        MockWebDAVURLProtocol.handler.value = { req in
             if req.httpMethod == "PUT" {
                 XCTAssertEqual(req.value(forHTTPHeaderField: "If-None-Match"), "*")
                 XCTAssertNil(req.value(forHTTPHeaderField: "If-Match"))
@@ -429,7 +442,7 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
         XCTAssertEqual(created.etag, "\"etag-init\"")
 
         // 3. Streaming download enforces hard byte cap even without Content-Length header
-        MockWebDAVURLProtocol.handler = { req in
+        MockWebDAVURLProtocol.handler.value = { req in
             let response = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["ETag": "\"big\""])!
             return (response, Data(repeating: 0x41, count: 128))
         }
@@ -484,8 +497,8 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
             for: schema,
             configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
         )
-        let firstSnapshot = WebDAVSnapshotLineage.successor(of: nil)
-        let secondSnapshot = WebDAVSnapshotLineage.successor(of: firstSnapshot)
+        let firstSnapshot = FugueV2SnapshotLineage.successor(of: nil)
+        let secondSnapshot = FugueV2SnapshotLineage.successor(of: firstSnapshot)
         let v1Files = try FugueV2TestServerHelpers.makeV2Files(
             context: emptySeedContainer.mainContext,
             passphrase: passphrase, lineage: firstSnapshot
@@ -508,18 +521,20 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
         config.protocolClasses = [MockWebDAVURLProtocol.self]
         let session = URLSession(configuration: config)
 
-        let stateLock = NSLock()
-        var currentETag = "\"etag-v1\""
-        var activeFiles = v1Files
-        var manifestPutCount = 0
-        var capturedIfMatches: [String] = []
+        struct ServerState: Sendable {
+            var currentETag = "\"etag-v1\""
+            var activeFiles: [String: Data]
+            var manifestPutCount = 0
+            var capturedIfMatches: [String] = []
+        }
+        let state = OSAllocatedUnfairLock(initialState: ServerState(activeFiles: v1Files))
 
-        MockWebDAVURLProtocol.handler = { req in
+        MockWebDAVURLProtocol.handler.value = { req in
             let key = FugueV2TestServerHelpers.relativeV2Key(from: req.url!)
             let isManifest = (key == FugueV2Constants.manifestEncryptedFileName)
             switch req.httpMethod {
             case "HEAD":
-                let (exists, etag) = stateLock.withLock { (activeFiles[key] != nil, currentETag) }
+                let (exists, etag) = state.withLock { state in (state.activeFiles[key] != nil, state.currentETag) }
                 guard exists else {
                     return (HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)!, Data())
                 }
@@ -527,7 +542,7 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
             case "MKCOL":
                 return (HTTPURLResponse(url: req.url!, statusCode: 201, httpVersion: "HTTP/1.1", headerFields: nil)!, Data())
             case "GET":
-                let (etag, data) = stateLock.withLock { (currentETag, activeFiles[key]) }
+                let (etag, data) = state.withLock { state in (state.currentETag, state.activeFiles[key]) }
                 guard let data else {
                     return (HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)!, Data())
                 }
@@ -535,19 +550,19 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
             case "PUT":
                 let body = AuditWebDAVMockURLProtocol.readUploadedBody(from: req)
                 if !isManifest {
-                    stateLock.withLock { activeFiles[key] = body }
+                    state.withLock { state in state.activeFiles[key] = body }
                     return (HTTPURLResponse(url: req.url!, statusCode: 201, httpVersion: "HTTP/1.1", headerFields: ["ETag": "\"part\""])!, Data())
                 }
-                let attempt = stateLock.withLock { () -> Int in
-                    manifestPutCount += 1
+                let attempt = state.withLock { state -> Int in
+                    state.manifestPutCount += 1
                     if let header = req.value(forHTTPHeaderField: "If-Match") {
-                        capturedIfMatches.append(header)
+                        state.capturedIfMatches.append(header)
                     }
-                    if manifestPutCount == 1 {
-                        activeFiles = v2Files
-                        currentETag = "\"etag-v2\""
+                    if state.manifestPutCount == 1 {
+                        state.activeFiles = v2Files
+                        state.currentETag = "\"etag-v2\""
                     }
-                    return manifestPutCount
+                    return state.manifestPutCount
                 }
                 if attempt == 1 {
                     return (HTTPURLResponse(url: req.url!, statusCode: 412, httpVersion: "HTTP/1.1", headerFields: nil)!, Data())
@@ -560,9 +575,9 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
                         MainActor.assumeIsolated { coordinator.markLocalDataChanged() }
                     }
                 }
-                stateLock.withLock {
-                    activeFiles[key] = body
-                    currentETag = "\"etag-v3\""
+                state.withLock { state in
+                    state.activeFiles[key] = body
+                    state.currentETag = "\"etag-v3\""
                 }
                 return (HTTPURLResponse(url: req.url!, statusCode: 201, httpVersion: "HTTP/1.1", headerFields: ["ETag": "\"etag-v3\""])!, Data())
             default:
@@ -579,7 +594,7 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
         )
 
         XCTAssertNil(coordinator.lastSyncError)
-        XCTAssertEqual(capturedIfMatches, ["\"etag-v1\"", "\"etag-v2\""])
+        XCTAssertEqual(state.withLock { $0.capturedIfMatches }, ["\"etag-v1\"", "\"etag-v2\""])
         XCTAssertEqual(isolatedPreferences.webDAVLastRemoteETag, "\"etag-v3\"")
         // Local edit made while PUT was in flight MUST NOT be lost!
         XCTAssertTrue(coordinator.hasLocalChangesPending)
@@ -597,8 +612,8 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
         remote.mainContext.insert(Conversation(title: "peer edit"))
         try remote.mainContext.save()
         let passphrase = "date-only-regression"
-        let firstSnapshot = WebDAVSnapshotLineage.successor(of: nil)
-        let secondSnapshot = WebDAVSnapshotLineage.successor(of: firstSnapshot)
+        let firstSnapshot = FugueV2SnapshotLineage.successor(of: nil)
+        let secondSnapshot = FugueV2SnapshotLineage.successor(of: firstSnapshot)
         let dataFiles = try FugueV2TestServerHelpers.makeV2Files(context: remote.mainContext, passphrase: passphrase, lineage: firstSnapshot)
         local.mainContext.insert(Conversation(title: "local edit"))
         try local.mainContext.save()
@@ -622,21 +637,24 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [MockWebDAVURLProtocol.self]
         let session = URLSession(configuration: config)
-        let lock = NSLock()
-        var manifestOrLockCalls: [String] = []
-        var uploadedFiles = sameSecondFiles
-        var ownsLock = false
-        MockWebDAVURLProtocol.handler = { req in
+        struct ServerState: Sendable {
+            var manifestOrLockCalls: [String] = []
+            var uploadedFiles: [String: Data]
+            var ownsLock = false
+            var running: Task<Void, Never>?
+        }
+        let server = OSAllocatedUnfairLock(initialState: ServerState(uploadedFiles: sameSecondFiles))
+        MockWebDAVURLProtocol.handler.value = { req in
             let key = FugueV2TestServerHelpers.relativeV2Key(from: req.url!)
             let isManifest = (key == FugueV2Constants.manifestEncryptedFileName)
             let method = req.httpMethod ?? ""
             if isManifest || method == "LOCK" || method == "UNLOCK" {
-                lock.withLock { manifestOrLockCalls.append(method) }
+                server.withLock { $0.manifestOrLockCalls.append(method) }
             }
             var headers: [String: String] = [:]
             switch method {
             case "HEAD":
-                let exists = lock.withLock { (ownsLock ? sameSecondFiles[key] : dataFiles[key]) != nil }
+                let exists = server.withLock { ($0.ownsLock ? sameSecondFiles[key] : dataFiles[key]) != nil }
                 guard exists else {
                     return (HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: [:])!, Data())
                 }
@@ -646,9 +664,9 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
                 XCTAssertEqual(req.value(forHTTPHeaderField: "Depth"), "0")
                 XCTAssertEqual(req.value(forHTTPHeaderField: "Timeout"), "Second-120")
                 headers["Lock-Token"] = token
-                lock.withLock { ownsLock = true }
+                server.withLock { $0.ownsLock = true }
             case "GET":
-                let payload = lock.withLock { ownsLock ? uploadedFiles[key] : dataFiles[key] }
+                let payload = server.withLock { $0.ownsLock ? $0.uploadedFiles[key] : dataFiles[key] }
                 guard let payload else {
                     return (HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: [:])!, Data())
                 }
@@ -657,15 +675,15 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
             case "PUT":
                 let bytes = AuditWebDAVMockURLProtocol.readUploadedBody(from: req)
                 if isManifest {
-                    guard lock.withLock({ ownsLock }), req.value(forHTTPHeaderField: "If") == "(\(token))" else {
+                    guard server.withLock({ $0.ownsLock }), req.value(forHTTPHeaderField: "If") == "(\(token))" else {
                         return (HTTPURLResponse(url: req.url!, statusCode: 423, httpVersion: "HTTP/1.1", headerFields: [:])!, Data())
                     }
                     XCTAssertEqual(req.value(forHTTPHeaderField: "If-Unmodified-Since"), head)
                 }
-                lock.withLock { uploadedFiles[key] = bytes }
+                server.withLock { $0.uploadedFiles[key] = bytes }
             case "UNLOCK":
                 XCTAssertEqual(req.value(forHTTPHeaderField: "Lock-Token"), token)
-                lock.withLock { ownsLock = false }
+                server.withLock { $0.ownsLock = false }
             default: break
             }
             return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)!, Data())
@@ -673,22 +691,22 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
         await coordinator.syncIfNeeded(trigger: .manualSmart, context: local.mainContext, preferences: isolatedPreferences,
                                        credentials: ("dav-key", passphrase), session: session)
         XCTAssertNil(coordinator.lastSyncError)
-        XCTAssertEqual(lock.withLock { manifestOrLockCalls }, ["HEAD", "LOCK", "GET", "GET", "PUT", "GET", "UNLOCK"])
+        XCTAssertEqual(server.withLock { $0.manifestOrLockCalls }, ["HEAD", "LOCK", "GET", "GET", "PUT", "GET", "UNLOCK"])
         XCTAssertTrue(try local.mainContext.fetch(FetchDescriptor<Conversation>()).contains { $0.title == "peer edit" })
-        let uploadedMerged = lock.withLock { uploadedFiles }
+        let uploadedMerged = server.withLock { $0.uploadedFiles }
         let saved = try FugueV2TestServerHelpers.decryptV2Files(uploadedMerged, passphrase: passphrase)
         XCTAssertEqual(Set(saved.archive.conversations.map(\.title)), ["peer edit", "same second peer edit", "local edit"])
-        XCTAssertFalse(lock.withLock { ownsLock })
+        XCTAssertFalse(server.withLock { $0.ownsLock })
         XCTAssertEqual(isolatedPreferences.webDAVLastRemoteModifiedAt, headDate)
         XCTAssertTrue(isolatedPreferences.webDAVLastRemoteETag.isEmpty)
 
-        lock.withLock { manifestOrLockCalls.removeAll() }
-        MockWebDAVURLProtocol.handler = { req in
+        server.withLock { $0.manifestOrLockCalls.removeAll() }
+        MockWebDAVURLProtocol.handler.value = { req in
             let key = FugueV2TestServerHelpers.relativeV2Key(from: req.url!)
             let isManifest = (key == FugueV2Constants.manifestEncryptedFileName)
             let method = req.httpMethod ?? ""
             if isManifest || method == "LOCK" || method == "UNLOCK" {
-                lock.withLock { manifestOrLockCalls.append(method) }
+                server.withLock { $0.manifestOrLockCalls.append(method) }
             }
             let headers = method == "HEAD" ? ["ETag": "\"head-only\""] : [:]
             let status = method == "LOCK" ? 405 : (uploadedMerged[key] != nil || method != "HEAD" ? 200 : 404)
@@ -699,17 +717,17 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
         await coordinator.syncIfNeeded(trigger: .manualSmart, context: local.mainContext, preferences: isolatedPreferences,
                                        credentials: ("dav-key", passphrase), session: session)
         XCTAssertEqual(coordinator.lastSyncError, WebDAVSyncError.missingRemoteValidator.localizedDescription)
-        XCTAssertEqual(lock.withLock { manifestOrLockCalls }, ["HEAD", "GET", "LOCK"])
+        XCTAssertEqual(server.withLock { $0.manifestOrLockCalls }, ["HEAD", "GET", "LOCK"])
         XCTAssertTrue(coordinator.hasLocalChangesPending)
 
         // A weak tag alone requires a verified write lock. A failed download must release it.
-        lock.withLock { manifestOrLockCalls.removeAll() }
-        MockWebDAVURLProtocol.handler = { req in
+        server.withLock { $0.manifestOrLockCalls.removeAll() }
+        MockWebDAVURLProtocol.handler.value = { req in
             let key = FugueV2TestServerHelpers.relativeV2Key(from: req.url!)
             let isManifest = (key == FugueV2Constants.manifestEncryptedFileName)
             let method = req.httpMethod ?? ""
             if isManifest || method == "LOCK" || method == "UNLOCK" {
-                lock.withLock { manifestOrLockCalls.append(method) }
+                server.withLock { $0.manifestOrLockCalls.append(method) }
             }
             let headers = method == "LOCK" ? ["Lock-Token": token] : ["ETag": "W/\"same\""]
             return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)!, Data())
@@ -717,23 +735,22 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
         await coordinator.syncIfNeeded(trigger: .manualSmart, context: local.mainContext, preferences: isolatedPreferences,
                                        credentials: ("dav-key", passphrase), session: session)
         XCTAssertNotNil(coordinator.lastSyncError)
-        let weakTagCalls = lock.withLock { manifestOrLockCalls }
+        let weakTagCalls = server.withLock { $0.manifestOrLockCalls }
         XCTAssertEqual(weakTagCalls.first, "HEAD")
         XCTAssertTrue(weakTagCalls.contains("LOCK"))
         XCTAssertEqual(weakTagCalls.last, "UNLOCK")
         XCTAssertTrue(coordinator.hasLocalChangesPending)
 
         // Cancel an in-flight job after acquisition. Cleanup runs even though the sync task is cancelled.
-        lock.withLock { manifestOrLockCalls.removeAll() }
-        var running: Task<Void, Never>?
-        MockWebDAVURLProtocol.handler = { req in
+        server.withLock { $0.manifestOrLockCalls.removeAll() }
+        MockWebDAVURLProtocol.handler.value = { req in
             let key = FugueV2TestServerHelpers.relativeV2Key(from: req.url!)
             let isManifest = (key == FugueV2Constants.manifestEncryptedFileName)
             let method = req.httpMethod ?? ""
             if isManifest || method == "LOCK" || method == "UNLOCK" {
-                lock.withLock { manifestOrLockCalls.append(method) }
+                server.withLock { $0.manifestOrLockCalls.append(method) }
             }
-            if method == "GET" && isManifest { lock.withLock { running }?.cancel() }
+            if method == "GET" && isManifest { server.withLock { $0.running }?.cancel() }
             let headers = method == "LOCK" ? ["Lock-Token": token] : [:]
             let body = method == "GET" ? (dataFiles[key] ?? Data()) : Data()
             return (HTTPURLResponse(url: req.url!, statusCode: dataFiles[key] != nil || method != "HEAD" ? 200 : 404, httpVersion: "HTTP/1.1", headerFields: headers)!, body)
@@ -742,9 +759,9 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
             await coordinator.syncIfNeeded(trigger: .manualSmart, context: local.mainContext, preferences: isolatedPreferences,
                                            credentials: ("dav-key", passphrase), session: session)
         }
-        lock.withLock { running = job }
+        server.withLock { $0.running = job }
         await job.value
-        let cancelCalls = lock.withLock { manifestOrLockCalls }
+        let cancelCalls = server.withLock { $0.manifestOrLockCalls }
         XCTAssertEqual(cancelCalls, ["HEAD", "LOCK", "GET", "UNLOCK"])
         XCTAssertTrue(coordinator.hasLocalChangesPending)
 
@@ -931,6 +948,15 @@ final class PrivacyLockAndWebDAVAutoSyncTests: XCTestCase {
         XCTAssertEqual(fetchAccessibility(account: legacyAccount), kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
 
         XCTAssertTrue(KeychainService.shared.restoreSecretIfMissing("restored-key", account: restoredAccount))
+        XCTAssertEqual(fetchAccessibility(account: restoredAccount), kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
+
+        let store = KeychainService(serviceName: serviceName)
+        XCTAssertTrue(store.saveMigratableRevocableSecret("restored-key", account: restoredAccount))
+        XCTAssertEqual(fetchAccessibility(account: restoredAccount), kSecAttrAccessibleAfterFirstUnlock as String)
+        store.clearCache()
+        XCTAssertEqual(store.loadSecret(account: restoredAccount), "restored-key")
+        XCTAssertEqual(fetchAccessibility(account: restoredAccount), kSecAttrAccessibleAfterFirstUnlock as String)
+        XCTAssertTrue(store.saveSecret("restored-key", account: restoredAccount))
         XCTAssertEqual(fetchAccessibility(account: restoredAccount), kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
     }
 

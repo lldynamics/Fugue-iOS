@@ -51,11 +51,13 @@ struct AutomaticAIRecipientPlan: Equatable, Sendable {
 
         @MainActor
         static func connectionIdentity(for provider: ProviderConfig) -> String {
-            digest([
+            let plan = provider.usesChatGPTPlan ? ChatGPTPlanSession.load(provider.credentialID)?.authorizationIdentity : nil
+            return digest([
                 provider.id.uuidString,
                 provider.credentialID.uuidString,
                 provider.protocolRaw,
-                provider.baseURL
+                provider.baseURL,
+                plan?.clientID ?? "", plan?.subject ?? "", plan?.revision?.uuidString ?? ""
             ] + provider.allAPIKeys.sorted().map { "key:" + $0 } + provider.resolvedCustomHeaders.filter(\.isEnabled).map {
                 "header:" + digest([$0.key.lowercased(), $0.value])
             }.sorted())

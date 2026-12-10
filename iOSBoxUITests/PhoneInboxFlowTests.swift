@@ -12,6 +12,103 @@ final class PhoneInboxFlowTests: XCTestCase {
         return app
     }
 
+    private func goBack(in app: XCUIApplication) {
+        let systemBack = app.buttons["BackButton"].firstMatch
+        (systemBack.isHittable ? systemBack : app.navigationBars.buttons.element(boundBy: 0)).tap()
+    }
+
+    func testArenaTabsAndColumnsKeepTheSelectedAnswerAcrossResizes() throws {
+        let originalOrientation = XCUIDevice.shared.orientation
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = originalOrientation }
+        let app = try launch()
+        try XCTSkipUnless(app.windows.firstMatch.horizontalSizeClass == .compact,
+                          "Requires an iPhone with compact width in portrait.")
+        app.buttons["inbox.archive"].tap()
+        let chat = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "访谈笔记对比")).firstMatch
+        XCTAssertTrue(chat.waitForExistence(timeout: 5))
+        chat.tap()
+
+        let secondTab = app.buttons["演示乙"]
+        let firstAnswer = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "按问题整理。")).firstMatch
+        let secondAnswer = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "按主题整理。")).firstMatch
+        XCTAssertTrue(secondTab.waitForExistence(timeout: 5))
+        secondTab.tap()
+        XCTAssertTrue(secondAnswer.waitForExistence(timeout: 5))
+        XCTAssertFalse(firstAnswer.exists)
+        app.buttons["并排横滑"].tap()
+        app.buttons["标签视图"].tap()
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        try XCTSkipUnless(app.windows.firstMatch.horizontalSizeClass == .regular,
+                          "Requires an iPhone with regular width in landscape.")
+        XCTAssertTrue(firstAnswer.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(secondAnswer.exists)
+        XCTAssertLessThanOrEqual(firstAnswer.frame.maxX, secondAnswer.frame.minX)
+        XCTAssertEqual(firstAnswer.frame.minY, secondAnswer.frame.minY, accuracy: 2)
+
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(secondTab.waitForExistence(timeout: 5))
+        XCTAssertTrue(secondAnswer.exists)
+        XCTAssertFalse(firstAnswer.exists)
+    }
+
+    func testDuoFoldRestoresSelectedComparisonAnswer() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["FUGUE_TEST_DUO_POSES"] == "1")
+        let app = try launch()
+        let window = app.windows.firstMatch
+        XCTAssertEqual(window.horizontalSizeClass, .compact)
+        app.buttons["inbox.archive"].tap()
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "访谈笔记对比")).firstMatch.tap()
+        let selectedTab = app.buttons["演示乙"]
+        selectedTab.tap()
+        let first = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "按问题整理。")).firstMatch
+        let second = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "按主题整理。")).firstMatch
+        XCTAssertTrue(second.exists)
+        XCTAssertFalse(first.exists)
+        print("Duo comparison awaiting open")
+        XCTAssertTrue(window.wait(for: \.horizontalSizeClass, toEqual: .regular, timeout: 90))
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(second.exists)
+        XCTAssertLessThanOrEqual(first.frame.maxX, second.frame.minX)
+        XCTAssertEqual(first.frame.minY, second.frame.minY, accuracy: 2)
+        print("Duo comparison awaiting closed")
+        XCTAssertTrue(window.wait(for: \.horizontalSizeClass, toEqual: .compact, timeout: 90))
+        XCTAssertTrue(selectedTab.waitForExistence(timeout: 5))
+        XCTAssertTrue(second.exists)
+        XCTAssertFalse(first.exists)
+    }
+
+    func testWidePhoneHistorySwitchesChatsWithoutMixingDrafts() throws {
+        let app = try launch()
+        let window = app.windows.firstMatch
+        try XCTSkipUnless(window.horizontalSizeClass == .regular && window.verticalSizeClass == .regular
+                          && window.frame.width >= 800, "Requires a wide, unfolded phone.")
+        let a = "访谈笔记对比"
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", a)).firstMatch.tap()
+        let history = app.descendants(matching: .any).matching(identifier: "chat.history.list").firstMatch
+        let input = app.descendants(matching: .any).matching(identifier: "chatComposer.input").firstMatch
+        XCTAssertTrue(history.waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(history.frame.maxX, input.frame.minX)
+
+        func select(_ title: String) {
+            let row = history.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 5), app.debugDescription)
+            row.tap()
+        }
+        input.tap()
+        input.typeText("71942")
+        XCTAssertEqual(input.value as? String, "71942")
+        app.buttons["workspace.history.newChat"].tap()
+        XCTAssertNotEqual(input.value as? String, "71942")
+        input.tap()
+        input.typeText("82653")
+        select(a)
+        XCTAssertEqual(input.value as? String, "71942")
+        select("82653")
+        XCTAssertEqual(input.value as? String, "82653")
+    }
+
     func testResumeAndNewQuestionKeepIndependentDrafts() throws {
         let app = try launch()
         let resume = app.buttons["inbox.resume"]
@@ -28,13 +125,13 @@ final class PhoneInboxFlowTests: XCTestCase {
         resume.tap()
         XCTAssertTrue(input.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertEqual(input.value as? String, original)
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        goBack(in: app)
         newQuestion.tap()
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         XCTAssertNotEqual(input.value as? String, original)
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         input.typeText("An independent question")
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        goBack(in: app)
         XCTAssertTrue(resume.waitForExistence(timeout: 5))
         XCTAssertTrue(resume.label.contains("An independent question"), resume.label)
         app.buttons["inbox.archive"].tap()
@@ -92,7 +189,9 @@ final class PhoneInboxFlowTests: XCTestCase {
         let app = try launch()
         app.buttons["inbox.attach"].tap()
         XCTAssertTrue(app.staticTexts["添加内容"].waitForExistence(timeout: 6), app.debugDescription)
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let closeTools = app.buttons["收起工具面板"]
+        if closeTools.isHittable { closeTools.tap() }
+        goBack(in: app)
         app.buttons["inbox.search"].tap()
         let search = app.searchFields.firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 5))
@@ -102,11 +201,11 @@ final class PhoneInboxFlowTests: XCTestCase {
         XCTAssertTrue(hit.waitForExistence(timeout: 6), app.debugDescription)
         hit.tap()
         XCTAssertTrue(app.staticTexts["怎样让一份访谈笔记更容易复用？"].waitForExistence(timeout: 6), app.debugDescription)
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        goBack(in: app)
         XCTAssertTrue(search.waitForExistence(timeout: 5))
         if app.navigationBars.buttons["关闭"].isHittable { app.navigationBars.buttons["关闭"].tap() }
         let library = app.buttons["workspace.tab.library"]
-        if !library.isHittable { app.navigationBars.buttons.element(boundBy: 0).tap() }
+        if !library.isHittable { goBack(in: app) }
         library.tap()
         XCTAssertTrue(app.navigationBars["资料库"].waitForExistence(timeout: 5))
         for id in ["books", "presets", "friends"] {
@@ -132,7 +231,7 @@ final class PhoneInboxFlowTests: XCTestCase {
         XCTAssertEqual(app.buttons["workspace.tab.library"].label, "Library")
         app.buttons["inbox.newQuestion"].tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        goBack(in: app)
         XCTAssertTrue(empty.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["inbox.resume"].exists)
     }
@@ -171,8 +270,13 @@ final class PhoneInboxFlowTests: XCTestCase {
         XCTAssertTrue(friendsTab.isHittable)
         XCTAssertTrue(libraryTab.isHittable)
         XCTAssertEqual(friendsTab.label, "好友")
-        XCTAssertLessThan(conversationTab.frame.minX, friendsTab.frame.minX)
-        XCTAssertLessThan(friendsTab.frame.minX, libraryTab.frame.minX)
+        if abs(conversationTab.frame.midY - libraryTab.frame.midY) > abs(conversationTab.frame.midX - libraryTab.frame.midX) {
+            XCTAssertLessThan(conversationTab.frame.midY, friendsTab.frame.midY)
+            XCTAssertLessThan(friendsTab.frame.midY, libraryTab.frame.midY)
+        } else {
+            XCTAssertLessThan(conversationTab.frame.midX, friendsTab.frame.midX)
+            XCTAssertLessThan(friendsTab.frame.midX, libraryTab.frame.midX)
+        }
 
         friendsTab.tap()
         XCTAssertTrue(app.navigationBars["好友"].waitForExistence(timeout: 5))

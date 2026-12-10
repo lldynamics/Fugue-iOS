@@ -1,5 +1,6 @@
 import Foundation
 import FugueCore
+import SQLite3
 import Testing
 @testable import FuguePersistence
 
@@ -27,6 +28,19 @@ struct SearchPersistenceArchitectureTests {
 
         let resourceValues = try dbURL.resourceValues(forKeys: [.isExcludedFromBackupKey])
         #expect(resourceValues.isExcludedFromBackup == true)
+    }
+
+    @Test("An interrupted index lookup reports an error and can be retried")
+    func interruptedLookup() throws {
+        let database = SQLiteSearchDatabase(databaseURL: nil)
+        let repo = RAGIndexRepository(database: database)
+        let volume = UUID()
+        try repo.storeRAGVolume(volumeID: volume, title: "Book", contentHash: "h", chunks: [])
+        let handle = try database.ensureOpen()
+        sqlite3_progress_handler(handle, 1, { _ in 1 }, nil)
+        #expect(throws: FTSDatabaseError.self) { try repo.hasRAGVolume(volume) }
+        sqlite3_progress_handler(handle, 0, nil, nil)
+        #expect(try repo.hasRAGVolume(volume))
     }
 
     @Test("GlobalFTSRepository handles tag/bookmark/aux filters and CAS missing-chapter repair tracking")
@@ -221,6 +235,22 @@ struct SearchPersistenceArchitectureTests {
         #expect(afterRemoval.bookChunkCount == 0)
         #expect(afterRemoval.ragVolumeCount == 0)
         #expect(afterRemoval.ragChunkCount == 0)
+    }
+
+    @Test("Deletions queued before attaching a search handler survive an early flush")
+    func retainsPendingRemovals() async {
+        let coalescer = SearchIndexerCoalescer()
+        let chat = UUID(), book = UUID()
+        await coalescer.markConversationRemoved(chat)
+        await coalescer.markBookRemoved(book)
+        await coalescer.flushNow()
+        let recorder = BatchRecorder()
+        await coalescer.setHandler { await recorder.record($0) }
+        await coalescer.flushNow()
+        let batches = await recorder.batches
+        #expect(batches.count == 1)
+        #expect(batches.first?.removedConversations == [chat])
+        #expect(batches.first?.removedBooks == [book])
     }
 
     @Test("SearchTokenizer, SearchExcerpt, and SearchIndexerCoalescer enforce query and batch invariants")

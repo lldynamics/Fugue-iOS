@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import FugueCore
 import FuguePersistence
+import os
 import SwiftData
 
 // MARK: - V2 Hot / Cold Payloads
@@ -40,6 +41,7 @@ struct FugueV2HotStatePayload: Codable {
 struct FugueV2ColdArchivePayload: Codable {
     var formatVersion: Int = FugueV2Constants.formatVersion
     var webDAVRevisionID: UUID? = nil
+    var s3RevisionNamespace: String? = nil
     var conversations: [ConversationBackup]
 }
 
@@ -57,7 +59,7 @@ struct FugueV2SyncPullResult {
     let manifestMetadata: WebDAVRemoteMetadata
     let downloadedBlobCount: Int
     let reusedCachedColdArchive: Bool
-    let snapshotLineage: WebDAVSnapshotLineage?
+    let snapshotLineage: FugueV2SnapshotLineage?
 }
 
 // MARK: - Partitioning & Digest Helpers
@@ -67,18 +69,36 @@ final class BackupBlobStaging: Sendable {
     let store = CASBlobStore(rootDirectory: FileManager.default.temporaryDirectory
         .appendingPathComponent("fugue-preview-" + UUID().uuidString, isDirectory: true))
 
+    private let prepared = OSAllocatedUnfairLock(initialState: [String: CASBlobStore.PreparedBlob]())
+
     deinit { try? FileManager.default.removeItem(at: store.rootDirectory) }
+
+    func prepare(for archive: BackupArchive, drafts: [UUID: ChatDraft]?) async throws {
+        let task = Task.detached(priority: .userInitiated) {
+            try BackupService.validateRestoredAttachments(archive: archive, drafts: drafts, store: self.store)
+            try self.prepare(FugueV2Packager.referencedDigests(in: archive, drafts: drafts))
+        }
+        try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+    }
+
+    private func prepare(_ digests: Set<String>) throws {
+        for digest in digests {
+            try Task.checkCancellation()
+            if prepared.withLock({ $0[digest] != nil }) { continue }
+            let file = try store.prepareBlob(forDigest: digest)
+            prepared.withLock { $0[digest] = file }
+        }
+    }
 
     func commit(archive: BackupArchive, drafts: [UUID: ChatDraft]?, bookDigests: Set<String> = [],
                 to destination: CASBlobStore = .shared) throws {
         try BackupService.validateRestoredAttachments(archive: archive, drafts: drafts, store: store)
         let digests = FugueV2Packager.referencedDigests(in: archive, drafts: drafts).union(bookDigests)
+        // Inline legacy chapters may only acquire their digest during the import.
+        try prepare(digests)
         for digest in digests {
-            guard try store.retainVerifiedBlob(digest: digest) else { throw BackupError.unrecognizedFormat }
-        }
-        for digest in digests {
-            guard let bytes = store.loadData(forDigest: digest) else { throw BackupError.unrecognizedFormat }
-            try destination.restoreData(bytes, digest: digest)
+            guard let file = prepared.withLock({ $0[digest] }) else { throw BackupError.unrecognizedFormat }
+            try destination.publish(file)
         }
     }
 }

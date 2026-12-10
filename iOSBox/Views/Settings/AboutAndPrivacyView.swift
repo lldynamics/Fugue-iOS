@@ -88,8 +88,8 @@ struct AboutAndPrivacyView: View {
                 Toggle("允许系统 Spotlight 索引对话", isOn: $spotlightEnabled)
                     .disabled(preferences.appLockEnabled)
                 Text(preferences.appLockEnabled
-                     ? String(localized: "已开启隐私锁：系统 Spotlight 对话索引已自动暂停并隐藏。")
-                     : String(localized: "默认关闭。开启后，最近对话标题与收藏片段会写入本机 CoreSpotlight 以便从系统桌面搜索直达；关闭时会立即清空已写入的系统索引。"))
+                     ? String(localized: "已开启隐私锁：已暂停系统 Spotlight 对话索引。系统清理完成前，已有索引可能仍可搜索。")
+                     : String(localized: "默认关闭。开启后，最近对话标题与收藏片段会写入本机 CoreSpotlight；关闭后将请求清理，系统暂不可用时会重试，清理完成前已有索引可能仍可搜索。"))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -200,17 +200,25 @@ struct BuiltInPrivacyPolicyView: View {
 
                     policyBlock(
                         title: String(localized: "2. 向第三方服务商的直连传输"),
-                        detail: String(localized: "仅在你首次确认数据出境/第三方传输披露后，你主动发送的会话上下文、所选附件、已启用的个人记忆或联网搜索关键词才会从你的设备直接发送至你所配置的模型 API 地址（如 OpenAI、Anthropic、Google Gemini、DeepSeek、OpenRouter、Tavily 或局域网服务）。相关数据的留存与使用受对应服务商自身的隐私条款约束。你可随时在本页点击「撤回发送授权」。")
+                        detail: String(localized: "确认发送后，所选模型会收到消息、上下文、附件及启用的记忆。连接 ChatGPT 会向 OpenAI 授权并在本机钥匙串保存令牌。实时语音将麦克风音频发往所选语音服务。你可在隐私设置中撤回发送授权。")
                     )
+
+                    Text(AIDataConsentSheet.webSearchGroundingSummary)
+                        .font(.subheadline)
+                    Text("已批准的 MCP 工具名及参数会发送至配置的服务器，结果可交给回答模型。启用 BYOK 向量检索后，检索词和用于建立索引的书籍片段会发往选定的向量接口。")
+                        .font(.subheadline)
 
                     policyBlock(
                         title: String(localized: "3. 本机存储、备份加密与删除控制"),
                         detail: String(localized: "所有 API 密钥、备用密钥与敏感自定义请求头均存储在受系统硬件级保护的 iOS Keychain 中；会话、知识库与用量账本保存在沙盒内 SwiftData 数据库。普通备份会自动剥离全部密钥与含私密凭据的端点；加密备份采用 Apple CryptoKit（PBKDF2-HMAC-SHA256 + AES-256-GCM）在本地完成加解密，密码仅由你本人掌握。删除对话、清空历史或移除服务商将同步清理对应本地记录与钥匙串凭据。")
                     )
 
+                    Text("启用 WebDAV 或 S3 兼容同步（R2、B2、MinIO）时，所选主机会保存加密快照并接收连接信息。你可关闭同步，并在该主机删除远程副本。")
+                        .font(.subheadline)
+
                     policyBlock(
                         title: String(localized: "4. 系统扩展、权限与安全防护"),
-                        detail: String(localized: "分享扩展通过本机 App Group 与主应用交换数据。实时活动默认只显示生成进度，你可以在隐私设置中开启或关闭回答预览。网页工具会拦截内网地址，访问未经授权的外部域名时会请你确认。Spotlight 索引默认关闭，开启后才会在本机建立搜索条目。")
+                        detail: String(localized: "分享扩展通过本机 App Group 与主应用交换数据。实时活动默认只显示生成进度，你可以在隐私设置中开启或关闭回答预览。夜奔不会自行访问网页或订阅源。通过服务商读取时，只接受公开 HTTPS 网址，并在发送前显示目的地。Spotlight 索引默认关闭。脱敏诊断日志在本机生成，分享时由你选择接收方。")
                     )
                 }
             }

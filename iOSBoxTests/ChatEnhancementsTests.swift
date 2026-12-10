@@ -22,7 +22,7 @@ private final class LockedCounter: @unchecked Sendable {
 
 private final class EnhancementFixtureURLProtocol: URLProtocol {
     static let lock = NSLock()
-    private static var capturedBodies: [[String: Any]] = []
+    nonisolated(unsafe) private static var capturedBodies: [[String: Any]] = []
 
     static func bodies() -> [[String: Any]] {
         lock.lock(); defer { lock.unlock() }

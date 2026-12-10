@@ -20,8 +20,10 @@ enum ConversationExporter {
         return selectedIDs.map { ids in active.filter { ids.contains($0.id) } } ?? active
     }
 
-    private static func exportTitle(_ conversation: Conversation, selectedIDs: Set<UUID>?) -> String {
-        let trimmed = conversation.title.trimmingCharacters(in: .whitespacesAndNewlines)
+    static func exportTitle(_ conversation: Conversation?, selectedIDs: Set<UUID>?, includesAttachmentNames: Bool = false) -> String {
+        // A title can be derived from an unselected prompt or an attachment name.
+        if selectedIDs != nil || !includesAttachmentNames { return String(localized: "对话") }
+        let trimmed = conversation?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return trimmed.isEmpty ? String(localized: "对话") : trimmed
     }
 
@@ -31,7 +33,7 @@ enum ConversationExporter {
         formatter.timeStyle = .short
 
         var lines: [String] = []
-        if !forPDF { lines.append("# \(exportTitle(conversation, selectedIDs: options.messageIDs))") }
+        if !forPDF { lines.append("# \(exportTitle(conversation, selectedIDs: options.messageIDs, includesAttachmentNames: options.includesAttachmentNames))") }
         lines.append("")
         lines.append("- \(String(localized: "更新时间：\(formatter.string(from: conversation.updatedAt))"))")
         if let target = conversation.primaryTarget, !conversation.isArenaMode {
@@ -168,7 +170,7 @@ enum ConversationExporter {
 
     static func writeMarkdownFile(for conversation: Conversation, options: Options = .archive) throws -> URL {
         let markdown = makeMarkdown(for: conversation, options: options)
-        let sanitized = sanitizedFileName(exportTitle(conversation, selectedIDs: options.messageIDs))
+        let sanitized = sanitizedFileName(exportTitle(conversation, selectedIDs: options.messageIDs, includesAttachmentNames: options.includesAttachmentNames))
         let url = try exportDirectory()
             .appendingPathComponent("\(sanitized).md")
         try Data(markdown.utf8).write(to: url, options: [.atomic, .completeFileProtection])
@@ -178,7 +180,7 @@ enum ConversationExporter {
     @MainActor
     static func writePDFFile(for conversation: Conversation, options: Options) async throws -> URL {
         let transcript = makeMarkdown(for: conversation, options: options, forPDF: true)
-        let title = exportTitle(conversation, selectedIDs: options.messageIDs), date = conversation.updatedAt
+        let title = exportTitle(conversation, selectedIDs: options.messageIDs, includesAttachmentNames: options.includesAttachmentNames), date = conversation.updatedAt
         return try await Task.detached(priority: .userInitiated) {
             try MessageExportRenderer.writePDFFile(title: title, speaker: String(localized: "对话"), date: date, markdown: transcript)
         }.value

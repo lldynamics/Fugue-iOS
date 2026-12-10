@@ -188,7 +188,7 @@ struct PadCommandPaletteSheet: View {
             SettingsShortcut(destination: .knowledgeSearch, title: String(localized: "全文检索与知识库索引"), keywords: "检索 索引 FTS index", symbol: "magnifyingglass.circle"),
             SettingsShortcut(destination: .backupAndPrivacy, title: String(localized: "导出与恢复备份"), keywords: "备份 导出 恢复 backup", symbol: "externaldrive.badge.timemachine"),
             SettingsShortcut(destination: .webDAV, title: String(localized: "WebDAV 加密云同步"), keywords: "webdav 云同步 sync", symbol: "icloud.and.arrow.up"),
-            SettingsShortcut(destination: .privacyLock, title: String(localized: "隐私锁与防窥遮罩"), keywords: "隐私 锁 面容 faceid lock", symbol: "faceid")
+            SettingsShortcut(destination: .privacyLock, title: String(localized: "隐私锁与防窥遮罩"), keywords: "隐私 锁 指纹 面容 touchid faceid lock", symbol: AppLockController.shared.biometryKind.systemImage)
         ]
         return Array(catalog.filter {
             $0.title.localizedStandardContains(trimmedQuery)

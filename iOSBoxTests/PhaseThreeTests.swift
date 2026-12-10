@@ -14,7 +14,7 @@ private final class PhaseThreeCapture: @unchecked Sendable {
 
 private final class SearchFixtureProtocol: URLProtocol {
     static let lock = NSLock()
-    private static var captured: [URLRequest] = []
+    nonisolated(unsafe) private static var captured: [URLRequest] = []
     static var requests: [URLRequest] { lock.lock(); defer { lock.unlock() }; return captured }
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -144,10 +144,34 @@ final class PhaseThreeTests: XCTestCase {
         XCTAssertTrue(try PersonalMemory.prompt(in: context).text.contains("Old"))
         memory.content = "New"
         XCTAssertFalse(try PersonalMemory.prompt(in: context).text.contains("Old"))
-        memory.isEnabled = false
+        memory.setEnabled(false)
         XCTAssertEqual(try PersonalMemory.prompt(in: context).count, 0)
         context.delete(memory); try context.save()
         XCTAssertEqual(try PersonalMemory.prompt(in: context).text, "")
+    }
+
+    func testPendingRequestRejectsWithdrawnPersonalMemory() async throws {
+        let provider = provider("memory-approval"), chat = conversation(provider)
+        let memory = PersonalMemory(content: "Sensitive preference")
+        context.insert(memory)
+        chat.assistanceSettings.usePersonalMemory = true
+        let capture = PhaseThreeCapture()
+        let engine = ChatRuntime { request in capture.append(request); return Self.success() }
+        _ = engine.turns.sendUserMessage(text: "Question", attachments: [], in: chat, providers: [provider], context: context,
+                                         options: GenerationOptions(selectedMemoryIDs: [memory.id]))
+        try await wait(engine, chat)
+        let request = try XCTUnwrap(capture.requests.first)
+        XCTAssertTrue(request.systemPrompt.contains("Sensitive preference"))
+        let validate = try XCTUnwrap(request.validateBeforeSending)
+        XCTAssertNoThrow(try validate())
+        let previousMemoryEpoch = memory.authorizationEpoch
+        memory.setEnabled(false)
+        XCTAssertGreaterThan(memory.authorizationEpoch, previousMemoryEpoch)
+        XCTAssertThrowsError(try validate())
+        memory.setEnabled(true)
+        XCTAssertThrowsError(try validate(), "Re-enabling memory must not revive the old request")
+        chat.assistanceSettings.scopedMemoryIDs = []
+        XCTAssertThrowsError(try validate())
     }
 
     func testRoutingUsesLiveCapabilitiesPrioritizesImagesAndKeepsInputWhenUnavailable() async throws {
@@ -207,6 +231,86 @@ final class PhaseThreeTests: XCTestCase {
         XCTAssertEqual(answer.content,"Backup answer"); XCTAssertEqual(answer.providerID,b.id)
         XCTAssertEqual(answer.assistanceMetadata.fallbackNotices.count,1)
         XCTAssertEqual(answer.latestRequest?.attempt,3)
+    }
+
+    func testFallbackAndNativeSearchAreRecheckedBeforeSending() async throws {
+        let primary = provider("privacy-primary"), backup = provider("privacy-backup")
+        let chat = conversation(primary, backups: [backup])
+        chat.assistanceSettings.enableNativeGrounding = true
+        let capture = PhaseThreeCapture()
+        let engine = ChatRuntime { request in
+            capture.append(request)
+            if request.modelID == "privacy-primary" {
+                return AsyncThrowingStream { $0.finish(throwing: LLMError.httpError(502, "fixture")) }
+            }
+            return Self.success("ok")
+        }
+        _ = engine.turns.sendUserMessage(text: "Question", attachments: [], in: chat, providers: [primary, backup], context: context)
+        try await wait(engine, chat)
+        let fallback = try XCTUnwrap(capture.requests.first { $0.modelID == "privacy-backup" })
+        XCTAssertTrue(fallback.enableNativeSearch)
+        let validate = try XCTUnwrap(fallback.validateBeforeSending)
+        XCTAssertNoThrow(try validate())
+        chat.assistanceSettings.enableNativeGrounding = false
+        XCTAssertThrowsError(try validate())
+        chat.assistanceSettings.enableNativeGrounding = true
+        XCTAssertThrowsError(try validate(), "Re-enabling search must not revive the old request")
+        chat.assistanceSettings.fallbackEnabled = false
+        XCTAssertThrowsError(try validate())
+        chat.assistanceSettings.fallbackEnabled = true
+        chat.assistanceSettings.fallbackTargets = []
+        XCTAssertThrowsError(try validate())
+    }
+
+    func testRestoringRemovedFallbackDoesNotRevivePendingRequest() async throws {
+        let primary = provider("fallback-epoch-primary"), backup = provider("fallback-epoch-backup")
+        let chat = conversation(primary, backups: [backup])
+        let capture = PhaseThreeCapture()
+        let engine = ChatRuntime { request in
+            capture.append(request)
+            if request.modelID == "fallback-epoch-primary" {
+                return AsyncThrowingStream { $0.finish(throwing: LLMError.httpError(502, "fixture")) }
+            }
+            return Self.success("ok")
+        }
+        _ = engine.turns.sendUserMessage(text: "Question", attachments: [], in: chat, providers: [primary, backup], context: context)
+        try await wait(engine, chat)
+        let request = try XCTUnwrap(capture.requests.first { $0.modelID == "fallback-epoch-backup" })
+        let validate = try XCTUnwrap(request.validateBeforeSending)
+        XCTAssertNoThrow(try validate())
+        let oldTargets = chat.assistanceSettings.fallbackTargets
+        chat.assistanceSettings.fallbackTargets = []
+        chat.assistanceSettings.fallbackTargets = oldTargets
+        XCTAssertThrowsError(try validate())
+    }
+
+    func testEnablingNativeSearchDuringRequestDoesNotEnableItForFallback() async throws {
+        let primary = provider("native-off-primary"), backup = provider("native-off-backup")
+        let chat = conversation(primary, backups: [backup])
+        chat.assistanceSettings.enableNativeGrounding = false
+        let capture = PhaseThreeCapture()
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let engine = ChatRuntime { request in
+            capture.append(request)
+            if request.modelID == "native-off-primary" {
+                return AsyncThrowingStream { continuation in
+                    let task = Task { for await _ in gate { break }; continuation.finish(throwing: LLMError.httpError(502, "fixture")) }
+                    continuation.onTermination = { _ in task.cancel() }
+                }
+            }
+            return Self.success("ok")
+        }
+        _ = engine.turns.sendUserMessage(text: "Question", attachments: [], in: chat, providers: [primary, backup], context: context)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while capture.requests.isEmpty && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(try XCTUnwrap(capture.requests.first).enableNativeSearch)
+        chat.assistanceSettings.enableNativeGrounding = true
+        release.yield(())
+        release.finish()
+        try await wait(engine, chat)
+        let fallback = try XCTUnwrap(capture.requests.first { $0.modelID == "native-off-backup" })
+        XCTAssertFalse(fallback.enableNativeSearch)
     }
 
     func testPartialReasoningOrTextNeverFallsBack() async throws {

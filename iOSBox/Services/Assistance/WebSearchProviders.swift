@@ -75,7 +75,15 @@ enum WebSearchEngine: String, CaseIterable, Identifiable, Codable, Sendable {
     }
 }
 
+struct WebSearchDestination: Equatable, Sendable {
+    let engine: WebSearchEngine
+    let endpoint: URL
+
+    var displayName: String { "\(engine.displayName) · \(endpoint.absoluteString)" }
+}
+
 enum WebSearchClient {
+    @TaskLocal static var approvedDestination: WebSearchDestination?
     static let activeEngineDefaultsKey = "iosbox.pref.activeWebSearchEngine"
     static let searxngBaseURLDefaultsKey = "iosbox.pref.searxngBaseURL"
     static let maximumBytes = TavilySearchClient.maximumBytes
@@ -102,6 +110,25 @@ enum WebSearchClient {
 
     static func searxngBaseURL(defaults: UserDefaults = .standard) -> String {
         defaults.string(forKey: searxngBaseURLDefaultsKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    static func destination(defaults: UserDefaults = .standard) -> WebSearchDestination? {
+        let engine = activeEngine(defaults: defaults)
+        let endpoint: URL?
+        switch engine {
+        case .tavily: endpoint = URL(string: "https://api.tavily.com/search")
+        case .exa: endpoint = URL(string: "https://api.exa.ai/search")
+        case .brave: endpoint = URL(string: "https://api.search.brave.com/res/v1/web/search")
+        case .searxng: endpoint = try? validatedSearXNGEndpoint(searxngBaseURL(defaults: defaults))
+        }
+        return endpoint.map { WebSearchDestination(engine: engine, endpoint: $0) }
+    }
+
+    static func manualDestination(query: String?, defaults: UserDefaults = .standard) -> WebSearchDestination? {
+        if let query, TavilySearchClient.explicitPageURL(query.trimmingCharacters(in: .whitespacesAndNewlines)) != nil {
+            return .init(engine: .tavily, endpoint: TavilySearchClient.extractEndpoint)
+        }
+        return destination(defaults: defaults)
     }
 
     static var ledgerTarget: ResolvedModelTarget {
@@ -137,16 +164,33 @@ enum WebSearchClient {
         return out
     }
 
-    static func restoreExtraSearchSecrets(_ secrets: [String: String]?, keychain: KeychainService = .shared) {
-        guard let secrets, !secrets.isEmpty else { return }
+    static func sameSearXNGDestination(_ first: String?, _ second: String?) -> Bool {
+        guard let first, let second,
+              let a = try? validatedSearXNGEndpoint(first), let b = try? validatedSearXNGEndpoint(second) else { return false }
+        return a == b
+    }
+
+    static func restorableExtraSearchSecrets(_ secrets: [String: String]?, sourceSearXNG: String?, localSearXNG: String) -> [String: String] {
+        var allowed = secrets ?? [:]
+        if !sameSearXNGDestination(sourceSearXNG, localSearXNG) {
+            allowed.removeValue(forKey: WebSearchEngine.searxng.rawValue)
+        }
+        return allowed
+    }
+
+    static func restoreExtraSearchSecrets(_ secrets: [String: String]?, sourceSearXNG: String? = nil,
+                                          keychain: KeychainService = .shared, defaults: UserDefaults = .standard) {
+        let secrets = restorableExtraSearchSecrets(secrets, sourceSearXNG: sourceSearXNG,
+                                                   localSearXNG: searxngBaseURL(defaults: defaults))
+        guard !secrets.isEmpty else { return }
         for engine in WebSearchEngine.allCases where engine != .tavily {
             guard let raw = secrets[engine.rawValue]?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !raw.isEmpty else { continue }
-            _ = keychain.saveRevocableSecret(raw, account: engine.keychainAccount)
+            _ = keychain.restoreSecretIfMissing(raw, account: engine.keychainAccount)
         }
     }
 
-    /// Validates a user-configured SearXNG instance address (HTTPS everywhere, or HTTP on local/private LAN).
+    /// HTTPS is required except for a server on this device's loopback interface.
     static func validatedSearXNGEndpoint(_ raw: String) throws -> URL {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
@@ -159,8 +203,8 @@ enum WebSearchClient {
         }
         if scheme == "https" {
             // Public or private HTTPS allowed.
-        } else if scheme == "http" && NetworkLocation.isLocalOrPrivate(baseURL: trimmed) {
-            // Local/LAN SearXNG over HTTP allowed.
+        } else if scheme == "http" && !NetworkLocation.isInsecureServiceURL(trimmed) {
+            // Loopback only.
         } else {
             throw SearchError.invalidResponse
         }
@@ -190,7 +234,7 @@ enum WebSearchClient {
         guard !cleanQuery.isEmpty, cleanQuery.count <= maximumQueryCharacters else {
             throw SearchError.invalidQuery
         }
-        let selected = engine ?? activeEngine(defaults: defaults)
+        let selected = engine ?? approvedDestination?.engine ?? activeEngine(defaults: defaults)
         let key = LLMHTTPPolicy.sanitizedAPIKey(apiKeyOverride ?? keychain.loadSecret(account: selected.keychainAccount))
 
         switch selected {
@@ -201,7 +245,7 @@ enum WebSearchClient {
         case .brave:
             return try await searchBrave(query: cleanQuery, apiKey: key, session: session)
         case .searxng:
-            let rawBase = baseURLOverride ?? searxngBaseURL(defaults: defaults)
+            let rawBase = baseURLOverride ?? approvedDestination?.endpoint.absoluteString ?? searxngBaseURL(defaults: defaults)
             return try await searchSearXNG(query: cleanQuery, baseURL: rawBase, token: key, session: session)
         }
     }

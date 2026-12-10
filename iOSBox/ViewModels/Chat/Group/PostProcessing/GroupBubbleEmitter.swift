@@ -74,7 +74,6 @@ struct GroupBubbleEmitter {
         }
 
         replyMsg.content = burstParts[0]
-        try? context.save()
         roundMessages.append(replyMsg)
         var lastEmittedBubble = replyMsg
 
@@ -97,7 +96,6 @@ struct GroupBubbleEmitter {
                         restoredMeta.groupAskedHost = true
                         lastEmittedBubble.assistanceMetadata = restoredMeta
                     }
-                    try? context.save()
                 }
                 break
             }
@@ -141,7 +139,6 @@ struct GroupBubbleEmitter {
             if shouldUseTree {
                 conversation.activeLeafMessageID = extraBubble.id
             }
-            try? context.save()
             roundMessages.append(extraBubble)
             lastEmittedBubble = extraBubble
         }

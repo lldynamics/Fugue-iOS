@@ -51,7 +51,7 @@ extension ProviderDetailView {
             Toggle("启用该服务商", isOn: Binding(
                 get: { provider.isEnabled },
                 set: { newValue in
-                    provider.isEnabled = newValue
+                    provider.setEnabled(newValue)
                     if let pending = try? PendingProviderActivation.find(provider.id, in: modelContext) { modelContext.delete(pending) }
                     if !newValue {
                         try? SystemIntegration.shared.setEnabled(false, provider: provider, context: modelContext)
@@ -168,7 +168,7 @@ extension ProviderDetailView {
         let degradedCount = GatewayCapabilityCache.shared.degradedModelCount(
             protocolType: provider.protocolType,
             baseURL: provider.baseURL,
-            modelIDs: provider.models.map(\.id)
+            modelIDs: provider.models.map(\.id), chatGPTPlan: provider.usesChatGPTPlan
         )
         Section {
             DisclosureGroup(isExpanded: $showMoreConnectionSettings) {
@@ -297,7 +297,7 @@ extension ProviderDetailView {
                     let cleared = GatewayCapabilityCache.shared.clear(
                         protocolType: provider.protocolType,
                         baseURL: provider.baseURL,
-                        modelIDs: provider.models.map(\.id)
+                        modelIDs: provider.models.map(\.id), chatGPTPlan: provider.usesChatGPTPlan
                     )
                     fetchBannerIsError = false
                     fetchBannerMessage = cleared > 0

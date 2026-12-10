@@ -12,7 +12,7 @@ enum FugueV2TestServerHelpers {
     static func makeV2Files(
         context: ModelContext,
         passphrase: String,
-        lineage: WebDAVSnapshotLineage? = nil
+        lineage: FugueV2SnapshotLineage? = nil
     ) throws -> [String: Data] {
         let payload = try EncryptedBackupService.makeExportPayload(context: context, tombstoneStore: .shared)
         return try makeV2Files(payload: payload, passphrase: passphrase, lineage: lineage)
@@ -21,7 +21,7 @@ enum FugueV2TestServerHelpers {
     static func makeV2Files(
         payload: EncryptedBackupService.FullPayload,
         passphrase: String,
-        lineage: WebDAVSnapshotLineage? = nil
+        lineage: FugueV2SnapshotLineage? = nil
     ) throws -> [String: Data] {
         let partitioned = try FugueV2Packager.partitionPayload(payload, isEncrypted: true, casStore: .shared)
         let encoder = JSONEncoder()
@@ -50,7 +50,7 @@ enum FugueV2TestServerHelpers {
                 )
             }
         }
-        let manifestData = try encoder.encode(WebDAVManifestDocument(manifest: partitioned.manifest, revisionRetention: nil, snapshotLineage: lineage))
+        let manifestData = try encoder.encode(FugueV2ManifestDocument(manifest: partitioned.manifest, revisionRetention: nil, snapshotLineage: lineage))
         files[FugueV2Constants.manifestEncryptedFileName] = try FugueV2Crypto.compressAndSeal(
             manifestData, using: key, aadContext: "manifest"
         )
@@ -88,7 +88,7 @@ enum FugueV2TestServerHelpers {
         let coldRaw = try coldName.flatMap { files[$0] }.map {
             try FugueV2Crypto.openAndDecompress($0, using: key, aadContext: "cold-archive")
         }
-        return try FugueV2Packager.assembleFullPayload(hotData: hotRaw, coldData: coldRaw, casStore: .shared)
+        return try FugueV2Packager.assembleFullPayload(hotData: hotRaw, coldData: coldRaw, manifest: manifest, casStore: .shared)
     }
 
     static func relativeV2Key(from url: URL) -> String {
@@ -101,13 +101,13 @@ enum FugueV2TestServerHelpers {
 }
 
 final class AuditWebDAVMockURLProtocol: URLProtocol {
-    nonisolated(unsafe) static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
+    static let handler = MockHTTPHandler()
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        guard let handler = Self.handler else {
+        guard let handler = Self.handler.value else {
             client?.urlProtocol(self, didFailWithError: URLError(.unknown))
             return
         }
@@ -326,7 +326,7 @@ struct AuditP0StorageSyncPerfTests {
         let suiteName = "audit.webdav.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer {
-            AuditWebDAVMockURLProtocol.handler = nil
+            AuditWebDAVMockURLProtocol.handler.value = nil
             defaults.removePersistentDomain(forName: suiteName)
         }
         let prefs = AppPreferences(defaults: defaults)
@@ -375,7 +375,7 @@ struct AuditP0StorageSyncPerfTests {
             }
         }
         let emptyRemote = try makeInMemoryContainer()
-        let initialLineage = WebDAVSnapshotLineage.successor(of: nil)
+        let initialLineage = FugueV2SnapshotLineage.successor(of: nil)
         let scope = try FugueV2WebDAVSyncEngine.snapshotScope(serverURL: prefs.webDAVServerURL, remotePath: prefs.webDAVRemotePath, username: prefs.webDAVUsername)
         defaults.set(initialLineage.id.uuidString, forKey: "iosbox.webdav.snapshot.\(scope)")
         let initialRemoteFiles = try FugueV2TestServerHelpers.makeV2Files(
@@ -384,7 +384,7 @@ struct AuditP0StorageSyncPerfTests {
         )
         let server = ServerState(files: initialRemoteFiles)
 
-        AuditWebDAVMockURLProtocol.handler = { req in
+        AuditWebDAVMockURLProtocol.handler.value = { req in
             let key = FugueV2TestServerHelpers.relativeV2Key(from: req.url!)
             let isManifest = (key == FugueV2Constants.manifestEncryptedFileName)
             switch req.httpMethod {
@@ -494,7 +494,7 @@ struct AuditP0StorageSyncPerfTests {
         let published = try #require(savedCheckpoint)
         let remoteFiles = try FugueV2TestServerHelpers.makeV2Files(
             context: remoteContainer.mainContext,
-            passphrase: passphrase, lineage: WebDAVSnapshotLineage(id: UUID(), ancestors: [published])
+            passphrase: passphrase, lineage: FugueV2SnapshotLineage(id: UUID(), ancestors: [published])
         )
         let priorSyncDate = Date(timeIntervalSince1970: 2_000)
         prefs.webDAVLastSyncAt = priorSyncDate

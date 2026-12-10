@@ -180,6 +180,7 @@ enum EncryptedBackupEnvelopeCrypto {
         var payload: EncryptedBackupFullPayload = try autoreleasepool {
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
+            decoder.userInfo[BackupJSONImportShape.shapeKey] = BackupJSONImportShape.Shape.encrypted
             _ = try decoder.decode(BackupJSONImportShape.self, from: plaintext)
             return try decoder.decode(EncryptedBackupFullPayload.self, from: plaintext)
         }

@@ -106,6 +106,22 @@ private final class OOXMLParserDelegate: NSObject, XMLParserDelegate {
 
 /// Hardened SAX XML parser rejecting DTDs, entity declarations, external entities, and excessive nesting depth.
 enum OOXMLBoundedXMLParser {
+    /// Collapse whitespace without allocating an array for every word.
+    static func collapseWhitespace(_ text: String) -> String {
+        var result = ""
+        result.reserveCapacity(min(text.utf8.count, 1_024 * 1_024))
+        var needsSpace = false
+        for character in text {
+            if character.isWhitespace {
+                if !result.isEmpty { needsSpace = true }
+            } else {
+                if needsSpace { result.append(" "); needsSpace = false }
+                result.append(character)
+            }
+        }
+        return result
+    }
+
     static func attr(_ attrs: [String: String], _ name: String) -> String? {
         if let exact = attrs[name] { return exact }
         let target = name.lowercased()
@@ -150,12 +166,17 @@ enum OOXMLBoundedXMLParser {
 
     static func parseRels(_ data: Data, basePart: String) throws -> [OOXMLRelationshipEntry] {
         var list: [OOXMLRelationshipEntry] = []
-        try parse(data) { name, attrs in
+        let control = OOXMLParseControl()
+        try parse(data, control: control) { name, attrs in
             guard name == "relationship" else { return }
             if attr(attrs, "TargetMode")?.lowercased() == "external" { return }
             guard let id = attr(attrs, "Id"),
                   let rawTarget = attr(attrs, "Target"),
-                  let resolved = OOXMLPackageReader.resolvePackagePath(rawTarget, relativeTo: basePart) else { return }
+                  let resolved = OOXMLPackageReader.resolvePackagePath(rawTarget, relativeTo: basePart),
+                  list.count < OOXMLPackageLimits.maxEntryCount else {
+                control.abort(with: .invalidBook)
+                return
+            }
             list.append(OOXMLRelationshipEntry(id: id, type: attr(attrs, "Type") ?? "", target: resolved))
         }
         return list

@@ -524,6 +524,7 @@ enum SVGSafeAllowlistSanitizer {
         }
         guard needsDeepCSSCheck else { return value }
         let unescapedCSS = decodeCSSBackslashEscapes(stripCSSComments(value))
+        guard !unescapedCSS.contains("\\"), !unescapedCSS.contains("/*") else { return nil }
         let lower = unescapedCSS.lowercased()
         if lower.contains("javascript:") || lower.contains("vbscript:") || lower.contains("data:") || lower.contains("@import") || lower.contains("expression(") {
             return nil
@@ -564,6 +565,8 @@ enum SVGSafeAllowlistSanitizer {
     private static func sanitizeCSSCore(_ input: String) -> String {
         let withoutComments = stripCSSComments(input)
         let unescaped = decodeCSSBackslashEscapes(withoutComments)
+        // Reject ambiguous output before it can be interpreted as another CSS escape or comment.
+        guard !unescaped.contains("\\"), !unescaped.contains("/*") else { return "" }
         let strippedAtRules = stripDangerousAtRules(unescaped)
         let rewrittenURLs = rewriteUnsafeCSSURLs(in: strippedAtRules)
         let lower = rewrittenURLs.lowercased()

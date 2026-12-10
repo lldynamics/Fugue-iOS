@@ -110,13 +110,13 @@ final class AuditFixesTests: XCTestCase {
         )
         XCTAssertEqual(dstKnowledge.volumeIDs(for: preset.id), [boundBookID])
 
-        // Merge newer parameters without changing the locally selected recipients.
+        // Merge newer parameters without changing the locally selected recipients or history limit.
         XCTAssertEqual(olderConv.title, "新版标题")
         XCTAssertEqual(olderConv.temperature, 0.25, accuracy: 0.001)
         XCTAssertFalse(olderConv.useCustomTemperature)
         XCTAssertEqual(olderConv.topP, 0.85, accuracy: 0.001)
         XCTAssertEqual(olderConv.maxOutputTokens, 2048)
-        XCTAssertEqual(olderConv.contextMessageLimit, 40)
+        XCTAssertEqual(olderConv.contextMessageLimit, 10)
         XCTAssertFalse(olderConv.enableThinking)
         XCTAssertEqual(olderConv.thinkingBudgetTokens, 8192)
         XCTAssertEqual(olderConv.primaryTarget, targetA)

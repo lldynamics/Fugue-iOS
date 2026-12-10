@@ -34,8 +34,19 @@ struct BackupArchive: Codable {
 extension BackupArchive {
     /// Public exports cannot determine whether a feed path itself grants access.
     mutating func removePrivateSubscriptionURLs() {
+        // MCP endpoints can carry secrets in arbitrary path segments or query strings.
+        // Omit them in plaintext archives; encrypted backups retain the full configuration.
+        mcpServers = nil
         func redacted(_ member: GroupMember) -> GroupMember {
             var result = member
+            if var persona = result.persona {
+                persona.materials = persona.materials.map { material in
+                    var copy = material
+                    if copy.url != nil { copy.url = nil; copy.urlRedacted = true }
+                    return copy
+                }
+                result.persona = persona
+            }
             result.persona?.feeds = (member.persona?.feeds ?? []).map {
                 PersonaFeed(id: $0.id, kind: $0.kind, address: $0.kind == .blog ? "" : $0.address)
             }
@@ -147,6 +158,8 @@ struct ConversationBackup: Codable {
     }
 
     mutating func preserveLocalRecipients(from local: ConversationBackup) {
+        // The context limit controls how much local history a future send exposes.
+        contextMessageLimit = local.contextMessageLimit
         isArenaMode = local.isArenaMode
         primaryTarget = local.primaryTarget
         arenaTargets = local.arenaTargets
@@ -310,7 +323,7 @@ enum BackupError: LocalizedError {
     }
 }
 
-struct ImportSummary: Equatable {
+struct ImportSummary: Equatable, Sendable {
     var providers = 0
     var presets = 0
     var conversations = 0
@@ -328,6 +341,7 @@ struct ImportSummary: Equatable {
     var confirmedCredentials = 0
     var failedCredentialWrites = 0
     var restoredProfiles = 0
+    var originalPDFWriteFailed = false
     var knowledgeRestoreFailed = false
     var memoryCollections = 0
     var memoryCollectionWriteFailed = false
@@ -339,7 +353,7 @@ struct ImportSummary: Equatable {
     var draftFailures = 0
 
     var hasWarnings: Bool {
-        !credentialConflicts.isEmpty || failedCredentialWrites > 0 || knowledgeRestoreFailed || memoryCollectionWriteFailed ||
+        originalPDFWriteFailed || !credentialConflicts.isEmpty || failedCredentialWrites > 0 || knowledgeRestoreFailed || memoryCollectionWriteFailed ||
             englishCoachWriteFailed || friendMemoryWriteFailed || draftFailures > 0
     }
     var title: String {
@@ -378,6 +392,7 @@ struct ImportSummary: Equatable {
             let list = parts.joined(separator: String(localized: "，"))
             lines.append(String(localized: "已导入：\(list)。"))
         }
+        if originalPDFWriteFailed { lines.append(String(localized: "原版 PDF 未能写入，可重新导入备份。")) }
         if memoryCollectionWriteFailed { lines.append(String(localized: "记忆集合未能写入，可重新导入备份。")) }
         if englishCoachWriteFailed { lines.append(String(localized: "英语学习资料未能写入，可重新导入备份。")) }
         if friendMemoryWriteFailed { lines.append(String(localized: "好友记忆未能写入，可重新导入备份。")) }

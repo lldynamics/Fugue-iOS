@@ -8,7 +8,7 @@ import os
 /// and automatic/manual turn-mode transitions.
 @MainActor
 final class LiveVoiceTurnController {
-    let captureMuted = OSAllocatedUnfairLock(initialState: false)
+    let captureMuted = VoiceCaptureMute()
 
     private var sender: Task<Void, Never>?
     private(set) var turnAudio = Data()
@@ -28,7 +28,7 @@ final class LiveVoiceTurnController {
     }
 
     func setMuted(_ muted: Bool) {
-        captureMuted.withLock { $0 = muted }
+        captureMuted.muted.store(muted, ordering: .relaxed)
     }
 
     func cancel() {
@@ -77,7 +77,11 @@ final class LiveVoiceTurnController {
                     observeMicrophoneProvider()?(effectiveBytes)
                     try transport.validateOutbound()
 
-                    if isCoaching && !state.isReadyForSpeech { continue }
+                    if state.changingTurnMode || (isCoaching && !state.isReadyForSpeech) {
+                        automaticPacket.removeAll(keepingCapacity: true)
+                        microphoneGate.reset()
+                        continue
+                    }
 
                     let targetRate = adapterProvider()?.inputSampleRate ?? 24_000
                     let maxTurnBytes = targetRate * 2 * 60
@@ -96,7 +100,7 @@ final class LiveVoiceTurnController {
                         continue
                     }
 
-                    if state.isFinishing || state.changingTurnMode {
+                    if state.isFinishing {
                         automaticPacket.removeAll(keepingCapacity: true)
                         continue
                     }
@@ -236,6 +240,7 @@ final class LiveVoiceTurnController {
         onFail: @MainActor (String) -> Void
     ) async {
         guard state.usesTapTurns,
+              !state.changingTurnMode,
               state.isReadyForSpeech,
               !state.isFinishing,
               state.manualTurn == .idle,

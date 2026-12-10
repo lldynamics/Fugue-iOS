@@ -320,6 +320,10 @@ struct AudioTranscriptionSheet: View {
     private func tearDownSession() {
         transcriptionTask?.cancel()
         transcriptionTask = nil
+        if AppLockController.shared.effectiveIsLocked() || AppLockController.shared.isPrivacyShieldVisible {
+            recorder.pauseForPrivacyLock()
+            return
+        }
         recorder.cancelAndDelete()
         cleanupStagedTempFile()
     }

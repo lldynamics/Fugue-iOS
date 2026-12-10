@@ -23,8 +23,9 @@ struct ConversationVoiceView<Timeline: View>: View {
 
     @State private var providerID: UUID?
     @State private var excluded = Set<UUID>()
+    @State private var includeFriendMemory = false
     @State private var consent = AIConsentGate()
-    @State private var voice = LiveVoiceRuntime()
+    @State private var voice: LiveVoiceRuntime
     @State private var writer: ConversationVoiceWriter?
     @State private var activeProviderName = ""
     @State private var activeMicrophoneScope: String?
@@ -39,6 +40,15 @@ struct ConversationVoiceView<Timeline: View>: View {
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var showBookPagePicker = false
     @State private var proposedCallMemories: [String] = []
+
+    init(chat: Conversation, omitMemory: Bool, voice: LiveVoiceRuntime = LiveVoiceRuntime(),
+         writer: ConversationVoiceWriter? = nil, @ViewBuilder timeline: @escaping (LiveVoiceRuntime) -> Timeline) {
+        self.chat = chat
+        self.omitMemory = omitMemory
+        self.timeline = timeline
+        _voice = State(initialValue: voice)
+        _writer = State(initialValue: writer)
+    }
 
     private var theme: DS.AccentTheme { AppPreferences.shared.accentTheme }
 
@@ -82,13 +92,14 @@ struct ConversationVoiceView<Timeline: View>: View {
         }
     }
 
-    private func snapshot(_ target: ResolvedModelTarget, now: Date) -> ConversationVoiceContext {
+    private func snapshot(_ target: ResolvedModelTarget, now: Date, includeFriendMemory override: Bool? = nil) -> ConversationVoiceContext {
         ConversationVoiceContext(
             chat: chat,
             target: target,
             omitMemory: omitMemory,
             selectedIDs: selectedMemoryIDs,
             context: context,
+            includeFriendMemory: override ?? includeFriendMemory,
             now: now
         )
     }
@@ -260,6 +271,24 @@ struct ConversationVoiceView<Timeline: View>: View {
                             .font(.caption.weight(.semibold))
                         }
 
+                        if !omitMemory, let provider = selectedAccount {
+                            let model = RealtimeModelDiscoveryPicker.resolvedModelID(for: provider)
+                            let target = provider.makeTarget(for: ModelSpec(id: model))
+                            if let friendText = snapshot(target, now: .now, includeFriendMemory: true).friendMemoryText {
+                                Divider().overlay(DS.Surface.hairline)
+                                Toggle("本次发送好友记忆", isOn: $includeFriendMemory)
+                                    .font(.caption.weight(.semibold))
+                                    .accessibilityIdentifier("chatLive.friendMemoryToggle")
+                                ScrollView {
+                                    Text(verbatim: friendText)
+                                        .font(.caption)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .frame(maxHeight: 120)
+                                .accessibilityIdentifier("chatLive.friendMemoryPreview")
+                            }
+                        }
+
                         if !boundVolumeIDs.isEmpty || canProposeMemoryInCall {
                             Divider().overlay(DS.Surface.hairline)
                             Toggle(isOn: $enableInCallTools) {
@@ -298,10 +327,10 @@ struct ConversationVoiceView<Timeline: View>: View {
     }
 
     private var activeCallContent: some View {
-        VStack(spacing: 0) {
+        CallWorkspaceLayout {
             timeline(voice)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-
+        } controls: {
             VStack(spacing: DS.Spacing.xs) {
                 if voice.transcript.incompleteTranscript {
                     Text("部分转写尚未完成，已排除在后续自动上下文之外。")
@@ -323,10 +352,14 @@ struct ConversationVoiceView<Timeline: View>: View {
                             Text("模型提议保存记忆")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(DS.Surface.inkSecondary)
-                            Text(proposed)
-                                .font(.caption)
-                                .foregroundStyle(.primary)
-                                .lineLimit(2)
+                            ScrollView {
+                                Text(proposed)
+                                    .font(.caption)
+                                    .foregroundStyle(.primary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .textSelection(.enabled)
+                            }
+                            .frame(maxHeight: 120)
                         }
                         Spacer(minLength: 0)
                         Button("记住") {
@@ -398,11 +431,13 @@ struct ConversationVoiceView<Timeline: View>: View {
         let now = Date()
         let prepared = snapshot(target, now: now)
         let microphone = LiveVoicePolicy.microphoneApproval(provider: provider, model: id, coaching: false)
+        let connectionCheck = provider.transmissionCheck()
         let current = {
             visible && phase == .active && chat.modelContext != nil && !chat.isDeleted &&
             !chat.isArenaMode && !chat.isGroupMode && !(injectedAppEnvironment ?? .shared).sessionStore.isGenerating(in: chat.id) &&
             accounts.contains(where: { $0.id == target.providerID }) && snapshot(target, now: now) == prepared &&
-            microphone == LiveVoicePolicy.microphoneApproval(provider: provider, model: id, coaching: false)
+            microphone == LiveVoicePolicy.microphoneApproval(provider: provider, model: id, coaching: false) &&
+            (try? connectionCheck()) != nil
         }
         let recipients = RealtimeModelDiscoveryPicker.consentRecipients(for: provider, modelID: id, isCoaching: false)
         consent.perform(recipients: recipients, automaticRecipients: [microphone.disclosure], automaticScopes: [microphone.scope],
@@ -425,6 +460,14 @@ struct ConversationVoiceView<Timeline: View>: View {
             voice.checkpoint = { lines in try sink.save(lines) }
             let boundIDs = boundVolumeIDs
             let chapterLimits = chat.readingChapterLimits
+            let bookAuthorization: @MainActor @Sendable (String) -> Bool = { name in
+                guard name == "search_documents" else { return true }
+                return chat.modelContext != nil && !chat.isDeleted
+                    && Set(LiveVoiceToolCoordinator.boundVolumeIDs(for: chat)) == Set(boundIDs)
+                    && chat.readingChapterLimits == chapterLimits
+                    && boundIDs.allSatisfy { (try? BookLibrary.find($0, in: context)) != nil }
+            }
+            voice.isToolResultAuthorized = bookAuthorization
             let tools = enableInCallTools
                 ? LiveVoiceToolCoordinator.definitions(
                     hasBoundBooks: !boundIDs.isEmpty,
@@ -435,7 +478,10 @@ struct ConversationVoiceView<Timeline: View>: View {
                 voice.toolHandler = nil
             } else {
                 voice.toolHandler = { callID, name, argumentsJSON in
-                    await LiveVoiceToolCoordinator.execute(
+                    guard bookAuthorization(name) else {
+                        return (String(localized: "检索绑定书籍"), #"{"error":"Book authorization changed."}"#)
+                    }
+                    return await LiveVoiceToolCoordinator.execute(
                         callID: callID,
                         name: name,
                         argumentsJSON: argumentsJSON,

@@ -4,6 +4,7 @@ import FugueExtensionShared
 public enum AppCompliance {
     // Only an explicit confirmation at an outgoing action sets this version.
     public static let consentKey = "com.iosbox.aiDataConsentAccepted.v2"
+    private static let consentRevisionKey = "com.iosbox.aiDataConsentRevision.v1"
     public static let appleSpeechConsentKey = "com.iosbox.appleSpeechNetworkConsent.v1"
     private static let automaticRecipientConsentKey = "com.iosbox.automaticAIRecipientConsent.v1"
     public nonisolated(unsafe) static let consentDefaults: UserDefaults = {
@@ -58,7 +59,12 @@ public enum AppCompliance {
         defaults.bool(forKey: consentKey)
     }
 
+    public static func consentRevision(defaults: UserDefaults = consentDefaults) -> String {
+        defaults.string(forKey: consentRevisionKey) ?? ""
+    }
+
     public static func setAcceptedAIDisclosure(_ accepted: Bool, defaults: UserDefaults = consentDefaults) {
+        if !accepted { defaults.set(UUID().uuidString, forKey: consentRevisionKey) }
         defaults.set(accepted, forKey: consentKey)
         if !accepted {
             defaults.removeObject(forKey: automaticRecipientConsentKey)

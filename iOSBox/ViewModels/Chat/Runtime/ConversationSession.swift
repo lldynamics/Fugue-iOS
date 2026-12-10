@@ -26,7 +26,7 @@ enum GenerationPhase: Equatable, Sendable {
 enum ToolApprovalKind: Equatable, Sendable {
     case webpage
     case webSearch(query: String)
-    case mcpTool(serverID: UUID, title: String, detail: String?)
+    case mcpTool(serverID: UUID, title: String, detail: String)
 }
 
 /// Read-only value snapshot of the head pending tool approval for a conversation.
@@ -71,6 +71,27 @@ final class ConversationSession {
     var phase: GenerationPhase = .idle
     var activeGroupSpeaker: String? = nil
     var pendingApproval: PendingToolApproval? = nil
+
+    /// Retained only while the failed turn is still open in this app process.
+    struct UnsavedTurn {
+        let answerText: String
+        let retry: @MainActor () -> Bool
+        var retryFailed = false
+    }
+    var unsavedTurn: UnsavedTurn?
+
+    @discardableResult
+    func retrySavingTurn() -> Bool {
+        guard !isGenerating, var pending = unsavedTurn else { return false }
+        if pending.retry() {
+            unsavedTurn = nil
+            return true
+        }
+        pending.retryFailed = true
+        unsavedTurn = pending
+        return false
+    }
+
     private(set) var streamingSlots: [UUID: StreamingSlotState] = [:]
 
     @ObservationIgnored private var timelineCache: TimelineCache?

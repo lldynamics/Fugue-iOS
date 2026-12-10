@@ -28,6 +28,7 @@ struct CoachReviewDestination {
     ) {
         var recipients = RealtimeModelDiscoveryPicker.consentRecipients(for: provider, modelID: modelID, isCoaching: true)
         let microphone = LiveVoicePolicy.microphoneApproval(provider: provider, model: modelID, coaching: true)
+        let credentialsCurrent = provider.credentialRevisionCheck()
         var entries: [AutomaticAIRecipientPlan.Entry] = [microphone]
         if let review {
             recipients.append(review.recipient)
@@ -37,7 +38,7 @@ struct CoachReviewDestination {
         gate.perform(recipients: recipients, automaticRecipients: entries.map(\.disclosure), automaticScopes: Set(entries.map(\.scope)),
                      forceConfirmation: forceConfirmation, isCurrent: {
                          microphone == LiveVoicePolicy.microphoneApproval(provider: provider, model: modelID, coaching: true)
-                            && isCurrent() && (review?.isCurrent ?? true)
+                            && credentialsCurrent() && isCurrent() && (review?.isCurrent ?? true)
                      }, send: start)
     }
 

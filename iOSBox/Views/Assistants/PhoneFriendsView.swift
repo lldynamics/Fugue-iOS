@@ -100,6 +100,12 @@ struct PhoneFriendsView: View {
     @State private var inviting: Conversation?
     @State private var activeMemorySubject: FriendMemorySubject?
     @State private var createdChatID: UUID?
+    @State private var listWidth: CGFloat = 0
+
+    private var wideContentMargin: CGFloat? {
+        guard listWidth > 760 else { return nil }
+        return (listWidth - 720) / 2
+    }
 
     private var filteredGroupChats: [Conversation] {
         FriendsDirectoryFilter.groups(conversations, matching: searchText)
@@ -139,6 +145,8 @@ struct PhoneFriendsView: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
+        .contentMargins(.horizontal, wideContentMargin, for: .scrollContent)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { listWidth = $0 }
         .background(DS.Surface.canvas)
         .overlay {
             let trimmedQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)

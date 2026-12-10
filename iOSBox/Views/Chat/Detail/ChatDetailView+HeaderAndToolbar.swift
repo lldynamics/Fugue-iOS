@@ -4,8 +4,16 @@ import UIKit
 import UniformTypeIdentifiers
 
 extension ChatDetailView {
+    private var supportsDetachedWindows: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad && UIApplication.shared.supportsMultipleScenes
+    }
+
+    private var regularReadingControls: Bool {
+        horizontalSizeClass == .regular && stageWidth >= 560
+    }
+
     private var showsModelInReadingHeader: Bool {
-        !usesPhoneWorkspace && horizontalSizeClass == .regular && conversation.readingVolumeID != nil
+        regularReadingControls && conversation.readingVolumeID != nil
             && conversation.activeBookFriend == nil && !conversation.isGroupMode && !conversation.isArenaMode
     }
 
@@ -25,71 +33,19 @@ extension ChatDetailView {
                 let readingWidth = (activeDockedArtifact == nil && !showPadInspector)
                     ? max(geometry.size.width, expandedReadingWidth ?? 0)
                     : geometry.size.width
-                let wide = readingWidth >= 720
+                let wide = horizontalSizeClass == .regular && verticalSizeClass != .compact && readingWidth >= 574
                 let showBook = wide && readingSplitLayout != .chatOnly
                 let showChat = !wide || readingSplitLayout != .bookOnly
+                let book = readingBookColumn(volumeID)
+                let chatColumn = readingChatColumn(wide: wide, width: readingWidth, timeline: chatPane)
 
-                HStack(spacing: 0) {
-                    if showBook {
-                        VStack(spacing: 0) {
-                            if readingSplitLayout == .bookOnly {
-                                HStack {
-                                    if showsModelInReadingHeader { modelPickerButton() }
-                                    Spacer()
-                                    readingLayoutPicker(compact: dynamicTypeSize.isAccessibilitySize)
-                                }
-                                .padding(.horizontal, 16)
-                                .frame(minHeight: DS.TouchTarget.minimum)
-                                Divider()
-                            }
-                            AnyView(originalBook(defaultID: volumeID))
-                        }
-                        .frame(
-                            width: readingSplitLayout == .bookOnly
-                                ? readingWidth
-                                : max(300, min(readingWidth - 300, readingWidth * CGFloat(readingSplitFraction)))
-                        )
-                    }
-
-                    if showBook && showChat {
-                        readingSplitDivider(totalWidth: readingWidth)
-                    }
-
-                    if showChat {
-                        VStack(spacing: 0) {
-                            HStack(spacing: DS.Spacing.sm) {
-                                if showsModelInReadingHeader || (!usesPhoneWorkspace && conversation.activeBookFriend != nil) {
-                                    modelPickerButton()
-                                }
-                                if !conversation.assistanceSettings.knowledgeVolumeIDs.isEmpty {
-                                    knowledgeMenu(compact: conversation.activeBookFriend != nil && !wide)
-                                }
-                                Spacer(minLength: 0)
-                                if wide {
-                                    readingLayoutPicker(compact: dynamicTypeSize.isAccessibilitySize || readingWidth < 900)
-                                } else {
-                                    Button {
-                                        citationVolumeID = nil
-                                        readingRequest = nil
-                                        presentSheet(.originalBook)
-                                    } label: {
-                                        Label(dynamicTypeSize.isAccessibilitySize ? String(localized: "原文") : String(localized: "查看原文"),
-                                              systemImage: "book")
-                                            .font(.subheadline.weight(.medium))
-                                            .foregroundStyle(.primary)
-                                            .fixedSize(horizontal: true, vertical: false)
-                                            .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
-                                    }
-                                    .accessibilityLabel("查看原文")
-                                        .tint(.primary)
-                                        .accessibilityIdentifier("reading.open")
-                                }
-                            }
-                            .padding(.horizontal, 16).frame(minHeight: 48)
-                            Divider()
-                            chatPane
-                        }
-                    }
+                ReadingWorkspaceLayout(fraction: readingSplitFraction,
+                                       showBook: showBook, showChat: showChat) {
+                    book
+                } chat: {
+                    chatColumn
+                } divider: {
+                    readingSplitDivider(totalWidth: readingWidth)
                 }
                 .frame(width: readingWidth, alignment: .leading)
                 .onChange(of: SystemEntryRouter.shared.openOriginalForChatID, initial: true) { _, id in
@@ -109,9 +65,66 @@ extension ChatDetailView {
             }
             .onDisappear { hasInlineBook = false }
         } else if writingFirst {
-            if usesPhoneWorkspace { AnyView(phoneWritingWorkspace) } else { AnyView(writingWorkspace) }
+            if usesPhoneWorkspace && horizontalSizeClass != .regular {
+                AnyView(phoneWritingWorkspace)
+            } else {
+                AnyView(writingWorkspace)
+            }
         } else {
             practiceTimeline
+        }
+    }
+
+    private func readingBookColumn(_ volumeID: UUID) -> some View {
+        VStack(spacing: 0) {
+            if readingSplitLayout == .bookOnly {
+                HStack {
+                    if showsModelInReadingHeader { modelPickerButton() }
+                    Spacer()
+                    readingLayoutPicker(compact: dynamicTypeSize.isAccessibilitySize)
+                }
+                .padding(.horizontal, 16)
+                .frame(minHeight: DS.TouchTarget.minimum)
+                Divider()
+            }
+            originalBook(defaultID: volumeID)
+                .environment(\.prefersTwoPagePDF, readingSplitLayout == .bookOnly)
+        }
+    }
+
+    private func readingChatColumn(wide: Bool, width: CGFloat, timeline: some View) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: DS.Spacing.sm) {
+                if showsModelInReadingHeader || (regularReadingControls && conversation.activeBookFriend != nil) {
+                    modelPickerButton()
+                }
+                if !conversation.assistanceSettings.knowledgeVolumeIDs.isEmpty {
+                    knowledgeMenu(compact: conversation.activeBookFriend != nil && !wide)
+                }
+                Spacer(minLength: 0)
+                if wide {
+                    readingLayoutPicker(compact: dynamicTypeSize.isAccessibilitySize || width < 1020)
+                } else {
+                    Button {
+                        citationVolumeID = nil
+                        readingRequest = nil
+                        presentSheet(.originalBook)
+                    } label: {
+                        Label(dynamicTypeSize.isAccessibilitySize ? String(localized: "原文") : String(localized: "查看原文"),
+                              systemImage: "book")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                    }
+                    .accessibilityLabel("查看原文")
+                    .tint(.primary)
+                    .accessibilityIdentifier("reading.open")
+                }
+            }
+            .padding(.horizontal, 16).frame(minHeight: 48)
+            Divider()
+            timeline
         }
     }
 
@@ -311,7 +324,7 @@ extension ChatDetailView {
 
     func openCitation(_ citation: ReadingCitation) {
         if let friend = conversation.activeBookFriend, citation.volumeID != friend.bookID { return }
-        if !usesPhoneWorkspace && SceneWindowCoordinator.shared.routeCitationToDetachedReaderIfOpen(citation) {
+        if supportsDetachedWindows && SceneWindowCoordinator.shared.routeCitationToDetachedReaderIfOpen(citation) {
             return
         }
         citationVolumeID = citation.volumeID
@@ -328,7 +341,7 @@ extension ChatDetailView {
     }
 
     func popOutBookToDetachedWindow(volumeID: UUID, throughChapter: Int?, initialChapter: Int?) {
-        guard !usesPhoneWorkspace, UIApplication.shared.supportsMultipleScenes else { return }
+        guard supportsDetachedWindows else { return }
         if !SceneWindowCoordinator.shared.activateExistingReaderWindow(forBookVolumeID: volumeID) {
             openWindow(
                 id: SceneWindowID.reader,
@@ -346,7 +359,7 @@ extension ChatDetailView {
     }
 
     func popOutArtifactToDetachedWindow(_ artifact: DockedArtifactPayload) {
-        guard !usesPhoneWorkspace, UIApplication.shared.supportsMultipleScenes else { return }
+        guard supportsDetachedWindows else { return }
         openWindow(
             id: SceneWindowID.artifact,
             value: ArtifactWindowPayload(
@@ -369,7 +382,7 @@ extension ChatDetailView {
         return BookOriginalView(volumeID: id, throughChapter: limit, request: $readingRequest,
                                 place: place,
                                 companionID: citationVolumeID == nil && conversation.isCompanion(for: id) ? conversation.id : nil,
-                                showsInlineFollowUp: !usesPhoneWorkspace,
+                                showsInlineFollowUp: regularReadingControls,
                                 openShelf: workspaceNavigation.map { navigation in
                                     {
                                         if showsShelfReader {
@@ -382,7 +395,7 @@ extension ChatDetailView {
                                         }
                                     }
                                 },
-                                onPopOutToWindow: (!usesPhoneWorkspace && UIApplication.shared.supportsMultipleScenes) ? {
+                                onPopOutToWindow: supportsDetachedWindows ? {
                                     popOutBookToDetachedWindow(
                                         volumeID: id,
                                         throughChapter: limit,
@@ -438,17 +451,16 @@ extension ChatDetailView {
     }
 
     var chatWithToolbar: some View {
-        let draftTitle = !usesPhoneWorkspace && writingFirst ? draft.savedHeading(for: conversation) : nil
+        let draftTitle = (!usesPhoneWorkspace || horizontalSizeClass == .regular) && writingFirst ? draft.savedHeading(for: conversation) : nil
         let title = draftTitle ?? conversation.title
-        return HStack(spacing: 0) {
-            AnyView(workspaceContent)
+        let workspace = workspaceContent
                 .environment(
                     \.openDockedArtifact,
-                    usesPhoneWorkspace ? nil : DockedArtifactAction(availability: artifactDock, open: openDockedArtifactPanel)
+                    horizontalSizeClass == .regular ? DockedArtifactAction(availability: artifactDock, open: openDockedArtifactPanel) : nil
                 )
                 .environment(
                     \.openDetachedArtifactWindow,
-                    (!usesPhoneWorkspace && UIApplication.shared.supportsMultipleScenes)
+                    supportsDetachedWindows
                         ? DetachedArtifactWindowAction { payload in
                             popOutArtifactToDetachedWindow(payload)
                         }
@@ -456,24 +468,21 @@ extension ChatDetailView {
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if let artifact = activeDockedArtifact, usesDockedInspector {
-                let inspectorWidth: CGFloat = showPadInspector ? dockedInspectorWidth + 1 : 0
-                let availableForChatAndArtifact = max(0, stageWidth - inspectorWidth)
-                let artifactPaneWidth = min(
-                    max(340, availableForChatAndArtifact * CGFloat(artifactSplitFraction)),
-                    max(340, availableForChatAndArtifact - 380)
-                )
-                artifactSplitDivider(availableWidth: availableForChatAndArtifact)
-                ArtifactDockedCanvasView(
-                    artifact: artifact,
-                    onPopOutToWindow: (!usesPhoneWorkspace && UIApplication.shared.supportsMultipleScenes) ? {
-                        popOutArtifactToDetachedWindow(artifact)
-                    } : nil
-                ) {
-                    closeDockedArtifactPanel()
+        return HStack(spacing: 0) {
+            let available = max(0, stageWidth - (showPadInspector && usesDockedInspector ? dockedInspectorWidth + 1 : 0))
+            ReadingWorkspaceLayout(fraction: 1 - artifactSplitFraction,
+                                   showBook: true, showChat: activeDockedArtifact != nil && usesDockedInspector) {
+                workspace
+            } chat: {
+                if let artifact = activeDockedArtifact {
+                    ArtifactDockedCanvasView(
+                        artifact: artifact,
+                        onPopOutToWindow: supportsDetachedWindows ? { popOutArtifactToDetachedWindow(artifact) } : nil,
+                        onClose: closeDockedArtifactPanel
+                    )
                 }
-                .frame(width: stageWidth > 0 ? artifactPaneWidth : 420)
-                .transition(.move(edge: .trailing).combined(with: .opacity))
+            } divider: {
+                artifactSplitDivider(availableWidth: available)
             }
 
             if showPadInspector && usesDockedInspector {
@@ -496,7 +505,8 @@ extension ChatDetailView {
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
             stageWidth = width
-            let fits = width >= 880
+        }
+        .onChange(of: canDockPanel, initial: true) { _, fits in
             artifactDock.fits = fits
             if !fits {
                 if showPadInspector {
@@ -511,17 +521,25 @@ extension ChatDetailView {
                 }
             }
         }
+        .preference(key: ChatSidePanelPreference.self, value: showPadInspector || activeDockedArtifact != nil)
         .dsAnimation(.snappy(duration: 0.22), value: showPadInspector)
         .dsAnimation(.snappy(duration: 0.22), value: activeDockedArtifact != nil)
         .background(DS.Surface.canvas.ignoresSafeArea())
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
+        .prioritizeChatToolbar()
         .toolbar {
-            if let onToggleDrawer {
+            if phoneHistoryVisible != nil || onToggleDrawer != nil {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button(action: onToggleDrawer) {
-                        Image(systemName: usesPhoneWorkspace ? "line.3.horizontal" : "sidebar.left")
+                    Button {
+                        if let phoneHistoryVisible {
+                            DS.Motion.withAccessibleAnimation(.snappy(duration: 0.22)) { phoneHistoryVisible.wrappedValue.toggle() }
+                        } else {
+                            onToggleDrawer?()
+                        }
+                    } label: {
+                        Image(systemName: (usesPhoneWorkspace && phoneHistoryVisible == nil) ? "line.3.horizontal" : "sidebar.left")
                             .font(.body.weight(.semibold))
                             .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
                             .contentShape(Rectangle())
@@ -537,7 +555,7 @@ extension ChatDetailView {
                         BookChatHeading(friend: friend, title: conversation.title) { presentSheet(.bookProgress) }
                             .disabled(session.isGenerating)
                     } else if !conversation.isArenaMode && !conversation.isGroupMode {
-                        if usesPhoneWorkspace || writingFirst {
+                        if (usesPhoneWorkspace && horizontalSizeClass != .regular) || writingFirst {
                             Text(verbatim: title).font(.headline).lineLimit(1)
                         } else {
                             modelPickerButton(title: conversation.title)
@@ -562,43 +580,27 @@ extension ChatDetailView {
             }
             if (conversation.isGroupMode || conversation.isArenaMode) && !conversation.assistanceSettings.knowledgeVolumeIDs.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) { knowledgeMenu(compact: true) }
+                    .secondaryChatToolbarItem()
             }
-            if usesPhoneWorkspace && writingFirst {
+            if usesPhoneWorkspace && horizontalSizeClass != .regular && writingFirst {
                 ToolbarItem(placement: .topBarTrailing) { phoneStartModeMenu }
             }
             let hasFriendMemory = !FriendMemorySubject.subjects(in: conversation).isEmpty
-            if showsModelInReadingHeader && !hasFriendMemory {
-                ToolbarItem(placement: .topBarTrailing) {
-                    ReadingNavigationActions(inspectorActive: showPadInspector && usesDockedInspector, inspect: {
+            if #available(iOS 27.1, *) {
+                VerticalAwareChatTrailingToolbar(
+                    showsModelInReadingHeader: showsModelInReadingHeader,
+                    hasFriendMemory: hasFriendMemory,
+                    inspectorActive: showPadInspector && usesDockedInspector,
+                    onToggleInspector: {
                         preferences.triggerSelectionHaptic()
                         togglePadInspector()
-                    }, makeSections: moreMenuSections)
-                    .frame(width: 2 * DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
-                }
+                    },
+                    onOpenFriendMemory: { presentSheet(.friendMemory) },
+                    makeSections: moreMenuSections,
+                    nativeMenuItems: { moreMenuNativeItems() }
+                )
             } else {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button {
-                        preferences.triggerSelectionHaptic()
-                        togglePadInspector()
-                    } label: {
-                        Image(systemName: "sidebar.right")
-                            .symbolVariant(showPadInspector && usesDockedInspector ? .fill : .none)
-                    }
-                    .hoverEffect(.highlight)
-                    .accessibilityLabel("会话检视器")
-                    .accessibilityIdentifier("chat.inspector")
-                    if hasFriendMemory {
-                        Button {
-                            presentSheet(.friendMemory)
-                        } label: {
-                            Image(systemName: "brain.head.profile")
-                        }
-                        .accessibilityLabel("好友持续记忆")
-                        .accessibilityIdentifier("chat.friendMemory")
-                    }
-                    ChatMoreActionsButton(makeSections: moreMenuSections)
-                        .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
-                }
+                legacyChatTrailingToolbar(hasFriendMemory: hasFriendMemory)
             }
         }
         .onChange(of: session.isGenerating) { wasGenerating, isNowGenerating in
@@ -649,15 +651,7 @@ extension ChatDetailView {
         })
         history.append(action(String(localized: "AI 智能生成标题"), "sparkles",
                               disabled: isGeneratingTitle || snapshot.activeMessages.count < 2) {
-            if let target = SendTargetPlanner.titleTarget(in: conversation, providers: providers) {
-                authorize([target]) {
-                    isGeneratingTitle = true
-                    Task {
-                        defer { isGeneratingTitle = false }
-                        _ = await chat.jobs.generateSmartTitle(for: conversation, providers: providers, context: modelContext)
-                    }
-                }
-            }
+            requestManualTitleGeneration()
         })
 
         var models: [UIAction] = []
@@ -679,9 +673,175 @@ extension ChatDetailView {
         }
     }
 
-    var usesDockedInspector: Bool {
-        !usesPhoneWorkspace && artifactDock.fits
+    private func requestManualTitleGeneration() {
+        guard let target = SendTargetPlanner.titleTarget(in: conversation, providers: providers),
+              let provider = providers.first(where: { $0.id == target.providerID }) else { return }
+        let approval = ManualTitleApproval(target: target, validate: provider.transmissionCheck(for: target.modelID))
+        authorize([target], isCurrent: {
+            SendTargetPlanner.titleTarget(in: conversation, providers: providers) == target && (try? approval.validate()) != nil
+        }) {
+            isGeneratingTitle = true
+            Task {
+                defer { isGeneratingTitle = false }
+                _ = await chat.jobs.generateSmartTitle(for: conversation, providers: providers, context: modelContext,
+                                                       manualApproval: approval)
+            }
+        }
     }
+
+    @ToolbarContentBuilder
+    private func legacyChatTrailingToolbar(hasFriendMemory: Bool) -> some ToolbarContent {
+        if showsModelInReadingHeader && !hasFriendMemory {
+            ToolbarItem(placement: .topBarTrailing) {
+                ReadingNavigationActions(inspectorActive: showPadInspector && usesDockedInspector, inspect: {
+                    preferences.triggerSelectionHaptic()
+                    togglePadInspector()
+                }, makeSections: moreMenuSections)
+                .frame(width: 2 * DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
+            }
+        } else {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    preferences.triggerSelectionHaptic()
+                    togglePadInspector()
+                } label: {
+                    Image(systemName: "sidebar.right")
+                        .symbolVariant(showPadInspector && usesDockedInspector ? .fill : .none)
+                }
+                .hoverEffect(.highlight)
+                .accessibilityLabel("会话检视器")
+                .accessibilityIdentifier("chat.inspector")
+            }
+            if hasFriendMemory {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        presentSheet(.friendMemory)
+                    } label: {
+                        Image(systemName: "brain.head.profile")
+                    }
+                    .accessibilityLabel("好友持续记忆")
+                    .accessibilityIdentifier("chat.friendMemory")
+                }
+                .secondaryChatToolbarItem()
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                ChatMoreActionsButton(makeSections: moreMenuSections)
+                    .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func moreMenuNativeItems() -> some View {
+        let snapshot = timelineSnapshot
+        Section {
+            Button {
+                presentSheet(.settings)
+            } label: {
+                Label("系统提示词与参数", systemImage: "slider.horizontal.3")
+            }
+            if !FriendMemorySubject.subjects(in: conversation).isEmpty {
+                Button {
+                    presentSheet(.friendMemory)
+                } label: {
+                    Label("好友持续记忆", systemImage: "brain.head.profile")
+                }
+            }
+        }
+
+        if conversation.activeBookFriend != nil {
+            Section {
+                if preferences.showsGroupChat {
+                    Button {
+                        presentSheet(.bookInvitation)
+                    } label: {
+                        Label("邀请进群", systemImage: "person.2.badge.plus")
+                    }
+                }
+                Button {
+                    presentSheet(.bookProgress)
+                } label: {
+                    Label("调整阅读进度", systemImage: "bookmark")
+                }
+                .disabled(session.isGenerating)
+            }
+        }
+
+        Section {
+            Button {
+                presentSheet(.search)
+            } label: {
+                Label("会话内查找与收藏", systemImage: "magnifyingglass")
+            }
+            if snapshot.latestUserPromptID != nil {
+                Button {
+                    presentSheet(.questionDirectory)
+                } label: {
+                    Label("问题目录", systemImage: "list.number")
+                }
+                .accessibilityIdentifier("chat.questionDirectory")
+            }
+            Button {
+                renameDraft = conversation.title
+                showRenameAlert = true
+            } label: {
+                Label("重命名对话", systemImage: "pencil")
+            }
+            Button {
+                requestManualTitleGeneration()
+            } label: {
+                Label("AI 智能生成标题", systemImage: "sparkles")
+            }
+            .disabled(isGeneratingTitle || snapshot.activeMessages.count < 2)
+        }
+
+        if preferences.showsArena || conversation.isArenaMode || conversation.isGroupMode || preferences.showsGroupChat {
+            Section {
+                if preferences.showsArena || conversation.isArenaMode {
+                    Button {
+                        presentSheet(.arena)
+                    } label: {
+                        Label("配置多模型并发对比", systemImage: "square.split.2x1")
+                    }
+                    .disabled(session.isGenerating)
+                }
+                if conversation.isGroupMode || preferences.showsGroupChat {
+                    Button {
+                        presentSheet(.groupSetup)
+                    } label: {
+                        Label("配置圆桌群聊角色", systemImage: "person.3")
+                    }
+                }
+            }
+        }
+
+        Section {
+            Button {
+                presentSheet(.conversationExport)
+            } label: {
+                Label("分享与导出", systemImage: "square.and.arrow.up")
+            }
+            .disabled(snapshot.activeMessages.isEmpty)
+        }
+
+        Section {
+            Button(role: .destructive) {
+                confirmClear = true
+            } label: {
+                Label("清空当前消息记录", systemImage: "trash")
+            }
+            .disabled(snapshot.totalMessageCount == 0)
+        }
+    }
+
+    private var canDockPanel: Bool {
+        guard horizontalSizeClass == .regular, verticalSizeClass != .compact else { return false }
+        // The phone workspace can reclaim its history column when a panel opens.
+        // Other presentations must already have enough space inside the chat stage.
+        return stageWidth >= 880 || phoneWorkspaceWidth >= 760
+    }
+
+    var usesDockedInspector: Bool { canDockPanel }
 
     var dockedInspectorPanel: some View {
         VStack(spacing: 0) {
@@ -893,5 +1053,106 @@ private struct ChatMoreActionsButton: UIViewRepresentable {
 
     func updateUIView(_ button: MenuButton, context: Context) {
         button.makeSections = makeSections
+    }
+}
+
+@available(iOS 27.1, *)
+private struct VerticalAwareChatTrailingToolbar<MenuItems: View>: ToolbarContent {
+    @Environment(\.toolbarVerticalEdge) private var toolbarVerticalEdge
+
+    let showsModelInReadingHeader: Bool
+    let hasFriendMemory: Bool
+    let inspectorActive: Bool
+    let onToggleInspector: () -> Void
+    let onOpenFriendMemory: () -> Void
+    let makeSections: () -> [UIMenuElement]
+    @ViewBuilder let nativeMenuItems: () -> MenuItems
+
+    var body: some ToolbarContent {
+        if toolbarVerticalEdge != nil {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(action: onToggleInspector) {
+                    Image(systemName: "sidebar.right")
+                        .symbolVariant(inspectorActive ? .fill : .none)
+                }
+                .hoverEffect(.highlight)
+                .accessibilityLabel("会话检视器")
+                .accessibilityIdentifier("chat.inspector")
+                .accessibilityAddTraits(inspectorActive ? .isSelected : [])
+            }
+            if hasFriendMemory {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(action: onOpenFriendMemory) {
+                        Image(systemName: "brain.head.profile")
+                    }
+                    .accessibilityLabel("好友持续记忆")
+                    .accessibilityIdentifier("chat.friendMemory")
+                }
+                .secondaryChatToolbarItem()
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    nativeMenuItems()
+                } label: {
+                    Image(systemName: "ellipsis")
+                }
+                .accessibilityLabel("更多操作")
+            }
+        } else if showsModelInReadingHeader && !hasFriendMemory {
+            ToolbarItem(placement: .topBarTrailing) {
+                ReadingNavigationActions(
+                    inspectorActive: inspectorActive,
+                    inspect: onToggleInspector,
+                    makeSections: makeSections
+                )
+                .frame(width: 2 * DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
+            }
+        } else {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button(action: onToggleInspector) {
+                    Image(systemName: "sidebar.right")
+                        .symbolVariant(inspectorActive ? .fill : .none)
+                }
+                .hoverEffect(.highlight)
+                .accessibilityLabel("会话检视器")
+                .accessibilityIdentifier("chat.inspector")
+            }
+            if hasFriendMemory {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(action: onOpenFriendMemory) {
+                        Image(systemName: "brain.head.profile")
+                    }
+                    .accessibilityLabel("好友持续记忆")
+                    .accessibilityIdentifier("chat.friendMemory")
+                }
+                .secondaryChatToolbarItem()
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                ChatMoreActionsButton(makeSections: makeSections)
+                    .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
+            }
+        }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func prioritizeChatToolbar() -> some View {
+        if #available(iOS 27.1, *) {
+            toolbarVerticalCompressionBehavior(.prefersToolbarItems)
+        } else {
+            self
+        }
+    }
+}
+
+private extension ToolbarContent {
+    @ToolbarContentBuilder
+    func secondaryChatToolbarItem() -> some ToolbarContent {
+        if #available(iOS 27.1, *) {
+            visibilityPriority(.low)
+        } else {
+            self
+        }
     }
 }

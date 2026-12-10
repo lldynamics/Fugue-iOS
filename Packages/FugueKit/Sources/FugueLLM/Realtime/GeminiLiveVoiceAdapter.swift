@@ -303,20 +303,19 @@ public struct GeminiLiveVoiceAdapter: RealtimeVoiceProtocolAdapter {
             out.append(.geminiTurnActivityStarted)
         }
 
-        if let inputTrans = content["inputTranscription"] as? [String: Any],
-           let text = inputTrans["text"] as? String,
-           !text.isEmpty {
-            let userID = ensureUserItemID(out: &out)
-            let finished = (inputTrans["finished"] as? Bool) == true
-            out.append(.transcriptDelta(
-                itemID: userID,
-                responseID: nil,
-                role: .user,
-                text: text,
-                isFinal: false,
-                replacesExisting: false
-            ))
-            if finished {
+        if let inputTrans = content["inputTranscription"] as? [String: Any] {
+            if let text = inputTrans["text"] as? String, !text.isEmpty {
+                let userID = ensureUserItemID(out: &out)
+                out.append(.transcriptDelta(
+                    itemID: userID,
+                    responseID: nil,
+                    role: .user,
+                    text: text,
+                    isFinal: false,
+                    replacesExisting: false
+                ))
+            }
+            if inputTrans["finished"] as? Bool == true, let userID = activeUserItemID {
                 out.append(.transcriptFinalized(itemID: userID, role: .user))
                 activeUserItemID = nil
             }

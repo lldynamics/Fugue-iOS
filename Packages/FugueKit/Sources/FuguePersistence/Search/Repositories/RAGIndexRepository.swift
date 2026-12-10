@@ -18,7 +18,7 @@ struct RAGIndexRepository {
         let stmt = try database.prepare(handle, "SELECT content_hash FROM rag_volumes WHERE volume_id = ?;")
         defer { sqlite3_finalize(stmt) }
         database.bindText(stmt, 1, volumeID.uuidString)
-        guard sqlite3_step(stmt) == SQLITE_ROW else { return false }
+        guard try database.stepRow(handle, stmt) else { return false }
         return database.columnString(stmt, 0) == contentHash
     }
 
@@ -27,7 +27,7 @@ struct RAGIndexRepository {
         let stmt = try database.prepare(handle, "SELECT 1 FROM rag_volumes WHERE volume_id = ?;")
         defer { sqlite3_finalize(stmt) }
         database.bindText(stmt, 1, volumeID.uuidString)
-        return sqlite3_step(stmt) == SQLITE_ROW
+        return try database.stepRow(handle, stmt)
     }
 
     func storeRAGVolume(
@@ -296,7 +296,7 @@ struct RAGIndexRepository {
         defer { sqlite3_finalize(findStmt) }
         database.bindText(findStmt, 1, volumeIDString)
         var rowIDs: [Int64] = []
-        while sqlite3_step(findStmt) == SQLITE_ROW {
+        while try database.stepRow(handle, findStmt) {
             rowIDs.append(sqlite3_column_int64(findStmt, 0))
         }
         guard !rowIDs.isEmpty else { return }

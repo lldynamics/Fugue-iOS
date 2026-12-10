@@ -6,8 +6,8 @@ private final class AudioStubURLProtocol: URLProtocol {
     typealias Handler = @Sendable (URLRequest, Data, Int) -> (Int, [String: String], Data)
 
     private static let lock = NSLock()
-    private static var handlers: [String: Handler] = [:]
-    private static var counts: [String: Int] = [:]
+    nonisolated(unsafe) private static var handlers: [String: Handler] = [:]
+    nonisolated(unsafe) private static var counts: [String: Int] = [:]
 
     static func register(host: String, handler: @escaping Handler) {
         let key = host.lowercased()
@@ -139,6 +139,18 @@ final class AudioAndVoiceTests: XCTestCase {
         recorder.cancelAndDelete()
         XCTAssertEqual(session.owner, owner)
         await fulfillment(of: [ready], timeout: 3)
+    }
+
+    @MainActor
+    func testPrivacyLockCancelsPendingAudioPreview() {
+        let session = VoiceAudioSession(configure: { _, _, _ in }, deactivate: {})
+        let recorder = AudioRecorderService(audioSession: session)
+        recorder.togglePreviewPlayback(data: Data([0]))
+        XCTAssertNotNil(session.owner)
+        let controller = AppLockController()
+        controller.lockNow()
+        XCTAssertNil(session.owner)
+        XCTAssertFalse(recorder.isPlayingPreview)
     }
 
     @MainActor

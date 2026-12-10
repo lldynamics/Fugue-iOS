@@ -77,6 +77,7 @@ final class LiveVoiceTransport {
             customHeaders: provider.resolvedCustomHeaders,
             config: config
         )
+        close()
         let urlSession = URLSession(configuration: .ephemeral, delegate: SameOriginRedirectDelegate.shared, delegateQueue: nil)
         session = urlSession
         let ws = makeSocket(urlSession, request)
@@ -86,18 +87,17 @@ final class LiveVoiceTransport {
         try await sendValidatedFrames(adapter.connectFrames(for: config), to: ws) {
             state.phase == .connecting(generation: id) || state.phase == .active(generation: id)
         }
-        guard state.phase.generation == id, state.isRunning else { return }
+        guard isCurrentSocket(ws), state.phase.generation == id, state.isRunning else { return }
         if !state.isReadyForSpeech {
             state.status = String(localized: "正在连接语音模型…")
         }
 
         receiver?.cancel()
         receiver = Task { @MainActor [weak self, weak state] in
-            guard let self, let state else { return }
             do {
                 while !Task.isCancelled {
                     let frame = try await ws.receive()
-                    guard state.phase.generation == id, self.socket === ws else { return }
+                    guard let self, let state, state.phase.generation == id, self.socket === ws else { return }
                     let data: Data
                     switch frame {
                     case .data(let d): data = d
@@ -108,11 +108,16 @@ final class LiveVoiceTransport {
                     try await onFrame(json, ws)
                 }
             } catch {
-                if state.phase.generation == id && self.socket === ws && !Task.isCancelled {
+                if state?.phase.generation == id && self?.socket === ws && !Task.isCancelled {
                     onFailure(error.localizedDescription, id)
                 }
             }
         }
+    }
+
+    deinit {
+        receiver?.cancel()
+        session?.invalidateAndCancel()
     }
 
     func close() {

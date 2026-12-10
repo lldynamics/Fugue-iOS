@@ -1,8 +1,9 @@
+import FuguePersistence
 import SwiftData
 import SwiftUI
 
 enum BackupDataGroup: String, CaseIterable, Identifiable {
-    case conversations, books, people, memories, friendMemories, providers, requests, english, credentials, drafts
+    case conversations, books, people, memories, friendMemories, providers, requests, english, credentials, drafts, modelEvaluations
     var id: Self { self }
 
     var title: LocalizedStringKey {
@@ -17,12 +18,17 @@ enum BackupDataGroup: String, CaseIterable, Identifiable {
         case .english: "英语学习资料"
         case .credentials: "连接凭据"
         case .drafts: "未发送草稿"
+        case .modelEvaluations: "模型评估记录"
         }
     }
 }
 
 @MainActor
 struct BackupRecoveryPlan: Identifiable {
+    struct ConnectionReview {
+        var restoreS3 = false
+        var restoreSearxng = false
+    }
     enum Content {
         case plain(BackupService.DecodedBackup)
         case encrypted(EncryptedBackupService.FullPayload)
@@ -43,6 +49,7 @@ struct BackupRecoveryPlan: Identifiable {
     var conflictingDrafts = 0
     var previouslyRecoveredDrafts = 0
     var unreadableDrafts = 0
+    var requiresManualConnectionSetup = false
 
     init(_ content: Content, in context: ModelContext, draftStore: ChatDraftStore? = nil, staging: BackupBlobStaging? = nil) throws {
         self.staging = staging
@@ -57,6 +64,7 @@ struct BackupRecoveryPlan: Identifiable {
             archive = full
         case .encrypted(let full):
             archive = full.archive
+            requiresManualConnectionSetup = full.s3SyncConfig != nil || full.s3SyncSecrets != nil || full.searxngBaseURL != nil
             let chatIDs = Set(archive.conversations.map(\.id))
             let drafts = (full.drafts ?? [:]).filter { chatIDs.contains($0.key) && !$0.value.isEmpty }
             counts[.drafts] = drafts.count
@@ -77,7 +85,8 @@ struct BackupRecoveryPlan: Identifiable {
             var credentialCount = (full.tavilyAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0 : 1)
                 + (full.extraSearchSecrets?.values.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count ?? 0)
                 + (full.mcpBearerTokens?.values.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count ?? 0)
-                + ((full.s3SyncSecrets?.isEmpty == false) ? 1 : 0)
+                + ((full.s3SyncConfig != nil && full.s3SyncSecrets?.isEmpty == false) ? 1 : 0)
+                + ((full.searxngBaseURL?.isEmpty == false) ? 1 : 0)
             for bundle in full.providerSecrets {
                 let id = bundle.providerID
                 let match = EncryptedBackupService.credentialMatch(bundle, source: archived[id], local: byID[id])
@@ -101,6 +110,7 @@ struct BackupRecoveryPlan: Identifiable {
         counts[.providers] = archive.providers.count
         counts[.requests] = archive.requests?.count ?? 0
         counts[.english] = archive.englishCoach == nil ? 0 : 1
+        counts[.modelEvaluations] = (archive.blindCases?.count ?? 0) + (archive.capabilityProbes?.count ?? 0)
         let existingIDs = Set(try context.fetch(FetchDescriptor<Conversation>()).map(\.id))
         existingConversations = archive.conversations.filter { existingIDs.contains($0.id) }.count
         let savedProviderIDs = Set(localProviders.map(\.id))
@@ -114,29 +124,42 @@ struct BackupRecoveryPlan: Identifiable {
         }
     }
 
-    func apply(_ selected: Set<BackupDataGroup>, in context: ModelContext, knowledgeStore: PresetKnowledgeStore = .shared) throws -> ImportSummary {
-        func filtered(_ archive: BackupArchive) -> BackupArchive {
-            var copy = archive
-            if !selected.contains(.conversations) { copy.conversations = [] }
-            if !selected.contains(.books) { copy.books = nil; copy.annotations = nil; copy.shelfPositions = nil }
-            if !selected.contains(.people) { copy.presets = []; copy.personaProfiles = nil }
-            if !selected.contains(.memories) { copy.memories = nil; copy.memoryCollections = nil }
-            if !selected.contains(.providers) { copy.providers = []; copy.mcpServers = nil }
-            if !selected.contains(.requests) { copy.requests = nil }
-            if !selected.contains(.friendMemories) {
-                copy.friendMemories = nil
-            }
-            if !selected.contains(.english) { copy.englishCoach = nil }
-            return copy
+    static func filteredArchive(_ archive: BackupArchive, selected: Set<BackupDataGroup>) -> BackupArchive {
+        var copy = archive
+        if !selected.contains(.conversations) { copy.conversations = [] }
+        if !selected.contains(.books) { copy.books = nil; copy.annotations = nil; copy.shelfPositions = nil }
+        if !selected.contains(.people) { copy.presets = []; copy.personaProfiles = nil }
+        if !selected.contains(.memories) { copy.memories = nil; copy.memoryCollections = nil }
+        if !selected.contains(.providers) { copy.providers = []; copy.mcpServers = nil }
+        if !selected.contains(.requests) { copy.requests = nil }
+        if !selected.contains(.friendMemories) { copy.friendMemories = nil }
+        if !selected.contains(.english) { copy.englishCoach = nil }
+        if !selected.contains(.modelEvaluations) { copy.blindCases = nil; copy.capabilityProbes = nil }
+        return copy
+    }
+
+    func prepareBlobFiles(for selected: Set<BackupDataGroup>) async throws {
+        guard let staging else { return }
+        switch content {
+        case .plain(.legacy): return
+        case .plain(.full(let archive)):
+            try await staging.prepare(for: Self.filteredArchive(archive, selected: selected), drafts: nil)
+        case .encrypted(let payload):
+            let drafts = selected.contains(.drafts) && selected.contains(.conversations) ? payload.drafts : nil
+            try await staging.prepare(for: Self.filteredArchive(payload.archive, selected: selected), drafts: drafts)
         }
+    }
+
+    func apply(_ selected: Set<BackupDataGroup>, in context: ModelContext, knowledgeStore: PresetKnowledgeStore = .shared,
+               connections: ConnectionReview = .init()) throws -> ImportSummary {
         switch content {
         case .plain(.legacy(let chats)):
             return try BackupService.apply(.legacy(selected.contains(.conversations) ? chats : []), to: context, knowledgeStore: knowledgeStore)
         case .plain(.full(let archive)):
-            let selectedArchive = filtered(archive)
+            let selectedArchive = Self.filteredArchive(archive, selected: selected)
             return try BackupService.apply(.full(selectedArchive), to: context, knowledgeStore: knowledgeStore, staging: staging)
         case .encrypted(var payload):
-            payload.archive = filtered(payload.archive)
+            payload.archive = Self.filteredArchive(payload.archive, selected: selected)
             if !selected.contains(.credentials) {
                 payload.providerSecrets = []
                 payload.tavilyAPIKey = ""
@@ -150,18 +173,40 @@ struct BackupRecoveryPlan: Identifiable {
                 payload.mcpBearerTokens = nil
             }
             if !selected.contains(.drafts) || !selected.contains(.conversations) { payload.drafts = nil }
-            return try EncryptedBackupService.applyDecryptedPayload(payload, to: context, knowledgeStore: knowledgeStore, staging: staging)
+            var summary = try EncryptedBackupService.applyDecryptedPayload(payload, to: context, knowledgeStore: knowledgeStore, staging: staging)
+            if selected.contains(.credentials) && connections.restoreS3 {
+                if !S3SyncCredentialsStore.restoreFromEncryptedBackup(config: payload.s3SyncConfig,
+                                                                       secrets: payload.s3SyncSecrets,
+                                                                       approvedDestination: true) {
+                    summary.credentialConflicts.append("S3")
+                }
+            }
+            if selected.contains(.credentials) && connections.restoreSearxng,
+               let address = payload.searxngBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+               (try? WebSearchClient.validatedSearXNGEndpoint(address)) != nil {
+                if AppPreferences.shared.searxngBaseURL.isEmpty {
+                    AppPreferences.shared.searxngBaseURL = address
+                } else if !WebSearchClient.sameSearXNGDestination(AppPreferences.shared.searxngBaseURL, address) {
+                    summary.credentialConflicts.append("SearXNG")
+                }
+                if WebSearchClient.sameSearXNGDestination(address, AppPreferences.shared.searxngBaseURL) {
+                    WebSearchClient.restoreExtraSearchSecrets(payload.extraSearchSecrets, sourceSearXNG: address)
+                    summary.credentialConflicts.removeAll { $0 == "SearXNG 令牌目标未确认" }
+                }
+            }
+            return summary
         }
     }
 }
 
 struct BackupRecoverySheet: View {
     let plan: BackupRecoveryPlan
-    let onRestore: (Set<BackupDataGroup>) -> Void
+    let onRestore: (Set<BackupDataGroup>, BackupRecoveryPlan.ConnectionReview) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var selected: Set<BackupDataGroup>
+    @State private var connections = BackupRecoveryPlan.ConnectionReview()
 
-    init(plan: BackupRecoveryPlan, onRestore: @escaping (Set<BackupDataGroup>) -> Void) {
+    init(plan: BackupRecoveryPlan, onRestore: @escaping (Set<BackupDataGroup>, BackupRecoveryPlan.ConnectionReview) -> Void) {
         self.plan = plan
         self.onRestore = onRestore
         _selected = State(initialValue: Set(plan.groups))
@@ -231,12 +276,67 @@ struct BackupRecoverySheet: View {
                     }
                 }
                 if plan.groups.isEmpty { Text("备份中没有需要导入的内容。") }
+                if plan.requiresManualConnectionSetup, selected.contains(.credentials), case .encrypted(let payload) = plan.content {
+                    Section("连接设置") {
+                        Text("S3 和 SearXNG 连接地址不会自动恢复，请在设置中重新确认连接及所需凭据。")
+                        if let config = payload.s3SyncConfig, let secrets = payload.s3SyncSecrets,
+                           let passphrase = secrets["passphrase"], let accessKey = secrets["accessKey"],
+                           let secret = secrets["secretKey"], !secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                           !accessKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                           FugueV2Crypto.isValidExportPassword(passphrase), (try? config.validatedEndpointURL()) != nil {
+                            DisclosureGroup("查看并确认 S3 连接") {
+                                LabeledContent("Endpoint") { Text(verbatim: config.endpointURL).fixedSize(horizontal: false, vertical: true).textSelection(.enabled) }
+                                LabeledContent("Bucket") { Text(verbatim: config.bucket).fixedSize(horizontal: false, vertical: true).textSelection(.enabled) }
+                                LabeledContent("Region") { Text(verbatim: config.region).fixedSize(horizontal: false, vertical: true) }
+                                LabeledContent("同步前缀") { Text(verbatim: config.normalizedPrefix).fixedSize(horizontal: false, vertical: true).textSelection(.enabled) }
+                                LabeledContent("Access Key ID") { Text(verbatim: accessKey).fixedSize(horizontal: false, vertical: true).textSelection(.enabled) }
+                                LabeledContent("Secret Access Key") { Text(verbatim: secret).fixedSize(horizontal: false, vertical: true).textSelection(.enabled) }
+                                Text(verbatim: config.usePathStyle ? "Path-Style" : "Virtual-Hosted")
+                                LabeledContent("端到端同步加密密码") {
+                                    Text(verbatim: passphrase).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                                }
+                                Toggle("信任此 S3 连接并恢复凭据", isOn: $connections.restoreS3)
+                            }
+                        } else if payload.s3SyncConfig != nil || payload.s3SyncSecrets != nil {
+                            DisclosureGroup("查看旧版或不完整的 S3 配置") {
+                                Text("此配置不能直接恢复。请复制需要的字段，在同步设置中手动配置安全连接。")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                if let config = payload.s3SyncConfig {
+                                    LabeledContent("Endpoint") { Text(verbatim: config.endpointURL).textSelection(.enabled) }
+                                    LabeledContent("Bucket") { Text(verbatim: config.bucket).textSelection(.enabled) }
+                                    LabeledContent("Region") { Text(verbatim: config.region).textSelection(.enabled) }
+                                    LabeledContent("同步前缀") { Text(verbatim: config.normalizedPrefix).textSelection(.enabled) }
+                                }
+                                if let secrets = payload.s3SyncSecrets {
+                                    if let value = secrets["accessKey"] {
+                                        LabeledContent("Access Key ID") { Text(verbatim: value).textSelection(.enabled) }
+                                    }
+                                    if let value = secrets["secretKey"] {
+                                        LabeledContent("Secret Access Key") { Text(verbatim: value).textSelection(.enabled) }
+                                    }
+                                    if let value = secrets["passphrase"] {
+                                        LabeledContent("端到端同步加密密码") { Text(verbatim: value).textSelection(.enabled) }
+                                    }
+                                }
+                            }
+                        }
+                        if let address = payload.searxngBaseURL, !address.isEmpty,
+                           (try? WebSearchClient.validatedSearXNGEndpoint(address)) != nil {
+                            DisclosureGroup("查看并确认 SearXNG 连接") {
+                                Text(verbatim: address).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                                Text("恢复后，本机已有或恢复的搜索令牌可能发送到此地址。")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                Toggle("信任此搜索地址", isOn: $connections.restoreSearxng)
+                            }
+                        }
+                    }
+                }
             }
             .navigationTitle("恢复预览")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("确认恢复") { onRestore(selected) }.disabled(selected.isEmpty)
+                    Button("确认恢复") { onRestore(selected, connections) }.disabled(selected.isEmpty)
                 }
             }
         }

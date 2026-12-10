@@ -45,9 +45,15 @@ final class GroupRelaySessionRunner {
         context: ModelContext,
         selectedMemoryIDs: Set<UUID>? = nil,
         automaticAIPlan: AutomaticAIRecipientPlan? = nil,
-        approvedConnections: [String: String]? = nil
+        approvedConnections: [String: String]? = nil,
+        approvedSearchDestination: WebSearchDestination? = nil,
+        searchDestinationWasReviewed: Bool = false
     ) {
         let convID = conversation.id
+        let manualQuery: String?
+        if case .afterUserMessage(_, _, let query, _, _, _, _, _) = mode { manualQuery = query }
+        else { manualQuery = nil }
+        let searchDestination = searchDestinationWasReviewed ? approvedSearchDestination : WebSearchClient.manualDestination(query: manualQuery)
         let settings = conversation.assistanceSettings
         let limits = conversation.readingChapterLimits
         let originalTargets = conversation.activeGroupMembers.compactMap { AssistancePolicy.resolve($0.target, providers: providers) }
@@ -71,6 +77,7 @@ final class GroupRelaySessionRunner {
             await self.runSession(
                 token: token,
                 mode: mode,
+                searchDestination: searchDestination,
                 settings: settings,
                 limits: limits,
                 recipientChecks: recipientChecks,
@@ -88,6 +95,7 @@ final class GroupRelaySessionRunner {
     private func runSession(
         token: UUID,
         mode: GroupSessionRunMode,
+        searchDestination: WebSearchDestination?,
         settings: AssistanceSettings,
         limits: [UUID: Int],
         recipientChecks: [String: @MainActor @Sendable () throws -> Void],
@@ -156,6 +164,7 @@ final class GroupRelaySessionRunner {
 
         let omitMemory: Bool
         let memoryInfo: (systemPrompt: String, count: Int)
+        let memoryTopic: String
         var searchEvidence: SearchEvidence?
         var requestedSearchQuery: String?
         var expectedTitleForAutoGenerate: AutoTitleApproval?
@@ -164,6 +173,7 @@ final class GroupRelaySessionRunner {
         case .afterUserMessage(let userMsg, _, let sq, let omit, let mem, let expectedTitle, _, _):
             omitMemory = omit
             memoryInfo = mem
+            memoryTopic = userMsg.content
             requestedSearchQuery = sq
             expectedTitleForAutoGenerate = speakingMode == .mentionOnly ? nil : expectedTitle
 
@@ -173,13 +183,14 @@ final class GroupRelaySessionRunner {
                     conversationID: convID,
                     messageID: userMsg.id,
                     context: context,
-                    search: search
+                    search: search,
+                    destination: searchDestination
                 )
                 switch searchResult {
                 case .succeeded(let ev):
                     searchEvidence = ev
                 case .failed(let errorText, let status):
-                    turnRunner.appendPreFlightSearchErrorBubble(
+                    let errorBubble = turnRunner.appendPreFlightSearchErrorBubble(
                         errorText: errorText,
                         query: sq,
                         userMessage: userMsg,
@@ -191,6 +202,9 @@ final class GroupRelaySessionRunner {
                         conversation: conversation,
                         context: context
                     )
+                    if context.hasChanges, sessionStore.activeGenerationToken(for: convID) == token {
+                        mutator.finishTurnLifecycle(conversation: conversation, context: context, replies: errorBubble.map { [$0] } ?? [])
+                    }
                     sessionStore.finishGeneration(conversationID: convID, token: token, statuses: [status], liveActivity: liveActivity)
                     return
                 }
@@ -198,11 +212,12 @@ final class GroupRelaySessionRunner {
 
         case .followUp:
             omitMemory = sourceOptions?.omittedMemory ?? false
+            memoryTopic = PromptAssembler.bookQuestion(in: followUpActive ?? [])
             memoryInfo = PromptAssembler.prepareMemory(
                 conversation: conversation,
                 omitMemory: omitMemory,
                 selectedIDs: sourceOptions?.selectedMemoryIDs,
-                topic: PromptAssembler.bookQuestion(in: followUpActive ?? []),
+                topic: memoryTopic,
                 context: context
             )
         }
@@ -217,6 +232,7 @@ final class GroupRelaySessionRunner {
             settings: settings,
             activeMembers: activeMembers,
             memoryInfo: memoryInfo,
+            memoryTopic: memoryTopic,
             omitMemory: omitMemory,
             omitKnowledge: omitKnowledge,
             selectedMemoryIDs: sourceOptions?.selectedMemoryIDs,
@@ -263,7 +279,10 @@ final class GroupRelaySessionRunner {
                 step, target: target, turnsCompleted: turnsCompleted, turnContext: turnContext,
                 conversation: conversation, providers: providers, context: context
             )
-            guard isSessionActive(conversation) else { break }
+            guard isSessionActive(conversation) else {
+                if ChatExecutionUtilities.isAlive(executed.replyMessage) { roundMessages.append(executed.replyMessage) }
+                break
+            }
 
             let passResult = turnRunner.retractPassedReplyIfAllowed(
                 replyMsg: executed.replyMessage,
@@ -300,7 +319,7 @@ final class GroupRelaySessionRunner {
             )
 
             spokenMemberIDs.insert(step.member.id)
-            try? context.save()
+            do { try context.save() } catch { break } // finishSession retains this round for retry if the final save also fails.
 
             if replyMsg.errorMessage != nil {
                 nextStep = nextStepAfterError(
@@ -399,12 +418,11 @@ final class GroupRelaySessionRunner {
         providers: [ProviderConfig],
         context: ModelContext
     ) {
-        if ChatExecutionUtilities.isAlive(conversation) {
-            mutator.finishTurnLifecycle(conversation: conversation, context: context)
-        }
+        guard sessionStore.activeGenerationToken(for: convID) == token else { return }
+        let saved = mutator.finishTurnLifecycle(conversation: conversation, context: context, replies: roundMessages)
         sessionStore.finishGeneration(conversationID: convID, token: token, statuses: turnOutcomes, liveActivity: liveActivity)
 
-        guard isSessionActive(conversation) else { return }
+        guard saved, isSessionActive(conversation) else { return }
         if let expectedTitle = expectedTitleForAutoGenerate {
             jobs.scheduleAutoTitleGeneration(
                 for: conversation, providers: providers, context: context, expectedUnchangedTitle: expectedTitle

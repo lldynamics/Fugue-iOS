@@ -95,6 +95,7 @@ struct SynthesisPickerSheet: View {
         switch result {
         case .started: dismiss()
         case .busy: error = String(localized: "请等待当前生成结束后重试。")
+        case .unsavedTurn: error = String(localized: "请先回到对话，重试保存上一轮回复。", table: "TurnSaveStatus")
         case .insufficientAnswers: error = String(localized: "至少需要两条完整答案才能汇总。")
         case .unavailableModel: error = String(localized: "模型已被删除或停用，请重新选择。")
         case .missingQuestion: error = String(localized: "未找到原始问题，无法汇总。")

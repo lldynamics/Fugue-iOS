@@ -139,6 +139,7 @@ enum RollingSummaryWorker {
             let validateTarget = fallback.provider.transmissionCheck(for: fallback.resolvedTarget.modelID)
             let recipient = fallback.recipient
             let provider = fallback.provider
+            request.chatGPTPlanToken = fallback.provider.planToken
             request.validateBeforeSending = { [weak conversation] in
                 try validateTarget()
                 try validateConversationState()

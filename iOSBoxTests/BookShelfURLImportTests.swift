@@ -40,11 +40,7 @@ final class BookShelfURLImportTests: XCTestCase {
         defer { queue.cancel(bookID: imported.id) }
         XCTAssertEqual(imported.title, "Field scan")
         XCTAssertEqual(queue.activeJobs[imported.id]?.totalPages, blankPages + 1)
-        let deadline = ContinuousClock.now + .seconds(30)
-        while queue.activeJobs[imported.id]?.status == .running && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(25))
-        }
-        let finished = try XCTUnwrap(queue.activeJobs[imported.id])
+        let finished = try await stopped(queue, id: imported.id)
         XCTAssertEqual(finished.status, .completed)
         XCTAssertEqual(finished.recognizedNewPages, 1)
 

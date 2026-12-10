@@ -27,6 +27,31 @@ enum ShortcutService {
         }
     }
 
+    struct LockAuthorization: Equatable {
+        let generation: UInt64
+        let sharedEpoch: String?
+    }
+
+    static func lockAuthorization(
+        preferences: AppPreferences? = nil,
+        lockController: AppLockController? = nil
+    ) throws -> LockAuthorization {
+        let controller = lockController ?? .shared
+        try requireUnlocked(preferences: preferences, lockController: controller)
+        return LockAuthorization(generation: controller.lockGeneration, sharedEpoch: SystemEntryLocation.authorizationEpoch)
+    }
+
+    static func requireUnlocked(
+        since authorization: LockAuthorization,
+        preferences: AppPreferences? = nil,
+        lockController: AppLockController? = nil
+    ) throws {
+        let controller = lockController ?? .shared
+        try requireUnlocked(preferences: preferences, lockController: controller)
+        guard authorization.generation == controller.lockGeneration,
+              authorization.sharedEpoch == SystemEntryLocation.authorizationEpoch else { throw AppLockedError() }
+    }
+
     static func completeForegroundHandoff(to conversationID: UUID) async throws {
         let lock = AppLockController.shared
         SystemEntryRouter.shared.setLocked(lock.evaluatePendingLockIfNeeded())

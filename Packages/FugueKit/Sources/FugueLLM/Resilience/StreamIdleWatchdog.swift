@@ -11,27 +11,32 @@ public final class StreamIdleWatchdog: Sendable {
     }
 
     private let state: Mutex<WatchdogState>
+    private let now: @Sendable () -> ContinuousClock.Instant
     public let timeout: Duration
 
-    public init(timeoutSeconds: TimeInterval, onTimeout: @escaping @Sendable () -> Void) {
+    public convenience init(timeoutSeconds: TimeInterval, onTimeout: @escaping @Sendable () -> Void) {
+        self.init(timeoutSeconds: timeoutSeconds, clock: ContinuousClock(), onTimeout: onTimeout)
+    }
+
+    init<C: Clock>(timeoutSeconds: TimeInterval, clock: C, onTimeout: @escaping @Sendable () -> Void)
+    where C.Instant == ContinuousClock.Instant {
         let clamped = min(max(timeoutSeconds, 0.05), 3600)
         let ms = max(50, Int((clamped * 1000).rounded()))
         self.timeout = .milliseconds(ms)
-        self.state = Mutex(WatchdogState(lastActivity: ContinuousClock.now))
+        self.now = { clock.now }
+        self.state = Mutex(WatchdogState(lastActivity: clock.now))
 
         let task = Task { [weak self] in
-            guard let self else { return }
-            while !Task.isCancelled {
-                guard let wait = self.remainingDuration() else { return }
-                if wait <= .zero {
-                    if self.markExpiredIfActive() {
+            while !Task.isCancelled, let deadline = self?.deadline() {
+                if clock.now >= deadline {
+                    if self?.markExpiredIfActive() == true {
                         onTimeout()
                         return
                     }
                     continue
                 }
                 do {
-                    try await Task.sleep(for: wait, clock: .continuous)
+                    try await clock.sleep(until: deadline, tolerance: nil)
                 } catch {
                     return
                 }
@@ -46,10 +51,12 @@ public final class StreamIdleWatchdog: Sendable {
         }
     }
 
+    deinit { state.withLock { $0.task }?.cancel() }
+
     public func touch() {
         state.withLock { s in
             if !s.stopped {
-                s.lastActivity = ContinuousClock.now
+                s.lastActivity = now()
             }
         }
     }
@@ -68,11 +75,10 @@ public final class StreamIdleWatchdog: Sendable {
         t?.cancel()
     }
 
-    private func remainingDuration() -> Duration? {
+    private func deadline() -> ContinuousClock.Instant? {
         state.withLock { s in
             guard !s.stopped else { return nil }
-            let deadline = s.lastActivity.advanced(by: timeout)
-            return ContinuousClock.now.duration(to: deadline)
+            return s.lastActivity.advanced(by: timeout)
         }
     }
 
@@ -80,7 +86,7 @@ public final class StreamIdleWatchdog: Sendable {
         state.withLock { s in
             guard !s.stopped else { return false }
             let deadline = s.lastActivity.advanced(by: timeout)
-            guard ContinuousClock.now >= deadline else { return false }
+            guard now() >= deadline else { return false }
             s.expired = true
             s.stopped = true
             return true

@@ -271,8 +271,7 @@ extension ChatDetailView {
         }
 
         for provider in itemProviders.prefix(AttachmentProcessor.maximumAttachmentCount) {
-            if provider.hasItemConformingToTypeIdentifier(UTType.json.identifier),
-               !provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            if CrossWindowDragPayload.hasLocalPayload(from: provider) {
                 handledAny = true
                 activateLandingDraft()
                 Task { @MainActor in
@@ -282,6 +281,10 @@ extension ChatDetailView {
                     preferences.triggerLightHaptic()
                     focusReadingComposer()
                 }
+                continue
+            }
+            if provider.hasItemConformingToTypeIdentifier(UTType.json.identifier),
+               !provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
                 continue
             }
             if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier),
@@ -359,7 +362,7 @@ extension ChatDetailView {
                     let bounded = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(available))
                     guard !bounded.isEmpty else { return }
                     targetDraft.text = ChatDetailView.mergingComposerDraft(existing: targetDraft.text, incoming: bounded)
-                    targetDraft.save()
+                    await targetDraft.saveAsync()
                 }
             }
         }
@@ -378,66 +381,24 @@ extension ChatDetailView {
         conversation.messages.isEmpty ? SystemIntegration.fingerprint(providers) : []
     }
 
+    @ViewBuilder
     func webpageApprovalBar(_ request: PendingToolApproval) -> some View {
-        VStack(alignment: .leading, spacing: DS.Spacing.xs) {
-            let titleText: String = {
-                switch request.kind {
-                case .mcpTool:
-                    return String(localized: "确认调用外部 MCP 工具？")
-                case .webSearch:
-                    return String(localized: "确认发送搜索词？")
-                case .webpage:
-                    return String(localized: "确认读取外部网页？")
-                }
-            }()
-            Text(titleText).font(.headline)
-            ScrollView {
-                Group {
-                    switch request.kind {
-                    case .mcpTool(_, let mcpTitle, let detail):
-                        Text(verbatim: "\(mcpTitle)\n\(request.url.absoluteString)\n\(detail ?? "{}")")
-                    case .webSearch(let query):
-                        Text(verbatim: "\(WebSearchClient.ledgerTarget.providerName)\n" + query)
-                    case .webpage:
-                        Text("AI 请求访问你未直接输入的外部链接：\n\(request.url.absoluteString)")
-                    }
-                }
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+        if case .mcpTool(_, let title, let argumentsJSON) = request.kind {
+            MCPInlineApprovalView(title: title, endpoint: request.url, argumentsJSON: argumentsJSON) { decision, remember in
+                chat.tools.resolveApproval(id: request.id, decision: decision, rememberHost: remember)
             }
-            .frame(maxHeight: 88)
-            HStack {
-                Button("允许本次") {
-                    chat.tools.resolveApproval(id: request.id, decision: .allow, rememberHost: false)
-                }
-                Button("拒绝", role: .cancel) {
-                    chat.tools.resolveApproval(id: request.id, decision: .deny, rememberHost: false)
-                }
+            .id(request.id)
+        } else {
+            ExternalWebApprovalBar(request: request) { decision, remember in
+                chat.tools.resolveApproval(id: request.id, decision: decision, rememberHost: remember)
             }
-            .buttonStyle(.bordered)
-            switch request.kind {
-            case .mcpTool:
-                Button("本对话信任此 MCP 服务") {
-                    chat.tools.resolveApproval(id: request.id, decision: .allow, rememberHost: true)
-                }
-            case .webpage where request.url.query == nil:
-                Button("本对话记住此链接") {
-                    chat.tools.resolveApproval(id: request.id, decision: .allow, rememberHost: true)
-                }
-            case .webpage, .webSearch:
-                EmptyView()
-            }
+            .id(request.id)
         }
-        .font(.subheadline)
-        .padding(.horizontal)
-        .padding(.vertical, DS.Spacing.sm)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial)
     }
 
     @ViewBuilder
     var chatWithDraftControls: some View {
-        AnyView(chatWithToolbar)
+        chatWithToolbar
         .onAppear {
             prepareDraftModels(chooseInitial: true)
             loadDraft()
@@ -641,5 +602,57 @@ extension ChatDetailView {
                     if outcome == .sent { isPinnedToBottom = true } else { sendBlockedReason = outcome }
                 }
             })
+    }
+}
+
+/// Displays the destination captured for this request, including its full query.
+private struct ExternalWebApprovalBar: View {
+    let request: PendingToolApproval
+    let resolve: (WebpageApprovalDecision, Bool) -> Void
+    @State private var bottomSeen = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DS.Spacing.xs) {
+            Text(request.searchQuery == nil ? String(localized: "确认读取外部网页？") : String(localized: "确认发送搜索词？"))
+                .font(.headline)
+            ScrollView {
+                VStack(alignment: .leading, spacing: DS.Spacing.xs) {
+                    Text(verbatim: ApprovalVisibleText.render(request.url.absoluteString))
+                        .accessibilityIdentifier("web.approval.destination")
+                    if let query = request.searchQuery {
+                        Text(verbatim: ApprovalVisibleText.render(query))
+                            .accessibilityIdentifier("web.approval.query")
+                    }
+                    Color.clear.frame(height: 1)
+                        .onScrollVisibilityChange(threshold: 0.5) { visible in
+                            if visible { bottomSeen = true }
+                        }
+                }
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 88)
+            if !bottomSeen {
+                Text("查看完整内容后可放行，也可直接拒绝。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            HStack {
+                Button("允许本次") { resolve(.allow, false) }
+                    .disabled(!bottomSeen)
+                    .accessibilityIdentifier("web.approval.allow")
+                Button("拒绝", role: .cancel) { resolve(.deny, false) }
+            }
+            .buttonStyle(.bordered)
+            if request.searchQuery == nil, request.url.query == nil {
+                Button("本对话记住此链接") { resolve(.allow, true) }
+                    .disabled(!bottomSeen)
+            }
+        }
+        .font(.subheadline)
+        .padding(.horizontal)
+        .padding(.vertical, DS.Spacing.sm)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial)
     }
 }

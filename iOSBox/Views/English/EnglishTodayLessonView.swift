@@ -216,7 +216,7 @@ struct EnglishTodayLessonView: View {
             }
 
             Text(lesson.title)
-                .font(.system(size: 21, weight: .bold, design: .serif))
+                .font(.system(.title2, design: .serif, weight: .bold))
                 .foregroundStyle(.primary)
 
             if !lesson.scenarioBrief.isEmpty {
@@ -272,7 +272,7 @@ struct EnglishTodayLessonView: View {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(chunk.phrase)
-                        .font(.system(size: 18, weight: .bold, design: .serif))
+                        .font(.system(.headline, design: .serif, weight: .bold))
                         .foregroundStyle(.primary)
                     if usedIndependently {
                         Label("已独立用过", systemImage: "checkmark")
@@ -346,10 +346,10 @@ struct EnglishTodayLessonView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 5) {
                             Image(systemName: "play.fill")
-                                .font(.system(size: 9))
+                                .font(.system(.caption2))
                                 .foregroundStyle(theme.readableText)
                             Text(chunk.nativeExample)
-                                .font(.system(size: 14.5, weight: .medium, design: .serif))
+                                .font(.system(.subheadline, design: .serif, weight: .medium))
                                 .foregroundStyle(.primary)
                                 .multilineTextAlignment(.leading)
                         }

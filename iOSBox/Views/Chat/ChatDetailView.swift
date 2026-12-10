@@ -15,6 +15,9 @@ struct ChatDetailView: View {
     @Environment(\.padSpaceNavigationControl) var padSpaceNavigationControl
     @Environment(\.modelContext) var modelContext
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
+    @Environment(\.phoneWorkspaceWidth) var phoneWorkspaceWidth
+    @Environment(\.phoneHistoryVisible) var phoneHistoryVisible
+    @Environment(\.verticalSizeClass) var verticalSizeClass
     @Environment(\.usesPhoneWorkspace) var usesPhoneWorkspace
     @Environment(\.dynamicTypeSize) var dynamicTypeSize
     @Environment(\.scenePhase) var scenePhase
@@ -283,9 +286,39 @@ struct ChatDetailView: View {
     }
 
     var body: some View {
-        AnyView(chatWithDraftControls)
+        chatWithDraftControls
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let pending = session.unsavedTurn {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label {
+                        Text("本轮回复还没保存到本机", tableName: "TurnSaveStatus")
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle")
+                    }
+                    .bold()
+                    if pending.retryFailed {
+                        Text("仍未保存。请检查可用空间，或先复制回复再退出。", tableName: "TurnSaveStatus")
+                    } else {
+                        Text("退出应用可能会丢失回复。重试只保存，不会重新生成。", tableName: "TurnSaveStatus")
+                    }
+                    HStack {
+                        Button("重试保存") { session.retrySavingTurn() }
+                        if !pending.answerText.isEmpty {
+                            Button { UIPasteboard.general.string = pending.answerText } label: {
+                                Text("复制回复", tableName: "TurnSaveStatus")
+                            }
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .font(.footnote)
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.bar)
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .fugueToggleInspector)) { _ in
-            guard !usesPhoneWorkspace, isActiveCommandScene else { return }
+            guard isActiveCommandScene else { return }
             togglePadInspector()
         }
         .onReceive(NotificationCenter.default.publisher(for: .fugueFocusComposer)) { _ in
@@ -309,6 +342,9 @@ struct ChatDetailView: View {
             citationVolumeID = nil
             citationPlace = BookReadingPlace()
             readingPlace = BookReadingPlace()
+        }
+        .onChange(of: conversation.toolAuthorizationEpoch) { _, _ in
+            chat.tools.cancelApprovals(in: conversation.id)
         }
         .sheet(item: $sheetHandoff.active, onDismiss: handleActiveSheetDismiss) { sheet in
             // Resolve the selected sheet’s view type when the sheet opens.

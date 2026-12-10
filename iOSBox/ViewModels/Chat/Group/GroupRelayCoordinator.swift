@@ -145,7 +145,7 @@ final class GroupRelayCoordinator {
         var validatedSearchQuery: String?
         if let rawSearch = options.searchQuery {
             let sq = rawSearch.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !sq.isEmpty, sq.count <= TavilySearchClient.maximumQueryCharacters else {
+            guard TavilySearchClient.validManualQuery(sq) else {
                 return .invalidSearch
             }
             validatedSearchQuery = sq
@@ -219,7 +219,9 @@ final class GroupRelayCoordinator {
             providers: providers,
             context: context,
             automaticAIPlan: options.automaticAIPlan,
-            approvedConnections: options.approvedGroupConnections
+            approvedConnections: options.approvedGroupConnections,
+            approvedSearchDestination: options.approvedSearchDestination,
+            searchDestinationWasReviewed: options.searchDestinationWasReviewed
         )
         return .sent
     }
@@ -244,6 +246,8 @@ final class GroupRelayCoordinator {
             } else {
                 await sessionStore.stopGenerationAndWait(for: conversation.id)
             }
+            guard !sessionStore.isGenerating(in: conversation.id) else { return .busy }
+            guard !mutator.hasUnsavedTurn(in: conversation.id) else { return .saveFailed }
             mutator.cleanupInterruptedGroupTail(in: conversation, context: context)
         }
 
@@ -311,7 +315,7 @@ final class GroupRelayCoordinator {
     ) -> SendOutcome {
         guard conversation.isGroupMode else { return .noAvailableModel }
         guard !sessionStore.isGenerating(in: conversation.id) else { return .busy }
-        guard PersistenceController.canCommitUserData(in: context) else { return .saveFailed }
+        guard !mutator.hasUnsavedTurn(in: conversation.id), PersistenceController.canCommitUserData(in: context) else { return .saveFailed }
         guard let action = resolveAction() else { return .noAvailableModel }
         let previousOptions = groupTurnOptions(in: ConversationTree.activeMessages(in: conversation))
         if let text = action.hostMessage,
@@ -336,7 +340,9 @@ final class GroupRelayCoordinator {
         context: ModelContext,
         selectedMemoryIDs: Set<UUID>? = nil,
         automaticAIPlan: AutomaticAIRecipientPlan? = nil,
-        approvedConnections: [String: String]? = nil
+        approvedConnections: [String: String]? = nil,
+        approvedSearchDestination: WebSearchDestination? = nil,
+        searchDestinationWasReviewed: Bool = false
     ) {
         sessionRunner.launch(
             mode: mode,
@@ -345,7 +351,9 @@ final class GroupRelayCoordinator {
             context: context,
             selectedMemoryIDs: selectedMemoryIDs,
             automaticAIPlan: automaticAIPlan,
-            approvedConnections: approvedConnections
+            approvedConnections: approvedConnections,
+            approvedSearchDestination: approvedSearchDestination,
+            searchDestinationWasReviewed: searchDestinationWasReviewed
         )
     }
 }

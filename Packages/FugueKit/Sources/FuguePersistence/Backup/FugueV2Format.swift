@@ -91,6 +91,8 @@ public struct FugueV2Manifest: Codable, Equatable, Sendable {
     public var usesRevisionPaths: Bool? = nil
     public var usesKeyedBlobNames: Bool? = nil
     public var knownBlobDigests: [String]
+    /// Optional authenticated sizes aligned with knownBlobDigests (older snapshots omit it).
+    public var blobPlainSizes: [Int]? = nil
     public var hotConversationIDs: [UUID]
     public var coldConversationIDs: [UUID]
     public var isEncrypted: Bool

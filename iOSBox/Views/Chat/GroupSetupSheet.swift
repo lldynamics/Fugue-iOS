@@ -322,7 +322,7 @@ struct GroupSetupSheet: View {
                                         .lineLimit(1)
                                     if template.isCustom {
                                         Text("自定义")
-                                            .font(.system(size: 9, weight: .semibold))
+                                            .font(.system(.caption2, weight: .semibold))
                                             .foregroundStyle(Color.accentColor)
                                             .padding(.horizontal, 4)
                                             .padding(.vertical, 1)
@@ -507,7 +507,7 @@ struct GroupSetupSheet: View {
                             .overlay {
                                 if isChosen {
                                     Image(systemName: "checkmark")
-                                        .font(.system(size: 10, weight: .bold))
+                                        .font(.system(.caption2, weight: .bold))
                                         .foregroundStyle(.white)
                                 }
                             }

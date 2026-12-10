@@ -4,34 +4,6 @@ import SwiftUI
 import WidgetKit
 
 struct IOSBoxGenerationLiveActivity: Widget {
-    private func compactPhaseSymbol(for phaseText: String) -> String {
-        let lower = phaseText.lowercased()
-        if lower.contains("完成") || lower.contains("done") || lower.contains("complet") || lower.contains("完了") {
-            return "checkmark.circle.fill"
-        }
-        if lower.contains("失败") || lower.contains("错误") || lower.contains("fail") || lower.contains("error") || lower.contains("中断") || lower.contains("停止") || lower.contains("stop") {
-            return "exclamationmark.circle.fill"
-        }
-        if lower.contains("思考") || lower.contains("think") || lower.contains("reason") {
-            return "brain"
-        }
-        if lower.contains("搜索") || lower.contains("search") || lower.contains("检索") {
-            return "magnifyingglass"
-        }
-        return "ellipsis.bubble.fill"
-    }
-
-    private func isTerminalPhase(_ phaseText: String) -> Bool {
-        let lower = phaseText.lowercased()
-        return lower.contains("完成") || lower.contains("complet") || lower.contains("done")
-            || lower.contains("失败") || lower.contains("fail") || lower.contains("停止") || lower.contains("stop")
-    }
-
-    private func displayedTurnProgress(completed: Int, total: Int, phaseText: String) -> String {
-        let shown = isTerminalPhase(phaseText) ? min(completed, total) : min(completed + 1, total)
-        return "\(shown)/\(total)"
-    }
-
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: IOSBoxGenerationAttributes.self) { context in
             LockScreenLiveActivityView(
@@ -55,7 +27,7 @@ struct IOSBoxGenerationLiveActivity: Widget {
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     if context.state.totalTurns > 1 {
-                        Text(displayedTurnProgress(completed: context.state.completedTurns, total: context.state.totalTurns, phaseText: context.state.phaseText))
+                        Text(verbatim: "\(context.state.displayedTurn)/\(context.state.totalTurns)")
                             .font(.caption.monospacedDigit().weight(.medium))
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
@@ -105,10 +77,10 @@ struct IOSBoxGenerationLiveActivity: Widget {
                     .foregroundStyle(.cyan)
             } compactTrailing: {
                 if context.state.totalTurns > 1 {
-                    Text(displayedTurnProgress(completed: context.state.completedTurns, total: context.state.totalTurns, phaseText: context.state.phaseText))
+                    Text(verbatim: "\(context.state.displayedTurn)/\(context.state.totalTurns)")
                         .font(.caption2.monospacedDigit().weight(.semibold))
                 } else {
-                    Image(systemName: compactPhaseSymbol(for: context.state.phaseText))
+                    Image(systemName: (context.state.phase ?? .generating).symbol)
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.cyan)
                 }

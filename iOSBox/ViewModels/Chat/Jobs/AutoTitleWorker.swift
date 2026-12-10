@@ -11,6 +11,11 @@ struct AutoTitleApproval {
     var allowCloudFallback: Bool = true
 }
 
+struct ManualTitleApproval {
+    let target: ResolvedModelTarget
+    let validate: @MainActor @Sendable () throws -> Void
+}
+
 /// Stateless worker for generating and atomically committing smart conversation titles.
 @MainActor
 enum AutoTitleWorker {
@@ -76,7 +81,8 @@ enum AutoTitleWorker {
         context: ModelContext,
         stream: @escaping @Sendable (LLMChatRequest) -> AsyncThrowingStream<LLMStreamEvent, Error>,
         expectedUnchangedTitle: String? = nil,
-        automaticApproval: AutoTitleApproval? = nil
+        automaticApproval: AutoTitleApproval? = nil,
+        manualApproval: ManualTitleApproval? = nil
     ) async -> String? {
         guard ChatExecutionUtilities.isAlive(conversation), !Task.isCancelled,
               expectedUnchangedTitle == nil || expectedUnchangedTitle == conversation.title else { return nil }
@@ -144,6 +150,9 @@ enum AutoTitleWorker {
               let provider = providers.first(where: { $0.id == target.providerID && $0.isEnabled }) else {
             return nil
         }
+        if let manualApproval {
+            guard manualApproval.target == target, (try? manualApproval.validate()) != nil else { return nil }
+        }
         if let automaticApproval {
             guard automaticApproval.allowCloudFallback,
                   conversation.assistanceSettings.autoGenerateTitle, automaticApproval.target == target,
@@ -180,9 +189,16 @@ enum AutoTitleWorker {
         )
 
         let validateRecipient = provider.transmissionCheck(for: target.modelID)
+        request.chatGPTPlanToken = provider.planToken
         request.validateBeforeSending = { [weak conversation, weak provider] in
             try validateRecipient()
             guard let conversation, ChatExecutionUtilities.isAlive(conversation) else { throw AppCompliance.RequestChanged() }
+            if let manualApproval {
+                try manualApproval.validate()
+                guard SendTargetPlanner.titleTarget(in: conversation, providers: providers) == manualApproval.target else {
+                    throw AppCompliance.RequestChanged()
+                }
+            }
             if let automaticApproval {
                 try automaticApproval.validate?()
                 guard automaticApproval.allowCloudFallback,

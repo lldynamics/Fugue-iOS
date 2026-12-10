@@ -145,6 +145,33 @@ struct ProviderDetailView: View {
     }
 
     var body: some View {
+        if provider.usesChatGPTPlan {
+            Form {
+                ChatGPTConnectionSection(provider: provider)
+                Section {
+                    ForEach(provider.models.filter { $0.catalogStatus != .unlisted }) { spec in
+                        Toggle(spec.displayName, isOn: Binding(get: {
+                            provider.models.first { $0.id == spec.id }?.isEnabled ?? false
+                        }, set: { enabled in
+                            let old = provider.models
+                            var models = old
+                            guard let index = models.firstIndex(where: { $0.id == spec.id }) else { return }
+                            models[index].isEnabled = enabled
+                            provider.models = models
+                            do { try modelContext.save() } catch { provider.models = old; saveError = error.localizedDescription }
+                        }))
+                        if let onVerifiedModel, spec.isEnabled, provider.isReadyForChat {
+                            Button(spec.displayName) { onVerifiedModel(provider.makeTarget(for: spec)) }
+                        }
+                    }
+                    if let saveError { Text(verbatim: saveError) }
+                } header: { Text("模型") }
+            }
+            .navigationTitle(provider.name)
+        } else { apiKeySettings }
+    }
+
+    private var apiKeySettings: some View {
         Form {
             if onVerifiedModel != nil { firstSetupSections } else { fullSettingsSections }
         }

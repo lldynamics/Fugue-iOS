@@ -52,12 +52,12 @@ struct ComposerBarView: View {
     @State var debouncedEstimateText = ""
     @State var isDropTargeted = false
 
-    var usesPadCapabilityPopover: Bool {
-        !usesPhoneWorkspace && widthClass == .regular
+    var usesCapabilityPopover: Bool {
+        widthClass == .regular
     }
 
-    private var constrainsPadColumnWidth: Bool {
-        !usesPhoneWorkspace && !writingFirst && !conversation.isArenaMode
+    private var constrainsColumnWidth: Bool {
+        widthClass == .regular && !writingFirst && !conversation.isArenaMode
     }
 
     var body: some View {
@@ -86,7 +86,7 @@ struct ComposerBarView: View {
             }
 
             // Inline capability & attachment drawer (expanded via '+' on compact screens; iPad regular uses anchored popover)
-            if isCapabilityDrawerOpen && !usesPadCapabilityPopover {
+            if isCapabilityDrawerOpen && !usesCapabilityPopover {
                 AnyView(capabilityDrawer)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
@@ -185,9 +185,9 @@ struct ComposerBarView: View {
                         dismissedBudgetNotice = true
                     } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.caption2.weight(.semibold))
                             .foregroundStyle(.secondary)
-                            .padding(4)
+                            .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -209,7 +209,7 @@ struct ComposerBarView: View {
             } else {
                 let messageInput = inputRow.padding(.horizontal, 8).padding(.vertical, 6)
                 Group {
-                    if usesPhoneWorkspace {
+                    if usesPhoneWorkspace && widthClass != .regular {
                         messageInput
                             .background(DS.Surface.card, in: RoundedRectangle(cornerRadius: DS.Radius.xl))
                             .overlay {
@@ -231,8 +231,8 @@ struct ComposerBarView: View {
                 dropHighlightOverlay
             }
         }
-        .frame(maxWidth: constrainsPadColumnWidth ? 840 : nil)
-        .frame(maxWidth: constrainsPadColumnWidth ? .infinity : nil)
+        .frame(maxWidth: constrainsColumnWidth ? 840 : nil)
+        .frame(maxWidth: constrainsColumnWidth ? .infinity : nil)
         .onDrop(of: Self.supportedDropTypes, isTargeted: $isDropTargeted) { providers in
             handleDrop(providers: providers)
         }
@@ -259,7 +259,9 @@ struct ComposerBarView: View {
         }
         .onChange(of: draft.text) { _, newText in
             if requestOptions.useSearch && searchQueryAutoSync {
-                requestOptions.searchQuery = String(newText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(400))
+                let suggestion = TavilySearchClient.suggestedManualQuery(newText)
+                requestOptions.searchQuery = requestOptions.readsProviderPage && TavilySearchClient.explicitPageURL(suggestion) == nil
+                    ? "" : suggestion
             }
         }
         .onChange(of: requestOptions.useSearch) { _, enabled in

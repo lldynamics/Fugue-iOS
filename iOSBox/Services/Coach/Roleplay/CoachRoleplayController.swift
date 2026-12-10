@@ -325,12 +325,14 @@ final class CoachRoleplayController {
         guard !modelID.isEmpty, !voice.state.isRunning else { return }
         let voiceConnection = AutomaticAIRecipientPlan.Entry.connectionIdentity(for: provider)
         let microphone = LiveVoicePolicy.microphoneApproval(provider: provider, model: modelID, coaching: true)
+        let voiceTransmissionCheck = provider.transmissionCheck()
         let voiceIsCurrent: () -> Bool = { [weak self] in
             guard let self else { return false }
             return self.selectedRealtimeProvider?.id == provider.id &&
                 LiveVoicePolicy.supports(provider) &&
                 RealtimeModelDiscoveryPicker.resolvedModelID(for: provider) == modelID &&
-                AutomaticAIRecipientPlan.Entry.connectionIdentity(for: provider) == voiceConnection
+                AutomaticAIRecipientPlan.Entry.connectionIdentity(for: provider) == voiceConnection &&
+                (try? voiceTransmissionCheck()) != nil
         }
         let destination = includesAIReview ? reviewDestination : nil
         let reviewScope = destination?.entry(.practiceReview).scope

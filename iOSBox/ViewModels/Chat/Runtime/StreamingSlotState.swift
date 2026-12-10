@@ -106,7 +106,7 @@ final class StreamingSlotState {
     @ObservationIgnored private var lastCheckpointAt: ContinuousClock.Instant
     @ObservationIgnored private var dirtyForCheckpoint: Bool = false
     @ObservationIgnored private var coalesceTask: Task<Void, Never>?
-    @ObservationIgnored private var checkpointHandler: (@MainActor (String, String, Int?) -> Void)?
+    @ObservationIgnored private var checkpointHandler: (@MainActor (String, String, Int?) throws -> Void)?
     @ObservationIgnored private var liveActivityHandler: (@MainActor (String, Bool) -> Void)?
     @ObservationIgnored private var backgroundObserver: NotificationObserverToken?
 
@@ -121,7 +121,7 @@ final class StreamingSlotState {
         initialThinkingDurationMs: Int? = nil,
         frameBudget: Duration = .milliseconds(28),
         checkpointInterval: Duration = .seconds(4),
-        checkpointHandler: (@MainActor (String, String, Int?) -> Void)? = nil,
+        checkpointHandler: (@MainActor (String, String, Int?) throws -> Void)? = nil,
         liveActivityHandler: (@MainActor (String, Bool) -> Void)? = nil
     ) {
         self.messageID = messageID
@@ -145,7 +145,8 @@ final class StreamingSlotState {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.persistCheckpointIfDirty(force: true)
+                guard let self, self.isStreaming else { return }
+                self.persistCheckpointIfDirty(force: true)
             }
         }
     }
@@ -166,7 +167,7 @@ final class StreamingSlotState {
     }
 
     func configureHandlers(
-        checkpointHandler: (@MainActor (String, String, Int?) -> Void)?,
+        checkpointHandler: (@MainActor (String, String, Int?) throws -> Void)?,
         liveActivityHandler: (@MainActor (String, Bool) -> Void)? = nil
     ) {
         self.checkpointHandler = checkpointHandler
@@ -292,10 +293,16 @@ final class StreamingSlotState {
         guard dirtyForCheckpoint else { return }
         let now = ContinuousClock.now
         guard force || lastCheckpointAt.duration(to: now) >= checkpointInterval else { return }
-        dirtyForCheckpoint = false
-        lastCheckpointAt = now
-        checkpointSaveCount += 1
-        checkpointHandler?(stagedContent, stagedReasoning, stagedThinkingDurationMs)
+        guard let checkpointHandler else { return }
+        lastCheckpointAt = now // Rate-limit failed attempts too.
+        do {
+            try checkpointHandler(stagedContent, stagedReasoning, stagedThinkingDurationMs)
+            dirtyForCheckpoint = false
+            checkpointSaveCount += 1
+        } catch {
+            // Keep the staged output dirty for the next checkpoint or final commit.
+            // Only a failed final commit should interrupt the user.
+        }
     }
 
 }

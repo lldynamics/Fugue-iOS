@@ -107,13 +107,17 @@ public final class LLMTransportRuntime: Sendable {
     public func pingModel(
         providerName: String, protocolType: APIProtocolType, baseURL: String, apiKey: String,
         apiKeys: [String] = [], customHeaders: [CustomHeader], modelID: String,
-        supportsReasoning: Bool = false, idleTimeoutSeconds: TimeInterval? = nil, session customSession: URLSession? = nil
+        supportsReasoning: Bool = false, idleTimeoutSeconds: TimeInterval? = nil, session customSession: URLSession? = nil,
+        chatGPTPlanToken: (@Sendable (_ rejectedToken: String?) async throws -> String)? = nil,
+        validateBeforeSending: (@MainActor @Sendable () throws -> Void)? = nil
     ) async throws -> LLMPingResult {
-        let req = Self.buildPingRequest(
+        var req = Self.buildPingRequest(
             providerName: providerName, protocolType: protocolType, baseURL: baseURL,
             apiKey: apiKey, apiKeys: apiKeys, customHeaders: customHeaders, modelID: modelID,
             supportsReasoning: supportsReasoning, idleTimeoutSeconds: idleTimeoutSeconds
         )
+        req.chatGPTPlanToken = chatGPTPlanToken
+        req.validateBeforeSending = validateBeforeSending
         let start = ContinuousClock.now
         var firstMs: Int?
         var sawOutput = false
@@ -136,7 +140,7 @@ public final class LLMTransportRuntime: Sendable {
             case .contentDelta(let c) where !c.isEmpty:
                 markOutput()
                 visibleCharacters += c.count
-                if visibleCharacters >= 32 { break streamLoop }
+                if chatGPTPlanToken == nil && visibleCharacters >= 32 { break streamLoop }
             case .usage(let prompt, let completion):
                 if let valid = LLMUsage.valid(prompt) { promptTokens = valid }
                 if let valid = LLMUsage.valid(completion) { completionTokens = valid }
@@ -161,7 +165,8 @@ public final class LLMTransportRuntime: Sendable {
     public func fetchModels(
         providerName _: String, protocolType: APIProtocolType, baseURL: String, apiKey: String,
         apiKeys: [String] = [], customHeaders: [CustomHeader],
-        keyRouter customKeyRouter: APIKeyPoolRouter? = nil, session customSession: URLSession? = nil
+        keyRouter customKeyRouter: APIKeyPoolRouter? = nil, session customSession: URLSession? = nil,
+        validateBeforeSending: (@MainActor @Sendable () throws -> Void)? = nil
     ) async throws -> [ModelSpec] {
         let endpoint = try EndpointResolver.modelsEndpoint(baseURL: baseURL, protocolType: protocolType)
         let scheme = endpoint.scheme?.lowercased()
@@ -177,7 +182,10 @@ public final class LLMTransportRuntime: Sendable {
 
         for (index, candidateKey) in candidates.enumerated() {
             do {
+                try Task.checkCancellation()
+                try await validateBeforeSending?()
                 let specs = try await adapter.fetchModels(baseURL: baseURL, apiKey: candidateKey, customHeaders: customHeaders, session: activeSession)
+                try await validateBeforeSending?()
                 router.markHealthy(key: candidateKey, protocolType: protocolType, baseURL: baseURL)
                 return specs
             } catch LLMError.httpError(let code, let msg) where Self.keyRotationStatusCodes.contains(code) {

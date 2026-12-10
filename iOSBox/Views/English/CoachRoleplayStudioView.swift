@@ -43,12 +43,20 @@ struct CoachRoleplayStudioView: View {
                     .frame(maxWidth: 880)
                     .frame(maxWidth: .infinity)
                 Divider().overlay(DS.Surface.hairline)
-                turnsTimeline
-                    .frame(maxWidth: 880)
-                    .frame(maxWidth: .infinity)
-                bottomDeck
-                    .frame(maxWidth: 880)
-                    .frame(maxWidth: .infinity)
+                if controller.mode == .realtime {
+                    CallWorkspaceLayout {
+                        turnsTimeline
+                            .frame(maxWidth: 880)
+                            .frame(maxWidth: .infinity)
+                    } controls: {
+                        bottomDeck
+                            .frame(maxWidth: 880)
+                            .frame(maxWidth: .infinity)
+                    }
+                } else {
+                    turnsTimeline.frame(maxWidth: 880).frame(maxWidth: .infinity)
+                    bottomDeck.frame(maxWidth: 880).frame(maxWidth: .infinity)
+                }
             }
             .background(DS.Surface.canvas.ignoresSafeArea())
             .navigationTitle(controller.isDailyLesson ? String(localized: "情景实战与纠偏") : (controller.freeSession?.displayTitle ?? String(localized: "自由陪练")))
@@ -305,7 +313,7 @@ struct CoachRoleplayStudioView: View {
             }
 
             Text(turn.text)
-                .font(.system(size: 16.5, design: .serif))
+                .font(.system(.body, design: .serif))
                 .lineSpacing(4.5)
                 .foregroundStyle(.primary)
 
@@ -339,7 +347,7 @@ struct CoachRoleplayStudioView: View {
                         }
                     }
                     Text(turn.text)
-                        .font(.system(size: 16, weight: .semibold, design: .serif))
+                        .font(.system(.body, design: .serif, weight: .semibold))
                         .foregroundStyle(.primary)
                 }
             }
@@ -358,7 +366,7 @@ struct CoachRoleplayStudioView: View {
                                     .font(.caption2.weight(.bold))
                                     .foregroundStyle(DS.AccentTheme.teal.readableText)
                                 Text(recast)
-                                    .font(.system(size: 14.5, weight: .medium, design: .serif))
+                                    .font(.system(.subheadline, design: .serif, weight: .medium))
                                     .foregroundStyle(.primary)
                             }
                             Spacer()

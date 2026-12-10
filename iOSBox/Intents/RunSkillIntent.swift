@@ -138,7 +138,7 @@ struct RunSkillIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
-        try ShortcutService.requireUnlocked()
+        let lock = try ShortcutService.lockAuthorization()
         var processedImage: MessageAttachment?
         if let image {
             if let url = image.fileURL {
@@ -155,6 +155,7 @@ struct RunSkillIntent: AppIntent {
             }
         }
         try Task.checkCancellation()
+        try ShortcutService.requireUnlocked(since: lock)
 
         let context = AppRuntime.persistence.container.mainContext
         let chosenModelID = try ShortcutService.resolveSkillModelID(preferredModelID: model?.id, requiresVision: processedImage != nil, context: context)
@@ -166,17 +167,18 @@ struct RunSkillIntent: AppIntent {
                 : "将问题发给 \(recipient.label)。同意此次及后续主动发起的 AI 请求？可在「夜奔」中撤回。"
             try await requestConfirmation(dialog: dialog)
             try Task.checkCancellation()
+            try ShortcutService.requireUnlocked(since: lock)
             guard try ShortcutService.recipientSnapshot(for: chosenModelID, context: context) == recipient else {
                 throw AppCompliance.RequestChanged()
             }
             AppCompliance.setAcceptedAIDisclosure(true)
         }
 
+        try ShortcutService.requireUnlocked(since: lock)
         let books = try ShortcutService.boundBooks(for: skill, context: context)
         var approvedBooks: [ShortcutService.BoundBook] = []
         if !books.isEmpty && bookContext != .questionOnly {
-            let titles = books.map(\.title).joined(separator: "、")
-            let dialog: IntentDialog = "可将以下书目中匹配的原文随本次输入发给 \(recipient.label)：\(titles)"
+            let dialog: IntentDialog = "可将此技能绑定的 \(books.count) 本书中匹配的原文随本次输入发给 \(recipient.label)。可在「夜奔」中查看绑定书目。"
             if let bookContext {
                 if bookContext == .includeExcerpts {
                     try await requestConfirmation(dialog: dialog)
@@ -187,6 +189,7 @@ struct RunSkillIntent: AppIntent {
             }
         }
         try Task.checkCancellation()
+        try ShortcutService.requireUnlocked(since: lock)
         guard try ShortcutService.recipientSnapshot(for: chosenModelID, context: context) == recipient else {
             throw AppCompliance.RequestChanged()
         }

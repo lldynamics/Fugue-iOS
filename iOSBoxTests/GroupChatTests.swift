@@ -285,6 +285,47 @@ final class GroupChatTests: XCTestCase {
         XCTAssertEqual(capture.requests.count, 1)
     }
 
+    func testPendingGroupRequestRejectsNewlyExcludedContext() async throws {
+        let container = try makeInMemoryContainer()
+        defer { withExtendedLifetime(container) {} }
+        let context = container.mainContext
+        let provider = makeLocalProvider()
+        context.insert(provider)
+        let targets = provider.enabledModels.map { provider.makeTarget(for: $0) }
+        let conversation = Conversation(title: "Group", primaryTarget: targets[0])
+        var settings = AssistanceSettings()
+        settings.isGroupMode = true
+        settings.groupMembers = Array(GroupRoomTemplate.builtInTemplates[1].instantiate(using: targets).prefix(2))
+        conversation.assistanceSettings = settings
+        context.insert(conversation)
+        let prior = ChatMessage(role: .user, content: "Private prior context", sortIndex: 1)
+        prior.conversation = conversation
+        conversation.messages.append(prior)
+        context.insert(prior)
+        try context.save()
+        let capture = GroupRequestCapture()
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let engine = ChatRuntime(stream: { request in
+            capture.append(request)
+            return AsyncThrowingStream { continuation in
+                let task = Task { for await _ in gate { break }; continuation.yield(.contentDelta("Done")); continuation.yield(.done); continuation.finish() }
+                continuation.onTermination = { _ in task.cancel() }
+            }
+        })
+        XCTAssertEqual(engine.groups.startGroupVote(in: conversation, providers: [provider], context: context), .sent)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while capture.requests.isEmpty && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        let request = try XCTUnwrap(capture.requests.first)
+        let validate = try XCTUnwrap(request.validateBeforeSending)
+        XCTAssertNoThrow(try validate())
+        prior.assistanceMetadata.isExcludedFromContext = true
+        XCTAssertThrowsError(try validate())
+        release.yield(())
+        release.finish()
+        await waitUntilIdle(engine, conversationID: conversation.id)
+    }
+
     func testGroupFollowUpsRequireDurableHostMessageBeforeSending() throws {
         let container = try makeInMemoryContainer()
         let context = container.mainContext

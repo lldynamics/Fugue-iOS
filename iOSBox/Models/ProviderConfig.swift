@@ -1,9 +1,15 @@
 import CryptoKit
 import Foundation
 import SwiftData
+import Synchronization
+
+extension Notification.Name {
+    static let iosBoxProviderAuthorizationChanged = Notification.Name("IOSBoxProviderAuthorizationChanged")
+}
 
 @Model
 final class ProviderConfig {
+    private static let authorizationEpochs = Mutex<[UUID: UInt64]>([:])
     @Attribute(.unique) var id: UUID
     var name: String
     var protocolRaw: String
@@ -67,11 +73,35 @@ final class ProviderConfig {
     // select a new Keychain namespace when that backup recreates a missing provider.
     var credentialID: UUID { connectionCredentialID ?? restoredCredentialID ?? id }
 
+    private static func authorizationEpoch(for id: UUID) -> UInt64 {
+        authorizationEpochs.withLock { $0[id, default: 0] }
+    }
+
+    private func invalidateTransmissionApproval() {
+        let providerID = id
+        Self.authorizationEpochs.withLock { $0[providerID, default: 0] &+= 1 }
+        NotificationCenter.default.post(name: .iosBoxProviderAuthorizationChanged, object: nil)
+    }
+
+    func setEnabled(_ enabled: Bool) {
+        guard isEnabled != enabled else { return }
+        invalidateTransmissionApproval()
+        isEnabled = enabled
+    }
+
+    func setProtocolRaw(_ value: String) {
+        guard protocolRaw != value else { return }
+        invalidateTransmissionApproval()
+        protocolRaw = value
+    }
+
     /// Call only for an explicitly committed address. Retire the old namespace after the
     /// database has committed the new destination so a failed save preserves the account.
     func updateConnectionAddress(_ address: String, store: any CredentialsStore = KeychainService.shared) throws {
+        guard !usesChatGPTPlan || address == ChatGPTPlan.resource else { throw LLMError.unavailableModel }
         try EndpointResolver.requireSafeProviderAddress(address)
         guard baseURL != address else { return }
+        invalidateTransmissionApproval()
         let previousAddress = baseURL
         let previousID = credentialID
         let previousOverride = connectionCredentialID
@@ -98,17 +128,26 @@ final class ProviderConfig {
 
     var isRestoredFromBackup: Bool { restoredCredentialID != nil }
 
+    var usesChatGPTPlan: Bool { protocolRaw == ChatGPTPlan.protocolMarker }
+
+    var planToken: (@Sendable (_ rejectedToken: String?) async throws -> String)? {
+        guard usesChatGPTPlan else { return nil }
+        let id = credentialID
+        return { rejected in try await ChatGPTPlanTokens.shared.accessToken(for: id, rejecting: rejected) }
+    }
+
     var apiKey: String { apiKey(in: KeychainService.shared) }
 
     func apiKey(in store: any CredentialsStore) -> String {
+        if usesChatGPTPlan { return "" }
         let key = store.loadAPIKey(for: credentialID)
         return matchesIssuer(key) ? key : ""
     }
 
     var protocolType: APIProtocolType {
-        get { APIProtocolType(rawValue: protocolRaw) ?? .openAICompatible }
+        get { usesChatGPTPlan ? .openAIResponses : APIProtocolType(rawValue: protocolRaw) ?? .openAICompatible }
         set {
-            protocolRaw = newValue.rawValue
+            setProtocolRaw(newValue.rawValue)
             updatedAt = Date()
         }
     }
@@ -129,6 +168,7 @@ final class ProviderConfig {
         set {
             let unique = Self.deduplicated(newValue)
             let encoded = Self.encodeJSON(unique)
+            if modelsData != encoded { invalidateTransmissionApproval() }
             modelsData = encoded
             cachedModelsSource = encoded
             cachedModelsDecoded = unique
@@ -145,7 +185,11 @@ final class ProviderConfig {
     var hasAuthentication: Bool { hasAuthentication(in: KeychainService.shared) }
 
     func hasAuthentication(in store: any CredentialsStore) -> Bool {
-        store.hasAPIKey(for: credentialID) || resolvedCustomHeaders(in: store).contains {
+        if usesChatGPTPlan {
+            guard baseURL == ChatGPTPlan.resource, let saved = ChatGPTPlanSession.load(credentialID, store: store) else { return false }
+            return !saved.refreshToken.isEmpty && saved.scopes.contains(ChatGPTPlan.scope)
+        }
+        return store.hasAPIKey(for: credentialID) || resolvedCustomHeaders(in: store).contains {
             $0.isEnabled && CustomHeader.looksSensitive($0.key) && !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
     }
@@ -168,16 +212,33 @@ final class ProviderConfig {
     var enabledModels: [ModelSpec] { models.filter(\.isSelectable) }
 
     @MainActor
+    func credentialRevisionCheck() -> @MainActor @Sendable () -> Bool {
+        let account = credentialID
+        let secretAccounts = [account.uuidString, KeychainService.extraKeysAccount(providerID: account)]
+            + customHeaders.filter(\.isSecret).map { headerAccount(for: $0.id) }
+        let secretRevisions = secretAccounts.map { KeychainService.shared.secretRevision(account: $0) }
+        return { secretAccounts.map({ KeychainService.shared.secretRevision(account: $0) }) == secretRevisions }
+    }
+
+    @MainActor
     func transmissionCheck(for modelID: String? = nil) -> @MainActor @Sendable () throws -> Void {
         let address = baseURL
         let protocolName = protocolRaw
         let account = credentialID
         let keys = allAPIKeys
         let headers = resolvedCustomHeaders
+        let revisionsCurrent = credentialRevisionCheck()
+        let providerID = id
+        let authorizationEpoch = Self.authorizationEpoch(for: providerID)
+        let planIdentity = usesChatGPTPlan ? ChatGPTPlanSession.load(account)?.authorizationIdentity : nil
         return { [weak self] in
             guard let self, self.modelContext != nil, !self.isDeleted, self.isEnabled,
                   self.baseURL == address, self.protocolRaw == protocolName,
+                  (!self.usesChatGPTPlan || (self.hasAuthentication && planIdentity != nil
+                      && ChatGPTPlanSession.load(account)?.authorizationIdentity == planIdentity)),
                   self.credentialID == account, self.allAPIKeys == keys, self.resolvedCustomHeaders == headers,
+                  Self.authorizationEpoch(for: providerID) == authorizationEpoch,
+                  revisionsCurrent(),
                   (modelID == nil || self.enabledModels.contains(where: { $0.id == modelID })) else {
                 throw LLMError.unavailableModel
             }
@@ -198,6 +259,7 @@ final class ProviderConfig {
         }
         set {
             let encoded = Self.encodeJSON(newValue)
+            if headersData != encoded { invalidateTransmissionApproval() }
             headersData = encoded
             cachedHeadersSource = encoded
             cachedHeadersDecoded = newValue
@@ -250,6 +312,7 @@ final class ProviderConfig {
         in store: any CredentialsStore = KeychainService.shared,
         connectionSettings: ProviderConnectionSettingsStore = .shared
     ) {
+        store.deleteSecret(account: ChatGPTPlanSession.account(credentialID))
         store.deleteAPIKey(for: credentialID)
         deleteHeaderSecrets(secretHeaderIDs, credentialID: credentialID, in: store)
         connectionSettings.remove(for: providerID)

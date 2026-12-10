@@ -25,6 +25,7 @@ struct ConversationListView: View {
     @Environment(WorkspaceNavigation.self) var workspaceNavigation: WorkspaceNavigation?
     @Environment(\.modelContext) var modelContext
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
+    @Environment(\.verticalSizeClass) var verticalSizeClass
     @Environment(\.dynamicTypeSize) var dynamicTypeSize
     @Environment(\.scenePhase) var scenePhase
     @Query(sort: \Conversation.updatedAt, order: .reverse) var conversations: [Conversation]
@@ -89,6 +90,8 @@ struct ConversationListView: View {
     @State var batchTagDraft = ""
     @State var batchExportItem: BatchExportSelection?
     @State var landingDraft: Conversation?
+    @State var phoneHistoryOverride: Bool?
+    @State var phoneDetailPanelOpen = false
     @State var phoneTab: PhoneWorkspaceTab = .conversation
     enum PhoneDestination: Hashable { case archive, chat }
     @State var phonePath: [PhoneDestination] = []
@@ -803,7 +806,12 @@ struct ConversationListView: View {
                 let removesSearch = splitSearchRoute.map { ids.contains($0.conversation.id) } == true
                 let removesDraft = landingDraft.map { ids.contains($0.id) } == true
                 try PendingConversationDeletion.delete(targets, in: modelContext)
-                if removesSelection { splitSelection = replacement }
+                if removesSelection {
+                    splitSelection = replacement
+                    if usesPhoneWorkspace, replacement == nil, phonePath.last == .chat {
+                        phonePath.removeLast()
+                    }
+                }
                 if removesSearch { splitSearchRoute = nil }
                 if removesDraft { landingDraft = newDraft(arenaMode: false) }
                 deletionUndo = undo

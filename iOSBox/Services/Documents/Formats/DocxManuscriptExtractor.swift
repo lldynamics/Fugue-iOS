@@ -4,22 +4,28 @@ import Foundation
 /// while ignoring tracked deletions and moved-from ranges.
 enum DocxManuscriptExtractor {
     static func extract(from package: OOXMLPackageReader, title: String) throws -> BookManuscript {
-        let rootRels = try package.readOptional("_rels/.rels").map {
-            try OOXMLBoundedXMLParser.parseRels($0, basePart: "")
-        } ?? []
-        let mainPath = rootRels.first {
-            $0.type.lowercased().hasSuffix("/officedocument")
-        }?.target ?? "word/document.xml"
+        let mainPath: String
+        if let rootRelsData = try package.readOptional("_rels/.rels") {
+            let rootRels = try OOXMLBoundedXMLParser.parseRels(rootRelsData, basePart: "")
+            guard let relationship = rootRels.first(where: { $0.type.lowercased().hasSuffix("/officedocument") }) else {
+                throw BookImportError.invalidBook
+            }
+            mainPath = relationship.target
+        } else {
+            mainPath = "word/document.xml"
+        }
 
         let mainText = try parseWordXML(try package.readRequired(mainPath))
         let docDir = mainPath.contains("/") ? String(mainPath[..<mainPath.lastIndex(of: "/")!]) : ""
         let notesPath = docDir.isEmpty ? "footnotes.xml" : "\(docDir)/footnotes.xml"
-        let notesText = try package.readOptional(notesPath).map { try parseWordXML($0) } ?? ""
+        let notesPrefix = String(localized: "[脚注]\n")
+        let notesBudget = max(0, BookManuscript.maximumTextBytes - mainText.utf8.count - notesPrefix.utf8.count - (mainText.isEmpty ? 0 : 2))
+        let notesText = try package.readOptional(notesPath).map { try parseWordXML($0, maxOutputBytes: notesBudget) } ?? ""
 
         var combined = mainText
         if !notesText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             if !combined.isEmpty { combined += "\n\n" }
-            combined += String(localized: "[脚注]\n") + notesText
+            combined += notesPrefix + notesText
         }
         combined = combined.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !combined.isEmpty else { throw BookImportError.noText }
@@ -33,7 +39,7 @@ enum DocxManuscriptExtractor {
         return BookManuscript(title: title, chapters: chapters)
     }
 
-    static func parseWordXML(_ data: Data) throws -> String {
+    static func parseWordXML(_ data: Data, maxOutputBytes: Int = BookManuscript.maximumTextBytes) throws -> String {
         var lines: [String] = []
         var tableDepth = 0
         var deletedDepth = 0
@@ -43,10 +49,31 @@ enum DocxManuscriptExtractor {
         var paragraphBuf = ""
         var rowCellsStack: [[String]] = []
         var cellBufStack: [String] = []
+        var elementCount = 0
+        var textBytes = 0
+        var outputBytes = 0
+        let control = OOXMLParseControl()
+
+        func appendText(_ text: String) {
+            let bytes = text.utf8.count
+            guard bytes <= maxOutputBytes - textBytes else { control.abort(with: .textLimit); return }
+            textBytes += bytes
+            paragraphBuf += text
+        }
+
+        func appendLine(_ text: String) {
+            let bytes = text.utf8.count + (lines.isEmpty ? 0 : 2)
+            guard bytes <= maxOutputBytes - outputBytes else { control.abort(with: .textLimit); return }
+            outputBytes += bytes
+            lines.append(text)
+        }
 
         try OOXMLBoundedXMLParser.parse(
             data,
+            control: control,
             onStart: { name, attrs in
+                elementCount += 1
+                guard elementCount <= OOXMLPackageLimits.maxWordElements else { control.abort(with: .textLimit); return }
                 if name == "del" || name == "movefrom" { deletedDepth += 1 }
                 guard deletedDepth == 0 else { return }
                 switch name {
@@ -66,14 +93,14 @@ enum DocxManuscriptExtractor {
                 case "t":
                     if inParagraph { inTextRun = true }
                 case "br":
-                    if inParagraph { paragraphBuf.append("\n") }
+                    if inParagraph { appendText("\n") }
                 case "tab":
-                    if inParagraph { paragraphBuf.append(" ") }
+                    if inParagraph { appendText(" ") }
                 default: break
                 }
             },
             onChars: { str in
-                if deletedDepth == 0 && inParagraph && inTextRun { paragraphBuf += str }
+                if deletedDepth == 0 && inParagraph && inTextRun { appendText(str) }
             },
             onEnd: { name in
                 if name == "del" || name == "movefrom" { deletedDepth -= 1; return }
@@ -83,16 +110,17 @@ enum DocxManuscriptExtractor {
                 case "p":
                     let rawPara = paragraphBuf.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !rawPara.isEmpty {
-                        let collapsed = rawPara.split(whereSeparator: \.isWhitespace).joined(separator: " ")
                         if !cellBufStack.isEmpty {
+                            let collapsed = OOXMLBoundedXMLParser.collapseWhitespace(rawPara)
                             let idx = cellBufStack.count - 1
                             if !cellBufStack[idx].isEmpty { cellBufStack[idx] += "; " }
                             cellBufStack[idx] += collapsed
                         } else if (1...6).contains(headingLevel) {
+                            let collapsed = OOXMLBoundedXMLParser.collapseWhitespace(rawPara)
                             let hashes = String(repeating: "#", count: min(headingLevel, 4))
-                            lines.append("\(hashes) \(collapsed)")
+                            appendLine("\(hashes) \(collapsed)")
                         } else {
-                            lines.append(rawPara)
+                            appendLine(rawPara)
                         }
                     }
                     inParagraph = false
@@ -113,7 +141,7 @@ enum DocxManuscriptExtractor {
                             if !cellBufStack[parentIdx].isEmpty { cellBufStack[parentIdx] += "; " }
                             cellBufStack[parentIdx] += formattedRow
                         } else {
-                            lines.append(formattedRow)
+                            appendLine(formattedRow)
                         }
                     }
                 case "tbl":

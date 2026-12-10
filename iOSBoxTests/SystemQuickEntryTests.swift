@@ -1,12 +1,12 @@
 import SwiftData
 import XCTest
+import Synchronization
 @testable import iOSBox
 
 @MainActor
 final class SystemQuickEntryTests: XCTestCase {
 
-    override func setUp() {
-        super.setUp()
+    override func setUp() async throws {
         SystemEntryRouter.shared.setLocked(false)
         SystemEntryRouter.shared.clearDeferredEntries()
         SystemEntryRouter.shared.conversationID = nil
@@ -16,7 +16,7 @@ final class SystemQuickEntryTests: XCTestCase {
         SystemEntryRouter.shared.pendingChatToolRequest = nil
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         SystemEntryRouter.shared.setLocked(false)
         SystemEntryRouter.shared.clearDeferredEntries()
         SystemEntryRouter.shared.conversationID = nil
@@ -24,7 +24,6 @@ final class SystemQuickEntryTests: XCTestCase {
         SystemEntryRouter.shared.pendingQuickAction = nil
         SystemEntryRouter.shared.externalQuickActionForConfirmation = nil
         SystemEntryRouter.shared.pendingChatToolRequest = nil
-        super.tearDown()
     }
 
     func testSystemDeepLinkParsing() {
@@ -62,20 +61,20 @@ final class SystemQuickEntryTests: XCTestCase {
         XCTAssertNil(QuickEntryAction(shortcutType: "com.other.app.new-chat"))
 
         let center = NotificationCenter()
-        var notificationsCount = 0
+        let notificationsCount = Mutex(0)
         let token = center.addObserver(
             forName: QuickEntryInbox.didReceiveActionNotification,
             object: nil,
             queue: nil
         ) { _ in
-            notificationsCount += 1
+            notificationsCount.withLock { $0 += 1 }
         }
         defer { center.removeObserver(token) }
 
         let inbox = QuickEntryInbox(notificationCenter: center)
         inbox.enqueue(.voiceNote)
         inbox.enqueue(.scanDocument)
-        XCTAssertEqual(notificationsCount, 2)
+        XCTAssertEqual(notificationsCount.withLock { $0 }, 2)
         XCTAssertEqual(inbox.consume(), .scanDocument)
         XCTAssertNil(inbox.consume())
     }

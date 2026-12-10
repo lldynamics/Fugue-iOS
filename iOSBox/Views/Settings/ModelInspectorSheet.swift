@@ -202,6 +202,7 @@ struct ModelInspectorSheet: View {
         pingBanner = nil
         defer { isPinging = false }
         do {
+            let validate = provider.transmissionCheck()
             let result = try await LLMTransportRuntime.shared.pingModel(
                 providerName: provider.name,
                 protocolType: provider.protocolType,
@@ -211,7 +212,8 @@ struct ModelInspectorSheet: View {
                 customHeaders: provider.resolvedCustomHeaders,
                 modelID: modelID,
                 supportsReasoning: supportsReasoning,
-                idleTimeoutSeconds: provider.customIdleTimeout
+                idleTimeoutSeconds: provider.customIdleTimeout, chatGPTPlanToken: provider.planToken,
+                validateBeforeSending: validate
             )
             recordProbeUsage(result, spec: currentSpec)
             pingBanner = (true, String(localized: "连通正常 · 首字 \(result.ttftMs) ms（总耗时 \(result.totalMs) ms）"))

@@ -8,6 +8,11 @@ import SwiftData
 /// Snapshot and export pipeline building consistent `BackupArchive` and `EncryptedBackupFullPayload`
 /// snapshots across SwiftData and sidecar stores without mixing saves.
 enum BackupExportBuilder {
+    struct V2Snapshot {
+        let payload: EncryptedBackupFullPayload
+        let mcpGeneration: UInt64?
+    }
+
     struct SidecarSnapshot {
         let bindings: [String: [UUID]]
         let includeMemoryCollections: Bool
@@ -53,6 +58,7 @@ enum BackupExportBuilder {
         } else {
             hasDraft = { _ in false }
         }
+        if isPersistent { try MCPServerStore.shared.requireAvailableForBackup() }
         return SidecarSnapshot(
             bindings: try knowledgeStore.readableBindings(),
             includeMemoryCollections: tombstoneStore == nil,
@@ -86,7 +92,8 @@ enum BackupExportBuilder {
         return try archive(context: context, sidecars: sidecars, includeChapters: true, casStore: .shared)
     }
 
-    static func payloadWithSecrets(archive: BackupArchive, context: ModelContext) throws -> EncryptedBackupFullPayload {
+    static func payloadWithSecrets(archive: BackupArchive, context: ModelContext,
+                                   mcpTokensSnapshot: [String: String]? = nil) throws -> EncryptedBackupFullPayload {
         let providers = try context.fetch(FetchDescriptor<ProviderConfig>(sortBy: [SortDescriptor(\.sortOrder)]))
 
         let bundles: [BackupProviderSecretBundle] = providers.map { p in
@@ -120,11 +127,10 @@ enum BackupExportBuilder {
         let extraSearch = WebSearchClient.exportExtraSearchSecrets()
         let searxngURL = WebSearchClient.searxngBaseURL()
         let isPersistent = !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly)
-        let mcpTokens = isPersistent ? MCPServerStore.exportBearerTokens(for: archive.mcpServers ?? []) : [:]
-        let s3Config: S3SyncConfig? = isPersistent && S3SyncCredentialsStore.isConfigured()
-            ? S3SyncCredentialsStore.loadConfig()
-            : nil
-        let s3Secrets: [String: String]? = isPersistent ? S3SyncCredentialsStore.exportCredentialsForBackup() : nil
+        let mcpTokens = isPersistent ? try (mcpTokensSnapshot ?? MCPServerStore.exportBearerTokens(for: archive.mcpServers ?? [])) : [:]
+        let s3Pair = isPersistent ? try S3SyncCredentialsStore.snapshot() : nil
+        let s3Config = s3Pair?.hasBackupConfiguration == true ? s3Pair?.config : nil
+        let s3Secrets = s3Pair?.backupSecrets
         return EncryptedBackupFullPayload(
             archive: archive,
             providerSecrets: bundles,
@@ -163,6 +169,19 @@ enum BackupExportBuilder {
         draftStore: ChatDraftStore? = nil,
         casStore: CASBlobStore = .shared
     ) async throws -> EncryptedBackupFullPayload {
+        try await makeV2Snapshot(context: context, knowledgeStore: knowledgeStore, tombstoneStore: tombstoneStore,
+                                 includeSecrets: includeSecrets, draftStore: draftStore, casStore: casStore).payload
+    }
+
+    @MainActor
+    static func makeV2Snapshot(
+        context: ModelContext,
+        knowledgeStore: PresetKnowledgeStore = .shared,
+        tombstoneStore: SyncTombstoneStore? = nil,
+        includeSecrets: Bool,
+        draftStore: ChatDraftStore? = nil,
+        casStore: CASBlobStore = .shared
+    ) async throws -> V2Snapshot {
         try await stableSnapshot(in: context) { container in
             let sidecars = try captureSidecars(
                 context: context,
@@ -170,18 +189,28 @@ enum BackupExportBuilder {
                 tombstoneStore: tombstoneStore,
                 friendMemoryStore: nil
             )
+            let isPersistent = !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly)
+            let mcpGeneration = isPersistent && includeSecrets ? MCPServerStore.shared.authorizationGeneration : nil
+            let mcpTokens = isPersistent && includeSecrets
+                ? try MCPServerStore.exportBearerTokens(for: sidecars.mcpServers ?? []) : [:]
             let worker = Task.detached(priority: .utility) {
                 let reader = ModelContext(container)
                 reader.autosaveEnabled = false
                 var snapshot = try archive(context: reader, sidecars: sidecars, includeChapters: false, casStore: casStore)
-                if includeSecrets { return try payloadWithSecrets(archive: snapshot, context: reader) }
+                if includeSecrets { return try payloadWithSecrets(archive: snapshot, context: reader, mcpTokensSnapshot: mcpTokens) }
                 snapshot.removePrivateSubscriptionURLs()
                 return EncryptedBackupFullPayload(archive: snapshot, providerSecrets: [], tavilyAPIKey: "")
             }
             var payload = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+            if let mcpGeneration, MCPServerStore.shared.authorizationGeneration != mcpGeneration {
+                throw AppCompliance.RequestChanged()
+            }
             if includeSecrets { payload.drafts = try await draftStore?.archiveSnapshots(for: payload.archive.conversations.map(\.id)) }
+            if let mcpGeneration, MCPServerStore.shared.authorizationGeneration != mcpGeneration {
+                throw AppCompliance.RequestChanged()
+            }
             try Task.checkCancellation()
-            return payload
+            return V2Snapshot(payload: payload, mcpGeneration: mcpGeneration)
         }
     }
 
@@ -397,13 +426,21 @@ enum BackupExportBuilder {
         guard EncryptedBackupEnvelopeCrypto.isValidExportPassword(password) else {
             throw EncryptedBackupError.emptyPassword
         }
-        let payload = try await makeV2Payload(
+        let snapshot = try await makeV2Snapshot(
             context: context,
             knowledgeStore: knowledgeStore,
             includeSecrets: true,
             draftStore: includeDrafts ? .shared : nil
         )
-        return try await writeStreamingV2TemporaryFile(payload: payload, password: password, filenamePrefix: "Fugue-Encrypted")
+        if let generation = snapshot.mcpGeneration, MCPServerStore.shared.authorizationGeneration != generation {
+            throw AppCompliance.RequestChanged()
+        }
+        let url = try await writeStreamingV2TemporaryFile(payload: snapshot.payload, password: password, filenamePrefix: "Fugue-Encrypted")
+        if let generation = snapshot.mcpGeneration, MCPServerStore.shared.authorizationGeneration != generation {
+            try? FileManager.default.removeItem(at: url)
+            throw AppCompliance.RequestChanged()
+        }
+        return url
     }
 
     @MainActor

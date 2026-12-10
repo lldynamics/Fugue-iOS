@@ -10,6 +10,7 @@ struct GroupTurnRunner {
         let settings: AssistanceSettings
         let activeMembers: [GroupMember]
         let memoryInfo: (systemPrompt: String, count: Int)
+        let memoryTopic: String
         let omitMemory: Bool
         let omitKnowledge: Bool
         let selectedMemoryIDs: Set<UUID>?
@@ -57,20 +58,16 @@ struct GroupTurnRunner {
         context.insert(message)
         if useTree { conversation.activeLeafMessageID = message.id }
         if touchUpdatedAt { conversation.updatedAt = Date() }
-        try? context.save()
         return message
     }
 
     func appendPreFlightSearchErrorBubble(
         errorText: String, query: String, userMessage: ChatMessage, leadMember: GroupMember?, leadTarget: ResolvedModelTarget?,
         omitMemory: Bool, omitKnowledge: Bool, selectedMemoryIDs: Set<UUID>?, conversation: Conversation, context: ModelContext
-    ) {
-        guard ChatExecutionUtilities.isAlive(conversation), let leadMember, let leadTarget else {
-            try? context.save()
-            return
-        }
+    ) -> ChatMessage? {
+        guard ChatExecutionUtilities.isAlive(conversation), let leadMember, let leadTarget else { return nil }
         let useTree = ConversationTree.usesTree(conversation)
-        _ = appendMemberMessage(
+        return appendMemberMessage(
             member: leadMember, target: leadTarget, isStreaming: false,
             parentMessageID: useTree ? userMessage.id : nil, useTree: useTree,
             omitMemory: omitMemory, usePersonalMemory: conversation.assistanceSettings.usePersonalMemory,
@@ -89,6 +86,7 @@ struct GroupTurnRunner {
         let shouldUseTree = ConversationTree.usesTree(conversation)
         let parentID = shouldUseTree ? (ConversationTree.currentAnchorID(in: conversation) ?? ConversationTree.virtualRootID) : nil
         let priorActive = ConversationTree.activeMessages(in: conversation)
+        let reviewedPrior = ConversationTree.reviewSnapshot(in: conversation)
         let replyMsg = appendMemberMessage(
             member: step.member, target: target, isStreaming: true,
             parentMessageID: parentID, useTree: shouldUseTree,
@@ -103,6 +101,14 @@ struct GroupTurnRunner {
                 meta.search = turnContext.searchEvidence
                 meta.knowledgeEvidence = turnContext.knowledgeEvidence
             }
+        }
+
+        do {
+            try context.save()
+        } catch {
+            replyMsg.errorMessage = error.localizedDescription
+            replyMsg.isStreaming = false
+            return ExecutedTurn(replyMessage: replyMsg, directive: GroupTurnDirective(), shouldUseTree: shouldUseTree, priorActive: priorActive)
         }
 
         let (systemPrompt, memberHistory) = GroupPromptBuilder.buildTurnPrompt(
@@ -141,10 +147,14 @@ struct GroupTurnRunner {
             knowledgeChapterLimits: turnContext.kbVolumeIDs.isEmpty ? nil : turnContext.chapterLimits
         )
         slot.approvedRecipientChecks = turnContext.recipientChecks
+        slot.validateMemory = PromptAssembler.memoryValidator(conversation: conversation, omitMemory: turnContext.omitMemory,
+            selectedIDs: turnContext.selectedMemoryIDs, topic: turnContext.memoryTopic,
+            expected: turnContext.memoryInfo, context: context)
         let memberID = step.member.id
         slot.validateReviewedHistory = { [weak conversation] in
             guard let conversation, ChatExecutionUtilities.isAlive(conversation), conversation.isGroupMode,
-                  conversation.activeGroupMembers.contains(where: { $0.id == memberID && $0.target.id == target.id }) else {
+                  conversation.activeGroupMembers.contains(where: { $0.id == memberID && $0.target.id == target.id }),
+                  ConversationTree.reviewSnapshot(in: conversation).filter({ $0.id != replyMsg.id }) == reviewedPrior else {
                 throw AppCompliance.RequestChanged()
             }
         }
@@ -184,7 +194,6 @@ struct GroupTurnRunner {
         ConversationTree.detachBeforeDeleting(replyMsg, in: conversation)
         conversation.messages.removeAll { $0.id == replyMsg.id }
         context.delete(replyMsg)
-        try? context.save()
 
         if !explicitQueue.isEmpty {
             return (true, explicitQueue.removeFirst())

@@ -283,7 +283,7 @@ struct BookmarksHubSheet: View {
                 Button {
                     presentExport {
                         try MessageExportRenderer.writePDFFile(
-                            title: entry.conversationTitle,
+                            title: String(localized: "对话"),
                             speaker: entry.speaker,
                             date: entry.createdAt,
                             markdown: entry.content

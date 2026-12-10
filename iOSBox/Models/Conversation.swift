@@ -115,6 +115,10 @@ final class Conversation {
     @Transient private var cachedArenaDecoded: [ResolvedModelTarget]?
     @Transient private var linearSummarySourceCount: Int?
     @Transient private var appendedSummaryReplyID: UUID?
+    @Transient private(set) var toolAuthorizationEpoch: UInt64 = 0
+    @Transient private(set) var fallbackAuthorizationEpoch: UInt64 = 0
+    @Transient private(set) var nativeSearchAuthorizationEpoch: UInt64 = 0
+    @Transient private(set) var memoryAuthorizationEpoch: UInt64 = 0
 
     /// Localized placeholder title; replaced by the first message once the user sends one.
     static var defaultTitle: String { String(localized: "新对话") }
@@ -192,6 +196,20 @@ final class Conversation {
     var assistanceSettings: AssistanceSettings {
         get { storedSettings.settings }
         set {
+            let old = storedSettings.settings
+            if old.enableAgentTools && !newValue.enableAgentTools {
+                toolAuthorizationEpoch &+= 1
+            }
+            if old.fallbackEnabled != newValue.fallbackEnabled || old.fallbackTargets != newValue.fallbackTargets
+                || old.fallbackOnExtendedErrors != newValue.fallbackOnExtendedErrors {
+                fallbackAuthorizationEpoch &+= 1
+            }
+            if old.enableNativeGrounding != newValue.enableNativeGrounding {
+                nativeSearchAuthorizationEpoch &+= 1
+            }
+            if old.usePersonalMemory != newValue.usePersonalMemory || old.scopedMemoryIDs != newValue.scopedMemoryIDs {
+                memoryAuthorizationEpoch &+= 1
+            }
             storedSettings.settings = newValue
             updateMode(using: newValue)
         }

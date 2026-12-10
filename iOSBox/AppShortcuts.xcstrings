@@ -293,6 +293,51 @@
         }
       }
     },
+    "用 ${applicationName} 运行任务组": {
+      "extractionState": "extracted_with_value",
+      "localizations": {
+        "en": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "Run a task group with ${applicationName}"
+            ]
+          }
+        },
+        "en-US": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "Run a task group with ${applicationName}"
+            ]
+          }
+        },
+        "ja": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "${applicationName} でタスクグループを実行"
+            ]
+          }
+        },
+        "zh-Hans": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "用 ${applicationName} 运行任务组"
+            ]
+          }
+        },
+        "zh-Hant": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "用 ${applicationName} 執行任務群組"
+            ]
+          }
+        }
+      }
+    },
     "用 ${applicationName} 运行技能": {
       "extractionState": "extracted_with_value",
       "localizations": {

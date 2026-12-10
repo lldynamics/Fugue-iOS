@@ -50,9 +50,14 @@ final class AppLockController {
     private(set) var isLocked = false {
         didSet {
             if isLocked && !oldValue {
+                lockGeneration &+= 1
+                NotificationCenter.default.post(name: .iosBoxMCPAuthorizationChanged, object: nil)
+                NotificationCenter.default.post(name: .iosBoxS3AuthorizationChanged, object: nil)
+                NotificationCenter.default.post(name: .iosBoxWebDAVAuthorizationChanged, object: nil)
                 SystemEntryLocation.invalidateAuthorization()
                 KeychainService.shared.clearCache()
                 LiveVoiceRegistry.shared.stopAllForPrivacyLock()
+                AudioRecorderService.pauseAllForPrivacyLock()
                 SpeechService.shared.stopDictationIfActive()
                 SpeechService.shared.stopSpeaking()
                 CoachSpeechRuntime.shared.stopRecording()
@@ -60,11 +65,13 @@ final class AppLockController {
             }
         }
     }
+    private(set) var lockGeneration: UInt64 = 0
     private(set) var isAuthenticating = false
     private(set) var isPrivacyShieldVisible = false
     var lastError: String?
 
     @ObservationIgnored private var backgroundedAt: Date?
+    @ObservationIgnored private var lockDeadlineTask: Task<Void, Never>?
     @ObservationIgnored private var didCancelCurrentLock = false
     @ObservationIgnored private var suppressNextInactiveShield = false
     @ObservationIgnored private var suppressResetTask: Task<Void, Never>?
@@ -179,14 +186,23 @@ final class AppLockController {
 
         case .background:
             if preferences.appLockEnabled {
+                AudioRecorderService.pauseAllForPrivacyLock()
                 KeychainService.shared.clearCache()
                 if backgroundedAt == nil && !isLocked {
                     backgroundedAt = now
                 }
                 if let backgroundedAt, !isLocked {
-                    SystemEntryLocation.setAuthorizationDeadline(
-                        backgroundedAt.addingTimeInterval(TimeInterval(preferences.appLockGracePeriod.rawValue))
-                    )
+                    let deadline = backgroundedAt.addingTimeInterval(TimeInterval(preferences.appLockGracePeriod.rawValue))
+                    SystemEntryLocation.setAuthorizationDeadline(deadline)
+                    lockDeadlineTask?.cancel()
+                    let delay = deadline.timeIntervalSince(now)
+                    if delay > 0 {
+                        lockDeadlineTask = Task { @MainActor [weak self] in
+                            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                            guard let self, self.backgroundedAt == backgroundedAt else { return }
+                            _ = self.evaluatePendingLockIfNeeded(preferences: preferences)
+                        }
+                    }
                 }
                 if preferences.appLockGracePeriod.rawValue <= 0 {
                     isLocked = true
@@ -198,6 +214,8 @@ final class AppLockController {
             }
 
         case .active:
+            lockDeadlineTask?.cancel()
+            lockDeadlineTask = nil
             if preferences.appLockEnabled {
                 if evaluatePendingLockIfNeeded(preferences: preferences, now: now) {
                     if autoAuthenticate && !isAuthenticating && !didCancelCurrentLock {

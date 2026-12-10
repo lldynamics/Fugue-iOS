@@ -30,6 +30,8 @@ public struct MCPServerConfig: Codable, Hashable, Identifiable, Sendable {
     public var customHeaders: [CustomHeader]
     public var discoveredTools: [MCPDiscoveredTool]
     public var lastSyncedAt: Date?
+    /// Local denials persist even while a server temporarily omits a tool.
+    public var disabledToolNames: [String]?
 
     public init(
         id: UUID = UUID(),
@@ -39,7 +41,8 @@ public struct MCPServerConfig: Codable, Hashable, Identifiable, Sendable {
         requireApprovalPerCall: Bool = true,
         customHeaders: [CustomHeader] = [],
         discoveredTools: [MCPDiscoveredTool] = [],
-        lastSyncedAt: Date? = nil
+        lastSyncedAt: Date? = nil,
+        disabledToolNames: [String]? = nil
     ) {
         self.id = id
         self.name = name
@@ -49,6 +52,7 @@ public struct MCPServerConfig: Codable, Hashable, Identifiable, Sendable {
         self.customHeaders = customHeaders
         self.discoveredTools = discoveredTools
         self.lastSyncedAt = lastSyncedAt
+        self.disabledToolNames = disabledToolNames
     }
 
     public var keychainAccount: String {
@@ -96,9 +100,9 @@ public enum RemoteMCPError: LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .invalidEndpoint:
-            return String(localized: "MCP 服务地址无效，请输入完整的 HTTPS 地址（或局域网 HTTP 地址）。")
+            return String(localized: "MCP 服务地址无效，请输入完整的 HTTPS 地址（本机回环地址可使用 HTTP）。")
         case .insecurePublicHTTP:
-            return String(localized: "出于凭据安全，公网 MCP 服务必须使用 HTTPS。")
+            return String(localized: "出于凭据安全，非本机 MCP 服务必须使用 HTTPS。")
         case .httpError(let code, let detail):
             if let detail, !detail.isEmpty {
                 return String(localized: "MCP 服务返回错误（HTTP \(code)）：\(detail)")
@@ -122,6 +126,16 @@ public enum RemoteMCPClient {
     public static let maximumResponseBytes = 2 * 1024 * 1024
     public static let maximumToolOutputCharacters = 16_000
     public static let maximumToolsPerServer = 64
+
+    public static func isSafeToolName(_ name: String) -> Bool {
+        guard !name.isEmpty, name.utf8.count <= 128,
+              name == name.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
+        return !name.unicodeScalars.contains { scalar in
+            CharacterSet.controlCharacters.contains(scalar) || CharacterSet.newlines.contains(scalar)
+                || scalar.value == 0x061C || scalar.value == 0x200E || scalar.value == 0x200F
+                || (0x202A...0x202E).contains(scalar.value) || (0x2066...0x2069).contains(scalar.value)
+        }
+    }
 
     private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
@@ -149,7 +163,7 @@ public enum RemoteMCPClient {
             return url
         }
         if scheme == "http" {
-            guard NetworkLocation.isLocalOrPrivate(baseURL: trimmed) else {
+            guard !NetworkLocation.isInsecureServiceURL(trimmed) else {
                 throw RemoteMCPError.insecurePublicHTTP
             }
             return url
@@ -210,6 +224,19 @@ public enum RemoteMCPClient {
         return (responseSessionID, serverInfo)
     }
 
+    public static func terminateSession(
+        endpoint: URL, bearerToken: String?, customHeaders: [CustomHeader], sessionID: String, session: URLSession?
+    ) async {
+        guard var request = try? makeURLRequest(endpoint: endpoint, body: [:], bearerToken: bearerToken,
+                                                customHeaders: customHeaders, sessionID: sessionID) else { return }
+        request.httpMethod = "DELETE"
+        request.httpBody = nil
+        request.timeoutInterval = 2
+        // A server may not implement session termination (405).
+        _ = try? await BoundedHTTPDataReader.data(for: request, session: session ?? Self.session,
+                                                  maxBytes: 4096, errorMaxBytes: 0, redirectPolicy: .disallow)
+    }
+
     public static func listTools(
         endpoint: URL,
         bearerToken: String? = nil,
@@ -248,8 +275,8 @@ public enum RemoteMCPClient {
             }
             for item in rawTools {
                 guard collected.count < maximumToolsPerServer else { break }
-                guard let name = (item["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      !name.isEmpty, name.utf8.count <= 128 else { continue }
+                guard let rawName = item["name"] as? String, isSafeToolName(rawName) else { continue }
+                let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
                 let desc = String((item["description"] as? String ?? name).trimmingCharacters(in: .whitespacesAndNewlines).prefix(1_000))
                 let schemaObj = (item["inputSchema"] as? [String: Any]) ?? ["type": "object", "properties": [String: Any]()]
                 let schemaData = (try? JSONSerialization.data(withJSONObject: schemaObj, options: [.sortedKeys])) ?? Data(#"{"type":"object","properties":{}}"#.utf8)
@@ -383,9 +410,9 @@ public enum RemoteMCPClient {
             if let strID = obj["id"] as? String, strID == expectedID { return true }
             if let intID = obj["id"] as? Int, String(intID) == expectedID { return true }
             return false
-        } ?? objects.last(where: { $0["result"] != nil || $0["error"] != nil })
+        }
 
-        guard let response = matched else {
+        guard let response = matched, response["result"] != nil || response["error"] != nil else {
             throw RemoteMCPError.invalidResponse
         }
         if let errorObj = response["error"] as? [String: Any] {
@@ -492,31 +519,55 @@ public enum RemoteMCPClient {
             customHeaders: customHeaders,
             sessionID: sessionID
         )
-        let data: Data
-        let http: HTTPURLResponse
-        do {
-            (data, http) = try await BoundedHTTPDataReader.data(
-                for: request,
-                session: session ?? Self.session,
-                maxBytes: maximumResponseBytes,
-                errorMaxBytes: 4096,
-                truncateErrorBody: true,
-                redirectPolicy: .disallow
-            )
-        } catch BoundedHTTPDataError.payloadTooLarge {
-            throw RemoteMCPError.payloadTooLarge
-        } catch BoundedHTTPDataError.nonHTTPResponse {
-            throw RemoteMCPError.invalidResponse
-        }
-        let nextSessionID = http.value(forHTTPHeaderField: "Mcp-Session-Id")
+        let (bytes, response) = try await (session ?? Self.session).bytes(for: request, delegate: BoundedHTTPRedirectDelegate.disallow)
+        defer { bytes.task.cancel() }
+        guard let http = response as? HTTPURLResponse else { throw RemoteMCPError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {
+            var data = Data()
+            for try await byte in bytes {
+                data.append(byte)
+                if data.count == 4_096 { break }
+            }
             let detail = EndpointRedactor.redactSecrets(
                 in: String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             )
             throw RemoteMCPError.httpError(http.statusCode, detail.isEmpty ? nil : String(detail.prefix(200)))
         }
+        let nextSessionID = http.value(forHTTPHeaderField: "Mcp-Session-Id")
         let contentType = http.value(forHTTPHeaderField: "Content-Type") ?? "application/json"
-        let parsed = try parseJSONRPCResponse(data: data, contentType: contentType, expectedID: expectedID)
-        return (parsed, nextSessionID)
+        let isSSE = contentType.lowercased().contains("text/event-stream")
+        guard isSSE || http.expectedContentLength <= Int64(maximumResponseBytes) else { throw RemoteMCPError.payloadTooLarge }
+
+        var data = Data()
+        var totalBytes = 0
+        var previousWasCR = false
+        var lineIsEmpty = true
+        for try await byte in bytes {
+            totalBytes += 1
+            guard totalBytes <= maximumResponseBytes else { throw RemoteMCPError.payloadTooLarge }
+            if isSSE {
+                if previousWasCR && byte == 10 { previousWasCR = false; continue }
+                previousWasCR = byte == 13
+                if previousWasCR || byte == 10 {
+                    if lineIsEmpty {
+                        if !data.isEmpty {
+                            do {
+                                return (try parseJSONRPCResponse(data: data, contentType: contentType, expectedID: expectedID), nextSessionID)
+                            } catch RemoteMCPError.invalidResponse {
+                                // Progress notifications and replies to other requests are not ours.
+                                data.removeAll(keepingCapacity: true)
+                            }
+                        }
+                    } else {
+                        data.append(10)
+                        lineIsEmpty = true
+                    }
+                    continue
+                }
+                lineIsEmpty = false
+            }
+            data.append(byte)
+        }
+        return (try parseJSONRPCResponse(data: data, contentType: contentType, expectedID: expectedID), nextSessionID)
     }
 }

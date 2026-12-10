@@ -201,7 +201,7 @@ extension MessageRowView {
                     }
                 }
             }
-            .presentationDetents(usesPhoneWorkspace ? [.medium, .large] : [.large])
+            .presentationDetents(horizontalSizeClass == .regular ? [.large] : [.medium, .large])
         }
         .sheet(isPresented: $showTextSelectionSheet) {
             TextSelectionSheet(text: message.content)

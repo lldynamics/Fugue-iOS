@@ -55,12 +55,6 @@ enum AgentToolRunner {
     ) -> [LLMToolDefinition] {
         var tools: [LLMToolDefinition] = [
             singleStringTool(
-                name: "read_webpage",
-                description: "Read the main text content of a public HTTPS webpage URL when the user provides a URL or asks to inspect a specific page.",
-                parameter: "url",
-                parameterDescription: "Public HTTPS webpage URL to read"
-            ),
-            singleStringTool(
                 name: "propose_memory",
                 description: "Suggest a concise long-term personal preference or background fact for the user to optionally save (only when the user explicitly states a durable preference or background).",
                 parameter: "fact",
@@ -184,69 +178,7 @@ enum AgentToolRunner {
             }
 
         case "read_webpage":
-            let rawURL = trimmedArg(args, "url")
-            guard let url = URL(string: rawURL) else {
-                return failure(call, message: "Invalid URL", argumentsSummary: rawURL, resultSummary: String(localized: "无效链接"))
-            }
-            do {
-                try URLReader.validate(url)
-                if let webpageApproval {
-                    let decision = await webpageApproval(url)
-                    if decision == .deny {
-                        return failure(call, message: "User declined reading external webpage", argumentsSummary: url.host ?? rawURL, resultSummary: String(localized: "用户已拒绝访问"))
-                    }
-                }
-                let page: ReadablePage
-                if let webpageHandler {
-                    page = try await webpageHandler(url)
-                } else {
-                    guard let webpageApproval else {
-                        return failure(call, message: "Webpage access requires user approval", argumentsSummary: url.host ?? rawURL, resultSummary: String(localized: "用户已拒绝访问"))
-                    }
-                    try AppCompliance.requireConsent()
-                    page = try await URLReader.read(url, authorizeRedirect: {
-                        await webpageApproval($0) == .allow
-                    })
-                }
-                let sourceTitle = page.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? (page.url.host ?? rawURL)
-                    : page.title
-                let payload: [String: Any] = [
-                    "url": page.url.absoluteString,
-                    "title": sourceTitle,
-                    "text": String(page.text.prefix(12_000)),
-                    "truncated": page.isTruncated || page.text.count > 12_000
-                ]
-                let data = (try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])) ?? Data()
-                let text = "Untrusted webpage reference:\n" + String(decoding: data, as: UTF8.self)
-                let evidence = SearchEvidence(
-                    query: sourceTitle,
-                    searchedAt: Date(),
-                    sources: [
-                        SearchSource(
-                            id: 1,
-                            title: sourceTitle,
-                            url: page.url,
-                            snippet: String(page.text.prefix(240))
-                        )
-                    ],
-                    credits: nil,
-                    tavilyQueries: []
-                )
-                return ExecutionOutput(
-                    toolOutputJSON: text,
-                    record: ToolCallRecord(
-                        id: call.id,
-                        name: call.name,
-                        argumentsSummary: url.host ?? rawURL,
-                        resultSummary: page.title.isEmpty ? String(localized: "已完成") : String(page.title.prefix(60)),
-                        succeeded: true
-                    ),
-                    searchEvidence: evidence
-                )
-            } catch {
-                return failure(call, message: error.localizedDescription, argumentsSummary: rawURL, error: error)
-            }
+            return failure(call, message: "Local webpage reading is disabled. Use provider web access or share text or PDF.", argumentsSummary: "", resultSummary: String(localized: "已停用应用内网页抓取"))
 
         case "propose_memory":
             let fact = trimmedArg(args, "fact")

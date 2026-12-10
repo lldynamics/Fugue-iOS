@@ -3,13 +3,13 @@ import XCTest
 @testable import iOSBox
 
 private final class PhaseBMockURLProtocol: URLProtocol {
-    nonisolated(unsafe) static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
+    static let handler = MockHTTPHandler()
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        guard let handler = Self.handler else {
+        guard let handler = Self.handler.value else {
             client?.urlProtocol(self, didFailWithError: URLError(.unknown))
             return
         }
@@ -43,10 +43,9 @@ private final class PhaseBMockURLProtocol: URLProtocol {
 final class PhaseBFeatureUpgradesTests: XCTestCase {
     private var containers: [ModelContainer] = []
 
-    override func tearDown() {
-        PhaseBMockURLProtocol.handler = nil
+    override func tearDown() async throws {
+        PhaseBMockURLProtocol.handler.value = nil
         containers.removeAll()
-        super.tearDown()
     }
 
     private func makeMockSession() -> URLSession {
@@ -296,7 +295,7 @@ final class PhaseBFeatureUpgradesTests: XCTestCase {
         let cache = GatewayCapabilityCache(defaults: nil)
         let router = APIKeyPoolRouter()
         let qwenCounter = Counter()
-        PhaseBMockURLProtocol.handler = { req in
+        PhaseBMockURLProtocol.handler.value = { req in
             _ = qwenCounter.bump()
             XCTAssertEqual(req.value(forHTTPHeaderField: "Authorization"), "Bearer sk-qwen")
             let obj = (try? JSONSerialization.jsonObject(with: req.httpBody ?? Data()) as? [String: Any]) ?? [:]
@@ -325,7 +324,7 @@ final class PhaseBFeatureUpgradesTests: XCTestCase {
 
         // 7. Relay rejecting `reasoning_effort` & `max_completion_tokens` on o3 auto-degrades to `max_tokens`
         let o3Counter = Counter()
-        PhaseBMockURLProtocol.handler = { req in
+        PhaseBMockURLProtocol.handler.value = { req in
             _ = o3Counter.bump()
             let obj = (try? JSONSerialization.jsonObject(with: req.httpBody ?? Data()) as? [String: Any]) ?? [:]
             if obj["reasoning_effort"] != nil {
@@ -356,7 +355,7 @@ final class PhaseBFeatureUpgradesTests: XCTestCase {
 
         // 8. Generic 400 ("Extra inputs are not permitted") strips `stream_options` and succeeds
         let genericCounter = Counter()
-        PhaseBMockURLProtocol.handler = { req in
+        PhaseBMockURLProtocol.handler.value = { req in
             _ = genericCounter.bump()
             let obj = (try? JSONSerialization.jsonObject(with: req.httpBody ?? Data()) as? [String: Any]) ?? [:]
             if obj["stream_options"] != nil {
@@ -383,7 +382,7 @@ final class PhaseBFeatureUpgradesTests: XCTestCase {
 
         // 9. Unrecoverable 400 ("Model Not Exist") fails fast on attempt 1
         let badCounter = Counter()
-        PhaseBMockURLProtocol.handler = { req in
+        PhaseBMockURLProtocol.handler.value = { req in
             _ = badCounter.bump()
             return (HTTPURLResponse(url: req.url!, statusCode: 400, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, Data(#"{"error":{"message":"Model Not Exist"}}"#.utf8))
         }
@@ -407,7 +406,7 @@ final class PhaseBFeatureUpgradesTests: XCTestCase {
 
         // 10. Gemini array-wrapped HTTP 400 for unsupported thinking auto-degrades & succeeds
         let gemCounter = Counter()
-        PhaseBMockURLProtocol.handler = { req in
+        PhaseBMockURLProtocol.handler.value = { req in
             _ = gemCounter.bump()
             let obj = (try? JSONSerialization.jsonObject(with: req.httpBody ?? Data()) as? [String: Any]) ?? [:]
             let genCfg = obj["generationConfig"] as? [String: Any]
@@ -435,7 +434,7 @@ final class PhaseBFeatureUpgradesTests: XCTestCase {
 
         // 11. Anthropic HTTP 400 for unsupported thinking auto-degrades & succeeds
         let claudeCounter = Counter()
-        PhaseBMockURLProtocol.handler = { req in
+        PhaseBMockURLProtocol.handler.value = { req in
             _ = claudeCounter.bump()
             let obj = (try? JSONSerialization.jsonObject(with: req.httpBody ?? Data()) as? [String: Any]) ?? [:]
             if obj["thinking"] != nil {
@@ -469,7 +468,7 @@ final class PhaseBFeatureUpgradesTests: XCTestCase {
 
         // 12. OpenAI Responses unverified org summary 400 strips only `summary` and keeps `effort`
         let respCounter = Counter()
-        PhaseBMockURLProtocol.handler = { req in
+        PhaseBMockURLProtocol.handler.value = { req in
             _ = respCounter.bump()
             let obj = (try? JSONSerialization.jsonObject(with: req.httpBody ?? Data()) as? [String: Any]) ?? [:]
             let reasoning = obj["reasoning"] as? [String: Any]

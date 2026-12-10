@@ -105,7 +105,7 @@ final class TurnExecutionCoordinator {
         context: ModelContext,
         automaticAIPlan: AutomaticAIRecipientPlan? = nil
     ) {
-        guard !sessionStore.isGenerating(in: conversation.id),
+        guard !sessionStore.isGenerating(in: conversation.id), !mutator.hasUnsavedTurn(in: conversation.id),
               PersistenceController.canCommitUserData(in: context) else { return }
         let requested = overrideTarget ?? SendTargetPlanner.replyTarget(assistantMessage, in: conversation, providers: providers)
         guard let requested, let resolvedTarget = AssistancePolicy.resolve(requested, providers: providers) else { return }
@@ -234,6 +234,9 @@ final class TurnExecutionCoordinator {
             preferEnglishGroup: preferEnglishGroup,
             speechIntent: prevMeta.groupSpeechIntent,
             baseSystemPrompt: memoryInfo.systemPrompt,
+            memoryCount: memoryInfo.count,
+            omitMemory: prevMeta.omittedMemory,
+            selectedMemoryIDs: prevMeta.selectedMemoryIDs,
             topic: topic,
             tools: toolsToAttach,
             kind: .regeneration,
@@ -255,7 +258,7 @@ final class TurnExecutionCoordinator {
         context: ModelContext,
         automaticAIPlan: AutomaticAIRecipientPlan? = nil
     ) {
-        guard !sessionStore.isGenerating(in: conversation.id),
+        guard !sessionStore.isGenerating(in: conversation.id), !mutator.hasUnsavedTurn(in: conversation.id),
               PersistenceController.canCommitUserData(in: context),
               !assistantMessage.isStreaming,
               !assistantMessage.content.isEmpty else {
@@ -354,6 +357,9 @@ final class TurnExecutionCoordinator {
             preferEnglishGroup: preferEnglishGroup,
             speechIntent: prevMeta.groupSpeechIntent,
             baseSystemPrompt: memoryInfo.systemPrompt,
+            memoryCount: memoryInfo.count,
+            omitMemory: isJudge || prevMeta.omittedMemory,
+            selectedMemoryIDs: prevMeta.selectedMemoryIDs,
             topic: topic,
             tools: [],
             kind: .continuation,
@@ -390,6 +396,9 @@ final class TurnExecutionCoordinator {
         preferEnglishGroup: Bool,
         speechIntent: GroupSpeechIntent?,
         baseSystemPrompt: String,
+        memoryCount: Int,
+        omitMemory: Bool,
+        selectedMemoryIDs: Set<UUID>?,
         topic: String,
         tools: [LLMToolDefinition],
         kind: RequestKind,
@@ -433,7 +442,7 @@ final class TurnExecutionCoordinator {
             providers: providers,
             requiresVision: requiresVision
         )
-        let slot = StreamSlot(
+        var slot = StreamSlot(
             message: message,
             candidates: [resolvedTarget] + backups,
             kind: kind,
@@ -450,6 +459,8 @@ final class TurnExecutionCoordinator {
                 )
             }
         )
+        slot.validateMemory = PromptAssembler.memoryValidator(conversation: conversation, omitMemory: omitMemory,
+            selectedIDs: selectedMemoryIDs, topic: topic, expected: (baseSystemPrompt, memoryCount), context: context)
         slotRunner.launchStreamingTasks(
             slots: [slot],
             historySnapshot: historySnapshot,
@@ -495,7 +506,7 @@ final class TurnExecutionCoordinator {
         var validatedSearchQuery: String?
         if let rawSearch = options.searchQuery {
             let sq = rawSearch.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !sq.isEmpty, sq.count <= TavilySearchClient.maximumQueryCharacters else {
+            guard TavilySearchClient.validManualQuery(sq) else {
                 return .invalidSearch
             }
             validatedSearchQuery = sq
@@ -591,7 +602,7 @@ final class TurnExecutionCoordinator {
             replyMsg.conversation = conversation
             conversation.messages.append(replyMsg)
             context.insert(replyMsg)
-            slots.append(StreamSlot(
+            var slot = StreamSlot(
                 message: replyMsg,
                 candidates: candidateChain,
                 kind: kind,
@@ -603,7 +614,10 @@ final class TurnExecutionCoordinator {
                 },
                 userProvidedURLs: kind == .answer && original == nil
                     ? AgentToolRunner.extractUserProvidedURLs(from: [trimmed]) : []
-            ))
+            )
+            slot.validateMemory = PromptAssembler.memoryValidator(conversation: conversation, omitMemory: options.omitMemory,
+                selectedIDs: options.selectedMemoryIDs, topic: trimmed, expected: memoryInfo, context: context)
+            slots.append(slot)
         }
 
         if turn.shouldUseTree, let firstReply = slots.first?.message {
@@ -636,7 +650,9 @@ final class TurnExecutionCoordinator {
             context: context,
             expectedTitleForAutoGenerate: shouldAutoTitle ? titleSnapshotForAutoGen : nil,
             appendedReply: incrementalAppend ? slots[0].message : nil,
-            automaticAIPlan: options.automaticAIPlan
+            automaticAIPlan: options.automaticAIPlan,
+            approvedSearchDestination: options.approvedSearchDestination,
+            searchDestinationWasReviewed: options.searchDestinationWasReviewed
         )
         return .sent
     }

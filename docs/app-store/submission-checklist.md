@@ -4,6 +4,20 @@
 
 ---
 
+## 0. Release 归档前的公开联系信息
+
+在 iOSBox 的 Release 构建设置中填入已确认的公开隐私政策 HTTPS 地址（`IOSBOX_PRIVACY_URL`）和真实对外支持邮箱（`IOSBOX_SUPPORT_EMAIL`）。不要用个人私密联系信息、草稿、示例值或临时地址代替。发行环境提供正式值，仓库保留注入入口。
+
+Release 的 Archive/Install 阶段会离线检查这两项是否缺失、格式是否合理、是否为已知占位值，以及它们是否映射进主应用的 Info.plist。未填写会中止归档并指出对应设置；不影响 Debug 或普通本地试跑。可在导出同名环境变量后先运行 `/usr/bin/python3 -B scripts/validate_release_metadata.py`。
+
+此检查不会访问网站、发送邮件或修改 App Store Connect；提审前仍须人工确认链接内容已公开、支持地址确实有人接收，并核对商店里的独立支持网址。
+
+### 后续版本的 ChatGPT 登录复核
+
+首版已提交审核，保留现有 ChatGPT 登录。后续版本提审时，由发布方复核发行方式是否符合 OpenAI 对开源应用动态注册的适用条件、授权范围和回调要求，并用审核用账号验证登录、双重认证切换、返回应用、断开和重新授权。[OpenAI Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source)
+
+按发行地区和实际入口核对账户管理外链、数字服务与第三方授权，准备可供审核员使用的测试路径及必要的授权说明。相关条款包括 2.1、3.1.1 和 5.2.2。[Apple App Review Guidelines](https://developer.apple.com/app-store/review/guidelines/)
+
 ## 1. App Review 专用测试 API 凭据准备（防 Guideline 2.1 拒审）
 
 夜奔（Fugue）是纯客户端 BYOK 应用，安装包内不内置开发者密钥。为确保审核员无需自备 API Key 即可在 10 秒内验证全部联网能力，提审前需准备一组**独立、限额、可随时吊销**的测试凭据：

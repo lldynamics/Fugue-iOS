@@ -142,6 +142,13 @@ final class TokenSavingsTests: XCTestCase {
         messages[5].content = String(repeating: "甲", count: 4_000)
         messages[6].content = String(repeating: "乙", count: 4_000)
         XCTAssertEqual(PromptHistoryWindow.messages(messages, limit: 4).map(\.id), messages.suffix(2).map(\.id))
+        XCTAssertEqual(PromptHistoryWindow.messages(messages, limit: 0).map(\.id), messages.suffix(2).map(\.id))
+        messages[5].content = "short"
+        messages[6].content = "read"
+        messages[6].attachments = [.init(kind: .document, fileName: "fixture", mimeType: "text/plain",
+                                         extractedText: String(repeating: "甲", count: 4_000), byteSize: 12_000)]
+        XCTAssertEqual(PromptHistoryWindow.messages(messages, limit: 0).map(\.id), messages.suffix(2).map(\.id))
+        p.historyTextBudget = 0
         XCTAssertEqual(PromptHistoryWindow.messages(messages, limit: 0).count, 8)
     }
 

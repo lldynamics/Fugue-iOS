@@ -12,7 +12,7 @@ struct KnowledgeSearchSettingsView: View {
     @State private var statusIsError = false
 
     private var embeddingProviders: [ProviderConfig] {
-        providers.filter { $0.isEnabled && $0.protocolType != .anthropic }
+        providers.filter { $0.isEnabled && !$0.usesChatGPTPlan && $0.protocolType != .anthropic }
     }
 
     var body: some View {

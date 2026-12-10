@@ -54,8 +54,13 @@ struct TaskModel: Identifiable {
     func run(_ instruction: String, input: String, attachments: [MessageAttachment] = [],
              tools: [LLMToolDefinition] = [], schema: String? = nil, image: Bool = false,
              limit: Int = 2048, enablePromptCaching: Bool = false,
-             conversationID: UUID = UUID(), kind: RequestKind = .modelTask) async throws -> ModelTaskOutput {
-        let check = recipientCheck
+             conversationID: UUID = UUID(), kind: RequestKind = .modelTask,
+             authorization: (@MainActor @Sendable () throws -> Void)? = nil,
+             onOutputSize: ((Int) -> Void)? = nil) async throws -> ModelTaskOutput {
+        let check: @MainActor @Sendable () throws -> Void = { [recipientCheck] in
+            try recipientCheck()
+            try authorization?()
+        }
         try check()
         try AppCompliance.requireConsent()
         guard let context = provider.modelContext else { throw LLMError.unavailableModel }
@@ -67,6 +72,7 @@ struct TaskModel: Identifiable {
             enablePromptCaching: enablePromptCaching, idleTimeoutSeconds: provider.customIdleTimeout, tools: tools)
         request.outputSchema = schema
         request.wantsImage = image
+        request.chatGPTPlanToken = provider.planToken
         request.validateBeforeSending = check
         var record = RequestRecord(target: provider.makeTarget(for: spec), spec: spec, conversationID: conversationID, messageID: UUID(), kind: kind)
         context.insert(record)
@@ -90,6 +96,7 @@ struct TaskModel: Identifiable {
                         throw LLMError.interruptedStream
                     }
                     output.text += text
+                    onOutputSize?(output.text.utf8.count)
                 case .toolCall(let call):
                     guard !tools.isEmpty,
                           tools.contains(where: { $0.name == call.name }),
@@ -112,7 +119,7 @@ struct TaskModel: Identifiable {
             guard !output.text.isEmpty || !output.calls.isEmpty || !output.images.isEmpty else { throw LLMError.emptyResponse }
             record.finish(.succeeded, elapsedMs: elapsed())
             try context.save()
-            if let cost = record.estimatedCost, let currency = record.currency { output.cost = RequestLedger.costText(cost, currency: currency) }
+            if let cost = record.estimatedCost, let currency = record.chargeCurrency { output.cost = RequestLedger.costText(cost, currency: currency) }
             return output
         } catch {
             if case let LLMError.httpError(code, _) = error {

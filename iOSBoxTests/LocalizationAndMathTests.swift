@@ -136,6 +136,27 @@ final class LocalizationTests: XCTestCase {
         }
     }
 
+    func testFeatureTablesShipTheSameKeysInEveryLanguage() throws {
+        let tables = ["ChatGPTConnection", "MCPApproval", "TurnSaveStatus"]
+        for table in tables {
+            var sourceKeys: Set<String>?
+            for lang in ["zh-Hans", "en", "en-US", "zh-Hant", "ja"] {
+                let langBundle = try bundle(for: lang)
+                let url = try XCTUnwrap(langBundle.url(forResource: table, withExtension: "strings"))
+                let data = try Data(contentsOf: url)
+                let plist = try PropertyListSerialization.propertyList(from: data, format: nil)
+                let strings = try XCTUnwrap(plist as? [String: String])
+                XCTAssertFalse(strings.isEmpty)
+                XCTAssertTrue(strings.values.allSatisfy { !$0.isEmpty })
+                if let sourceKeys {
+                    XCTAssertEqual(Set(strings.keys), sourceKeys, "\(table) keys in \(lang)")
+                } else {
+                    sourceKeys = Set(strings.keys)
+                }
+            }
+        }
+    }
+
     func testEnglishAppShortcutsPhrasesAreTranslatedAndChineseFree() throws {
         let chinese = try NSRegularExpression(pattern: "[\\u4e00-\\u9fff]")
         for lang in expectedLanguages {

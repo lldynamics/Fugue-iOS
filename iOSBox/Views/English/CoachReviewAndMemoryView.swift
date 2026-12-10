@@ -188,7 +188,7 @@ struct CoachReviewAndMemoryView: View {
                         }
                     }
                     Text(card.expression)
-                        .font(.system(size: 16, weight: .bold, design: .serif))
+                        .font(.system(.body, design: .serif, weight: .bold))
                         .foregroundStyle(.primary)
                 }
                 Spacer()
@@ -334,7 +334,7 @@ struct CoachReviewAndMemoryView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
                                 Text(item.word)
-                                    .font(.system(size: 16, weight: .bold, design: .serif))
+                                    .font(.system(.body, design: .serif, weight: .bold))
                                     .foregroundStyle(.primary)
                                 DSBadge(text: String(localized: "偏差 \(item.missCount) 次"), style: .accent(.vermilion))
                             }
@@ -390,7 +390,7 @@ struct CoachReviewAndMemoryView: View {
                             .font(.caption)
                             .foregroundStyle(DS.Surface.inkSecondary)
                         Text("地道：\(spot.nativeFix)")
-                            .font(.system(size: 14, weight: .semibold, design: .serif))
+                            .font(.system(.subheadline, design: .serif, weight: .semibold))
                             .foregroundStyle(DS.AccentTheme.teal.readableText)
                     }
                     .padding(10)

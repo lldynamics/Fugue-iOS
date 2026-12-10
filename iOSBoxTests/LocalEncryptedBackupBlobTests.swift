@@ -27,6 +27,40 @@ final class LocalEncryptedBackupBlobTests: XCTestCase {
         XCTAssertTrue(FugueV2LocalBackupBlob.usesScratchFile(byteCount: large, availableBytes: 2 * large))
     }
 
+    func testPreparedBlobPublishesVerifiedCopyAfterSourceChanges() throws {
+        let staging = CASBlobStore(rootDirectory: root.appendingPathComponent("staged"))
+        let destination = CASBlobStore(rootDirectory: root.appendingPathComponent("destination"))
+        let bytes = Data("original payload".utf8)
+        let digest = try staging.storeData(bytes)
+        let prepared = try staging.prepareBlob(forDigest: digest)
+        let file = try staging.fileURL(forDigest: digest)
+        try Data("changed payload".utf8).write(to: file)
+        XCTAssertThrowsError(try staging.prepareBlob(forDigest: digest))
+        XCTAssertFalse(destination.contains(digest: digest))
+        try destination.publish(prepared)
+        XCTAssertEqual(destination.loadData(forDigest: digest), bytes)
+    }
+
+    func testOriginalPDFDigestCacheRevalidatesChangedSourceAndBlob() throws {
+        let store = BookPDFSourceStore(rootDirectory: root.appendingPathComponent("pdf"))
+        let cas = CASBlobStore(rootDirectory: root.appendingPathComponent("cas"))
+        let source = Data("pdf source bytes".utf8)
+        let id = UUID(contentOf: source)
+        try store.save(pdfData: source, for: id)
+        let digest = try store.backupDigest(for: id, in: cas)
+        XCTAssertEqual(store.cachedDigest(for: id, in: cas), digest)
+
+        let changed = Data(repeating: 0, count: source.count)
+        try changed.write(to: cas.fileURL(forDigest: digest), options: .atomic)
+        XCTAssertNil(store.cachedDigest(for: id, in: cas))
+        XCTAssertEqual(try store.backupDigest(for: id, in: cas), digest)
+        XCTAssertEqual(cas.loadData(forDigest: digest), source)
+
+        try changed.write(to: store.fileURL(for: id), options: .atomic)
+        XCTAssertNil(store.cachedDigest(for: id, in: cas))
+        XCTAssertThrowsError(try store.backupDigest(for: id, in: cas))
+    }
+
     func testLargeArchiveRemainsReadableAndFailedExportPreservesPreviousFile() throws {
         let store = CASBlobStore(rootDirectory: root.appendingPathComponent("source"))
         let raw = Data(repeating: 0x72, count: 4 * 1024 * 1024 + 1)
@@ -60,6 +94,22 @@ final class LocalEncryptedBackupBlobTests: XCTestCase {
                                                                            to: zip, casStore: store))
         XCTAssertEqual(try Data(contentsOf: zip), saved)
         XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: root.path)), ["source", "destination", "backup"])
+    }
+
+    func testPlainBackupCannotBeOpenedByPasswordProtectedReader() throws {
+        let archive = BackupArchive(formatVersion: BackupArchive.currentFormatVersion, exportedAt: .now, appVersion: "",
+                                    providers: [], presets: [], conversations: [])
+        let payload = EncryptedBackupService.FullPayload(archive: archive, providerSecrets: [], tavilyAPIKey: "private")
+        let zip = root.appendingPathComponent("plain.fuguebackup")
+        try FugueV2Packager.writeStreamingArchiveFile(fullPayload: payload, password: nil, to: zip)
+        let plain = try FugueV2Packager.readStreamingArchiveFile(at: zip, password: nil)
+        XCTAssertTrue(plain.tavilyAPIKey.isEmpty)
+        XCTAssertThrowsError(try EncryptedBackupService.decryptFile(at: zip, password: "password"))
+        var partition = try FugueV2Packager.partitionPayload(payload, isEncrypted: true)
+        partition.manifest.isEncrypted = false
+        let assembled = try FugueV2Packager.assembleFullPayload(hotData: partition.hotData, coldData: partition.coldData,
+                                                               manifest: partition.manifest)
+        XCTAssertTrue(assembled.tavilyAPIKey.isEmpty)
     }
 
     func testCancelledExportPreservesExistingBackup() async throws {

@@ -6,9 +6,8 @@ import XCTest
 final class CoreInfrastructureUpgradeTests: XCTestCase {
     private var containers: [ModelContainer] = []
 
-    override func tearDown() {
+    override func tearDown() async throws {
         containers.removeAll()
-        super.tearDown()
     }
 
     private func makeInMemoryContainer() throws -> ModelContainer {
@@ -23,20 +22,20 @@ final class CoreInfrastructureUpgradeTests: XCTestCase {
 
     // MARK: - Pillar 1: Sync Tombstones
 
-    func testSyncTombstoneStoreRecordsMergesPrunesAndRemoves() {
+    func testSyncTombstoneStoreRecordsMergesPrunesAndRemoves() throws {
         let store = SyncTombstoneStore(fileURL: nil)
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let oldDate = now.addingTimeInterval(-(SyncTombstoneStore.retentionInterval + 3600))
         let idA = UUID()
         let idB = UUID()
 
-        store.recordDeletion(kind: .conversation, id: idA, at: now.addingTimeInterval(-600))
+        try store.recordDeletion(kind: .conversation, id: idA, at: now.addingTimeInterval(-600))
         // Older timestamp must not overwrite newer deletion.
-        store.recordDeletion(kind: .conversation, id: idA, at: now.addingTimeInterval(-1200))
+        try store.recordDeletion(kind: .conversation, id: idA, at: now.addingTimeInterval(-1200))
         XCTAssertEqual(store.latestDeletion(kind: .conversation, id: idA, now: now), now.addingTimeInterval(-600))
 
         // Merging incoming newer tombstone updates timestamp; expired entries are pruned.
-        let merged = store.merge([
+        let merged = try store.merge([
             SyncTombstone(kind: .conversation, id: idA, deletedAt: now.addingTimeInterval(-100)),
             SyncTombstone(kind: .book, id: idB, deletedAt: oldDate)
         ], now: now)
@@ -44,7 +43,7 @@ final class CoreInfrastructureUpgradeTests: XCTestCase {
         XCTAssertEqual(store.latestDeletion(kind: .conversation, id: idA, now: now), now.addingTimeInterval(-100))
         XCTAssertNil(store.latestDeletion(kind: .book, id: idB, now: now))
 
-        store.removeTombstone(kind: .conversation, id: idA)
+        try store.removeTombstone(kind: .conversation, id: idA)
         XCTAssertEqual(store.count(now: now), 0)
     }
 
@@ -77,9 +76,9 @@ final class CoreInfrastructureUpgradeTests: XCTestCase {
         context.insert(preset)
         context.insert(profile)
         try context.save()
-        remoteMarks.recordDeletions(kind: .conversation, ids: [staleChat.id, revisedChat.id], at: oldDelete)
-        remoteMarks.recordDeletions(kind: .memory, ids: [staleMemory.id, revisedMemory.id], at: oldDelete)
-        remoteMarks.recordDeletions(kind: .book, ids: (0...SyncTombstoneStore.maximumEntries).map { _ in UUID() })
+        try remoteMarks.recordDeletions(kind: .conversation, ids: [staleChat.id, revisedChat.id], at: oldDelete)
+        try remoteMarks.recordDeletions(kind: .memory, ids: [staleMemory.id, revisedMemory.id], at: oldDelete)
+        try remoteMarks.recordDeletions(kind: .book, ids: (0...SyncTombstoneStore.maximumEntries).map { _ in UUID() })
         var remote = try BackupService.makeArchive(context: source.mainContext, knowledgeStore: bindings, tombstoneStore: remoteMarks)
         XCTAssertEqual(remote.tombstones?.filter { $0.kind == .conversation || $0.kind == .memory }.count, 4)
         XCTAssertEqual(remote.tombstones?.filter { $0.kind == .book }.count, SyncTombstoneStore.maximumEntries)
@@ -155,10 +154,10 @@ final class CoreInfrastructureUpgradeTests: XCTestCase {
         }
         try deviceA.mainContext.save()
 
-        tombstonesA.recordDeletion(kind: .conversation, id: convDeleteID, at: deleteTime)
-        tombstonesA.recordDeletion(kind: .conversation, id: convEditedLaterID, at: deleteTime)
-        tombstonesA.recordDeletion(kind: .memory, id: memDeleteID, at: deleteTime)
-        tombstonesA.recordDeletion(kind: .book, id: preparedBook.id, at: deleteTime)
+        try tombstonesA.recordDeletion(kind: .conversation, id: convDeleteID, at: deleteTime)
+        try tombstonesA.recordDeletion(kind: .conversation, id: convEditedLaterID, at: deleteTime)
+        try tombstonesA.recordDeletion(kind: .memory, id: memDeleteID, at: deleteTime)
+        try tombstonesA.recordDeletion(kind: .book, id: preparedBook.id, at: deleteTime)
 
         // Meanwhile Device B edited convEditedLaterID AFTER deleteTime -> newer edit must win!
         if let editedConv = try deviceB.mainContext.fetch(FetchDescriptor<Conversation>()).first(where: { $0.id == convEditedLaterID }) {

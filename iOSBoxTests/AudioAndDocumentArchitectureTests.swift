@@ -117,6 +117,43 @@ struct AudioAndDocumentArchitectureTests {
         #expect(OOXMLPackageReader.resolvePackagePath("../../etc/passwd", relativeTo: "xl/workbook.xml") == nil)
         #expect(OOXMLPackageReader.resolvePackagePath("https://evil.example/doc.xml", relativeTo: "word/document.xml") == nil)
         #expect(OOXMLPackageReader.resolvePackagePath("word\\document.xml", relativeTo: "") == nil)
+        #expect(OOXMLPackageReader.resolvePackagePath(String(repeating: "a/", count: 300) + "b", relativeTo: "") == nil)
+        #expect(OOXMLPackageReader.resolvePackagePath("word%5Cdocument.xml", relativeTo: "") == nil)
+    }
+
+    @Test("XLSX shared strings have a bounded number of entries")
+    func xlsxSharedStringEntryBudget() throws {
+        let normal = Data("<sst><si><t>A</t></si><si><t>B</t></si></sst>".utf8)
+        #expect(try XlsxManuscriptExtractor.parseSharedStrings(normal) == ["A", "B"])
+        var manyUnused = "<sst>"
+        for i in 0..<100_001 { manyUnused += "<si><t>\(i)</t></si>" }
+        manyUnused += "</sst>"
+        #expect(try XlsxManuscriptExtractor.parseSharedStrings(Data(manyUnused.utf8)).count == 100_001)
+        let tooMany = Data(("<sst>" + String(repeating: "<si><t>x</t></si>", count: 250_001) + "</sst>").utf8)
+        #expect(throws: Error.self) { _ = try XlsxManuscriptExtractor.parseSharedStrings(tooMany) }
+    }
+
+    @Test("Shared string normalization remains bounded when the cache is full")
+    func xlsxSharedStringNormalizationBudget() throws {
+        let cache = XlsxManuscriptExtractor.CleanedSharedStrings(count: 1, normalizationByteBudget: 32)
+        for index in 1...10_000 { cache.values[index] = "cached" }
+        let value = String(repeating: " ", count: 15) + "x"
+        let oneCell = "<c t='s'><v>0</v></c>"
+        let one = Data("<worksheet><row>\(oneCell)</row></worksheet>".utf8)
+        #expect(try XlsxManuscriptExtractor.parseWorksheetXML(one, sharedStrings: [value], cleanedSharedStrings: cache) == "x")
+        let two = Data("<worksheet><row>\(oneCell)\(oneCell)</row></worksheet>".utf8)
+        #expect(throws: Error.self) {
+            _ = try XlsxManuscriptExtractor.parseWorksheetXML(two, sharedStrings: [value], cleanedSharedStrings: cache)
+        }
+    }
+
+    @Test("Word XML rejects excessive structural elements before materializing output")
+    func wordXMLStructureBudget() throws {
+        let ordinary = Data("<document><p><t>Hello</t></p></document>".utf8)
+        #expect(try DocxManuscriptExtractor.parseWordXML(ordinary) == "Hello")
+        #expect(throws: Error.self) { _ = try DocxManuscriptExtractor.parseWordXML(ordinary, maxOutputBytes: 4) }
+        let excessive = Data(("<document>" + String(repeating: "<p/>", count: 100_001) + "</document>").utf8)
+        #expect(throws: Error.self) { _ = try DocxManuscriptExtractor.parseWordXML(excessive) }
     }
 
     @Test("OOXMLBoundedXMLParser rejects DOCTYPE/ENTITY payloads and excessive element nesting")
@@ -148,6 +185,10 @@ struct AudioAndDocumentArchitectureTests {
         """.utf8)
         let docText = try DocxManuscriptExtractor.parseWordXML(wordXML)
         #expect(docText == "# Intro\n\nKeep\n\nA | B")
+        let words = String(repeating: "word  ", count: 10_000)
+        let longParagraph = Data("<document><p><r><t>\(words)</t></r></p></document>".utf8)
+        #expect(try DocxManuscriptExtractor.parseWordXML(longParagraph) == words.trimmingCharacters(in: .whitespacesAndNewlines))
+        #expect(OOXMLBoundedXMLParser.collapseWhitespace("  A\n\tB  ") == "A B")
 
         // XLSX: shared strings (ignoring phonetic rPh) + sparse column indexing
         let sharedXML = Data("""

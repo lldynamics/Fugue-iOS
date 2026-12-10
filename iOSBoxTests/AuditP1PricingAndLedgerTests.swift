@@ -670,6 +670,12 @@ struct APIConsumptionAuditFixesTests {
         #expect(routerRecord.cachedTokens == nil)
         #expect(routerRecord.cacheWriteTokens == 150)
         #expect(abs((routerRecord.estimatedCost ?? 0) - 0.01234) < 1e-9)
+        routerRecord.inputPricePerMillion = 20
+        routerRecord.outputPricePerMillion = 40
+        routerRecord.currency = "CNY"
+        #expect(RequestLedger.costs([routerRecord])["CNY"] == nil)
+        #expect(routerRecord.chargeCurrency == "USD")
+        #expect(abs((routerRecord.estimatedCost ?? 0) - 0.01234) < 1e-9)
     }
 
     @Test("Standalone LiveVoiceRuntime records unpriced OpenAI/Gemini turns and backfills audio presets cleanly")

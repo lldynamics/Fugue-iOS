@@ -17,7 +17,7 @@ extension ComposerBarView {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
-                if usesPadCapabilityPopover {
+                if usesCapabilityPopover {
                     Button {
                         isCapabilityDrawerOpen = false
                     } label: {
@@ -82,6 +82,7 @@ extension ComposerBarView {
                     Menu {
                         webModeButton("关闭搜索", mode: .off)
                         webModeButton("搜索", mode: .search)
+                        webModeButton("读取网址 · Tavily", mode: .readPage)
                     } label: {
                         drawerPillLabel(title: webModeTitle, systemImage: "globe", isActive: webMode != .off)
                     }
@@ -194,11 +195,11 @@ extension ComposerBarView {
         }
         .buttonStyle(.plain)
         .hoverEffect(.highlight)
-        .accessibilityLabel(isCapabilityDrawerOpen && !usesPadCapabilityPopover ? String(localized: "收起工具面板") : String(localized: "添加附件与能力"))
+        .accessibilityLabel(isCapabilityDrawerOpen && !usesCapabilityPopover ? String(localized: "收起工具面板") : String(localized: "添加附件与能力"))
         .accessibilityHint("展开相册、相机、文件与联网思考等发送增强选项")
         .popover(
             isPresented: Binding(
-                get: { usesPadCapabilityPopover && isCapabilityDrawerOpen },
+                get: { usesCapabilityPopover && isCapabilityDrawerOpen },
                 set: { if !$0 { isCapabilityDrawerOpen = false } }
             ),
             arrowEdge: .bottom
@@ -394,9 +395,11 @@ extension ComposerBarView {
         }
 
         for provider in providers.prefix(AttachmentProcessor.maximumAttachmentCount * 2) {
-            if provider.hasItemConformingToTypeIdentifier(UTType.json.identifier),
-               !provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            if CrossWindowDragPayload.hasLocalPayload(from: provider) {
                 crossWindowQuoteProviders.append(provider)
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.json.identifier),
+                      !provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                continue
             } else if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
                 enqueueAttachment(Self.makeFileDropLoader(provider))
             } else if provider.hasItemConformingToTypeIdentifier(UTType.pdf.identifier) {
@@ -428,13 +431,6 @@ extension ComposerBarView {
                         payload.apply(to: targetDraft)
                         preferences.triggerLightHaptic()
                         inputFocus.wrappedValue = true
-                    } else if let fallback = await Self.makeTextDropLoader(provider)() {
-                        guard targetDraft.isLoaded, !targetDraft.isDeleted else { return }
-                        let trimmed = fallback.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !trimmed.isEmpty {
-                            targetDraft.text = ChatDetailView.mergingComposerDraft(existing: targetDraft.text, incoming: trimmed)
-                            targetDraft.save()
-                        }
                     }
                 }
             }
