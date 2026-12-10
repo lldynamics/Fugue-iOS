@@ -73,6 +73,7 @@ final class AppPreferences {
         static let defaultTarget = "iosbox.pref.defaultTarget"
         static let defaultFallbackTarget = "iosbox.pref.defaultFallbackTarget"
         static let defaultUtilityTarget = "iosbox.pref.defaultUtilityTarget"
+        static let automaticPersonalMemory = "iosbox.pref.automaticPersonalMemory"
         static let preferOnDeviceUtilityTasks = "iosbox.pref.preferOnDeviceUtilityTasks"
         static let defaultAssistant = "iosbox.pref.defaultAssistant"
         static let recentModelIDs = "iosbox.pref.recentModelIDs"
@@ -272,6 +273,14 @@ final class AppPreferences {
     var defaultTargetID: String? { didSet { defaults.set(defaultTargetID, forKey: Keys.defaultTarget) } }
     var defaultFallbackTargetID: String? { didSet { defaults.set(defaultFallbackTargetID, forKey: Keys.defaultFallbackTarget) } }
     var defaultUtilityTargetID: String? { didSet { defaults.set(defaultUtilityTargetID, forKey: Keys.defaultUtilityTarget) } }
+    private(set) var personalMemoryGeneration: UInt64 = 0
+    var automaticPersonalMemory: Bool {
+        didSet {
+            guard automaticPersonalMemory != oldValue else { return }
+            personalMemoryGeneration &+= 1
+            defaults.set(automaticPersonalMemory, forKey: Keys.automaticPersonalMemory)
+        }
+    }
     var preferOnDeviceUtilityTasks: Bool { didSet { defaults.set(preferOnDeviceUtilityTasks, forKey: Keys.preferOnDeviceUtilityTasks) } }
     var activeWebSearchEngine: WebSearchEngine { didSet { defaults.set(activeWebSearchEngine.rawValue, forKey: Keys.activeWebSearchEngine) } }
     var searxngBaseURL: String { didSet { persistTrimmed(searxngBaseURL, key: Keys.searxngBaseURL) } }
@@ -351,6 +360,7 @@ final class AppPreferences {
         self.defaultTargetID = defaults.string(forKey: Keys.defaultTarget)
         self.defaultFallbackTargetID = defaults.string(forKey: Keys.defaultFallbackTarget)
         self.defaultUtilityTargetID = defaults.string(forKey: Keys.defaultUtilityTarget)
+        self.automaticPersonalMemory = bool(Keys.automaticPersonalMemory)
         self.preferOnDeviceUtilityTasks = bool(Keys.preferOnDeviceUtilityTasks)
         self.activeWebSearchEngine = WebSearchClient.activeEngine(defaults: defaults)
         self.searxngBaseURL = WebSearchClient.searxngBaseURL(defaults: defaults)

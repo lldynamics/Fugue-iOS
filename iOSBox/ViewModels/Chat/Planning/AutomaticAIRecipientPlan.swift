@@ -5,6 +5,7 @@ struct AutomaticAIRecipientPlan: Equatable, Sendable {
     enum Purpose: String, Sendable {
         case rollingSummary
         case friendMemory
+        case personalMemory
         case practiceReview
         case lessonJournal
         case realtimeMicrophone
@@ -32,6 +33,8 @@ struct AutomaticAIRecipientPlan: Equatable, Sendable {
                 String(localized: "口语复盘：\(recipient)\n发送练习场景和学员的转写文字。")
             case .lessonJournal:
                 String(localized: "课程总结：\(recipient)\n发送本课对话、跟读表现、练习表达和学情备注。")
+            case .personalMemory:
+                String(localized: "个人记忆提炼：\(recipient)\n仅发送本条用户文字，提炼结果自动保存到个人长期记忆。")
             case .friendMemory:
                 String(localized: "好友记忆提取：\(recipient)\n发送近期好友对话、关系摘要和已有好友记忆。")
             case .realtimeMicrophone:

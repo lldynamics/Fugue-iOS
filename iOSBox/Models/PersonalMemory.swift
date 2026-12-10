@@ -1,7 +1,7 @@
 import Foundation
 import SwiftData
 
-/// Only facts and preferences explicitly entered by the user. No automatic extraction.
+/// Durable personal facts and preferences shared across conversations.
 @Model
 final class PersonalMemory {
     @Attribute(.unique) var id: UUID

@@ -125,6 +125,10 @@ final class Conversation {
     @Transient private(set) var toolAuthorizationEpoch: UInt64 = 0
     @Transient private(set) var fallbackAuthorizationEpoch: UInt64 = 0
     @Transient private(set) var nativeSearchAuthorizationEpoch: UInt64 = 0
+    @MainActor var hasPersonalMemoryOptions: Bool {
+        assistanceSettings.usePersonalMemory || AppPreferences.shared.automaticPersonalMemory
+    }
+
     @Transient private(set) var memoryAuthorizationEpoch: UInt64 = 0
 
     /// Localized placeholder title; replaced by the first message once the user sends one.

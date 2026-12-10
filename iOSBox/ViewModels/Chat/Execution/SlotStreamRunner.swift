@@ -81,6 +81,7 @@ final class SlotStreamRunner {
         context: ModelContext,
         expectedTitleForAutoGenerate: AutoTitleApproval? = nil,
         appendedReply: ChatMessage? = nil,
+        personalMemory: PersonalMemoryExtraction? = nil,
         automaticAIPlan: AutomaticAIRecipientPlan? = nil,
         approvedSearchDestination: WebSearchDestination? = nil,
         searchDestinationWasReviewed: Bool = false
@@ -244,6 +245,9 @@ final class SlotStreamRunner {
             )
 
             guard saved, !Task.isCancelled else { return }
+            if let personalMemory, slots.contains(where: { ChatExecutionUtilities.outcomeStatus(of: $0.message) == .succeeded }) {
+                self.jobs.schedulePersonalMemory(personalMemory, in: context)
+            }
             if let expectedTitle = expectedTitleForAutoGenerate, ChatExecutionUtilities.isAlive(conversation) {
                 self.jobs.scheduleAutoTitleGeneration(
                     for: conversation,

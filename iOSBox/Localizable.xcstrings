@@ -10575,6 +10575,74 @@
         }
       }
     },
+    "个人记忆提炼": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Personal memory extraction"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Personal memory extraction"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "個人メモリの抽出"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "个人记忆提炼"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "個人記憶擷取"
+          }
+        }
+      }
+    },
+    "个人记忆提炼：%@\n仅发送本条用户文字，提炼结果自动保存到个人长期记忆。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Personal memory extraction: %@\nOnly your new message text is sent. Extracted facts are saved automatically to personal memory."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Personal memory extraction: %@\nOnly your new message text is sent. Extracted facts are saved automatically to personal memory."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "個人メモリの抽出：%@\n今回あなたが入力した文章だけが送信され、抽出した内容は個人の長期メモリに自動保存されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "个人记忆提炼：%@\n仅发送本条用户文字，提炼结果自动保存到个人长期记忆。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "個人記憶擷取：%@\n僅傳送這則使用者文字，擷取結果會自動儲存至個人長期記憶。"
+          }
+        }
+      }
+    },
     "个人长期记忆": {
       "localizations": {
         "en": {
@@ -14043,36 +14111,36 @@
         }
       }
     },
-    "从好友列表继续这段原对话。不复制消息，也不会自动把聊天写入长期记忆。": {
+    "从好友列表继续这段原对话，保留现有聊天记录。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Resume this conversation from your friends list. Messages stay in this conversation and are never automatically saved to long-term memory."
+            "value": "Resume this conversation from your friends list with its existing history."
           }
         },
         "en-US": {
           "stringUnit": {
             "state": "translated",
-            "value": "Resume this conversation from your friends list. Messages stay in this conversation and are never automatically saved to long-term memory."
+            "value": "Resume this conversation from your friends list with its existing history."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "フレンド一覧から元の会話を再開できます。メッセージは複製されず、会話が長期メモリに自動保存されることもありません。"
+            "value": "フレンド一覧から、履歴を引き継いでこの会話を再開できます。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "从好友列表继续这段原对话。不复制消息，也不会自动把聊天写入长期记忆。"
+            "value": "从好友列表继续这段原对话，保留现有聊天记录。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "可從好友列表繼續原本的對話。訊息不會被複製，對話內容也不會自動存入長期記憶。"
+            "value": "從好友列表繼續這段原對話，保留現有聊天記錄。"
           }
         }
       }
@@ -14515,6 +14583,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "從相簿選擇 QR Code 截圖"
+          }
+        }
+      }
+    },
+    "从聊天自动保存记忆": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatically save memories from chats"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatically save memories from chats"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "チャットからメモリを自動保存"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从聊天自动保存记忆"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "從聊天自動儲存記憶"
           }
         }
       }
@@ -74117,6 +74219,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "每百萬音訊輸出 Token"
+          }
+        }
+      }
+    },
+    "每轮聊天结束后，从你新发送的文字中提炼偏好、习惯和长期目标。使用本机或所选辅助模型，模型请求可能产生费用。发送前可选「本次不使用记忆」跳过。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "After each chat turn, your new message is checked for preferences, habits, and long-term goals. Extraction uses the on-device or selected utility model and may incur a charge. To skip a message, turn off memory for that send."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "After each chat turn, your new message is checked for preferences, habits, and long-term goals. Extraction uses the on-device or selected utility model and may incur a charge. To skip a message, turn off memory for that send."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "各ターンの終了後、新しく送った文章から好み、習慣、長期目標を抽出します。端末内または選択した補助モデルを使用し、モデルの利用料がかかる場合があります。送信前に今回のメモリ利用をオフにするとスキップできます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每轮聊天结束后，从你新发送的文字中提炼偏好、习惯和长期目标。使用本机或所选辅助模型，模型请求可能产生费用。发送前可选「本次不使用记忆」跳过。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每輪聊天結束後，從你新傳送的文字中擷取偏好、習慣和長期目標。使用本機或所選輔助模型，模型請求可能產生費用。傳送前可選擇這次不使用記憶以略過。"
           }
         }
       }

@@ -178,6 +178,12 @@ enum SendTargetPlanner {
         return target.flatMap { AssistancePolicy.resolve($0, providers: providers) }
     }
 
+    static func personalMemoryTarget(answerTargets: [ResolvedModelTarget], providers: [ProviderConfig]) -> ResolvedModelTarget? {
+        if let utility = AppPreferences.shared.resolvedUtilityTarget(in: providers) { return utility }
+        let ready = Set(ProviderConfig.readyTargets(in: providers).map(\.id))
+        return answerTargets.first { ready.contains($0.id) }
+    }
+
     static func rollingSummaryTarget(in conversation: Conversation, providers: [ProviderConfig]) -> ResolvedModelTarget? {
         if let utility = AppPreferences.shared.resolvedUtilityTarget(in: providers) { return utility }
         guard let primary = conversation.primaryTarget else { return nil }
@@ -223,6 +229,7 @@ enum SendTargetPlanner {
         answerTargets: [ResolvedModelTarget],
         omitMemory: Bool = false,
         includeAutoTitle: Bool = false,
+        includePersonalMemory: Bool = false,
         memoryStore: FriendMemoryStore = .shared
     ) -> AutomaticAIRecipientPlan {
         let providerByID = Dictionary(providers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -261,6 +268,10 @@ enum SendTargetPlanner {
                 purpose: .automaticTitle,
                 usualProviders: Set(answerTargets.map(\.providerID))
             )
+        }
+        if includePersonalMemory, !useOnDeviceUtilities, !omitMemory, AppPreferences.shared.automaticPersonalMemory {
+            add(personalMemoryTarget(answerTargets: answerTargets, providers: providers),
+                purpose: .personalMemory, usualProviders: answerProviders)
         }
         if !useOnDeviceUtilities, !omitMemory, AppPreferences.shared.friendMemoryInterval > 0 {
             let answerIDs = Set(answerTargets.map(\.id))

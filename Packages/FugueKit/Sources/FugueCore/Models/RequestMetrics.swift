@@ -20,7 +20,7 @@ public enum RequestStatus: String, Codable, CaseIterable, Sendable {
 
 public enum RequestKind: String, Codable, Sendable {
     case answer, regeneration, synthesis, sharedReading, modelTask, shortcut, webSearch, continuation, agentTool, titleGeneration, studyGeneration
-    case rollingSummary, friendMemoryExtraction
+    case rollingSummary, friendMemoryExtraction, personalMemoryExtraction
     case practiceVoice, practiceTranscription, practiceReview
     case audioTranscription, speechSynthesis, connectivityProbe
 
@@ -33,6 +33,7 @@ public enum RequestKind: String, Codable, Sendable {
         case .answer: return String(localized: "对话")
         case .regeneration: return String(localized: "重答")
         case .rollingSummary: return String(localized: "滚动摘要")
+        case .personalMemoryExtraction: return String(localized: "个人记忆提炼")
         case .friendMemoryExtraction: return String(localized: "好友记忆提取")
         case .synthesis: return String(localized: "裁判汇总")
         case .sharedReading: return String(localized: "分享精读")

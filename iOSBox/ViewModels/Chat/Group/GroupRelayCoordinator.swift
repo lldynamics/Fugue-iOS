@@ -213,7 +213,9 @@ final class GroupRelayCoordinator {
                 memoryInfo: memoryInfo,
                 expectedTitleForAutoGenerate: shouldAutoTitle ? titleSnapshotForAutoGen : nil,
                 mentions: plan.groupMentions,
-                mentionOnly: plan.mentionOnly
+                mentionOnly: plan.mentionOnly,
+                personalMemory: PersonalMemoryExtraction(message: turn.userMessage, conversation: conversation, kind: kind,
+                    answerTargets: plan.candidates.flatMap { $0 }, providers: providers, plan: options.automaticAIPlan)
             ),
             in: conversation,
             providers: providers,

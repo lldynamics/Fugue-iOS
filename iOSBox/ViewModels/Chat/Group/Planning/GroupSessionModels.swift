@@ -9,7 +9,8 @@ enum GroupSessionRunMode {
         memoryInfo: (systemPrompt: String, count: Int),
         expectedTitleForAutoGenerate: AutoTitleApproval?,
         mentions: GroupMentionParseResult?,
-        mentionOnly: Bool
+        mentionOnly: Bool,
+        personalMemory: PersonalMemoryExtraction?
     )
     case followUp(GroupFollowUp)
 }

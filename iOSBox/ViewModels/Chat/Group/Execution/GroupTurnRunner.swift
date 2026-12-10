@@ -48,7 +48,7 @@ struct GroupTurnRunner {
         meta.isPersonaSimulation = member.isSimulatedPersona
         meta.groupMemberTitle = member.title
         meta.groupMemberEmoji = member.avatarEmoji
-        meta.omittedMemory = omitMemory && usePersonalMemory
+        meta.omittedMemory = omitMemory && (usePersonalMemory || AppPreferences.shared.automaticPersonalMemory)
         meta.selectedMemoryIDs = selectedMemoryIDs
         meta.omittedKnowledge = omitKnowledge
         configure(message, &meta)

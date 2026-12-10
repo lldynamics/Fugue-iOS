@@ -362,6 +362,111 @@ struct OnDeviceAssistantTests {
         #expect(memoryStore.visibleEntries(for: subject).map(\.content).contains("用户偏好纯 Swift 零依赖方案"))
     }
 
+    @Test("A normal chat turn automatically saves only new personal memories and honors a skipped turn")
+    func automaticPersonalMemoryFromChat() async throws {
+        let preferences = AppPreferences.shared
+        let before = (preferences.automaticPersonalMemory, preferences.preferOnDeviceUtilityTasks)
+        defer {
+            (preferences.automaticPersonalMemory, preferences.preferOnDeviceUtilityTasks) = before
+            OnDeviceAssistantService.resetTestHooks()
+        }
+        preferences.automaticPersonalMemory = true
+        preferences.preferOnDeviceUtilityTasks = true
+        let content = "I prefer short answers and usually read on an iPad."
+        OnDeviceAssistantService.setTestHooks(availability: .available) { _, prompt in
+            #expect(prompt.contains(content))
+            #expect(!prompt.contains("quoted text") && !prompt.contains("assistant text"))
+            return #"["Prefers short answers", "Reads on an iPad", "reads on an ipad"]"#
+        }
+        let container = try makeContainer()
+        let context = container.mainContext
+        let provider = makeProvider()
+        context.insert(provider)
+        let chat = Conversation(title: "Memory", primaryTarget: provider.makeTarget(for: provider.models[0]))
+        context.insert(chat)
+        context.insert(PersonalMemory(content: "Prefers short answers", isEnabled: false))
+        try context.save()
+        let engine = ChatRuntime(stream: { _ in
+            AsyncThrowingStream { events in
+                events.yield(.contentDelta("assistant text"))
+                events.yield(.done)
+                events.finish()
+            }
+        })
+        func send(_ text: String, skipping: Bool) async throws {
+            var options = ComposerRequestOptions()
+            options.omitMemory = skipping
+            let outcome = engine.turns.sendUserMessage(text: text, attachments: [], in: chat, providers: [provider],
+                context: context, options: options.forSend(in: chat, quote: "quoted text"))
+            #expect(outcome == .sent)
+            await engine.sessions.activeGenerationTask(for: chat.id)?.value
+            let deadline = ContinuousClock.now + .seconds(4)
+            while engine.jobs.hasActiveJobs(for: chat.id), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(!engine.jobs.hasActiveJobs(for: chat.id))
+        }
+        try await send(content, skipping: false)
+        let entries = try context.fetch(FetchDescriptor<PersonalMemory>())
+        #expect(entries.filter(\.isEnabled).map(\.content) == ["Reads on an iPad"])
+        #expect(entries.count == 2)
+        try await send("This turn is private.", skipping: true)
+        preferences.automaticPersonalMemory = false
+        try await send("Extraction is off.", skipping: false)
+        #expect(try context.fetchCount(FetchDescriptor<PersonalMemory>()) == 2)
+    }
+
+    @Test("A reviewed model sees only the new user message and extraction honors the memory limit")
+    func cloudPersonalMemoryBoundaries() async throws {
+        let preferences = AppPreferences.shared
+        let before = (preferences.automaticPersonalMemory, preferences.preferOnDeviceUtilityTasks, preferences.defaultUtilityTargetID)
+        defer { (preferences.automaticPersonalMemory, preferences.preferOnDeviceUtilityTasks, preferences.defaultUtilityTargetID) = before }
+        preferences.automaticPersonalMemory = true
+        preferences.preferOnDeviceUtilityTasks = false
+        preferences.defaultUtilityTargetID = nil
+        let container = try makeContainer()
+        let context = container.mainContext
+        let provider = makeProvider()
+        let target = provider.makeTarget(for: provider.models[0])
+        let chat = Conversation(title: "My chat", primaryTarget: target)
+        let message = ChatMessage(role: .user, content: "I prefer Swift and short answers.", sortIndex: 0)
+        context.insert(provider)
+        context.insert(chat)
+        context.insert(message)
+        message.conversation = chat
+        for index in 1..<PersonalMemory.maximumCount { context.insert(PersonalMemory(content: "Private fact \(index)")) }
+        try context.save()
+        func extraction(_ plan: AutomaticAIRecipientPlan?) -> PersonalMemoryExtraction? {
+            PersonalMemoryExtraction(message: message, conversation: chat, kind: .answer, answerTargets: [target], providers: [provider], plan: plan)
+        }
+        #expect(extraction(nil) == nil)
+        let plan = SendTargetPlanner.automaticAIRecipientPlan(in: chat, providers: [provider], answerTargets: [target], includePersonalMemory: true)
+        let job = try #require(extraction(plan))
+        try await job.run(in: context) { request in
+            #expect(request.messages.map(\.content) == ["I prefer Swift and short answers."])
+            #expect(request.messages.allSatisfy { $0.attachments.isEmpty })
+            #expect(!request.systemPrompt.contains("Private fact"))
+            return AsyncThrowingStream { events in
+                events.yield(.contentDelta(#"["Prefers Swift", "Prefers short answers"]"#))
+                events.yield(.done)
+                events.finish()
+            }
+        }
+        let entries = try context.fetch(FetchDescriptor<PersonalMemory>())
+        #expect(entries.count == PersonalMemory.maximumCount)
+        #expect(entries.contains { $0.content == "Prefers Swift" })
+        let records = try context.fetch(FetchDescriptor<RequestRecord>())
+        #expect(records.contains { $0.kind == .personalMemoryExtraction && $0.status == .succeeded })
+
+        preferences.automaticPersonalMemory = false
+        preferences.automaticPersonalMemory = true
+        await #expect(throws: AppCompliance.RequestChanged.self) {
+            try await job.run(in: context) { _ in Issue.record("Revoked job sent a request"); return AsyncThrowingStream { $0.finish() } }
+        }
+        message.assistanceMetadata.omittedMemory = true
+        #expect(extraction(plan) == nil)
+    }
+
     @Test("Personal memory candidate extraction parses JSON array and deduplicates existing memories")
     func personalMemoryCandidateDeduplication() async throws {
         defer { OnDeviceAssistantService.resetTestHooks() }

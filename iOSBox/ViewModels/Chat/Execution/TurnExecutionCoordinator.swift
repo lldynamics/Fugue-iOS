@@ -592,7 +592,7 @@ final class TurnExecutionCoordinator {
             var meta = AssistanceMetadata()
             meta.selectedMemoryIDs = options.selectedMemoryIDs
             meta.omittedKnowledge = options.omitKnowledge
-            meta.omittedMemory = options.omitMemory && conversation.assistanceSettings.usePersonalMemory
+            meta.omittedMemory = options.omitMemory && conversation.hasPersonalMemoryOptions
             meta.memoryCount = memoryInfo.count
             meta.routeNotice = routeNotice
             meta.requestedSearchQuery = validatedSearchQuery
@@ -650,6 +650,8 @@ final class TurnExecutionCoordinator {
             context: context,
             expectedTitleForAutoGenerate: shouldAutoTitle ? titleSnapshotForAutoGen : nil,
             appendedReply: incrementalAppend ? slots[0].message : nil,
+            personalMemory: PersonalMemoryExtraction(message: turn.userMessage, conversation: conversation, kind: kind,
+                answerTargets: slotsTargets.flatMap { $0 }, providers: providers, plan: options.automaticAIPlan),
             automaticAIPlan: options.automaticAIPlan,
             approvedSearchDestination: options.approvedSearchDestination,
             searchDestinationWasReviewed: options.searchDestinationWasReviewed

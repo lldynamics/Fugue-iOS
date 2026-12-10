@@ -74,13 +74,14 @@ extension ChatDetailView {
         !conversation.isArenaMode && !conversation.isGroupMode && conversation.assistanceSettings.enableAgentTools
     }
 
-    private func automaticPlan(for answerTargets: [ResolvedModelTarget], omitMemory: Bool, includeAutoTitle: Bool = false) -> AutomaticAIRecipientPlan {
+    private func automaticPlan(for answerTargets: [ResolvedModelTarget], omitMemory: Bool, includeAutoTitle: Bool = false, includePersonalMemory: Bool = false) -> AutomaticAIRecipientPlan {
         SendTargetPlanner.automaticAIRecipientPlan(
             in: conversation,
             providers: providers,
             answerTargets: answerTargets,
             omitMemory: omitMemory,
             includeAutoTitle: includeAutoTitle,
+            includePersonalMemory: includePersonalMemory,
             memoryStore: chat.jobs.friendMemoryStore
         )
     }
@@ -138,7 +139,8 @@ extension ChatDetailView {
         let automaticPlan = self.automaticPlan(
             for: plan.candidates.flatMap { $0 }.filter(isReady),
             omitMemory: options.omitMemory,
-            includeAutoTitle: titleDisclosureTarget(for: plan) != nil
+            includeAutoTitle: titleDisclosureTarget(for: plan) != nil,
+            includePersonalMemory: !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         )
         options.authorizedGroupMentions = plan.mentionOnly ? plan.groupMentions : nil
         let usesTools = usesSingleChatTools
@@ -176,7 +178,8 @@ extension ChatDetailView {
             let currentAutomaticPlan = self.automaticPlan(
                 for: latest.candidates.flatMap { $0 }.filter(isReady),
                 omitMemory: options.omitMemory,
-                includeAutoTitle: titleDisclosureTarget(for: latest) != nil
+                includeAutoTitle: titleDisclosureTarget(for: latest) != nil,
+                includePersonalMemory: !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             )
             return automaticPlan == currentAutomaticPlan && disclosureTargets(for: latest) == targets && latest.mentionOnly == plan.mentionOnly
                 && (!plan.mentionOnly || latest.groupMentions == plan.groupMentions)
@@ -451,7 +454,7 @@ extension ChatDetailView {
         let omitMemory = message.assistanceMetadata.omittedMemory || previousAnswer?.assistanceMetadata.omittedMemory == true
         let shouldRetitle = !plan.mentionOnly && conversation.assistanceSettings.autoGenerateTitle
             && message.id == activeMessages.first(where: { $0.role == .user })?.id
-        let automaticPlan = automaticPlan(for: answerTargets.filter(isReady), omitMemory: omitMemory, includeAutoTitle: shouldRetitle)
+        let automaticPlan = automaticPlan(for: answerTargets.filter(isReady), omitMemory: omitMemory, includeAutoTitle: shouldRetitle, includePersonalMemory: !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         if shouldRetitle, let title = SendTargetPlanner.titleTarget(in: conversation, providers: providers) { targets.append(title) }
         let reviewedTurns = ConversationTree.reviewSnapshot(in: conversation)
         let identities = recipientIdentities(for: targets)
@@ -462,7 +465,7 @@ extension ChatDetailView {
                 && reviewedSettings == conversation.assistanceSettingsData
                 && (!shouldRetitle || targets.last == SendTargetPlanner.titleTarget(in: conversation, providers: providers))
                 && plan.candidates == SendTargetPlanner.sendTargets(text: text, attachments: message.attachments, in: conversation, providers: providers)?.candidates
-                && automaticPlan == self.automaticPlan(for: answerTargets.filter(isReady), omitMemory: omitMemory, includeAutoTitle: shouldRetitle)
+                && automaticPlan == self.automaticPlan(for: answerTargets.filter(isReady), omitMemory: omitMemory, includeAutoTitle: shouldRetitle, includePersonalMemory: !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         authorize(targets, tools: usesSingleChatTools, automaticPlan: automaticPlan, isCurrent: stillCurrent) {
             isPinnedToBottom = true

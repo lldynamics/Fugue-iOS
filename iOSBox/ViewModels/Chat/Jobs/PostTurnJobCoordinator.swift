@@ -25,6 +25,7 @@ final class PostTurnJobCoordinator {
     @ObservationIgnored private var activeSummaryJobs: [UUID: SummaryJob] = [:]
     @ObservationIgnored private var activeFriendMemoryTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var activeFriendMemoryTokens: [String: UUID] = [:]
+    @ObservationIgnored private var personalMemoryTasks: [UUID: (conversationID: UUID, task: Task<Void, Never>)] = [:]
     @ObservationIgnored private var leaseID: UUID?
 
     init(
@@ -40,7 +41,8 @@ final class PostTurnJobCoordinator {
     }
 
     func hasActiveJobs(for conversationID: UUID) -> Bool {
-        if activeTitleTasks[conversationID] != nil || activeSummaryTasks[conversationID] != nil {
+        if activeTitleTasks[conversationID] != nil || activeSummaryTasks[conversationID] != nil ||
+            personalMemoryTasks.values.contains(where: { $0.conversationID == conversationID }) {
             return true
         }
         let prefix = "\(conversationID.uuidString):"
@@ -79,7 +81,12 @@ final class PostTurnJobCoordinator {
     func cancelJobsReturningTasks(for conversationID: UUID) -> [Task<Void, Never>] {
         let prefix = "\(conversationID.uuidString):"
         let friendTasks = activeFriendMemoryTasks.compactMap { key, task in key.hasPrefix(prefix) ? task : nil }
-        let tasks = [activeTitleTasks[conversationID], activeSummaryTasks[conversationID]].compactMap { $0 } + friendTasks
+        let personalTasks = personalMemoryTasks.filter { $0.value.conversationID == conversationID }
+        for (id, job) in personalTasks {
+            personalMemoryTasks.removeValue(forKey: id)
+            job.task.cancel()
+        }
+        let tasks = [activeTitleTasks[conversationID], activeSummaryTasks[conversationID]].compactMap { $0 } + friendTasks + personalTasks.values.map(\.task)
         activeTitleTokens.removeValue(forKey: conversationID)
         activeTitleTasks.removeValue(forKey: conversationID)?.cancel()
         activeSummaryJobs.removeValue(forKey: conversationID)
@@ -102,7 +109,7 @@ final class PostTurnJobCoordinator {
 
     @discardableResult
     func cancelAllJobsReturningTasks() -> [Task<Void, Never>] {
-        let tasks = Array(activeTitleTasks.values) + Array(activeSummaryTasks.values) + Array(activeFriendMemoryTasks.values)
+        let tasks = Array(activeTitleTasks.values) + Array(activeSummaryTasks.values) + Array(activeFriendMemoryTasks.values) + personalMemoryTasks.values.map(\.task)
         handleBackgroundExpiration()
         return tasks
     }
@@ -230,6 +237,19 @@ final class PostTurnJobCoordinator {
             saved = await RollingSummaryWorker.execute(work, stream: streamFn, rollingSummaryStore: summaryStore)
         }
         activeSummaryTasks[convID] = summaryTask
+        refreshBackgroundLease()
+    }
+
+    func schedulePersonalMemory(_ extraction: PersonalMemoryExtraction, in context: ModelContext) {
+        let id = UUID()
+        let task = Task { @MainActor in
+            defer {
+                personalMemoryTasks.removeValue(forKey: id)
+                refreshBackgroundLease()
+            }
+            try? await extraction.run(in: context, stream: stream)
+        }
+        personalMemoryTasks[id] = (extraction.conversationID, task)
         refreshBackgroundLease()
     }
 
@@ -400,7 +420,7 @@ final class PostTurnJobCoordinator {
     }
 
     private func refreshBackgroundLease() {
-        let hasWork = !activeTitleTasks.isEmpty || !activeSummaryTasks.isEmpty || !activeFriendMemoryTokens.isEmpty
+        let hasWork = !activeTitleTasks.isEmpty || !activeSummaryTasks.isEmpty || !activeFriendMemoryTokens.isEmpty || !personalMemoryTasks.isEmpty
         if hasWork && leaseID == nil {
             leaseID = backgroundLease.acquire { [weak self] in
                 self?.handleBackgroundExpiration()
@@ -423,6 +443,9 @@ final class PostTurnJobCoordinator {
             task.cancel()
         }
         activeSummaryTasks.removeAll()
+
+        for job in personalMemoryTasks.values { job.task.cancel() }
+        personalMemoryTasks.removeAll()
 
         activeFriendMemoryTokens.removeAll()
         for task in activeFriendMemoryTasks.values {

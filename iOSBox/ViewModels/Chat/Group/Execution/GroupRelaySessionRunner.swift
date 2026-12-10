@@ -51,7 +51,7 @@ final class GroupRelaySessionRunner {
     ) {
         let convID = conversation.id
         let manualQuery: String?
-        if case .afterUserMessage(_, _, let query, _, _, _, _, _) = mode { manualQuery = query }
+        if case .afterUserMessage(_, _, let query, _, _, _, _, _, _) = mode { manualQuery = query }
         else { manualQuery = nil }
         let searchDestination = searchDestinationWasReviewed ? approvedSearchDestination : WebSearchClient.manualDestination(query: manualQuery)
         let settings = conversation.assistanceSettings
@@ -111,7 +111,7 @@ final class GroupRelaySessionRunner {
         let prior: [ChatMessage]
         var followUpActive: [ChatMessage]?
         switch mode {
-        case .afterUserMessage(let msg, let history, _, _, _, _, let mentions, let only):
+        case .afterUserMessage(let msg, let history, _, _, _, _, let mentions, let only, _):
             if only { speakingMode = .mentionOnly }
             openingAction = .question(msg.content, mentions)
             prior = history
@@ -133,7 +133,7 @@ final class GroupRelaySessionRunner {
 
         let sourceOptions: AssistanceMetadata?
         switch mode {
-        case .afterUserMessage(let question, _, _, _, _, _, _, _):
+        case .afterUserMessage(let question, _, _, _, _, _, _, _, _):
             sourceOptions = question.assistanceMetadata
         default:
             var options = GroupSpeakerScheduler.groupTurnOptions(in: followUpActive ?? [])
@@ -168,9 +168,11 @@ final class GroupRelaySessionRunner {
         var searchEvidence: SearchEvidence?
         var requestedSearchQuery: String?
         var expectedTitleForAutoGenerate: AutoTitleApproval?
+        var personalMemory: PersonalMemoryExtraction?
 
         switch mode {
-        case .afterUserMessage(let userMsg, _, let sq, let omit, let mem, let expectedTitle, _, _):
+        case .afterUserMessage(let userMsg, _, let sq, let omit, let mem, let expectedTitle, _, _, let extraction):
+            personalMemory = extraction
             omitMemory = omit
             memoryInfo = mem
             memoryTopic = userMsg.content
@@ -356,6 +358,7 @@ final class GroupRelaySessionRunner {
             token: token,
             turnOutcomes: turnOutcomes,
             roundMessages: roundMessages,
+            personalMemory: personalMemory,
             expectedTitleForAutoGenerate: expectedTitleForAutoGenerate,
             backgroundRecipients: backgroundRecipients,
             conversation: conversation,
@@ -412,6 +415,7 @@ final class GroupRelaySessionRunner {
         token: UUID,
         turnOutcomes: [RequestStatus],
         roundMessages: [ChatMessage],
+        personalMemory: PersonalMemoryExtraction?,
         expectedTitleForAutoGenerate: AutoTitleApproval?,
         backgroundRecipients: AutomaticAIRecipientPlan,
         conversation: Conversation,
@@ -423,6 +427,9 @@ final class GroupRelaySessionRunner {
         sessionStore.finishGeneration(conversationID: convID, token: token, statuses: turnOutcomes, liveActivity: liveActivity)
 
         guard saved, isSessionActive(conversation) else { return }
+        if let personalMemory, turnOutcomes.contains(.succeeded) {
+            jobs.schedulePersonalMemory(personalMemory, in: context)
+        }
         if let expectedTitle = expectedTitleForAutoGenerate {
             jobs.scheduleAutoTitleGeneration(
                 for: conversation, providers: providers, context: context, expectedUnchangedTitle: expectedTitle

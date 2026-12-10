@@ -233,7 +233,7 @@ extension ComposerBarView {
     // MARK: - Active Status Strip (Slim, State-Driven)
 
     var skippingMemory: Bool {
-        requestOptions.omitMemory && conversation.assistanceSettings.usePersonalMemory
+        requestOptions.omitMemory && conversation.hasPersonalMemoryOptions
     }
 
     var activeStatusStrip: some View {

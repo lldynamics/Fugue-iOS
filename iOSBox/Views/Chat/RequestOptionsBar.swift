@@ -65,12 +65,12 @@ struct ComposerOptionsSheet: View {
         let settings = conversation.assistanceSettings
         NavigationStack {
             Form {
-                if !settings.knowledgeVolumeIDs.isEmpty || settings.usePersonalMemory || canSelectTemporaryTarget {
+                if !settings.knowledgeVolumeIDs.isEmpty || conversation.hasPersonalMemoryOptions || canSelectTemporaryTarget {
                     Section("仅本条消息") {
                         if !settings.knowledgeVolumeIDs.isEmpty {
                             Toggle("本次不使用知识库", isOn: $options.omitKnowledge)
                         }
-                        if settings.usePersonalMemory {
+                        if conversation.hasPersonalMemoryOptions {
                             Toggle("本次不使用记忆", isOn: $options.omitMemory)
                         }
                         if canSelectTemporaryTarget {

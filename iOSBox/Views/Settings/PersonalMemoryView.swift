@@ -4,11 +4,17 @@ import SwiftData
 struct PersonalMemoryView: View {
     @Environment(\.modelContext) private var context
     @Query(sort: \PersonalMemory.createdAt) private var memories: [PersonalMemory]
+    @State private var preferences = AppPreferences.shared
     @State private var editor: MemoryDraft?
     @State private var error: String?
 
     var body: some View {
         List {
+            Section {
+                Toggle("从聊天自动保存记忆", isOn: $preferences.automaticPersonalMemory)
+            } footer: {
+                Text("每轮聊天结束后，从你新发送的文字中提炼偏好、习惯和长期目标。使用本机或所选辅助模型，模型请求可能产生费用。发送前可选「本次不使用记忆」跳过。")
+            }
             Section {
                 ForEach(memories) { memory in
                     HStack {

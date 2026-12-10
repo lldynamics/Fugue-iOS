@@ -122,9 +122,10 @@ struct ComposerRequestOptions: Equatable {
         }
     }
 
+    @MainActor
     func forSend(in chat: Conversation, quote: String?) -> GenerationOptions {
         GenerationOptions(
-            omitMemory: omitMemory && chat.assistanceSettings.usePersonalMemory,
+            omitMemory: omitMemory && chat.hasPersonalMemoryOptions,
             omitKnowledge: omitKnowledge && !chat.assistanceSettings.knowledgeVolumeIDs.isEmpty,
             searchQuery: useSearch ? searchQuery : nil,
             quotedExcerpt: quote,

@@ -400,7 +400,7 @@ struct ChatDetailView: View {
             Button("保存") { saveLinkedFriendName(friendNameDraft) }
                 .disabled(LinkedConversationFriend.normalizedName(friendNameDraft) == nil)
         } message: {
-            Text("从好友列表继续这段原对话。不复制消息，也不会自动把聊天写入长期记忆。")
+            Text("从好友列表继续这段原对话，保留现有聊天记录。")
         }
         .alert("重命名对话", isPresented: $showRenameAlert) {
             TextField("对话标题", text: $renameDraft)
