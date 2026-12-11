@@ -49,10 +49,10 @@ struct PadFriendsWorkspaceView: View {
     @Query(sort: \Conversation.updatedAt, order: .reverse) private var conversations: [Conversation]
     @Query(sort: \BookVolume.importedAt, order: .reverse) private var books: [BookVolume]
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
-    @Query(sort: \AssistantPreset.sortOrder) private var presets: [AssistantPreset]
 
     @State private var preferences = AppPreferences.shared
     @State private var memoryStore = FriendMemoryStore.shared
+    @State private var module: FriendsModule?
     @State private var searchText = ""
     @State private var selection: Selection?
     @State private var showingNarrowDetail = false
@@ -134,6 +134,7 @@ struct PadFriendsWorkspaceView: View {
             errorMessage: $errorMessage,
             onDeleted: ensureSelection
         )
+        .modifier(FriendsModulePresentation(destination: $module, providers: providers, profiles: profiles, onOpenConversation: { openConversationInCurrentWindow($0.id) }))
         .friendsSharedSheets(
             showBookFriends: $showBookFriends,
             preselectedBookID: preselectedBookID,
@@ -142,7 +143,6 @@ struct PadFriendsWorkspaceView: View {
             invitingBookChat: $invitingBookChat,
             showGroupSetup: $showGroupSetup,
             providers: providers,
-            presets: presets,
             onCreatedChat: { createdChatID = $0.id },
             onDismissCreatedChat: routeCreatedChatIfNeeded
         )
@@ -217,20 +217,14 @@ struct PadFriendsWorkspaceView: View {
         let dirWidth: CGFloat = min(336, max(264, width * 0.34))
         NavigationStack {
             Group {
-                if EmptyFriendsView.isNeeded(profiles: profiles, conversations: conversations, showsGroupChat: preferences.showsGroupChat) {
-                    EmptyFriendsView()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(DS.Surface.canvas)
-                } else {
-                    HStack(spacing: 0) {
-                        searchableDirectoryPane(opensNarrowDetail: false)
-                            .frame(width: dirWidth)
-                            .frame(maxHeight: .infinity)
+                HStack(spacing: 0) {
+                    searchableDirectoryPane(opensNarrowDetail: false)
+                        .frame(width: dirWidth)
+                        .frame(maxHeight: .infinity)
 
-                        Divider()
+                    Divider()
 
-                        detailPane
-                    }
+                    detailPane
                 }
             }
             .navigationTitle("好友")
@@ -245,11 +239,7 @@ struct PadFriendsWorkspaceView: View {
     private var narrowWorkspaceStage: some View {
         NavigationStack {
             Group {
-                if EmptyFriendsView.isNeeded(profiles: profiles, conversations: conversations, showsGroupChat: preferences.showsGroupChat) {
-                    EmptyFriendsView()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(DS.Surface.canvas)
-                } else if showingNarrowDetail && selection != nil {
+                if showingNarrowDetail && selection != nil {
                     detailPane
                 } else {
                     searchableDirectoryPane(opensNarrowDetail: true)
@@ -320,6 +310,12 @@ struct PadFriendsWorkspaceView: View {
 
     private func directoryColumn(opensNarrowDetail: Bool) -> some View {
         List {
+            if trimmedQuery.isEmpty {
+                FriendsModulesSection(destination: $module)
+                if EmptyFriendsView.isNeeded(profiles: profiles, conversations: conversations, showsGroupChat: preferences.showsGroupChat) {
+                    EmptyFriendsView().listRowBackground(Color.clear)
+                }
+            }
             if opensNarrowDetail && !trimmedQuery.isEmpty && visibleSelections.isEmpty
                 && FriendsDirectoryFilter.linkedChats(conversations, matching: trimmedQuery).isEmpty {
                 ContentUnavailableView {
@@ -332,8 +328,8 @@ struct PadFriendsWorkspaceView: View {
                 .listRowBackground(Color.clear)
             }
 
-            LinkedChatFriendsSection(conversations: conversations, matching: trimmedQuery) { id in
-                openConversationInCurrentWindow(id)
+            LinkedChatFriendsSection(conversations: conversations, matching: trimmedQuery) { chat in
+                openConversationInCurrentWindow(chat.id)
             }
 
             friendDirectorySection("人物档案", items: filteredProfiles) { profile in
@@ -389,7 +385,7 @@ struct PadFriendsWorkspaceView: View {
                         opensNarrowDetail: opensNarrowDetail,
                         title: group.title
                     ) {
-                        DSIconTile(systemImage: "person.3", tint: .indigo, size: 36, cornerRadius: DS.Radius.sm)
+                        DSIconTile(systemImage: "person.3", tint: AppPreferences.shared.accentTheme.readableText, size: 36, cornerRadius: DS.Radius.sm)
                     } subtitle: {
                         Text(group.groupMembers.map(\.name).joined(separator: " · "))
                             .font(.caption)

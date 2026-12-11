@@ -167,7 +167,8 @@ struct PadContinueReadingBanner: View {
             )
 
             VStack(alignment: .leading, spacing: DS.Spacing.xs) {
-                Text(verbatim: title)
+                // The button already says 继续阅读; the eyebrow names the section instead.
+                Text("最近在读")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(theme.readableText)
 

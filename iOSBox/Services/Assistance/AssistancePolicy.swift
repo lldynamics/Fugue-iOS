@@ -262,6 +262,7 @@ struct AssistanceMetadata: Codable {
     var selectedMemoryIDs: Set<UUID>?
     var memoryCount = 0
     var omittedMemory = false
+    var isLiveVoiceTranscript: Bool?
     var omittedKnowledge = false
     var requestedSearchQuery: String?
     var search: SearchEvidence?
@@ -304,6 +305,7 @@ struct AssistanceMetadata: Codable {
         selectedMemoryIDs = try c.decodeIfPresent(Set<UUID>.self, forKey: .selectedMemoryIDs)
         memoryCount = try c.decodeIfPresent(Int.self, forKey: .memoryCount) ?? 0
         omittedMemory = try c.decodeIfPresent(Bool.self, forKey: .omittedMemory) ?? false
+        isLiveVoiceTranscript = try c.decodeIfPresent(Bool.self, forKey: .isLiveVoiceTranscript)
         omittedKnowledge = try c.decodeIfPresent(Bool.self, forKey: .omittedKnowledge) ?? false
         requestedSearchQuery = try c.decodeIfPresent(String.self, forKey: .requestedSearchQuery)
         search = try c.decodeIfPresent(SearchEvidence.self, forKey: .search)
@@ -363,7 +365,7 @@ struct AssistanceMetadata: Codable {
     }
 
     var hasPersistedContent: Bool {
-        claimChecks?.isEmpty == false || practiceCard != nil || arenaDecisions?.isEmpty == false || selectedMemoryIDs != nil || memoryCount > 0 || omittedMemory || omittedKnowledge || requestedSearchQuery != nil || search != nil ||
+        claimChecks?.isEmpty == false || practiceCard != nil || arenaDecisions?.isEmpty == false || selectedMemoryIDs != nil || memoryCount > 0 || omittedMemory || isLiveVoiceTranscript == true || omittedKnowledge || requestedSearchQuery != nil || search != nil ||
         routeNotice != nil || !fallbackNotices.isEmpty || isContextDivider || isExcludedFromContext ||
         isBookmarked || bookmarkUpdatedTimestamp != nil || quotedExcerpt != nil || !revisions.isEmpty || activeRevisionIndex != nil ||
         !proposedMemories.isEmpty || !handledMemories.isEmpty || !toolCalls.isEmpty ||

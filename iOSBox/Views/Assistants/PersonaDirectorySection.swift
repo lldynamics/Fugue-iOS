@@ -46,19 +46,18 @@ struct PersonaDirectorySection: View {
                     } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }
                     .accessibilityLabel(Text("\(profile.name) 的人物操作"))
                 }
-                let layout = dynamicTypeSize.isAccessibilitySize
-                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-                    : AnyLayout(HStackLayout(spacing: 8))
-                layout { actions(for: profile) }
+                FriendActionRow { actions(for: profile) }
             }
         }
         .sheet(item: $fallbackMemorySubject) { subject in FriendMemorySheet(subjects: [subject]) }
         .personaProfileLifecycle(editingMember: $editing, removingProfile: $removing, errorMessage: $error)
     }
 
+    @Environment(\.friendChatRoute) private var openFriendConversation
+
     private func openPrivateChat(_ profile: PersonaProfile) {
         do {
-            SystemEntryRouter.shared.conversationID = try PersonaLibrary.privateChat(with: profile, in: context).id
+            openFriendConversation(try PersonaLibrary.privateChat(with: profile, in: context))
         } catch { self.error = error.localizedDescription }
     }
 
@@ -198,7 +197,6 @@ struct PersonaInvitationView: View {
     let member: GroupMember
     @Query(sort: \Conversation.updatedAt, order: .reverse) private var conversations: [Conversation]
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
-    @Query(sort: \AssistantPreset.sortOrder) private var presets: [AssistantPreset]
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @State private var creating = false
@@ -221,13 +219,15 @@ struct PersonaInvitationView: View {
             .navigationTitle("邀请进群")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
             .sheet(isPresented: $creating) {
-                GroupCreationFlow(providers: providers, presets: presets, invitedProfile: member, onCreated: finish)
+                GroupCreationFlow(providers: providers, invitedProfile: member, onCreated: finish)
             }
         }
     }
 
+    @Environment(\.friendChatRoute) private var openFriendConversation
+
     private func finish(_ chat: Conversation) {
         dismiss()
-        SystemEntryRouter.shared.conversationID = chat.id
+        openFriendConversation(chat)
     }
 }

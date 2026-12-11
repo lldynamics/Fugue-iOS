@@ -205,9 +205,10 @@ struct AppearanceSettingsView: View {
             }
 
             Section {
-                Toggle("AI 英语私教（无课本跟读与日志）", isOn: $preferences.moduleEnglishCoachEnabled)
+                Toggle("语习私教", isOn: $preferences.moduleEnglishCoachEnabled)
+                if !preferences.showsFriendsWorkspace { DisabledCoachJournalLink() }
                 Toggle("书中好友与角色目录", isOn: $preferences.moduleBookFriendsEnabled)
-                Toggle("圆桌群聊", isOn: $preferences.moduleGroupChatEnabled)
+                Toggle("圆桌沙龙", isOn: $preferences.moduleGroupChatEnabled)
                 Toggle("侧栏用量快捷入口", isOn: $preferences.moduleUsageTabEnabled)
             } header: {
                 Text("空间模块开关")

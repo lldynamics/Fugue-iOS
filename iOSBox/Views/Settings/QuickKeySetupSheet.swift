@@ -43,7 +43,7 @@ struct QuickKeySetupSheet: View {
             Form {
                 if continuesToGroup { Text("连接后将继续选择群成员。").foregroundStyle(.secondary) }
                 ProviderSetupPicker(draft: $draft)
-                if draft.serviceID == ProviderTemplate.openAIResponses.id {
+                if draft.serviceID == ProviderTemplate.openAIResponses.id, ChatGPTPlan.isEnabled {
                     ChatGPTConnectionSection(onConnected: finishConnection)
                 }
                 if draft.serviceID == "custom_openai" || draft.serviceID == "ollama" {
@@ -306,12 +306,12 @@ struct QuickKeySetupSheet: View {
                             if spec.supportsReasoning {
                                 Image(systemName: "brain")
                                     .font(.caption2)
-                                    .foregroundStyle(.purple)
+                                    .foregroundStyle(DS.Surface.inkSecondary)
                             }
                             if spec.supportsVision {
                                 Image(systemName: "eye")
                                     .font(.caption2)
-                                    .foregroundStyle(.blue)
+                                    .foregroundStyle(DS.Surface.inkSecondary)
                             }
                         }
                         .padding(.vertical, 2)

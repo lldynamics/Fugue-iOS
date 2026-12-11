@@ -16,6 +16,11 @@ enum ModelPricingDisplay {
         return (currency, input, output)
     }
 
+    /// True when the row has something meaningful to show (a configured or routed price).
+    static func hasPriceLabel(_ model: ModelSpec) -> Bool {
+        model.priceSource == .variableRoute || configuredRates(for: model) != nil
+    }
+
     static func label(for model: ModelSpec) -> String {
         if model.priceSource == .variableRoute { return String(localized: "按实际路由计费") }
         guard let rates = configuredRates(for: model) else { return String(localized: "单价未完整设置") }
@@ -160,6 +165,10 @@ struct ModelPickerSheet: View {
                                         } else {
                                             Text("显示已保存的模型。")
                                         }
+                                        let unpricedCount = filteredModels.filter { !ModelPricingDisplay.hasPriceLabel($0) }.count
+                                        if unpricedCount > 0 {
+                                            Text("\(unpricedCount) 个模型单价未完整设置，费用不会计入用量统计。")
+                                        }
                                         if provider.id == lastProviderID && !isSearching {
                                             Text("模型能力可能根据名称推测，长按模型可修改单价或能力标记。")
                                         }
@@ -254,6 +263,7 @@ struct ModelPickerSheet: View {
     @ViewBuilder
     private func modelRow(target: ResolvedModelTarget, spec: ModelSpec, provider: ProviderConfig, showProviderSubtitle: Bool) -> some View {
         let media = spec.mediaCapabilities(baseURL: provider.baseURL)
+        let isSearching = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let isSelected = conversation.primaryTarget?.id == target.id && !conversation.isGroupMode
 
         HStack(spacing: 10) {
@@ -269,29 +279,33 @@ struct ModelPickerSheet: View {
                         if target.supportsReasoning || (target.supportsVision && media[.imageInput] == nil) {
                             HStack(spacing: 6) {
                                 if target.supportsReasoning {
-                                    capabilityTag("思考", foreground: DS.AccentTheme.indigo.readableText, fill: Color.purple.opacity(0.12))
+                                    capabilityTag("思考", foreground: DS.Surface.inkSecondary, fill: DS.Surface.neutralChipFill)
                                 }
                                 if target.supportsVision && media[.imageInput] == nil {
-                                    capabilityTag("识图（本地标记）", foreground: DS.AccentTheme.cobalt.readableText, fill: Color.blue.opacity(0.12))
+                                    capabilityTag("识图（本地标记）", foreground: DS.Surface.inkSecondary, fill: DS.Surface.neutralChipFill)
                                 }
                             }
                         }
 
                         ModelMediaSummary(capabilities: media)
+                        // Raw IDs only help while searching; otherwise they are noise next to the display name.
                         if showProviderSubtitle {
-                            Text("\(provider.name) · \(target.modelID)")
+                            Text(verbatim: isSearching ? "\(provider.name) · \(target.modelID)" : provider.name)
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
-                        } else if target.modelID != target.modelDisplayName {
+                        } else if isSearching && target.modelID != target.modelDisplayName {
                             Text(target.modelID)
                                 .font(.caption2.monospaced())
                                 .foregroundStyle(.secondary)
                         }
-                        Text(ModelPricingDisplay.label(for: spec))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                        // Missing prices are summarized once in the section footer instead of on every row.
+                        if ModelPricingDisplay.hasPriceLabel(spec) {
+                            Text(ModelPricingDisplay.label(for: spec))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
 
                     Spacer()

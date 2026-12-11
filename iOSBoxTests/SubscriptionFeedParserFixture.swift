@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+@testable import iOSBox
 import CryptoKit
 
 struct PersonaFeedItem: Codable, Equatable, Sendable {

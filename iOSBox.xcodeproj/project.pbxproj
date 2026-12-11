@@ -48,7 +48,7 @@
 		AA0000030000000000000001 /* iOSBox.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = iOSBox.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA0000040000000000000001 /* iOSBoxTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = iOSBoxTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA0000050000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Config/Info.plist; sourceTree = "<group>"; };
-		BB000000000000000000006E /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = iOSBox/Localizable.xcstrings; sourceTree = SOURCE_ROOT; };
+		BB000000000000000000006E /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = ExtensionResources/Localizable.xcstrings; sourceTree = SOURCE_ROOT; };
 		BB0000000000000000000004 /* iOSBoxShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = iOSBoxShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		BB000000000000000000012C = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = iOSBox/InfoPlist.xcstrings; sourceTree = SOURCE_ROOT; };
 		BB000000000000000000012D = {isa = PBXFileReference; lastKnownFileType = text.xml; path = iOSBox/PrivacyInfo.xcprivacy; sourceTree = SOURCE_ROOT; };
@@ -368,6 +368,7 @@
 				IOSBOX_BUNDLE_ID = com.iosbox.app;
 				IOSBOX_APP_GROUP = "group.$(IOSBOX_BUNDLE_ID)";
 				IOSBOX_PRIVACY_URL = "";
+				IOSBOX_CHATGPT_PLAN_ENABLED = YES;
 				IOSBOX_SUPPORT_EMAIL = "";
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
@@ -399,6 +400,7 @@
 				IOSBOX_BUNDLE_ID = com.iosbox.app;
 				IOSBOX_APP_GROUP = "group.$(IOSBOX_BUNDLE_ID)";
 				IOSBOX_PRIVACY_URL = "";
+				IOSBOX_CHATGPT_PLAN_ENABLED = NO;
 				IOSBOX_SUPPORT_EMAIL = "";
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
 				MTL_ENABLE_DEBUG_INFO = NO;

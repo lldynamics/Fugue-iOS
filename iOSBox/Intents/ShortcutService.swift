@@ -131,26 +131,11 @@ enum ShortcutService {
         return firstReady.id
     }
 
-    struct BoundBook: Equatable {
-        let id: UUID
-        let title: String
-    }
-
-    static func boundBooks(for skill: SkillPresetEntity, context: ModelContext) throws -> [BoundBook] {
-        guard skill.id.hasPrefix("preset:"), let id = UUID(uuidString: String(skill.id.dropFirst(7))),
-              let preset = try context.fetch(FetchDescriptor<AssistantPreset>(predicate: #Predicate { $0.id == id })).first
-        else { return [] }
-        return try preset.knowledgeVolumeIDs.compactMap { id in
-            try BookLibrary.find(id, in: context).map { BoundBook(id: id, title: $0.title) }
-        }
-    }
-
     static func startSkill(
         skill: SkillPresetEntity,
         rawInput: String,
         modelID: String,
         image: MessageAttachment? = nil,
-        approvedBooks: [BoundBook] = [],
         context suppliedContext: ModelContext? = nil,
         chat suppliedChat: ChatRuntime? = nil,
         consentDefaults: UserDefaults = AppCompliance.consentDefaults,
@@ -160,13 +145,16 @@ enum ShortcutService {
         try startConversation(
             modelID: modelID,
             image: image,
-            options: GenerationOptions(omitMemory: true, omitKnowledge: approvedBooks.isEmpty),
+            options: GenerationOptions(omitMemory: true, omitKnowledge: true),
             context: suppliedContext,
             chat: suppliedChat,
             consentDefaults: consentDefaults,
             preferences: suppliedPreferences,
             lockController: suppliedLockController
-        ) { target, context in
+        ) { target, _ in
+            guard let skill = SkillPresetEntity.builtInWorkflowSkills.first(where: { $0.id == skill.id }) else {
+                throw SystemEntryError.invalidInput
+            }
             let trimmedInput = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedInput.isEmpty || image != nil else { throw SystemEntryError.invalidInput }
             let composedText: String = if !skill.userPrefix.isEmpty {
@@ -181,19 +169,7 @@ enum ShortcutService {
                 throw SystemEntryError.invalidInput
             }
             let conversation = Conversation(title: skill.name, primaryTarget: target)
-            if skill.id.hasPrefix("preset:"),
-               let presetUUID = UUID(uuidString: String(skill.id.dropFirst("preset:".count))) {
-                let presets = try context.fetch(FetchDescriptor<AssistantPreset>())
-                if let preset = presets.first(where: { $0.id == presetUUID }) {
-                    conversation.applyPreset(preset)
-                }
-            } else if !skill.systemPrompt.isEmpty {
-                conversation.systemPrompt = skill.systemPrompt
-            }
-            if !approvedBooks.isEmpty {
-                guard try boundBooks(for: skill, context: context) == approvedBooks else { throw AppCompliance.RequestChanged() }
-                conversation.assistanceSettings.knowledgeVolumeIDs = approvedBooks.map(\.id)
-            }
+            conversation.systemPrompt = skill.systemPrompt
             return (conversation, composedText)
         }
     }

@@ -209,7 +209,7 @@ extension MessageRowView {
                 .padding(.horizontal, DS.Spacing.sm)
                 .padding(.vertical, DS.Spacing.sm)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+                .background(DS.StatusText.warning.opacity(0.08), in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
             }
 
             if let err = message.errorMessage, !err.isEmpty {
@@ -259,7 +259,7 @@ extension MessageRowView {
                 }
                 .padding(DS.Spacing.sm)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.orange.opacity(0.11), in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+                .background(DS.StatusText.warning.opacity(0.11), in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
             }
 
             if !message.isStreaming, !message.content.isEmpty,

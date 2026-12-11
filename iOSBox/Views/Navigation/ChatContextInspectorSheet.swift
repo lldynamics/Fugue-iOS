@@ -205,46 +205,12 @@ struct ChatInspectorSettingsContent: View {
     @Bindable var conversation: Conversation
     let onOpenFullSettings: () -> Void
 
-    @Query(sort: \AssistantPreset.sortOrder) private var presets: [AssistantPreset]
     @State private var preferences = AppPreferences.shared
 
     private var theme: DS.AccentTheme { preferences.accentTheme }
 
     var body: some View {
         List {
-            if !presets.isEmpty && !conversation.isGroupMode {
-                Section("一键套用助手角色") {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: DS.Spacing.xs) {
-                            ForEach(presets) { preset in
-                                let active = conversation.assistantID == preset.id
-                                Button {
-                                    conversation.applyPreset(preset)
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Text(preset.iconEmoji)
-                                        Text(preset.name)
-                                            .font(.caption.weight(.medium))
-                                    }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(active ? theme.softFill : DS.Surface.subtle, in: Capsule())
-                                    .overlay(
-                                        Capsule().strokeBorder(
-                                            active ? theme.tintColor : DS.Surface.hairline,
-                                            lineWidth: 1
-                                        )
-                                    )
-                                }
-                                .buttonStyle(.plain)
-                                .hoverEffect(.highlight)
-                            }
-                        }
-                        .padding(.vertical, 2)
-                    }
-                }
-            }
-
             Section("系统提示词 (System Prompt)") {
                 TextField("输入系统提示词（System Prompt）…", text: $conversation.systemPrompt, axis: .vertical)
                     .font(.footnote)
@@ -395,7 +361,7 @@ struct ChatContextInspectorContent: View {
                 }
             }
 
-            Section("当前模型与路由") {
+            Section {
                 if conversation.isGroupMode {
                     LabeledContent("会话模式", value: String(localized: "圆桌群聊 (\(conversation.activeGroupMembers.count) 人)"))
                 } else {
@@ -405,8 +371,13 @@ struct ChatContextInspectorContent: View {
                         detail: conversation.primaryTarget?.modelDisplayName ?? String(localized: "未选择"),
                         detailColor: theme.readableText
                     )
-                    ModelRoutingLink(conversation: conversation)
                 }
+            } header: {
+                Text("当前模型", tableName: "AdvancedSettings")
+            }
+
+            if !conversation.isGroupMode {
+                Section("高级功能") { ModelRoutingLink(conversation: conversation) }
             }
 
             if conversation.activeBookFriend == nil {

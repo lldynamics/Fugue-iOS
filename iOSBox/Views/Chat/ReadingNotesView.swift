@@ -90,7 +90,7 @@ struct ReadingNoteEditor: View {
                     TextField("可选，写下你的想法", text: $text, axis: .vertical).lineLimit(4...12)
                         .accessibilityIdentifier("reading.noteText")
                 }
-                if let error { Text(verbatim: error).foregroundStyle(.red) }
+                if let error { Text(verbatim: error).foregroundStyle(DS.StatusText.error) }
             }
             .navigationTitle("摘录与批注")
             .toolbar {
@@ -234,7 +234,7 @@ struct ReadingNotesView: View {
     }
 }
 
-private struct ReadingNotesDocument: FileDocument {
+struct ReadingNotesDocument: FileDocument {
     static let markdownType = UTType(filenameExtension: "md") ?? .plainText
     static var readableContentTypes: [UTType] { [markdownType] }
     let markdown: String

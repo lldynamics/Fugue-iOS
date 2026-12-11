@@ -19,11 +19,11 @@ struct ChatDetailView: View {
     @Environment(\.phoneHistoryVisible) var phoneHistoryVisible
     @Environment(\.verticalSizeClass) var verticalSizeClass
     @Environment(\.usesPhoneWorkspace) var usesPhoneWorkspace
+    @Environment(\.usesPhoneChatColumns) var usesPhoneChatColumns
     @Environment(\.dynamicTypeSize) var dynamicTypeSize
     @Environment(\.scenePhase) var scenePhase
     @Environment(\.openWindow) var openWindow
     @Query(sort: \ProviderConfig.sortOrder) var providers: [ProviderConfig]
-    @Query(sort: \AssistantPreset.sortOrder) var presets: [AssistantPreset]
 
     enum ReadingSplitLayout: String, CaseIterable, Identifiable {
         case bookOnly
@@ -193,10 +193,15 @@ struct ChatDetailView: View {
     func messageActions(for msg: ChatMessage) -> MessageRowActions {
         var actions = MessageRowActions()
         actions.onOpenCitation = { openCitation($0) }
-        actions.onSwitchBranch = { targetMsg in
-            try? ConversationTree.saveBranchSwitch(to: targetMsg, in: conversation, context: modelContext)
+        // Legacy comparisons remain readable and editable as history, but do not
+        // expose branch/revision switching or generation against an archived candidate.
+        let isHistoricalComparison = msg.comparisonGroupID != nil
+        if !isHistoricalComparison {
+            actions.onSwitchBranch = { targetMsg in
+                try? ConversationTree.saveBranchSwitch(to: targetMsg, in: conversation, context: modelContext)
+            }
         }
-        if msg.role == .assistant {
+        if msg.role == .assistant && !isHistoricalComparison && !conversation.isGroupMode {
             actions.onSelectRevision = { revIndex in
                 chat.mutations.selectRevision(index: revIndex, for: msg, context: modelContext)
             }
@@ -206,23 +211,25 @@ struct ChatDetailView: View {
             actions.onContinueGeneration = {
                 continueReply(msg)
             }
-            actions.onToggleSpeak = {
-                toggleSpeechWithOptionalCloud(for: msg)
+        }
+        if msg.role == .assistant {
+            actions.onToggleSpeak = { toggleSpeechWithOptionalCloud(for: msg) }
+        }
+        if !isHistoricalComparison && !conversation.isGroupMode {
+            actions.onRegenerate = { retry(msg) }
+            if !conversation.isGroupMode {
+                actions.onRegenerateWithCurrentModel = { retry(msg, override: conversation.primaryTarget) }
+            }
+            if msg.role == .user {
+                actions.onEditAndResend = { edited in editAndResend(msg, text: edited) }
             }
         }
-        actions.onRegenerate = { retry(msg) }
-        if !conversation.isGroupMode {
-            actions.onRegenerateWithCurrentModel = { retry(msg, override: conversation.primaryTarget) }
-        }
-        if msg.role == .user {
-            actions.onEditAndResend = { edited in editAndResend(msg, text: edited) }
-        }
         if msg.role != .system {
-            actions.onQuote = { quoteAndFocus($0) }
+            if !conversation.isGroupMode { actions.onQuote = { quoteAndFocus($0) } }
             actions.onToggleBookmark = {
                 chat.mutations.toggleBookmark(for: msg, context: modelContext)
             }
-            if !preferences.simpleDailyMode {
+            if !preferences.simpleDailyMode && !conversation.isGroupMode {
                 actions.onToggleExcludeFromContext = {
                     chat.mutations.toggleContextExclusion(for: msg, context: modelContext)
                 }
@@ -232,15 +239,11 @@ struct ChatDetailView: View {
                 }
             }
         }
-        if conversation.isGroupMode {
-            actions.onMentionMember = { memberID in
-                guard let member = conversation.activeGroupMembers.first(where: { $0.id == memberID }) else { return }
-                draft.insertGroupMention("@\(member.mentionToken)", memberID: member.id)
-            }
-        }
-        actions.onDeleteMessage = {
-            Task {
-                await chat.mutations.deleteSingleMessage(msg, in: conversation, context: modelContext)
+        if !conversation.isGroupMode {
+            actions.onDeleteMessage = {
+                Task {
+                    await chat.mutations.deleteSingleMessage(msg, in: conversation, context: modelContext)
+                }
             }
         }
         return actions

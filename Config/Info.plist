@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>IOSBoxChatGPTPlanEnabled</key>
+	<string>$(IOSBOX_CHATGPT_PLAN_ENABLED)</string>
 	<key>IOSBoxAppGroup</key>
 	<string>$(IOSBOX_APP_GROUP)</string>
 	<key>IOSBoxPrivacyPolicyURL</key>

@@ -281,10 +281,10 @@ struct iOSBoxApp: App {
                 Divider()
                 commandButton("对话", key: "1", post: .fugueSwitchPadSpace, object: WorkspaceNavigation.PadSpace.chat.rawValue)
                 commandButton("书架", key: "2", post: .fugueSwitchPadSpace, object: WorkspaceNavigation.PadSpace.bookshelf.rawValue)
-                if AppPreferences.shared.showsBookFriends {
+                if AppPreferences.shared.showsFriendsWorkspace {
                     commandButton("好友", key: "3", post: .fugueSwitchPadSpace, object: WorkspaceNavigation.PadSpace.friends.rawValue)
                 }
-                commandButton("工作台", key: "4", post: .fugueSwitchPadSpace, object: WorkspaceNavigation.PadSpace.workshop.rawValue)
+                commandButton("资料库", key: "4", post: .fugueSwitchPadSpace, object: WorkspaceNavigation.PadSpace.workshop.rawValue)
                 if AppPreferences.shared.showsUsageTab {
                     commandButton("用量", key: "5", post: .fugueSwitchPadSpace, object: WorkspaceNavigation.PadSpace.usage.rawValue)
                 }

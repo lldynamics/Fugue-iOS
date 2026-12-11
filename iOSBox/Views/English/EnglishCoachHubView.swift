@@ -26,6 +26,7 @@ struct EnglishCoachHubView: View {
     var onClose: (() -> Void)? = nil
     var journalOnly = false
     var embeddedInSplitWorkspace = false
+    var hostedInLearningNavigation = false
     var initialTab: CoachTab = .today
     var initialFreeSessionID: UUID? = nil
     var onOpenConversation: ((Conversation) -> Void)? = nil
@@ -63,6 +64,7 @@ struct EnglishCoachHubView: View {
         onClose: (() -> Void)? = nil,
         journalOnly: Bool = false,
         embeddedInSplitWorkspace: Bool = false,
+        hostedInLearningNavigation: Bool = false,
         initialTab: CoachTab = .today,
         initialFreeSessionID: UUID? = nil,
         onOpenConversation: ((Conversation) -> Void)? = nil
@@ -70,6 +72,7 @@ struct EnglishCoachHubView: View {
         self.onClose = onClose
         self.journalOnly = journalOnly
         self.embeddedInSplitWorkspace = embeddedInSplitWorkspace
+        self.hostedInLearningNavigation = hostedInLearningNavigation
         self.initialTab = initialTab
         self.initialFreeSessionID = initialFreeSessionID
         self.onOpenConversation = onOpenConversation
@@ -111,36 +114,40 @@ struct EnglishCoachHubView: View {
             .onDisappear { speechCoach.stopSpeaking() }
         } else if embeddedInSplitWorkspace {
             coachBodyContent
+        } else if hostedInLearningNavigation {
+            standaloneCoachContent
         } else {
-            NavigationStack {
-                coachBodyContent
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        if let onClose {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button("完成") {
-                                    speechCoach.stopSpeaking()
-                                    speechCoach.stopRecording()
-                                    onClose()
-                                }
-                                .tint(.primary)
-                            }
-                        }
-
-                        ToolbarItem(placement: .principal) {
-                            HStack(spacing: 8) {
-                                FugueSealMark(character: "語", size: 22, theme: theme)
-                                Text("语习私教")
-                                    .font(.system(.headline, design: .serif).weight(.bold))
-                            }
-                        }
-
-                        ToolbarItem(placement: .topBarTrailing) {
-                            toolbarModelMenu
-                        }
-                    }
-            }
+            NavigationStack { standaloneCoachContent }
         }
+    }
+
+    private var standaloneCoachContent: some View {
+        coachBodyContent
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if let onClose {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("完成") {
+                            speechCoach.stopSpeaking()
+                            speechCoach.stopRecording()
+                            onClose()
+                        }
+                        .tint(.primary)
+                    }
+                }
+
+                ToolbarItem(placement: .principal) {
+                    HStack(spacing: 8) {
+                        FugueSealMark(character: "語", size: 22, theme: theme)
+                        Text("语习私教")
+                            .font(.system(.headline, design: .serif).weight(.bold))
+                    }
+                }
+
+                ToolbarItem(placement: .topBarTrailing) {
+                    toolbarModelMenu
+                }
+            }
     }
 
     private func recoveryView(_ failure: Error) -> some View {
@@ -281,7 +288,7 @@ struct EnglishCoachHubView: View {
             }
             .padding(.horizontal, DS.Spacing.md)
             .padding(.vertical, DS.Spacing.xs)
-            .background(Color.orange.opacity(0.14))
+            .background(DS.StatusText.warning.opacity(0.14))
         }
     }
 

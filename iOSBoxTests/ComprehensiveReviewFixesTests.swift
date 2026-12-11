@@ -557,11 +557,24 @@ final class ProviderPageReadingTests: XCTestCase {
         XCTAssertThrowsError(try TavilySearchClient.extractRequest(url: source, apiKey: ""))
     }
 
-    func testRedirectedOrUnavailablePageCannotBeSubstituted() throws {
+    func testRedirectedPageDoesNotBecomeAReferenceAndShowsSafeNextStep() throws {
         let source = try XCTUnwrap(URL(string: "https://example.com/article"))
         let redirected = Data(#"{"results":[{"url":"https://example.com/login","raw_content":"Login"}]}"#.utf8)
+        XCTAssertThrowsError(try TavilySearchClient.decodeExtract(redirected, requestedURL: source)) { error in
+            guard case SearchError.pageAddressChanged = error else { return XCTFail("Unexpected error: \(error)") }
+            let message = error.localizedDescription
+            XCTAssertTrue(message.contains("Safari"))
+            XCTAssertTrue(message.contains("PDF"))
+            XCTAssertFalse(message.contains("example.com"))
+        }
+    }
+
+    func testUnavailablePageDoesNotInventARedirect() throws {
+        let source = try XCTUnwrap(URL(string: "https://example.com/article"))
         let unavailable = Data(#"{"results":[],"failed_results":[{"url":"https://example.com/article"}]}"#.utf8)
-        for data in [redirected, unavailable] {
+        let unusable = Data(#"{"results":[{"url":"https://127.0.0.1/article","raw_content":"Unusable"}]}"#.utf8)
+        let empty = Data(#"{"results":[{"url":"https://example.com/article","raw_content":" "} ]}"#.utf8)
+        for data in [unavailable, unusable, empty] {
             XCTAssertThrowsError(try TavilySearchClient.decodeExtract(data, requestedURL: source)) { error in
                 guard case SearchError.noPageText = error else { return XCTFail("Unexpected error: \(error)") }
             }

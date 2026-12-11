@@ -293,8 +293,14 @@ extension ChatDetailView {
                         showsPromptActions: message.role != .user || message.id == latestPromptID
                     )
                 } else {
-                    MessageRowView(message: message, actions: .init(onOpenCitation: { openCitation($0) }),
-                                   conversationID: conversation.id)
+                    if message.role == .assistant {
+                        historicalComparisonBadge(selected: message.isSelectedInGroup)
+                    }
+                    MessageRowView(
+                        message: message,
+                        actions: messageActions(for: message),
+                        conversationID: conversation.id
+                    )
                     ForEach(message.assistanceMetadata.arenaDecisions?.filter { $0.isDeleted != true } ?? []) { decision in
                         if !decision.reason.isEmpty { Text(verbatim: decision.reason).textSelection(.enabled) }
                         if !decision.tags.isEmpty { Text(verbatim: decision.tags.joined(separator: " · ")).font(.caption) }
@@ -303,6 +309,21 @@ extension ChatDetailView {
             }
             .id(message.id.uuidString)
         }
+    }
+
+    private func historicalComparisonBadge(selected: Bool) -> some View {
+        Label {
+            if selected {
+                Text("历史对比 · 已标记采纳", tableName: "HistoricalComparison")
+            } else {
+                Text("历史对比 · 未标记采纳", tableName: "HistoricalComparison")
+            }
+        } icon: {
+            Image(systemName: selected ? "checkmark.circle" : "circle")
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .accessibilityIdentifier(selected ? "chat.comparisonSelected" : "chat.comparisonAlternative")
     }
 
     @ViewBuilder var practiceTimeline: some View {
@@ -323,8 +344,16 @@ extension ChatDetailView {
         VStack(spacing: 0) {
             if let clearedHistory { undoClearBar(clearedHistory) }
             if let pending = session.pendingApproval { webpageApprovalBar(pending) }
-            if conversation.isGroupMode { groupSpeakerStatus }
-            composer(writingFirst: false)
+            if conversation.isGroupMode {
+                Text(String(localized: "历史圆桌只供查看。可从右上角菜单分享与导出。", table: "HistoricalRoundtable"))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, DS.Spacing.md)
+                    .padding(.vertical, DS.Spacing.sm)
+                    .accessibilityIdentifier("chat.archivedRoundtable")
+            } else {
+                composer(writingFirst: false)
+            }
         }
     }
     func dismissUndoIfRestored() {
@@ -370,7 +399,7 @@ extension ChatDetailView {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.mini)
         }
-        .dsCard(cornerRadius: DS.Radius.md, fill: Color.orange.opacity(0.10), borderColor: Color.orange.opacity(0.22), padding: DS.Spacing.md)
+        .dsCard(cornerRadius: DS.Radius.md, fill: DS.StatusText.warning.opacity(0.10), borderColor: DS.StatusText.warning.opacity(0.22), padding: DS.Spacing.md)
     }
 
     func partialUnreadyCard(_ warning: String) -> some View {
@@ -392,7 +421,7 @@ extension ChatDetailView {
             .buttonStyle(.bordered)
             .controlSize(.mini)
         }
-        .dsCard(cornerRadius: DS.Radius.md, fill: Color.orange.opacity(0.08), borderColor: Color.orange.opacity(0.20), padding: DS.Spacing.md)
+        .dsCard(cornerRadius: DS.Radius.md, fill: DS.StatusText.warning.opacity(0.08), borderColor: DS.StatusText.warning.opacity(0.20), padding: DS.Spacing.md)
     }
 
     var emptyWelcomeView: some View {

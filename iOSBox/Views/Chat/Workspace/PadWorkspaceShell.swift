@@ -144,7 +144,7 @@ extension ConversationListView {
 
     private var availablePadSpaces: [WorkspaceNavigation.PadSpace] {
         var list: [WorkspaceNavigation.PadSpace] = [.chat, .bookshelf]
-        if preferences.showsBookFriends {
+        if preferences.showsFriendsWorkspace {
             list.append(.friends)
         }
         list.append(.workshop)
@@ -203,17 +203,39 @@ extension ConversationListView {
                         .toolbar { PadCompactSpaceToolbarContent() }
                 }
             case .friends:
-                PadFriendsWorkspaceView()
+                if preferences.showsBookFriends {
+                    PadFriendsWorkspaceView()
+                } else {
+                    NavigationStack {
+                        PhoneFriendsView()
+                            .environment(\.friendChatRoute, FriendChatRoute(open: openConversation))
+                            .toolbar { PadCompactSpaceToolbarContent() }
+                    }
+                }
             case .workshop:
-                AssistantListView(
-                    activeSection: Binding(
-                        get: { workspaceNavigation?.assistantSection ?? .presets },
-                        set: { workspaceNavigation?.assistantSection = $0 }
-                    ),
-                    onClose: nil,
-                    onOpenSpace: selectPadSpace
-                ) { preset in
-                    startChatFromWorkshopPreset(preset)
+                NavigationStack {
+                    PhoneLibraryView(
+                        books: books,
+                        onOpenBookshelf: { selectPadSpace(.bookshelf) },
+                        onOpenFriends: { selectPadSpace(.friends) },
+                        onResumeReading: { chat in
+                            SystemEntryRouter.shared.openOriginalForChatID = chat.id
+                            openConversation(chat)
+                        },
+                        onOpenConversation: openConversation,
+                        onOpenSavedMessage: openSearchRoute,
+                        onOpenBookmarks: { showBookmarksHub = true },
+                        onOpenSearch: {
+                            selectPadSpace(.chat)
+                            columnVisibility = .all
+                            historySearchPresented = true
+                        },
+                        onOpenSettings: { selectPadSpace(.settings) },
+                        onOpenUsage: { selectPadSpace(.usage) },
+                        usesDedicatedPadBookshelf: true,
+                        showsSearchShortcut: columnVisibility == .detailOnly
+                    )
+                    .toolbar { PadCompactSpaceToolbarContent() }
                 }
             case .settings:
                 PadSettingsSplitView(selection: $settingsDestination)
@@ -261,44 +283,64 @@ extension ConversationListView {
             )
             .id(chat.id)
             .safeAreaInset(edge: .top) {
-                if columnVisibility == .detailOnly || horizontalSizeClass == .compact {
-                    studyEntry.padding(.horizontal, DS.Spacing.lg)
+                let drafts = ChatDraftStore.shared
+                let visibleChats = conversations.filter { $0.id != chat.id }
+                let resume = ConversationHomeResume.resolve(
+                    from: visibleChats,
+                    excluding: studyEntry.conversation?.id,
+                    draftDates: drafts.draftDates
+                )
+                VStack(spacing: DS.Spacing.sm) {
+                    if let recent = resume.recentConversation {
+                        ConversationHomeResumeButton(
+                            conversation: recent, kind: .recent(hasDraft: resume.recentHasDraft),
+                            summary: drafts.previews[recent.id]?.summary, theme: theme
+                        ) { openConversation(recent) }
+                        .accessibilityIdentifier("workspace.resumeLastChat")
+                    }
+                    if let draft = resume.standaloneDraft {
+                        ConversationHomeResumeButton(
+                            conversation: draft, kind: .draft, summary: drafts.previews[draft.id]?.summary, theme: theme
+                        ) { openConversation(draft) }
+                        .accessibilityIdentifier("workspace.resumeDraft")
+                    }
+                    studyEntry.homeEntryCard()
                 }
+                .padding(.horizontal, DS.Spacing.lg)
+                .frame(maxWidth: 720)
             }
+            .task { await ChatDraftStore.shared.loadInboxPreviews() }
         }
     }
 
-    @ViewBuilder
     private func padSpaceSidebarRow(
         _ space: WorkspaceNavigation.PadSpace,
-        badge: String? = nil,
         accessibilityID: String
     ) -> some View {
         let isSelected = activePadSpace == space
-        Button {
+        return Button {
             selectPadSpace(space)
         } label: {
-            HStack(spacing: DS.Spacing.sm) {
-                Image(systemName: space.symbol)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(isSelected ? theme.readableText : DS.Surface.inkSecondary)
-                    .frame(width: 22)
-                    .accessibilityHidden(true)
-                Text(verbatim: space.title)
-                    .font(.subheadline.weight(isSelected ? .semibold : .medium))
-                    .foregroundStyle(isSelected ? theme.readableText : .primary)
-                Spacer(minLength: 0)
-                if let badge, !badge.isEmpty {
-                    Text(verbatim: badge)
-                        .font(.caption2.monospacedDigit().weight(.medium))
-                        .foregroundStyle(isSelected ? theme.readableText : DS.Surface.inkSecondary)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(isSelected ? theme.softFill : DS.Surface.neutralChipFill, in: Capsule())
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    Label(space.title, systemImage: space.symbol)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    VStack(spacing: 2) {
+                        Image(systemName: space.symbol)
+                            .font(.subheadline.weight(.semibold))
+                            .accessibilityHidden(true)
+                        Text(verbatim: space.title)
+                            .font(.caption2.weight(.medium))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
+                    .frame(maxWidth: .infinity)
                 }
             }
-            .padding(.horizontal, DS.Spacing.xs)
-            .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
+            .foregroundStyle(isSelected ? theme.readableText : DS.Surface.inkSecondary)
+            .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+            .background(isSelected ? theme.softFill : Color.clear, in: RoundedRectangle(cornerRadius: DS.Radius.sm))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -308,9 +350,7 @@ extension ConversationListView {
         .accessibilityIdentifier(accessibilityID)
         .contextMenu {
             if UIApplication.shared.supportsMultipleScenes {
-                Button {
-                    openPadSpaceInNewWindow(space)
-                } label: {
+                Button { openPadSpaceInNewWindow(space) } label: {
                     Label("在新窗口中打开", systemImage: "uiwindow.split.2x1")
                 }
             }
@@ -318,22 +358,19 @@ extension ConversationListView {
         .onDrag {
             NSItemProvider(object: WorkspaceNavigation.makeSceneActivity(padSpace: space, title: space.title))
         }
-        .listRowInsets(EdgeInsets(top: 2, leading: 10, bottom: 2, trailing: 10))
-        .listRowBackground(
-            RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
-                .fill(isSelected ? theme.softFill : Color.clear)
-                .padding(.vertical, 1)
-        )
     }
 
-    @ViewBuilder
     var padSpaceSectionRows: some View {
-        padSpaceSidebarRow(.chat, badge: conversations.isEmpty ? nil : "\(conversations.count)", accessibilityID: "pad.space.chat")
-        padSpaceSidebarRow(.bookshelf, badge: books.isEmpty ? nil : String(localized: "\(books.count) 本"), accessibilityID: "pad.space.bookshelf")
-        if preferences.showsBookFriends {
-            padSpaceSidebarRow(.friends, accessibilityID: "pad.space.friends")
+        let stack = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 3))
+        return stack {
+            padSpaceSidebarRow(.chat, accessibilityID: "pad.space.chat")
+            padSpaceSidebarRow(.bookshelf, accessibilityID: "pad.space.bookshelf")
+            if preferences.showsFriendsWorkspace {
+                padSpaceSidebarRow(.friends, accessibilityID: "pad.space.friends")
+            }
+            padSpaceSidebarRow(.workshop, accessibilityID: "资料库")
         }
-        padSpaceSidebarRow(.workshop, accessibilityID: "工作台")
+        .accessibilityElement(children: .contain)
     }
 
     @ToolbarContentBuilder
@@ -345,37 +382,17 @@ extension ConversationListView {
                     .font(.system(.headline, design: .serif).weight(.bold))
             }
         }
-
         ToolbarItemGroup(placement: .topBarTrailing) {
-            Button {
-                commandPaletteBinding.wrappedValue = true
-            } label: {
+            Button { commandPaletteBinding.wrappedValue = true } label: {
                 Image(systemName: "command")
             }
             .accessibilityLabel("快速跳转")
             .accessibilityIdentifier("workspace.commandPalette")
 
-            if preferences.simpleDailyMode {
-                Button {
-                    createNewConversation()
-                } label: {
-                    Image(systemName: "square.and.pencil")
-                }
-                .accessibilityLabel("新建")
-            } else {
-                Menu {
-                    Button { createNewConversation() } label: { Label("普通对话", systemImage: "bubble.left") }
-                    if preferences.showsGroupChat {
-                        Button {
-                            closeDrawerAnimated()
-                            showGroupSetup = true
-                        } label: { Label("圆桌群聊", systemImage: "person.3.fill") }
-                    }
-                } label: {
-                    Image(systemName: "square.and.pencil")
-                }
-                .accessibilityLabel("新建")
+            Button { createNewConversation() } label: {
+                Image(systemName: "square.and.pencil")
             }
+            .accessibilityLabel("新建")
         }
     }
 
@@ -417,21 +434,5 @@ extension ConversationListView {
                 columnVisibility = .detailOnly
             }
         }
-    }
-
-    func startChatFromWorkshopPreset(_ preset: AssistantPreset) {
-        if let onStartChatWithPreset {
-            onStartChatWithPreset(preset)
-            return
-        }
-        let ready = ProviderConfig.readyTargets(in: providers)
-        let conv = Conversation(
-            title: preset.name,
-            primaryTarget: preferences.initialTarget(from: ready)
-        )
-        conv.applyPreset(preset)
-        modelContext.insert(conv)
-        try? modelContext.save()
-        openConversation(conv)
     }
 }

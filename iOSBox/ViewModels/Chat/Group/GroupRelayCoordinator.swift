@@ -15,6 +15,7 @@ final class GroupRelayCoordinator {
     let search: @Sendable (String) async throws -> SearchEvidence
     let liveActivity: LiveActivityCoordinator
     let sessionRunner: GroupRelaySessionRunner
+    let allowsLegacyExecution: Bool
 
     var onStopAndWait: (@MainActor (UUID) async -> Void)?
 
@@ -25,7 +26,8 @@ final class GroupRelayCoordinator {
         jobs: PostTurnJobCoordinator,
         friendMemoryStore: FriendMemoryStore = .shared,
         search: @escaping @Sendable (String) async throws -> SearchEvidence,
-        liveActivity: LiveActivityCoordinator = .shared
+        liveActivity: LiveActivityCoordinator = .shared,
+        allowsLegacyExecution: Bool
     ) {
         self.sessionStore = sessionStore
         self.mutator = mutator
@@ -34,6 +36,7 @@ final class GroupRelayCoordinator {
         self.friendMemoryStore = friendMemoryStore
         self.search = search
         self.liveActivity = liveActivity
+        self.allowsLegacyExecution = allowsLegacyExecution
         self.sessionRunner = GroupRelaySessionRunner(
             sessionStore: sessionStore,
             mutator: mutator,
@@ -137,7 +140,7 @@ final class GroupRelayCoordinator {
         editing original: ChatMessage? = nil,
         keepBranch: Bool = false
     ) -> SendOutcome {
-        guard conversation.isGroupMode else { return .noAvailableModel }
+        guard allowsLegacyExecution, conversation.isGroupMode else { return .noAvailableModel }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else { return .emptyInput }
         guard !sessionStore.isGenerating(in: conversation.id) else { return .busy }
@@ -239,6 +242,7 @@ final class GroupRelayCoordinator {
         context: ModelContext,
         options: GenerationOptions = GenerationOptions()
     ) async -> SendOutcome {
+        guard allowsLegacyExecution else { return .noAvailableModel }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else { return .emptyInput }
 
@@ -315,7 +319,7 @@ final class GroupRelayCoordinator {
         automaticAIPlan: AutomaticAIRecipientPlan?,
         resolveAction: () -> GroupFollowUp?
     ) -> SendOutcome {
-        guard conversation.isGroupMode else { return .noAvailableModel }
+        guard allowsLegacyExecution, conversation.isGroupMode else { return .noAvailableModel }
         guard !sessionStore.isGenerating(in: conversation.id) else { return .busy }
         guard !mutator.hasUnsavedTurn(in: conversation.id), PersistenceController.canCommitUserData(in: context) else { return .saveFailed }
         guard let action = resolveAction() else { return .noAvailableModel }
@@ -346,6 +350,7 @@ final class GroupRelayCoordinator {
         approvedSearchDestination: WebSearchDestination? = nil,
         searchDestinationWasReviewed: Bool = false
     ) {
+        guard allowsLegacyExecution else { return }
         sessionRunner.launch(
             mode: mode,
             in: conversation,

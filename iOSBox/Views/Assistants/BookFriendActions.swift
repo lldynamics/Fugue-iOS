@@ -179,14 +179,13 @@ private struct GroupModelGate<Content: View>: View {
 
 struct GroupCreationFlow: View {
     let providers: [ProviderConfig]
-    let presets: [AssistantPreset]
     var invitedFriend: BookFriend? = nil
     var invitedProfile: GroupMember? = nil
     let onCreated: (Conversation) -> Void
 
     var body: some View {
         GroupModelGate(providers: providers) {
-            GroupSetupSheet(invitedFriend: invitedFriend, invitedProfile: invitedProfile, providers: providers, presets: presets, onCreated: onCreated)
+            GroupSetupSheet(invitedFriend: invitedFriend, invitedProfile: invitedProfile, providers: providers, onCreated: onCreated)
         }
     }
 }
@@ -196,7 +195,6 @@ struct BookInvitationSheet: View {
     let onOpen: (Conversation) -> Void
     @Query private var books: [BookVolume]
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
-    @Query(sort: \AssistantPreset.sortOrder) private var presets: [AssistantPreset]
     @Query(sort: \Conversation.updatedAt, order: .reverse) private var chats: [Conversation]
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
@@ -239,7 +237,7 @@ struct BookInvitationSheet: View {
                 .navigationTitle("邀请进群")
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
                 .sheet(isPresented: $creating, onDismiss: { if let created { finish(created) } }) {
-                    GroupCreationFlow(providers: providers, presets: presets, invitedFriend: friend) { created = $0 }
+                    GroupCreationFlow(providers: providers, invitedFriend: friend) { created = $0 }
                 }
             }
         }

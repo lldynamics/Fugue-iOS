@@ -454,7 +454,7 @@ private struct AudioWaveformStrip: View {
                     .fill(
                         isPlaceholder
                             ? Color.secondary.opacity(0.22)
-                            : (isPaused ? Color.orange.opacity(0.75) : tintColor)
+                            : (isPaused ? DS.StatusText.warning.opacity(0.75) : tintColor)
                     )
                     .frame(maxWidth: .infinity)
                     .frame(height: max(3, CGFloat(level) * 28))

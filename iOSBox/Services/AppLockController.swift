@@ -23,7 +23,7 @@ enum BiometryKind: Equatable, Sendable {
         case .faceID: return "faceid"
         case .touchID: return "touchid"
         case .opticID: return "opticid"
-        case .passcodeOnly: return "lock.fill"
+        case .passcodeOnly: return "lock"
         }
     }
 }

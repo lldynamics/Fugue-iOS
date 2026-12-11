@@ -3,16 +3,18 @@
   "infoPlist": {},
   "inherits": "en",
   "localizable": {
+    "%lld 个模型单价未完整设置，费用不会计入用量统计。": "Models without full pricing: %lld. Their cost won’t appear in usage totals.",
     "云端存在未完成的同步初始化，无法验证加密参数；本机数据未上传，请先核实远端状态。": "An unfinished sync initialization exists remotely, so its encryption parameters cannot be verified. No local data was uploaded; check the remote state first.",
     "保留旧文件并重建": "Keep old file and rebuild",
     "保留旧文件并重建 MCP 配置": "Keep old file and rebuild MCP configuration",
     "允许将此令牌发送至所填写的 SearXNG 地址": "Allow this token to be sent to the specified SearXNG address",
-    "可将此技能绑定的 %lld 本书中匹配的原文随本次输入发给 %@。可在「夜奔」中查看绑定书目。": "Matching passages from %lld books linked to this skill may be sent with this input to %@. View the linked books in Fugue.",
+    "在回复的「更多」里收藏": "Save from a reply’s More menu",
     "已保留旧文件并创建空配置，请从加密备份恢复 MCP 连接。": "The old file was kept and an empty configuration was created. Restore MCP connections from an encrypted backup.",
     "已开启隐私锁：已暂停系统 Spotlight 对话索引。系统清理完成前，已有索引可能仍可搜索。": "Privacy lock is on: Spotlight conversation indexing is paused. Existing entries may remain searchable until the system finishes removing them.",
     "无法安全保存同步初始化信息，请解锁设备后重试。": "Cannot securely save sync initialization information. Unlock the device and try again.",
     "无法读取或保存 MCP 配置，原文件已保留。请解锁设备后重试，或在原设备查看并导出加密备份。": "Cannot read or save the MCP configuration. The original file has been kept. Unlock the device and try again, or view and export an encrypted backup on the original device.",
     "旧文件会保留在本机。重建后将创建空配置，可从加密备份恢复连接。": "The old file will be kept on this device. Rebuilding creates an empty configuration; connections can be restored from an encrypted backup.",
+    "最近在读": "Currently reading",
     "本次发送好友记忆": "Send friend memories this time",
     "查看完整内容后可放行，也可直接拒绝。": "Review the full content before allowing, or deny it now.",
     "模型评估记录": "Model evaluation records",
@@ -20,6 +22,8 @@
     "配置不可用": "Configuration unavailable",
     "重建 MCP 配置？": "Rebuild MCP configuration?",
     "重新载入已保存的配置": "Reload saved configuration",
+    "问点什么，输入 / 用指令": "Ask anything, or type / for commands",
+    "阅读时选中段落即可保存": "Select a passage while reading to save it",
     "默认关闭。开启后，最近对话标题与收藏片段会写入本机 CoreSpotlight；关闭后将请求清理，系统暂不可用时会重试，清理完成前已有索引可能仍可搜索。": "Off by default. When enabled, recent conversation titles and bookmarked excerpts are added to CoreSpotlight on this device. Turning it off requests their removal and retries if the system is unavailable; existing entries may remain searchable until removal finishes."
   },
   "plurals": {}

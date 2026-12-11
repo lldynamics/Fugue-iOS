@@ -183,14 +183,14 @@ struct AssistanceEvidenceView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(kb.passages) { passage in
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("[\(passage.id)] \(passage.citationLabel)").font(.caption.weight(.semibold)).foregroundStyle(.teal)
+                                Text("[\(passage.id)] \(passage.citationLabel)").font(.caption.weight(.semibold)).foregroundStyle(AppPreferences.shared.accentTheme.readableText)
                                 Text(verbatim: passage.excerpt).font(.caption2).foregroundStyle(.primary).textSelection(.enabled)
                             }
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
                 } label: {
-                    Label("找到 \(kb.passages.count) 段相关原文", systemImage: "books.vertical.fill").font(.caption).foregroundStyle(.teal)
+                    Label("找到 \(kb.passages.count) 段相关原文", systemImage: "books.vertical.fill").font(.caption).foregroundStyle(AppPreferences.shared.accentTheme.readableText)
                 }
             } else if metadata.knowledgeEvidence?.passages.isEmpty == true {
                 Label("未找到相关原文", systemImage: "books.vertical").font(.caption).foregroundStyle(.secondary)
@@ -200,7 +200,7 @@ struct AssistanceEvidenceView: View {
                 let mutations = (injectedAppEnvironment ?? .shared).chat.mutations
                 ForEach(metadata.proposedMemories, id: \.self) { fact in
                     VStack(alignment: .leading, spacing: 6) {
-                        Label("记忆建议", systemImage: "brain.head.profile").font(.caption2.weight(.semibold)).foregroundStyle(.purple)
+                        Label("记忆建议", systemImage: "brain.head.profile").font(.caption2.weight(.semibold)).foregroundStyle(DS.Surface.inkSecondary)
                         Text(fact).font(.caption).foregroundStyle(.primary)
                         HStack(spacing: 8) {
                             Button("存入记忆") {
@@ -217,7 +217,7 @@ struct AssistanceEvidenceView: View {
                         }
                     }
                     .padding(9).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.purple.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .background(AppPreferences.shared.accentTheme.softFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
             }
         }

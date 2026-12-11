@@ -3,6 +3,7 @@ import SwiftData
 
 @MainActor
 enum DataSeeder {
+    // Existing installations use this flag to preserve their optional module defaults.
     nonisolated private static let presetsSeededKey = "com.iosbox.hasSeededPresets.v1"
     nonisolated private static let dailyPresetsSeededKey = "com.iosbox.hasSeededDailyPresets.v2"
 
@@ -15,32 +16,6 @@ enum DataSeeder {
 
     static func seedIfNeeded(context: ModelContext) {
         let canPersistFlags = PersistenceController.canCommitUserData(in: context)
-        var didSeedInitial = false
-        var didSeedDaily = false
-
-        // Seed presets once per install, so deleting all of them doesn't bring them back.
-        if !UserDefaults.standard.bool(forKey: presetsSeededKey) {
-            let existingPresets = (try? context.fetchCount(FetchDescriptor<AssistantPreset>())) ?? 0
-            if existingPresets == 0 {
-                for preset in AssistantPreset.defaultPresets {
-                    context.insert(preset)
-                }
-            }
-            didSeedInitial = true
-            didSeedDaily = true
-        } else if !UserDefaults.standard.bool(forKey: dailyPresetsSeededKey) {
-            // Additive migration for existing installs upgrading to Stage C everyday presets.
-            let existing = (try? context.fetch(FetchDescriptor<AssistantPreset>())) ?? []
-            let existingIDs = Set(existing.map(\.id))
-            let existingNames = Set(existing.map(\.name))
-            for preset in AssistantPreset.dailyLifePresets {
-                if !existingIDs.contains(preset.id) && !existingNames.contains(preset.name) {
-                    context.insert(preset)
-                }
-            }
-            didSeedDaily = true
-        }
-
         // Provider templates live in the setup picker. Accounts are created by the user.
         // Move credentials saved in plaintext custom headers (pre-secret-header data) into the Keychain.
         for provider in (try? context.fetch(FetchDescriptor<ProviderConfig>())) ?? [] {
@@ -50,12 +25,7 @@ enum DataSeeder {
         do {
             try context.save()
             if canPersistFlags {
-                if didSeedInitial {
-                    UserDefaults.standard.set(true, forKey: presetsSeededKey)
-                }
-                if didSeedDaily {
-                    UserDefaults.standard.set(true, forKey: dailyPresetsSeededKey)
-                }
+                UserDefaults.standard.set(true, forKey: presetsSeededKey)
             }
         } catch {
             context.rollback()

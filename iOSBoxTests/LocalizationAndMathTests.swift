@@ -40,10 +40,11 @@ final class LocalizationTests: XCTestCase {
         XCTAssertEqual(try english("夜奔"), "Fugue")
         XCTAssertEqual(try english("新对话"), "New Chat")
         XCTAssertEqual(try english("服务商"), "Providers")
-        XCTAssertEqual(try english("工作台"), "Workspace")
+        XCTAssertEqual(try english("好友"), "Friends")
         XCTAssertEqual(try english("停止生成"), "Stop Generating")
         XCTAssertEqual(try english("OpenAI 兼容协议"), "OpenAI-Compatible")
-        XCTAssertEqual(try english("全能日常助手"), "Everyday Assistant")
+        XCTAssertEqual(try english("语习私教"), "English Coach")
+        XCTAssertEqual(try english("圆桌沙龙"), "Roundtable Salon")
 
         // Verify previously hardcoded Chinese strings now resolve in all languages.
         XCTAssertEqual(try english("在本机运行"), "Run On-Device")

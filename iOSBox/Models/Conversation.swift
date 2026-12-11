@@ -456,10 +456,7 @@ final class Conversation {
     private func updateSummaryPreview(_ tail: ChatMessage?) {
         if let tail {
             lastMessageRoleRaw = tail.roleRaw
-            let line = tail.content
-                .split(whereSeparator: \.isNewline)
-                .lazy.map { $0.trimmingCharacters(in: .whitespaces) }
-                .first { !$0.isEmpty } ?? ""
+            let line = MarkdownPreviewText.firstLine(of: tail.content)
             if !line.isEmpty {
                 let speaker = tail.assistanceMetadataData != nil ? tail.assistanceMetadata.groupMemberName?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
                 let text = (speaker.map { !$0.isEmpty } == true) ? "\(speaker!)：\(line)" : line
@@ -476,33 +473,6 @@ final class Conversation {
         } else {
             lastMessageRoleRaw = nil
             lastMessagePreview = ""
-        }
-    }
-
-    func applyPreset(_ preset: AssistantPreset) {
-        assistantID = preset.id
-        if !isGroupMode {
-            assistantEmoji = preset.iconEmoji
-            systemPrompt = preset.systemPrompt
-            temperature = preset.temperature
-            useCustomTemperature = preset.useCustomTemperature
-        }
-        topP = preset.topP
-        maxOutputTokens = preset.maxOutputTokens
-        contextMessageLimit = preset.contextMessageLimit
-        enableThinking = preset.enableThinking
-        thinkingBudgetTokens = preset.thinkingBudgetTokens
-        // Applying a preset scopes memory; the conversation still controls whether memory is sent.
-        if let bindings = try? PresetKnowledgeStore.shared.readableBindings() {
-            assistanceSettings.scopedMemoryIDs = bindings[PresetKnowledgeStore.memoryKey(preset.id)].map(Set.init)
-        } else {
-            assistanceSettings.scopedMemoryIDs = []
-        }
-        let boundVolumes = preset.knowledgeVolumeIDs
-        if !boundVolumes.isEmpty {
-            var s = assistanceSettings
-            s.knowledgeVolumeIDs = boundVolumes
-            assistanceSettings = s
         }
     }
 }

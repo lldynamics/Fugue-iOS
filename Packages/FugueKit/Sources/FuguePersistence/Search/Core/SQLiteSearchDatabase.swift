@@ -1,6 +1,7 @@
 import FugueCore
 import CryptoKit
 import Foundation
+import OSLog
 import SQLite3
 
 private final class SQLiteHandleBox: @unchecked Sendable {
@@ -105,6 +106,8 @@ final class SQLiteSearchDatabase {
         try? FileManager.default.removeItem(atPath: url.path + "-shm")
     }
 
+    private static let fileProtectionLog = Logger(subsystem: "FuguePersistence", category: "SearchFileProtection")
+
     private func applyFileProtectionIfNeeded() {
         guard let databaseURL else { return }
         var backupExclusion = URLResourceValues()
@@ -119,7 +122,13 @@ final class SQLiteSearchDatabase {
                 ofItemAtPath: candidate.path
             )
             var mutableURL = candidate
-            try? mutableURL.setResourceValues(backupExclusion)
+            do {
+                try mutableURL.setResourceValues(backupExclusion)
+            } catch {
+                // The index is rebuildable; keep search usable if this volume cannot set the flag.
+                // Log only the error code, never the database's path or any content.
+                Self.fileProtectionLog.debug("Could not exclude search index from backup (code \((error as NSError).code, privacy: .public))")
+            }
         }
     }
 

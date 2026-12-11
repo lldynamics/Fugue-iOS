@@ -197,7 +197,7 @@ struct SettingsProviderLabel: View {
                     if coolingCount > 0 {
                         Text("冷却 \(coolingCount)")
                             .font(.caption2.monospacedDigit().weight(.medium))
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(DS.StatusText.warning)
                     }
 
                     if let balance = workspace.balanceStore.snapshot(for: provider) {

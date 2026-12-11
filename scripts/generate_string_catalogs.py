@@ -46,6 +46,14 @@ SHIPPED_TARGET_BUILDS = (
     "FuguePersistence-t.build",
 )
 
+# Both extensions link FugueExtensionShared; Share also links FugueCore and FugueLLM.
+# These packages use the enclosing app/extension bundle for Localizable strings.
+EXTENSION_TARGET_BUILDS = tuple(
+    target for target in SHIPPED_TARGET_BUILDS
+    if target.startswith(("iOSBoxShare.", "iOSBoxWidgets.", "FugueExtensionShared", "FugueCore", "FugueLLM"))
+)
+EXTENSION_CATALOG = "../ExtensionResources/Localizable.xcstrings"
+
 # Deprecated permission keys that must never reappear in InfoPlist.xcstrings.
 FORBIDDEN_INFO_PLIST_KEYS = {
     "NSCalendarsWriteOnlyAccessUsageDescription",
@@ -107,15 +115,19 @@ def specifiers_compatible(source: str, translation: str) -> bool:
     return src_map == dst_map and src_pct == dst_pct and src_tok == dst_tok
 
 
-def extract_tables_from_intermediates(root: pathlib.Path) -> dict[str, set[str]]:
+def extract_tables_from_intermediates(
+    root: pathlib.Path, targets=SHIPPED_TARGET_BUILDS, required_targets=()
+) -> dict[str, set[str]]:
     """Scan shipped targets' .stringsdata files under a DerivedData or Intermediates path."""
     tables = {}
     matched_files = 0
+    found_targets = set()
     for sd in root.rglob("*.stringsdata"):
         target = next((part for part in reversed(sd.parts) if part.endswith(".build")), None)
-        if target not in SHIPPED_TARGET_BUILDS:
+        if target not in targets:
             continue
         matched_files += 1
+        found_targets.add(target)
         data = json.loads(sd.read_text(encoding="utf-8"))
         for table, entries in data.get("tables", {}).items():
             keys = tables.setdefault(table, set())
@@ -123,8 +135,10 @@ def extract_tables_from_intermediates(root: pathlib.Path) -> dict[str, set[str]]
     if matched_files == 0:
         raise RuntimeError(
             f"No shipped target .stringsdata files found under {root} "
-            f"(expected one of {', '.join(SHIPPED_TARGET_BUILDS)})"
+            f"(expected one of {', '.join(targets)})"
         )
+    if missing_targets := set(required_targets) - found_targets:
+        raise RuntimeError(f"Missing string extraction for: {', '.join(sorted(missing_targets))}")
     return tables
 
 
@@ -379,6 +393,16 @@ def main(argv=None):
     app_shortcuts, sc_problems = build_app_shortcuts_catalog(zh_hans, packs)
 
     all_problems = loc_problems + info_problems + sc_problems
+    extension_catalog = None
+    if compiled_tables is not None:
+        extension_keys = extract_tables_from_intermediates(
+            args.extract_from, EXTENSION_TARGET_BUILDS,
+            required_targets=("iOSBoxShare.build", "iOSBoxWidgets.build"),
+        )["Localizable"]
+        extension_catalog = {
+            **localizable,
+            "strings": {key: localizable["strings"][key] for key in sorted(extension_keys) if key in localizable["strings"]},
+        }
     all_problems.extend(validate_feature_catalogs(root, compiled_tables, target_langs))
     if compiled_tables is not None and set(app_shortcuts["strings"]) != compiled_tables.get("AppShortcuts", set()):
         all_problems.append("AppShortcuts.xcstrings keys differ from the compiled shortcut phrases")
@@ -431,6 +455,10 @@ def main(argv=None):
         "AppShortcuts.xcstrings": json.dumps(app_shortcuts, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
     }
 
+    feature_count = len(list(root.glob("*.xcstrings"))) - len(outputs)
+    if extension_catalog is not None:
+        outputs[EXTENSION_CATALOG] = json.dumps(extension_catalog, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+
     if args.verify_synced:
         drift = []
         for filename, expected_text in outputs.items():
@@ -456,7 +484,7 @@ def main(argv=None):
             f"SYNCED OK: {len(localizable['strings'])} localizable, "
             f"{len(info_plist['strings'])} infoPlist, "
             f"{len(app_shortcuts['strings'])} appShortcuts, and "
-            f"{len(list(root.glob('*.xcstrings'))) - len(outputs)} feature tables across zh-Hans, {', '.join(target_langs)}"
+            f"{feature_count} feature tables across zh-Hans, {', '.join(target_langs)}"
         )
         return
 
@@ -469,7 +497,9 @@ def main(argv=None):
         return
 
     for filename, content in outputs.items():
-        (root / filename).write_text(content, encoding="utf-8")
+        path = root / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
     print(
         f"wrote {len(localizable['strings'])} strings, {len(info_plist['strings'])} infoPlist, "
         f"{len(app_shortcuts['strings'])} appShortcuts for languages: zh-Hans, {', '.join(target_langs)}"

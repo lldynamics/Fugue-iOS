@@ -82,36 +82,17 @@ final class UIFollowupFixTests: XCTestCase {
         XCTAssertTrue(issues.isEmpty, issues.joined(separator: "\n"))
     }
 
-    func testGroupColorChoicesHaveRoomAndKeepSelection() {
+    func testHistoricalRoundtableExportMenuHasAccessibleHitTarget() {
         let app = launch(["-ui-audit-stale-group-model"])
-        app.openWorkspaceDrawerIfNeeded()
-        let group = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "失效模型测试群")).firstMatch
-        XCTAssertTrue(group.waitForExistence(timeout: 10), app.debugDescription)
-        group.tap()
-        let title = app.navigationBars.buttons.matching(NSPredicate(format: "label CONTAINS %@", "失效模型测试群")).firstMatch
-        XCTAssertTrue(title.waitForExistence(timeout: 8), app.debugDescription)
-        title.tap()
-        let member = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "测试成员")).firstMatch
-        let mix = app.buttons["一键混搭模型"]
-        reveal(mix, in: app)
-        XCTAssertTrue(mix.isHittable, app.debugDescription)
-        XCTAssertGreaterThanOrEqual(mix.frame.height, 44)
-        reveal(member, in: app)
-        XCTAssertTrue(member.isHittable, app.debugDescription)
-        member.tap()
-        let first = app.buttons["颜色方案 1"]
-        reveal(first, in: app)
-        XCTAssertTrue(first.isHittable, app.debugDescription)
-        for index in 1...6 {
-            let color = app.buttons["颜色方案 \(index)"]
-            XCTAssertTrue(color.exists, app.debugDescription)
-            XCTAssertGreaterThanOrEqual(color.frame.width, 44)
-            XCTAssertGreaterThanOrEqual(color.frame.height, 44)
-        }
-        let second = app.buttons["颜色方案 2"]
-        second.tap()
-        XCTAssertTrue(second.isSelected)
-        capture("Group color choices", app: app)
+        openHistoryChat("失效模型测试群", in: app)
+        XCTAssertTrue(app.staticTexts["chat.archivedRoundtable"].waitForExistence(timeout: 8), app.debugDescription)
+        let menu = app.buttons["更多操作"].firstMatch
+        XCTAssertTrue(menu.isHittable, app.debugDescription)
+        XCTAssertGreaterThanOrEqual(menu.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(menu.frame.height, 44)
+        menu.tap()
+        XCTAssertTrue(app.buttons["分享与导出"].exists)
+        XCTAssertFalse(app.buttons["配置圆桌群聊角色"].exists)
     }
 
     func testSimpleModeHidesGroupInvitationsAndKeepsUsageReachable() {
@@ -132,7 +113,7 @@ final class UIFollowupFixTests: XCTestCase {
         XCTAssertTrue(usage.isHittable, app.debugDescription)
         if isPhone { app.navigationBars["服务商与设置"].buttons["完成"].tap() }
         openHistoryChat("读书小组", in: app)
-        XCTAssertTrue(app.navigationBars.buttons.matching(NSPredicate(format: "label CONTAINS %@", "读书小组")).firstMatch.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["chat.archivedRoundtable"].waitForExistence(timeout: 8), app.debugDescription)
         openHistoryChat("旅人私聊", in: app)
         XCTAssertTrue(app.buttons["bookChat.progress"].waitForExistence(timeout: 8), app.debugDescription)
         let menu = app.buttons["更多操作"].firstMatch
@@ -145,11 +126,9 @@ final class UIFollowupFixTests: XCTestCase {
         let full = launch(groupsEnabled, simple: false)
         full.openWorkspaceLibrary()
         full.selectWorkshopSection("好友")
-        XCTAssertTrue(full.buttons["邀请 林舟 进群"].waitForExistence(timeout: 8), full.debugDescription)
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            full.buttons.containing(.staticText, identifier: "旅人").firstMatch.tap()
-        }
-        XCTAssertTrue(full.buttons["邀请 旅人 进群"].exists)
+        XCTAssertTrue(full.buttons["与 林舟 私聊"].waitForExistence(timeout: 8), full.debugDescription)
+        XCTAssertFalse(full.buttons["邀请 林舟 进群"].exists)
+        XCTAssertFalse(full.buttons["邀请 旅人 进群"].exists)
     }
 
     func testWebDAVExplainsDisabledSyncAndKeepsFieldLabels() {

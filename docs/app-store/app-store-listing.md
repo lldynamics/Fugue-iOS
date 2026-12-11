@@ -24,7 +24,7 @@
 
 • 带着原文提问。导入 TXT、MD、EPUB、PDF、DOCX、XLSX 或 PPTX 文档，绑定书架资料后可查看回答引用的原文片段。读书时也可以和书中角色对话，按阅读进度限制参考章节。
 
-• 整理工作和学习材料。用助手预设处理常用任务，搜索和收藏对话。可扫描文档并在本机识别文字，也可用兼容的接口转写音频。
+• 整理工作和学习材料。搜索对话并收藏有用的回复。可扫描文档并在本机识别文字，也可用兼容的接口转写音频。
 
 • 保留自己的工作记录。查看模型用量和估算费用，将选中的对话导出为 Markdown 或 PDF。支持本地备份，也可以选择密码加密备份或连接自己的 WebDAV 服务器。
 
@@ -56,7 +56,7 @@ Fugue brings AI chat and document reading together on iPhone and iPad. Connect a
 
 • Ask questions with the source at hand. Import TXT, MD, EPUB, PDF, DOCX, XLSX, or PPTX documents, link them to a chat, and see the passages cited in an answer. You can also chat with a character from a book and limit references to chapters you’ve reached.
 
-• Organize work and study materials. Use assistant presets for recurring tasks, search chats, and bookmark replies. Scan a document and recognize text on your device, or transcribe audio through a compatible endpoint.
+• Organize work and study materials. Search chats and bookmark replies. Scan a document and recognize text on your device, or transcribe audio through a compatible endpoint.
 
 • Keep a record of your work. See model usage and estimated costs, then export selected chats as Markdown or PDF. Back up locally, use a password-encrypted backup, or sync through your own WebDAV server.
 
@@ -84,7 +84,7 @@ API Key: 【待填入审核专用临时 API Key】
 1. 打开应用，点「写个新问题…」，再点输入框上方的「连接模型」。
 2. 展开「导入连接信息」，粘贴上方整段配置并点「识别」（或复制后直接点「读取剪贴板自动识别」），点「验证连接」，验证通过后点「保存并继续」。
 3. 发送一条测试消息。首次发送会出现数据接收方与传输内容确认页，点「同意并继续发送」即可对话。
-4. 如需试用书架问答，前往「资料库 → 书架」（iPad 为「工作台 → 书架」）导入一份测试文档（支持 `TXT / MD / EPUB / PDF / DOCX / XLSX / PPTX`），再在对话中绑定该文档即可提问并查看原文引用。
+4. 如需试用书架问答，前往「资料库 → 书架」（iPad 也可直接打开「书架」）导入一份测试文档（支持 `TXT / MD / EPUB / PDF / DOCX / XLSX / PPTX`），再在对话中绑定该文档即可提问并查看原文引用。
 
 ### English
 
@@ -102,4 +102,4 @@ Review contact: **[Enter name, phone number, and email]**
 1. Open Fugue, tap **Ask a new question…**, then tap **Connect a Model** above the message field.
 2. Expand **Import connection details**, paste the block above and tap **Detect** (or copy it first and tap **Read Clipboard to Detect**), tap **Test connection**, and then tap **Save and Continue**.
 3. Send a sample message. On the first request, review the recipient and data disclosure sheet, then tap **Agree and Send** to proceed.
-4. To try document Q&A, open **Library → Bookshelf** (**Workspace → Bookshelf** on iPad), import a sample file (`TXT / MD / EPUB / PDF / DOCX / XLSX / PPTX`), and link it to a chat to see cited passages.
+4. To try document Q&A, open **Library → Bookshelf** (**Library → Bookshelf** on iPad), import a sample file (`TXT / MD / EPUB / PDF / DOCX / XLSX / PPTX`), and link it to a chat to see cited passages.

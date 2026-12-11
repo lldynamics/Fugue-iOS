@@ -591,16 +591,12 @@ final class ReadingAndBallotFlowTests: XCTestCase {
 
     private func openReadingConversation(in app: XCUIApplication) {
         let list = app.collectionViews["chat.history.list"]
-        let isPad = UIDevice.current.userInterfaceIdiom == .pad
-        let buttons = isPad ? list.buttons : app.buttons
+        let hasList = UIDevice.current.userInterfaceIdiom == .pad || list.exists
+        let buttons = hasList ? list.buttons : app.buttons
         let chat = buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "山路手记")).firstMatch
-        if isPad {
+        if hasList {
             XCTAssertTrue(list.waitForExistence(timeout: 8))
-            for _ in 0..<4 {
-                if chat.exists {
-                    let frame = chat.frame
-                    if !frame.isEmpty && list.frame.contains(CGPoint(x: frame.midX, y: frame.midY)) { break }
-                }
+            for _ in 0..<4 where !chat.isHittable {
                 list.swipeUp()
             }
         }
@@ -989,7 +985,7 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         let choice = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "sample-b")).firstMatch
         XCTAssertTrue(choice.waitForExistence(timeout: 5), app.debugDescription)
         choice.tap()
-        XCTAssertTrue(app.buttons["newChat.defaultAssistant"].exists)
+        XCTAssertFalse(app.buttons["newChat.defaultAssistant"].exists)
         app.navigationBars["新对话默认设置"].buttons.firstMatch.tap()
         let closeSettings = app.navigationBars["服务商与设置"].buttons["完成"]
         if closeSettings.isHittable { closeSettings.tap() }

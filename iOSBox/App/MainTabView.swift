@@ -24,7 +24,7 @@ final class WorkspaceNavigation {
     nonisolated static let activityBookVolumeIDKey = "bookVolumeID"
 
     enum ModalDestination: String, Identifiable {
-        case workshop
+        case bookshelf, friends
         case settings
         case usage
 
@@ -46,7 +46,7 @@ final class WorkspaceNavigation {
             case .chat: return String(localized: "对话")
             case .bookshelf: return String(localized: "书架")
             case .friends: return String(localized: "好友")
-            case .workshop: return String(localized: "工作台")
+            case .workshop: return String(localized: "资料库")
             case .settings: return String(localized: "设置")
             case .usage: return String(localized: "用量")
             }
@@ -65,7 +65,6 @@ final class WorkspaceNavigation {
     }
 
     let sceneKey = UUID()
-    var assistantSection: AssistantListView.WorkshopSection = .friends
     var padSpace: PadSpace = .chat
     var isDrawerPresented = false
     var isCommandPalettePresented = false
@@ -194,21 +193,13 @@ final class WorkspaceNavigation {
         }
     }
 
-    func openWorkshop(_ section: AssistantListView.WorkshopSection? = nil) {
-        if let section {
-            assistantSection = section
-        }
-        let targetPad: PadSpace = switch section {
-        case .books: .bookshelf
-        case .friends: AppPreferences.shared.showsBookFriends ? .friends : .workshop
-        default: .workshop
-        }
-        navigate(pad: targetPad, phone: .workshop)
+    func openWorkshop() {
+        navigate(pad: .workshop, phone: .bookshelf)
     }
 
     func openFriends() {
-        if !usesPadSpaces { assistantSection = .friends }
-        navigate(pad: AppPreferences.shared.showsBookFriends ? .friends : .workshop, phone: .workshop)
+        guard AppPreferences.shared.showsFriendsWorkspace else { openChat(); return }
+        navigate(pad: .friends, phone: .friends)
     }
 
     func openSettings() { navigate(pad: .settings, phone: .settings) }
@@ -223,7 +214,7 @@ final class WorkspaceNavigation {
     }
 
     func openBookshelf() {
-        openWorkshop(.books)
+        navigate(pad: .bookshelf, phone: .bookshelf)
     }
 
     func routeLegacySection(_ index: Int) {
@@ -251,7 +242,6 @@ struct MainTabView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @SceneStorage("iosbox.scene.padSpace") private var scenePadSpaceRaw: String = WorkspaceNavigation.PadSpace.chat.rawValue
-    @SceneStorage("iosbox.scene.assistantSection") private var sceneAssistantSectionRaw: String = AssistantListView.WorkshopSection.friends.rawValue
     @SceneStorage("iosbox.scene.detachedBookID") private var sceneDetachedBookIDRaw: String = ""
     @State private var integration = SystemIntegration.shared
     @State private var entryRouter = SystemEntryRouter.shared
@@ -291,8 +281,7 @@ struct MainTabView: View {
                 ConversationListView(
                     pendingConversationToOpen: $pendingConversationToOpen,
                     pendingMessageRoute: $pendingMessageRouteToOpen,
-                    selectSection: { navigation.routeLegacySection($0) },
-                    onStartChatWithPreset: { startChat(with: $0) }
+                    selectSection: { navigation.routeLegacySection($0) }
                 )
             }
         }
@@ -309,23 +298,14 @@ struct MainTabView: View {
         .sheet(item: $navigation.activeModal) { destination in
             Group {
                 switch destination {
-                case .workshop:
-                    if navigation.assistantSection == .books && horizontalSizeClass == .regular {
-                        NavigationStack {
-                            PadBookshelfView()
-                                .toolbar {
-                                    ToolbarItem(placement: .cancellationAction) {
-                                        Button("完成") { navigation.closeModal() }
-                                    }
-                                }
-                        }
-                    } else {
-                        AssistantListView(
-                            activeSection: $navigation.assistantSection,
-                            onClose: { navigation.closeModal() }
-                        ) { preset in
-                            startChat(with: preset)
-                        }
+                case .bookshelf:
+                    BookshelfSheet { navigation.closeModal() }
+                case .friends:
+                    NavigationStack {
+                        PhoneFriendsView()
+                            .toolbar {
+                                ToolbarItem(placement: .cancellationAction) { Button("完成") { navigation.closeModal() } }
+                            }
                     }
                 case .settings:
                     if isPad && horizontalSizeClass == .regular {
@@ -378,9 +358,6 @@ struct MainTabView: View {
         .onChange(of: navigation.padSpace) { _, newSpace in
             if isPad { scenePadSpaceRaw = newSpace.rawValue }
         }
-        .onChange(of: navigation.assistantSection) { _, newSection in
-            if isPad { sceneAssistantSectionRaw = newSection.rawValue }
-        }
         .onChange(of: navigation.requestedConversationID) { _, _ in
             openLocalRequestedConversation()
         }
@@ -396,7 +373,7 @@ struct MainTabView: View {
             if !shows && navigation.activeModal == .usage { navigation.activeModal = .settings }
             if !shows && navigation.padSpace == .usage { navigation.padSpace = .settings }
         }
-        .onChange(of: preferences.showsBookFriends) { _, shows in
+        .onChange(of: preferences.showsFriendsWorkspace) { _, shows in
             if !shows && navigation.padSpace == .friends { navigation.padSpace = .chat }
         }
         .onReceive(NotificationCenter.default.publisher(for: .fugueSwitchPadSpace)) { notification in
@@ -525,9 +502,6 @@ struct MainTabView: View {
             }
             return
         }
-        if let restoredSection = AssistantListView.WorkshopSection(rawValue: sceneAssistantSectionRaw) {
-            navigation.assistantSection = restoredSection
-        }
         guard !didApplySceneActivity,
               entryRouter.conversationID == nil,
               entryRouter.pendingQuickAction == nil,
@@ -618,24 +592,6 @@ struct MainTabView: View {
             if targetMsgID != nil { sourceChatMissing = true }
             entryRouter.conversationID = nil
             entryRouter.messageID = nil
-        }
-    }
-
-    private func startChat(with preset: AssistantPreset) {
-        let ready = ProviderConfig.readyTargets(in: providers)
-
-        let conv = Conversation(
-            title: preset.name,
-            primaryTarget: AppPreferences.shared.initialTarget(from: ready)
-        )
-        conv.applyPreset(preset)
-        modelContext.insert(conv)
-        try? modelContext.save()
-
-        navigation.openChat()
-        Task { @MainActor in
-            await Task.yield()
-            pendingConversationToOpen = conv
         }
     }
 }

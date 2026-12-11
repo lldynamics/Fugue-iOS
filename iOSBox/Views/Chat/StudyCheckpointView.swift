@@ -2,15 +2,30 @@ import SwiftData
 import SwiftUI
 
 struct StudyHomeButton: View {
+    private enum Destination {
+        case goal
+        case conversation(Conversation)
+    }
+
     let conversation: Conversation?
+    var onOpenConversation: ((Conversation) -> Void)? = nil
     let action: () -> Void
+    @State private var opensHub = false
+    @State private var pending: Destination?
+
+    init(conversation: Conversation?, onOpenConversation: ((Conversation) -> Void)? = nil,
+         action: @escaping () -> Void) {
+        self.conversation = conversation
+        self.onOpenConversation = onOpenConversation
+        self.action = action
+    }
 
     var body: some View {
-        Button(action: action) {
+        Button { opensHub = true } label: {
             HStack(spacing: DS.Spacing.sm) {
                 Image(systemName: "book.pages").foregroundStyle(.tint).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("接着学").font(.headline)
+                    Text("继续学习", tableName: "ContinueLearning").font(.headline)
                     if let checkpoint = conversation?.assistanceSettings.studyCheckpoint {
                         Text(verbatim: checkpoint.goal).font(.subheadline).lineLimit(2)
                         if !checkpoint.stickingPoint.isEmpty {
@@ -28,6 +43,26 @@ struct StudyHomeButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("study.home")
+        .sheet(isPresented: $opensHub, onDismiss: openPendingDestination) {
+            ContinueLearningHub(onClose: { opensHub = false }, onStudyGoal: {
+                pending = .goal
+                opensHub = false
+            }, onOpenConversation: { chat in
+                pending = .conversation(chat)
+                opensHub = false
+            })
+            .presentationSizing(.page)
+        }
+    }
+
+    private func openPendingDestination() {
+        let destination = pending
+        pending = nil
+        switch destination {
+        case .goal: action()
+        case .conversation(let chat): onOpenConversation?(chat)
+        case nil: break
+        }
     }
 }
 
@@ -96,7 +131,7 @@ struct StudyCheckpointEditor: View {
                     }
                 }
                 if entry.isTooLong { Text("每项最多可写 2,000 个字符。").foregroundStyle(.secondary) }
-                if let error { Text(verbatim: error).foregroundStyle(.red) }
+                if let error { Text(verbatim: error).foregroundStyle(DS.StatusText.error) }
             }
             .navigationTitle(original == nil ? String(localized: "接着学") : String(localized: "学习进度"))
             .navigationBarTitleDisplayMode(.inline)

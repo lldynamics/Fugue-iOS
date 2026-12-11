@@ -21,6 +21,7 @@ struct BookReaderHeaderBar: View {
     let openShelf: (() -> Void)?
     let onOpenCompanion: (() -> Void)?
     let onPopOutToWindow: (() -> Void)?
+    var readingLayoutControl: AnyView?
     let onSelectChapter: @MainActor @Sendable (Int) -> Void
 
     var body: some View {
@@ -72,6 +73,7 @@ struct BookReaderHeaderBar: View {
                 .frame(minHeight: 44)
                 .accessibilityIdentifier("reading.togglePDFMode")
             }
+            if let readingLayoutControl { readingLayoutControl }
             if let onPopOutToWindow, widthClass == .regular, UIApplication.shared.supportsMultipleScenes {
                 Button(action: onPopOutToWindow) {
                     Image(systemName: "uiwindow.split.2x1")
@@ -86,7 +88,7 @@ struct BookReaderHeaderBar: View {
             Button {
                 showTypographyPopover = true
             } label: {
-                Image(systemName: "textformat.size")
+                Image(systemName: "paragraphsign")
                     .frame(minWidth: 44, minHeight: 48)
                     .contentShape(Rectangle())
             }

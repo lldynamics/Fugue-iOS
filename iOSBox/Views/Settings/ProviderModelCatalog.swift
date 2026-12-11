@@ -19,6 +19,7 @@ struct ModelCatalogRequest: Equatable {
     }
 
     var canFetch: Bool {
+        if planCredentialID != nil && !ChatGPTPlan.isEnabled { return false }
         guard let url = try? EndpointResolver.modelsEndpoint(baseURL: baseURL, protocolType: protocolType),
               ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != "api.example.com" else { return false }
         return !NetworkLocation.isInsecureServiceURL(baseURL)

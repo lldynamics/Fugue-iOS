@@ -66,7 +66,7 @@ struct ChatStartModeMenu: View {
 extension ComposerBarView {
     var theme: DS.AccentTheme { preferences.accentTheme }
     var usesPhoneSingleComposer: Bool {
-        usesPhoneWorkspace && widthClass != .regular && !conversation.isGroupMode
+        usesPhoneWorkspace && !conversation.isGroupMode
     }
 
     var temporaryTarget: ResolvedModelTarget? {
@@ -244,7 +244,7 @@ extension ComposerBarView {
                     }
 
                     if routingUnavailable {
-                        passiveStatusChip("路由模型不可用", foreground: DS.StatusText.warning, fill: Color.orange.opacity(0.12))
+                        passiveStatusChip("路由模型不可用", foreground: DS.StatusText.warning, fill: DS.StatusText.warning.opacity(0.12))
                     } else if let target = routedTarget, target.id != conversation.primaryTarget?.id {
                         passiveStatusChip("本次模型：\(target.modelDisplayName)", foreground: .secondary, fill: DS.Surface.subtle)
                     }

@@ -20,6 +20,36 @@ struct FugueSealMark: View {
     }
 }
 
+// MARK: - Navigation Row Label
+
+/// List row for buttons that open another screen or sheet. Navigation uses primary text,
+/// an accent icon and a muted chevron; only in-place actions should use accent-colored text.
+struct DSRowLabel: View {
+    let title: LocalizedStringKey
+    let systemImage: String
+    var showsChevron: Bool = true
+
+    var body: some View {
+        HStack(spacing: DS.Spacing.sm) {
+            Label {
+                // A concrete label color: List buttons re-tint hierarchical `.primary` with the accent.
+                Text(title).foregroundStyle(Color(uiColor: .label))
+            } icon: {
+                Image(systemName: systemImage).foregroundStyle(.tint)
+            }
+            Spacer(minLength: 0)
+            if showsChevron {
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Color(uiColor: .tertiaryLabel))
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(minHeight: DS.TouchTarget.minimum)
+        .contentShape(Rectangle())
+    }
+}
+
 // MARK: - Unified Badge
 
 struct DSBadge: View {

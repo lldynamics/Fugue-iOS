@@ -43,7 +43,7 @@ struct MeetingRemindersSheet: View {
                         Text("只保存勾选的事项。提醒中的链接会打开这次会议的原文。")
                     }
                 }
-                if let error { Text(verbatim: error).foregroundStyle(.red) }
+                if let error { Text(verbatim: error).foregroundStyle(DS.StatusText.error) }
             }
             .navigationTitle("会议待办")
             .navigationBarTitleDisplayMode(.inline)

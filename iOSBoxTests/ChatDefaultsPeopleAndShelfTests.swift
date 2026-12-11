@@ -116,26 +116,26 @@ final class ChatDefaultsPeopleAndShelfTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let preferences = AppPreferences(defaults: defaults), p = provider()
-        let first = AssistantPreset(name: "First"), chosen = AssistantPreset(name: "Chosen", systemPrompt: "Chosen only")
+        let oldDefault = UUID()
         let targets = p.models.map { p.makeTarget(for: $0) }
-        let blank = preferences.newChat(providers: [p], presets: [first, chosen])
+        let blank = preferences.newChat(providers: [p])
         XCTAssertNil(blank.primaryTarget)
         XCTAssertNil(blank.assistantID)
         preferences.defaultTargetID = targets[1].id
-        preferences.defaultAssistantID = chosen.id
+        defaults.set(oldDefault.uuidString, forKey: "iosbox.pref.defaultAssistant")
         let reopened = AppPreferences(defaults: defaults)
-        let chat = reopened.newChat(providers: [p], presets: [first, chosen])
+        let chat = reopened.newChat(providers: [p])
         XCTAssertEqual(chat.primaryTarget?.id, targets[1].id)
-        XCTAssertEqual(chat.assistantID, chosen.id)
-        XCTAssertEqual(chat.systemPrompt, "Chosen only")
+        XCTAssertNil(chat.assistantID)
+        XCTAssertTrue(chat.systemPrompt.isEmpty)
         var models = p.models
         models[1].isEnabled = false
         p.models = models
-        let missing = reopened.newChat(providers: [p], presets: [first])
+        let missing = reopened.newChat(providers: [p])
         XCTAssertNil(missing.primaryTarget)
         XCTAssertNil(missing.assistantID)
         reopened.defaultTargetID = nil
-        XCTAssertEqual(reopened.newChat(providers: [p], presets: []).primaryTarget?.id, targets[0].id)
+        XCTAssertEqual(reopened.newChat(providers: [p]).primaryTarget?.id, targets[0].id)
         XCTAssertEqual(chat.primaryTarget?.id, targets[1].id)
     }
 

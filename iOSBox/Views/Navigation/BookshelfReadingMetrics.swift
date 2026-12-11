@@ -138,13 +138,19 @@ struct BookshelfBookCover: View {
                         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
                 }
             if let title {
+                // Decorative: cap the type size so the title always stays inside the cover.
                 Text(verbatim: title)
                     .font(titleFont)
                     .foregroundStyle(.white)
                     .lineLimit(2)
+                    .minimumScaleFactor(0.7)
+                    .dynamicTypeSize(...DynamicTypeSize.large)
                     .padding(titlePadding)
+                    .frame(maxWidth: width, alignment: .leading)
             }
         }
+        .frame(width: width, height: height, alignment: .bottomLeading)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .accessibilityHidden(true)
     }
 }

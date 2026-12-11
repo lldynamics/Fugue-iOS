@@ -5,7 +5,6 @@ import SwiftUI
 struct ScheduledGroupsSettings: View {
     @Environment(\.modelContext) private var providerContext
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
-    @Query(sort: \AssistantPreset.sortOrder) private var presets: [AssistantPreset]
     var destinationConversationID: UUID? = nil
     var destinationTitle: String = ""
     @State private var store: ModelContainer?
@@ -13,7 +12,7 @@ struct ScheduledGroupsSettings: View {
     var body: some View {
         Group {
             if let store {
-                ScheduledGroupsList(providers: providers, presets: presets, providerContext: providerContext,
+                ScheduledGroupsList(providers: providers, providerContext: providerContext,
                                     destinationConversationID: destinationConversationID, destinationTitle: destinationTitle)
                     .modelContext(store.mainContext)
             } else if let error {
@@ -33,7 +32,6 @@ struct ScheduledGroupsSettings: View {
 
 private struct ScheduledGroupsList: View {
     let providers: [ProviderConfig]
-    let presets: [AssistantPreset]
     let providerContext: ModelContext
     @Environment(\.modelContext) private var context
     @Query(sort: \ScheduledTaskGroup.name) private var groups: [ScheduledTaskGroup]
@@ -49,12 +47,19 @@ private struct ScheduledGroupsList: View {
             Section {
                 ForEach(visibleGroups) { group in
                     NavigationLink {
-                        ScheduledGroupDetail(group: group, providers: providers, presets: presets, providerContext: providerContext)
+                        ScheduledGroupDetail(group: group, providers: providers, providerContext: providerContext)
                             .modelContext(context)
                     } label: {
                         VStack(alignment: .leading) {
                             Text(group.name)
                             if !group.enabled { Text("已暂停", tableName: "TaskGroups").font(.caption) }
+                            if let run = group.runs.max(by: { $0.date < $1.date }) {
+                                Text(run.date.formatted(date: .abbreviated, time: .shortened))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            } else {
+                                Text("还没有运行记录", tableName: "TaskGroups")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
@@ -70,7 +75,7 @@ private struct ScheduledGroupsList: View {
             ShortcutsLink()
         }
         .sheet(isPresented: $creating) {
-            ScheduledGroupEditor(group: nil, providers: providers, presets: presets,
+            ScheduledGroupEditor(group: nil, providers: providers,
                                  destinationConversationID: destinationConversationID, destinationTitle: destinationTitle)
         }
     }
@@ -79,12 +84,12 @@ private struct ScheduledGroupsList: View {
 private struct ScheduledGroupDetail: View {
     let group: ScheduledTaskGroup
     let providers: [ProviderConfig]
-    let presets: [AssistantPreset]
     let providerContext: ModelContext
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @State private var editing = false
     @State private var deleting = false
+    @State private var resuming = false
     @State private var error: String?
     private var active: Bool { ScheduledGroupRunner.shared.active.contains(group.id) }
 
@@ -97,18 +102,34 @@ private struct ScheduledGroupDetail: View {
                         Task {
                             do {
                                 try await ScheduledGroupRunner.shared.run(group, in: context, providerContext: providerContext)
-                            } catch { self.error = error.localizedDescription }
+                            } catch is CancellationError {
+                                // An interrupted run is shown in the run history.
+                            } catch let known as ScheduledGroupError {
+                                self.error = known.localizedDescription
+                            } catch {
+                                self.error = ScheduledFailureReason.unknown.localizedMessage
+                            }
                         }
                     }.disabled(active)
                     Button(String(localized: "暂停自动运行", table: "TaskGroups")) {
-                        group.enabled = false
-                        group.revision = UUID()
+                        group.pause()
                         do { try context.save() } catch { context.rollback(); self.error = error.localizedDescription }
                     }
                 } else {
                     Text("已暂停", tableName: "TaskGroups").foregroundStyle(.secondary)
+                    Button(String(localized: "恢复自动运行", table: "TaskStatus")) { resuming = true }
+                        .disabled(active)
                 }
             }
+            Section {
+                if group.enabled {
+                    Text("下次运行时间由快捷指令管理，夜奔无法读取。", tableName: "TaskStatus")
+                    Text("关机时不会运行，锁屏执行取决于系统。", tableName: "TaskStatus")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("已暂停", tableName: "TaskGroups")
+                }
+            } header: { Text("下次运行", tableName: "TaskStatus") }
             Section {
                 if group.runs.isEmpty { Text("还没有运行记录", tableName: "TaskGroups").foregroundStyle(.secondary) }
                 ForEach(group.runs.sorted { $0.date > $1.date }) { run in
@@ -117,14 +138,19 @@ private struct ScheduledGroupDetail: View {
                             ForEach(run.steps.sorted { $0.position < $1.position }) { step in
                                 Section(step.title) {
                                     Text(stateLabel(step, run: run))
-                                    if !step.output.isEmpty { Text(verbatim: step.output).textSelection(.enabled) }
+                                    if step.state == .failed {
+                                        Text((ScheduledFailureReason(rawValue: step.output) ?? .unknown).localizedMessage)
+                                    } else if step.state == .succeeded && !step.output.isEmpty {
+                                        Text(verbatim: step.output).textSelection(.enabled)
+                                    }
                                 }
                             }
                         }.navigationTitle(Text("运行记录", tableName: "TaskGroups"))
                     } label: {
                         VStack(alignment: .leading) {
                             Text(run.date.formatted(date: .abbreviated, time: .standard))
-                            Text(String(localized: "已完成 \(run.steps.filter { $0.state == .succeeded }.count)/\(run.steps.count)", table: "TaskGroups"))
+                            Text(runStatus(run)).font(.caption).foregroundStyle(.secondary)
+                            Text(String(localized: "已生成结果 \(run.steps.filter { $0.state == .succeeded }.count)/\(run.steps.count)", table: "TaskStatus"))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -134,19 +160,71 @@ private struct ScheduledGroupDetail: View {
                 .disabled(active)
         }
         .navigationTitle(group.name)
-        .sheet(isPresented: $editing) { ScheduledGroupEditor(group: group, providers: providers, presets: presets) }
+        .sheet(isPresented: $editing) { ScheduledGroupEditor(group: group, providers: providers) }
         .confirmationDialog(Text("删除任务组及记录", tableName: "TaskGroups"), isPresented: $deleting) {
             Button("删除", role: .destructive) {
                 context.delete(group)
                 do { try context.save(); dismiss() } catch { context.rollback(); self.error = error.localizedDescription }
             }
         }
+        .confirmationDialog(Text("恢复自动运行", tableName: "TaskStatus"), isPresented: $resuming) {
+            Button(String(localized: "恢复自动运行", table: "TaskStatus")) {
+                do {
+                    try ShortcutService.requireUnlocked()
+                    try group.resume()
+                    try context.save()
+                } catch {
+                    context.rollback()
+                    self.error = error.localizedDescription
+                }
+            }
+        }
         .taskGroupError($error)
+    }
+
+    private func runStatus(_ run: ScheduledGroupRun) -> String {
+        if active && run.revision == group.revision && !run.finished {
+            return String(localized: "正在运行", table: "TaskGroups")
+        }
+        if run.steps.contains(where: { $0.deliveryState == .missing }) {
+            return String(localized: "有结果未写入：原对话已不存在", table: "TaskStatus")
+        }
+        if run.steps.contains(where: { $0.deliveryState == .pending }) {
+            return pendingWritebackLabel(run)
+        }
+        if run.steps.contains(where: { $0.state == .failed }) {
+            return String(localized: "有步骤失败", table: "TaskStatus")
+        }
+        if !run.finished || run.steps.contains(where: { $0.state != .succeeded }) {
+            return String(localized: "运行未完成", table: "TaskStatus")
+        }
+        if group.destinationConversationID != nil && run.steps.contains(where: { $0.deliveryState == nil }) {
+            return String(localized: "已生成，旧记录未保存写回状态", table: "TaskStatus")
+        }
+        return String(localized: "步骤已完成", table: "TaskStatus")
+    }
+
+    private func pendingWritebackLabel(_ run: ScheduledGroupRun) -> String {
+        if run.revision != group.revision {
+            return String(localized: "任务设置已更改，结果已保留，不会自动写回", table: "TaskStatus")
+        }
+        if !group.enabled {
+            return String(localized: "任务已暂停，结果已保留，恢复后可重试写回", table: "TaskStatus")
+        }
+        return String(localized: "已生成，等待写回原对话", table: "TaskStatus")
     }
 
     private func stateLabel(_ step: ScheduledStepResult, run: ScheduledGroupRun) -> String {
         switch step.state {
-        case .succeeded: String(localized: "已完成")
+        case .succeeded:
+            switch step.deliveryState {
+            case .written: String(localized: "已写回原对话", table: "TaskStatus")
+            case .pending: pendingWritebackLabel(run)
+            case .missing: String(localized: "有结果未写入：原对话已不存在", table: "TaskStatus")
+            case nil where group.destinationConversationID != nil:
+                String(localized: "已生成，旧记录未保存写回状态", table: "TaskStatus")
+            default: String(localized: "已完成")
+            }
         case .failed: String(localized: "失败")
         case .pending:
             run.revision == group.revision ? String(localized: "等待执行", table: "TaskGroups") : String(localized: "已暂停", table: "TaskGroups")
@@ -159,7 +237,6 @@ private struct ScheduledGroupDetail: View {
 private struct ScheduledGroupEditor: View {
     let group: ScheduledTaskGroup?
     let providers: [ProviderConfig]
-    let presets: [AssistantPreset]
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @State private var name: String
@@ -183,11 +260,10 @@ private struct ScheduledGroupEditor: View {
         let consentRevision: String
     }
 
-    init(group: ScheduledTaskGroup?, providers: [ProviderConfig], presets: [AssistantPreset],
+    init(group: ScheduledTaskGroup?, providers: [ProviderConfig],
          destinationConversationID: UUID? = nil, destinationTitle: String = "") {
         self.group = group
         self.providers = providers
-        self.presets = presets
         originalRevision = group?.revision
         self.destinationConversationID = group?.destinationConversationID ?? destinationConversationID
         _name = State(initialValue: group?.name ?? destinationTitle)
@@ -236,18 +312,8 @@ private struct ScheduledGroupEditor: View {
                     }
                 }
                 Section {
-                    Menu {
-                        Button(String(localized: "自定义任务", table: "TaskGroups")) { prompts.append(ScheduledPrompt()) }
-                        ForEach(presets) { preset in
-                            Button(preset.name) {
-                                var prompt = ScheduledPrompt()
-                                prompt.title = preset.name
-                                prompt.instruction = preset.systemPrompt
-                                if prompts.count == 1 && prompts[0].title.isEmpty && prompts[0].input.isEmpty {
-                                    prompts[0] = prompt
-                                } else { prompts.append(prompt) }
-                            }
-                        }
+                    Button {
+                        prompts.append(ScheduledPrompt())
                     } label: { Label(String(localized: "添加 AI 任务", table: "TaskGroups"), systemImage: "plus") }
                 } footer: {
                     Text(verbatim: disclosure)
@@ -304,17 +370,15 @@ private struct ScheduledGroupEditor: View {
                   current.prompts == grant.prompts, current.consentRevision == grant.consentRevision else {
                 throw AppCompliance.RequestChanged()
             }
+            let approvalChanged: Bool
             if let group {
-                group.promptsData = try JSONEncoder().encode(grant.prompts)
-                group.revision = UUID()
-                group.consentRevision = grant.consentRevision
-                group.enabled = true
-                group.name = name
+                approvalChanged = try group.applyApprovedEdit(name: name, prompts: grant.prompts, consentRevision: grant.consentRevision)
             } else {
                 context.insert(try ScheduledTaskGroup(name: name, prompts: grant.prompts, consentRevision: grant.consentRevision))
+                approvalChanged = true
             }
             do { try context.save() } catch { context.rollback(); throw error }
-            AppCompliance.setAcceptedAIDisclosure(true)
+            if approvalChanged { AppCompliance.setAcceptedAIDisclosure(true) }
             approval = nil
             dismiss()
         } catch { approval = nil; self.error = error.localizedDescription }

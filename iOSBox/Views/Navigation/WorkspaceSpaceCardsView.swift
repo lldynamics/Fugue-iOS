@@ -118,7 +118,7 @@ struct PadSidebarFooterView: View {
     private var providerStatus: some View {
         HStack(spacing: DS.Spacing.xs) {
             Circle()
-                .fill(Color.green)
+                .fill(DS.StatusText.success)
                 .frame(width: 7, height: 7)
                 .accessibilityHidden(true)
 

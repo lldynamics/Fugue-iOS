@@ -216,7 +216,7 @@ struct SearchSettingsView: View {
                 } else if hasUnsavedKeyEdits {
                     Text("配置已修改，点击「保存」后正式生效。")
                         .font(.footnote)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(DS.StatusText.warning)
                 }
                 if let testResult {
                     Label(testResult.message, systemImage: testResult.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")

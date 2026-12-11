@@ -38,6 +38,46 @@ final class ChatRuntimeLifecycleTests: XCTestCase {
         return (conversation, [provider])
     }
 
+    func testRetiredRoundtableRejectsNewActionsAndKeepsExportableHistory() async throws {
+        let (conversation, providers) = makeConversationWithKeylessProvider()
+        conversation.rename(to: "Legacy roundtable")
+        conversation.assistanceSettings.isGroupMode = true
+        let question = ChatMessage(role: .user, content: "Original synthetic question", sortIndex: 0)
+        let reply = ChatMessage(role: .assistant, content: "Original synthetic reply", sortIndex: 1)
+        context.insert(question)
+        context.insert(reply)
+        question.conversation = conversation
+        reply.conversation = conversation
+        reply.parentMessageID = question.id
+        conversation.activeLeafMessageID = reply.id
+        try context.save()
+        let runtime = ChatRuntime(allowsLegacyRoundtableExecution: false)
+        XCTAssertTrue(conversation.isGroupMode)
+        XCTAssertFalse(AppPreferences.shared.showsGroupChat)
+        XCTAssertFalse(conversation.canLinkAsFriend)
+
+        XCTAssertEqual(runtime.turns.sendUserMessage(text: "New input", attachments: [], in: conversation,
+            providers: providers, context: context), .noAvailableModel)
+        let edited = await runtime.turns.editUserMessageAndResend(userMessage: question, newText: "Edit",
+            in: conversation, providers: providers, context: context)
+        XCTAssertEqual(edited, .noAvailableModel)
+        let interrupted = await runtime.groups.bargeInGroupMessage(text: "Interrupt", attachments: [],
+            in: conversation, providers: providers, context: context)
+        XCTAssertEqual(interrupted, .noAvailableModel)
+        XCTAssertEqual(runtime.groups.continueGroupDiscussion(in: conversation, providers: providers, context: context), .noAvailableModel)
+        XCTAssertEqual(runtime.groups.startGroupVote(in: conversation, providers: providers, context: context), .noAvailableModel)
+        XCTAssertEqual(runtime.groups.summarizeGroupDiscussion(in: conversation, providers: providers, context: context), .noAvailableModel)
+        runtime.turns.regenerate(assistantMessage: reply, in: conversation, providers: providers, context: context)
+        runtime.turns.continueGeneration(assistantMessage: reply, in: conversation, providers: providers, context: context)
+        XCTAssertFalse(runtime.sessions.isGenerating(in: conversation.id))
+        XCTAssertEqual(Set(conversation.messages.map(\.id)), [question.id, reply.id])
+        XCTAssertEqual(conversation.activeLeafMessageID, reply.id)
+        XCTAssertEqual(question.content, "Original synthetic question")
+        let exported = ConversationExporter.makeMarkdown(for: conversation)
+        XCTAssertTrue(exported.contains("Original synthetic question"))
+        XCTAssertTrue(exported.contains("Original synthetic reply"))
+    }
+
     // MARK: - Fix 4: send outcome (input must not be lost)
 
     func testSendWithoutAnyModelReportsNoAvailableModelAndInsertsNothing() {

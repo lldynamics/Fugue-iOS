@@ -167,6 +167,16 @@ enum WorkspaceTestContent {
         ])
         for msg in [question, answer] { context.insert(msg); msg.conversation = reading }
 
+        if ProcessInfo.processInfo.arguments.contains("-ui-test-saved-library") {
+            let saved = ChatMessage(role: .assistant, content: "BRIDGEQA17｜只引用这一条收藏。", sortIndex: 2)
+            saved.assistanceMetadata.isBookmarked = true
+            context.insert(saved)
+            saved.conversation = reading
+            context.insert(ReadingAnnotation(.init(id: UUID(), volumeID: book.id, bookTitle: book.title,
+                chapterTitle: "雨后", chapterIndex: 0, utf16Offset: 0,
+                excerpt: "摘录测试｜原文保留在书架。", note: "核验批注", updatedAt: .now)))
+        }
+
         if ProcessInfo.processInfo.arguments.contains("-ui-test-compact-timeline") {
             for index in 1...80 {
                 let message = ChatMessage(role: .system, content: "短记录 \(index)", sortIndex: index + 1)
@@ -259,13 +269,6 @@ enum WorkspaceTestContent {
             AppPreferences.shared.moduleUsageTabEnabled = true
             CoachRuntime.shared.completeOnboarding(with: EnglishLearnerProfile())
             CoachRuntime.shared.loadSampleStarterLesson()
-
-            for preset in AssistantPreset.defaultPresets {
-                context.insert(preset)
-            }
-            if let firstPreset = AssistantPreset.defaultPresets.first {
-                AppPreferences.shared.defaultAssistantID = firstPreset.id
-            }
 
             // 1. 12-chapter book with companion reading chat so Typography & Searchable Chapter Popover both shine
             let chapterSubtitles = [

@@ -28,6 +28,7 @@ struct ScheduledPrompt: Codable, Identifiable, Equatable {
     var revision: UUID
     var consentRevision: String
     var enabled: Bool
+    var activationEpoch: UUID? = nil
     @Relationship(deleteRule: .cascade, inverse: \ScheduledGroupRun.group) var runs: [ScheduledGroupRun] = []
 
     init(id: UUID = UUID(), name: String, prompts: [ScheduledPrompt], consentRevision: String) throws {
@@ -39,6 +40,42 @@ struct ScheduledPrompt: Codable, Identifiable, Equatable {
         self.enabled = true
     }
     func prompts() throws -> [ScheduledPrompt] { try JSONDecoder().decode([ScheduledPrompt].self, from: promptsData) }
+
+    /// Keep approved work and writeback attached to the same plan when only the name changes.
+    @discardableResult
+    func applyApprovedEdit(name: String, prompts: [ScheduledPrompt], consentRevision: String) throws -> Bool {
+        let changed = try self.prompts() != prompts || self.consentRevision != consentRevision
+        if changed {
+            promptsData = try JSONEncoder().encode(prompts)
+            revision = UUID()
+            self.consentRevision = consentRevision
+        }
+        self.name = name
+        return changed
+    }
+
+    func pause() {
+        guard enabled else { return }
+        enabled = false
+        activationEpoch = UUID()
+        // No unsent parts of a paused execution should silently run on resume.
+        // Keep generated results attached to this plan so they can still be written back.
+        for run in runs where !run.finished && run.revision == revision {
+            for step in run.steps where step.state == .pending {
+                step.state = .interrupted
+            }
+        }
+    }
+
+    func resume(defaults: UserDefaults = AppCompliance.consentDefaults) throws {
+        try AppCompliance.requireConsent(defaults: defaults)
+        guard consentRevision == AppCompliance.consentRevision(defaults: defaults) else {
+            throw ScheduledGroupError.authorization
+        }
+        guard !enabled else { return }
+        activationEpoch = UUID()
+        enabled = true
+    }
 
     var destinationConversationID: UUID? {
         (try? prompts())?.first?.destinationConversationID
@@ -64,11 +101,16 @@ enum ScheduledStepState: String {
     case pending, running, succeeded, failed, interrupted
 }
 
+enum ScheduledDeliveryState: String {
+    case notRequired, pending, written, missing
+}
+
 @Model final class ScheduledStepResult {
     var position: Int
     var title: String
     var stateRaw: String
     var output: String
+    var deliveryStateRaw: String? = nil
     var run: ScheduledGroupRun?
 
     init(title: String, position: Int, run: ScheduledGroupRun) {
@@ -77,6 +119,11 @@ enum ScheduledStepState: String {
         self.stateRaw = ScheduledStepState.pending.rawValue
         self.output = ""
         self.run = run
+    }
+
+    var deliveryState: ScheduledDeliveryState? {
+        get { deliveryStateRaw.flatMap(ScheduledDeliveryState.init(rawValue:)) }
+        set { deliveryStateRaw = newValue?.rawValue }
     }
 
     var state: ScheduledStepState {
@@ -171,6 +218,59 @@ enum ScheduledGroupError: LocalizedError {
     }
 }
 
+enum ScheduledFailureReason: String {
+    case authorization = "task-error:authorization"
+    case noGrounding = "task-error:no-grounding"
+    case missingDestination = "task-error:missing-destination"
+    case readOnlyDestination = "task-error:read-only-destination"
+    case connectivity = "task-error:connectivity"
+    case providerAccess = "task-error:provider-access"
+    case rateLimited = "task-error:rate-limited"
+    case providerUnavailable = "task-error:provider-unavailable"
+    case unknown = "task-error:unknown"
+
+    static func classify(_ error: any Error) -> Self {
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .notConnectedToInternet, .networkConnectionLost, .timedOut,
+                 .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed:
+                return .connectivity
+            default: break
+            }
+        }
+        if let llmError = error as? LLMError, case .httpError(let status, _) = llmError {
+            switch status {
+            case 401, 403: return .providerAccess
+            case 429: return .rateLimited
+            case 500...599: return .providerUnavailable
+            default: break
+            }
+        }
+        guard let error = error as? ScheduledGroupError else { return .unknown }
+        switch error {
+        case .authorization: return .authorization
+        case .noGrounding: return .noGrounding
+        case .missingDestination: return .missingDestination
+        case .readOnlyDestination: return .readOnlyDestination
+        case .busy, .incomplete: return .unknown
+        }
+    }
+
+    var localizedMessage: String {
+        switch self {
+        case .authorization: ScheduledGroupError.authorization.localizedDescription
+        case .noGrounding: ScheduledGroupError.noGrounding.localizedDescription
+        case .missingDestination: ScheduledGroupError.missingDestination.localizedDescription
+        case .readOnlyDestination: String(localized: "原对话暂时不可写，请检查后再运行。", table: "TaskStatus")
+        case .connectivity: String(localized: "网络连接失败，请检查网络后重试。", table: "TaskStatus")
+        case .providerAccess: String(localized: "服务商拒绝访问，请检查模型连接或权限。", table: "TaskStatus")
+        case .rateLimited: String(localized: "服务商限制请求，请稍后重试。", table: "TaskStatus")
+        case .providerUnavailable: String(localized: "服务商暂时不可用，请稍后重试。", table: "TaskStatus")
+        case .unknown: String(localized: "任务未完成，未显示服务商原始错误。", table: "TaskStatus")
+        }
+    }
+}
+
 @MainActor @Observable final class ScheduledGroupRunner {
     static let shared = ScheduledGroupRunner()
     private(set) var active = Set<UUID>()
@@ -217,11 +317,21 @@ enum ScheduledGroupError: LocalizedError {
         guard active.insert(id).inserted else { throw ScheduledGroupError.busy }
         defer { active.remove(id) }
         let revision = group.revision
+        let epoch = group.activationEpoch
         let check: Check = {
             try Task.checkCancellation()
             try AppCompliance.requireConsent(defaults: defaults)
-            guard group.modelContext != nil, !group.isDeleted, group.enabled, group.revision == revision,
+            guard group.modelContext != nil, !group.isDeleted, group.enabled, group.revision == revision, group.activationEpoch == epoch,
                   group.consentRevision == AppCompliance.consentRevision(defaults: defaults) else {
+                throw ScheduledGroupError.authorization
+            }
+            // A Shortcut and the settings UI may hold separate SwiftData contexts.
+            // Re-read the committed authorization rather than trusting a cached object.
+            let reader = ModelContext(context.container)
+            let query = FetchDescriptor<ScheduledTaskGroup>(predicate: #Predicate { $0.id == id })
+            guard let current = try reader.fetch(query).first,
+                  current.enabled, current.revision == revision, current.activationEpoch == epoch,
+                  current.consentRevision == AppCompliance.consentRevision(defaults: defaults) else {
                 throw ScheduledGroupError.authorization
             }
         }
@@ -271,6 +381,7 @@ enum ScheduledGroupError: LocalizedError {
             do {
                 let output = try await execute(prompts[step.position], check)
                 step.output = output
+                step.deliveryState = prompts[step.position].destinationConversationID == nil ? .notRequired : .pending
                 step.state = .succeeded
             } catch {
                 if error is CancellationError || Task.isCancelled {
@@ -278,7 +389,7 @@ enum ScheduledGroupError: LocalizedError {
                     try checkpoint(context)
                     throw CancellationError()
                 }
-                step.output = error.localizedDescription
+                step.output = ScheduledFailureReason.classify(error).rawValue
                 step.state = .failed
             }
             try checkpoint(context)
@@ -286,26 +397,33 @@ enum ScheduledGroupError: LocalizedError {
         }
         // Commit the model output first. If writing the conversation fails, retry delivery only;
         // never resend a succeeded request. IDs are deterministic across a process restart.
-        var missingDestination = false
         for step in run.steps.sorted(by: { $0.position < $1.position }) where step.state == .succeeded {
             guard prompts.indices.contains(step.position) else { throw SystemEntryError.storage }
             let prompt = prompts[step.position]
-            guard let destinationID = prompt.destinationConversationID else { continue }
+            guard let destinationID = prompt.destinationConversationID,
+                  step.deliveryState != .written, step.deliveryState != .missing else { continue }
             try check()
+            if step.deliveryState == nil {
+                step.deliveryState = .pending
+                try checkpoint(context)
+            }
             do {
                 let context = try contextForModels ?? ScheduledGroupStorage.providerContainer().mainContext
                 contextForModels = context
                 let copy = ModelContext(context.container)
                 try Self.deliver(step.output, title: step.title, to: destinationID,
                                  messageID: Self.deliveredMessageID(group: id, run: run, position: step.position), in: copy)
+                step.deliveryState = .written
             } catch ScheduledGroupError.missingDestination {
-                // Retain success in run history even if its original conversation was deleted.
-                missingDestination = true
+                // Keep the generated result in history; never write to another conversation.
+                step.deliveryState = .missing
             }
+            try checkpoint(context)
         }
+        try check()
         run.finished = true
         try checkpoint(context)
-        if missingDestination { throw ScheduledGroupError.missingDestination }
+        if run.steps.contains(where: { $0.deliveryState == .missing }) { throw ScheduledGroupError.missingDestination }
         if run.steps.contains(where: { $0.state != .succeeded }) { throw ScheduledGroupError.incomplete }
     }
 

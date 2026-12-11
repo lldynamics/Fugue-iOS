@@ -89,15 +89,18 @@ enum RequestLedger {
         }
     }
 
-    static func costOverviewText(totals: [String: Double], modelRecords: [RequestRecord], requestCount: Int) -> String {
+    static func costOverviewText(totals: [String: Double], modelRecords: [RequestRecord], requestCount: Int, compact: Bool = false) -> String {
         let ordered = sortedCurrencies(totals)
+        func format(_ value: Double, _ currency: String) -> String {
+            compact ? compactCostText(value, currency: currency) : costText(value, currency: currency)
+        }
         if !ordered.isEmpty {
             if ordered.count == 1, let currency = ordered.first, let amount = totals[currency] {
-                return costText(amount, currency: currency)
+                return format(amount, currency)
             }
             let first = ordered[0]
             let second = ordered[1]
-            let combined = "\(costText(totals[first] ?? 0, currency: first)) + \(costText(totals[second] ?? 0, currency: second))"
+            let combined = "\(format(totals[first] ?? 0, first)) + \(format(totals[second] ?? 0, second))"
             let extraCount = ordered.count - 2
             return extraCount > 0 ? "\(combined) +\(extraCount)" : combined
         }
@@ -208,6 +211,18 @@ enum RequestLedger {
             return "\(currency) <\(threshold)"
         }
         return "\(currency) \(value.formatted(.number.precision(.fractionLength(0...6))))"
+    }
+
+    /// Headline-friendly amount: 2 decimals from 1 upward, 3 significant digits below 1,
+    /// and `< 0.0001` for tiny non-zero totals (never shown as zero).
+    static func compactCostText(_ value: Double, currency: String) -> String {
+        if value > 0 && value < 0.0001 {
+            return "\(currency) <\(0.0001.formatted(.number.precision(.fractionLength(4))))"
+        }
+        if value >= 1 {
+            return "\(currency) \(value.formatted(.number.precision(.fractionLength(2))))"
+        }
+        return "\(currency) \(value.formatted(.number.precision(.significantDigits(1...3))))"
     }
 
     static func seconds(_ milliseconds: Int) -> String {

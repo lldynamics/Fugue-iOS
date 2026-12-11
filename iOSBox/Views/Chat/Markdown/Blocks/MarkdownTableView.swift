@@ -14,8 +14,8 @@ struct MarkdownTableView: View {
                 Spacer()
                 MarkdownCopyButton(text: table.toTSV(), idleTitle: String(localized: "复制表格"))
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            .padding(.leading, 10)
+            .padding(.trailing, 4)
             .background(Color.primary.opacity(0.04))
 
             Divider().opacity(0.5)

@@ -61,7 +61,7 @@ actor MonthlySpendProjection {
         if totals.isEmpty {
             amount = missingPrices > 0 ? String(localized: "未定价") : String(localized: "缺少用量")
         } else {
-            amount = RequestLedger.costOverviewText(totals: totals, modelRecords: [], requestCount: charges.count)
+            amount = RequestLedger.costOverviewText(totals: totals, modelRecords: [], requestCount: charges.count, compact: true)
         }
         return String(localized: "本月 \(amount)")
     }

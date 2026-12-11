@@ -27,6 +27,32 @@ final class ChatInteractionTests: XCTestCase {
         return (chat, replies[0], replies[1])
     }
 
+    func testHistoricalComparisonRowsHaveSafeMessageActionsAndKeepPromptSelection() throws {
+        let db = try database(), context = db.mainContext
+        let (chat, selected, alternate) = try arena(in: context)
+        let view = ChatDetailView(conversation: chat)
+
+        for reply in [selected, alternate] {
+            let actions = view.messageActions(for: reply)
+            XCTAssertNotNil(actions.onOpenCitation)
+            XCTAssertNotNil(actions.onQuote)
+            XCTAssertNotNil(actions.onToggleBookmark)
+            XCTAssertNotNil(actions.onDeleteMessage)
+            XCTAssertNotNil(actions.onToggleSpeak)
+            XCTAssertNil(actions.onSwitchBranch)
+            XCTAssertNil(actions.onSelectRevision)
+            XCTAssertNil(actions.onRegenerate)
+            XCTAssertNil(actions.onRegenerateWithCurrentModel)
+            XCTAssertNil(actions.onRegenerateWithOverride)
+            XCTAssertNil(actions.onContinueGeneration)
+            XCTAssertNil(actions.onEditAndResend)
+        }
+
+        let ordinary = ChatMessage(role: .assistant, content: "Ordinary reply")
+        XCTAssertNotNil(view.messageActions(for: ordinary).onRegenerate)
+        XCTAssertEqual(PromptAssembler.eligiblePromptContext([selected, alternate]).map(\.id), [selected.id])
+    }
+
     func testSearchHighlightsOriginalSpellingAndFindsEveryMatchingMessage() throws {
         let db = try database(), context = db.mainContext
         let (chat, a, b) = try arena(in: context)

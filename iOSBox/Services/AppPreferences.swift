@@ -75,7 +75,6 @@ final class AppPreferences {
         static let defaultUtilityTarget = "iosbox.pref.defaultUtilityTarget"
         static let automaticPersonalMemory = "iosbox.pref.automaticPersonalMemory"
         static let preferOnDeviceUtilityTasks = "iosbox.pref.preferOnDeviceUtilityTasks"
-        static let defaultAssistant = "iosbox.pref.defaultAssistant"
         static let recentModelIDs = "iosbox.pref.recentModelIDs"
         static let customGroupTemplates = "iosbox.pref.customGroupTemplates"
         static let audioTranscriptionProviderID = "iosbox.pref.audioTranscriptionProviderID"
@@ -263,8 +262,10 @@ final class AppPreferences {
     var imageUploadQuality: ImageUploadQuality { didSet { defaults.set(imageUploadQuality.rawValue, forKey: Keys.imageUploadQuality) } }
 
     var showsUsageTab: Bool { !simpleDailyMode && moduleUsageTabEnabled }
-    var showsGroupChat: Bool { !simpleDailyMode && moduleGroupChatEnabled }
+    // The old setting is retained on disk for compatibility, not as an entry to a retired feature.
+    var showsGroupChat: Bool { false }
     var showsBookFriends: Bool { moduleBookFriendsEnabled }
+    var showsFriendsWorkspace: Bool { showsBookFriends || showsEnglishCoach || showsGroupChat }
     var showsEnglishCoach: Bool { moduleEnglishCoachEnabled }
 
     var defaultTargetID: String? { didSet { defaults.set(defaultTargetID, forKey: Keys.defaultTarget) } }
@@ -281,7 +282,6 @@ final class AppPreferences {
     var preferOnDeviceUtilityTasks: Bool { didSet { defaults.set(preferOnDeviceUtilityTasks, forKey: Keys.preferOnDeviceUtilityTasks) } }
     var activeWebSearchEngine: WebSearchEngine { didSet { defaults.set(activeWebSearchEngine.rawValue, forKey: Keys.activeWebSearchEngine) } }
     var searxngBaseURL: String { didSet { persistTrimmed(searxngBaseURL, key: Keys.searxngBaseURL) } }
-    var defaultAssistantID: UUID? { didSet { defaults.set(defaultAssistantID?.uuidString, forKey: Keys.defaultAssistant) } }
 
     func resolvedUtilityTarget(in providers: [ProviderConfig]) -> ResolvedModelTarget? {
         guard let id = defaultUtilityTargetID else { return nil }
@@ -293,7 +293,7 @@ final class AppPreferences {
         return ready.count == 1 ? ready[0] : nil
     }
 
-    func newChat(providers: [ProviderConfig], presets: [AssistantPreset]) -> Conversation {
+    func newChat(providers: [ProviderConfig]) -> Conversation {
         let ready = ProviderConfig.readyTargets(in: providers)
         let primary = initialTarget(from: ready)
         let chat = Conversation(title: Conversation.defaultTitle, primaryTarget: primary)
@@ -303,7 +303,6 @@ final class AppPreferences {
             chat.assistanceSettings.fallbackTargets = [fallback]
             chat.assistanceSettings.fallbackEnabled = true
         }
-        if let preset = presets.first(where: { $0.id == defaultAssistantID }) { chat.applyPreset(preset) }
         return chat
     }
 
@@ -359,7 +358,6 @@ final class AppPreferences {
         self.preferOnDeviceUtilityTasks = bool(Keys.preferOnDeviceUtilityTasks)
         self.activeWebSearchEngine = WebSearchClient.activeEngine(defaults: defaults)
         self.searxngBaseURL = WebSearchClient.searxngBaseURL(defaults: defaults)
-        self.defaultAssistantID = uuid(Keys.defaultAssistant)
         self.audioTranscriptionProviderID = uuid(Keys.audioTranscriptionProviderID)
         self.audioTranscriptionModel = trimmed(Keys.audioTranscriptionModel, default: "whisper-1")
         self.audioTranscriptionLanguage = trimmed(Keys.audioTranscriptionLanguage)

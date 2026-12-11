@@ -148,6 +148,29 @@ struct BackupRecoveryPlan: Identifiable {
         }
     }
 
+    func applyWithMemoryReview(_ selected: Set<BackupDataGroup>, in context: ModelContext,
+                               knowledgeStore: PresetKnowledgeStore = .shared,
+                               connections: ConnectionReview = .init()) throws -> BackupRecoveryResult {
+        // Snapshot the IDs at confirmation time, not when the preview was opened.
+        // This lets the result distinguish new local chats from an in-place merge.
+        let existing = selected.contains(.conversations)
+            ? Set(try context.fetch(FetchDescriptor<Conversation>()).map(\.id)) : []
+        let eligibleArchiveIDs: Set<UUID>?
+        switch content {
+        case .plain(.legacy): eligibleArchiveIDs = nil
+        case .plain(.full(let archive)): eligibleArchiveIDs = Set(archive.conversations.map(\.id))
+        case .encrypted(let payload): eligibleArchiveIDs = Set(payload.archive.conversations.map(\.id))
+        }
+        let summary = try apply(selected, in: context, knowledgeStore: knowledgeStore, connections: connections)
+        let candidates = summary.conversations > 0
+            ? (try? context.fetch(FetchDescriptor<Conversation>())) ?? [] : []
+        let newChats = candidates.filter {
+            !existing.contains($0.id) && (eligibleArchiveIDs?.contains($0.id) ?? true) &&
+                !$0.assistanceSettings.usePersonalMemory
+        }.map(\.id)
+        return BackupRecoveryResult(summary: summary, newChatIDs: Set(newChats))
+    }
+
     func apply(_ selected: Set<BackupDataGroup>, in context: ModelContext, knowledgeStore: PresetKnowledgeStore = .shared,
                connections: ConnectionReview = .init()) throws -> ImportSummary {
         switch content {

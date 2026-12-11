@@ -107,18 +107,6 @@ struct PadSettingsSplitView: View {
             if !providers.isEmpty {
                 EditButton()
             }
-            if directory.accounts.contains(where: \.isReadyForChat) {
-                Button {
-                    Task { await workspace.probeAllReadyProviders(directory.accounts) }
-                } label: {
-                    if workspace.isBatchProbing {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Label("一键测速", systemImage: "bolt.horizontal.circle")
-                    }
-                }
-                .disabled(workspace.isBatchProbing)
-            }
 
             Button {
                 workspace.showAddSheet = true
@@ -184,15 +172,13 @@ struct PadSettingsSplitView: View {
                 }
             }
 
-            directorySectionIfNonEmpty("用量与联网", items: directory.usageAndNetworkItems)
-
-            if !directory.labItems.isEmpty {
+            if !directory.usageAndBudgetItems.isEmpty {
                 Section {
-                    ForEach(directory.labItems) { mode in
-                        navRowVerbatim(.lab(mode), title: mode.title, symbol: "wrench.and.screwdriver")
+                    ForEach(directory.usageAndBudgetItems) { item in
+                        navRowVerbatim(item.destination, title: item.title, symbol: item.symbol)
                     }
                 } header: {
-                    Text("模型工具").foregroundStyle(DS.Surface.inkSecondary)
+                    Text("费用与预算", tableName: "AdvancedSettings").foregroundStyle(DS.Surface.inkSecondary)
                 }
             }
 
@@ -285,7 +271,7 @@ struct PadSettingsSplitView: View {
         case .lab(let mode):
             return mode.title
         case .usageLedger:
-            return String(localized: "用量与测速")
+            return String(localized: "用量与费用账本")
         default:
             return directory.allDirectoryNavItems.first(where: { $0.destination == selection })?.title ?? String(localized: "服务商与设置")
         }

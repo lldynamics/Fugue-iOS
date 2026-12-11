@@ -141,7 +141,7 @@ final class PadWorkspaceLayoutTests: XCTestCase {
     func testWorkshopOpensLibraryDiscussion() {
         launch(["-ui-test-personas", "-ui-test-source-layout", "-ui-test-model-details", "-iosbox.pref.simpleDailyMode", "NO"])
         app.openWorkspaceLibrary()
-        app.buttons["workshop.actions"].tap()
+        app.buttons["library.addMenu"].tap()
         app.buttons["用一组资料新建对话"].tap()
         XCTAssertTrue(app.navigationBars["用一组资料新建对话"].waitForExistence(timeout: 6))
         app.buttons["取消"].tap()

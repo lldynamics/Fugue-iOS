@@ -144,7 +144,7 @@ struct ModelInspectorSheet: View {
                                 .foregroundStyle(pingBanner.ok ? .green : .red)
                             Text(pingBanner.text)
                                 .font(.caption)
-                                .foregroundStyle(pingBanner.ok ? Color.secondary : Color.red)
+                                .foregroundStyle(pingBanner.ok ? Color.secondary : DS.StatusText.error)
                                 .textSelection(.enabled)
                         }
                     }

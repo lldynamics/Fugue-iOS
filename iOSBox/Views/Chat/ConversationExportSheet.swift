@@ -5,7 +5,6 @@ import SwiftUI
 struct ConversationExportSheet: View {
     let conversation: Conversation
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
     @State private var format = Format.markdown
     @State private var selectsMessages = false
     @State private var selected = Set<UUID>()
@@ -14,7 +13,7 @@ struct ConversationExportSheet: View {
     @State private var error: String?
     @State private var preparing = false
 
-    private enum Format { case markdown, pdf, image }
+    enum Format: CaseIterable { case markdown, pdf }
 
     private var messages: [ChatMessage] {
         ConversationTree.activeMessages(in: conversation).filter {
@@ -33,9 +32,9 @@ struct ConversationExportSheet: View {
             Form {
                 Section {
                     Picker("文件格式", selection: $format) {
-                        Text(verbatim: "Markdown").tag(Format.markdown)
-                        Text(verbatim: "PDF").tag(Format.pdf)
-                        Text("分享长图").tag(Format.image)
+                        ForEach(Format.allCases, id: \.self) { option in
+                            Text(verbatim: option == .markdown ? "Markdown" : "PDF").tag(option)
+                        }
                     }
                     .pickerStyle(.segmented)
                     Picker("导出范围", selection: $selectsMessages) {
@@ -76,16 +75,7 @@ struct ConversationExportSheet: View {
                         }
                     }
                 }
-                if format == .image {
-                    Section {
-                        Text("长图展示所选范围最后 12 条有正文或附件的消息，每条正文最多 900 字。")
-                        if let notice = ConversationExporter.shareCardContent(for: conversation, selectedIDs: selectedIDs).notice {
-                            Text(verbatim: notice)
-                        }
-                    }
-                } else {
-                    ExportOptionsSection(options: $options)
-                }
+                ExportOptionsSection(options: $options)
                 if let error {
                     Section {
                         Text(error).foregroundStyle(DS.StatusText.error)
@@ -149,12 +139,6 @@ struct ConversationExportSheet: View {
                 previewURL = try ConversationExporter.writeMarkdownFile(for: conversation, options: selection)
             case .pdf:
                 previewURL = try await ConversationExporter.writePDFFile(for: conversation, options: selection)
-            case .image:
-                guard let url = try ConversationExporter.writeShareImageFile(for: conversation, colorScheme: colorScheme, selectedIDs: selection.messageIDs) else {
-                    error = String(localized: "当前对话暂无可生成分享图的消息内容。")
-                    return
-                }
-                previewURL = url
             }
         } catch { self.error = error.localizedDescription }
     }
@@ -219,7 +203,7 @@ private struct ConversationExportPreview: View {
     @State private var copiedMarkdown = false
 
     private enum Contents {
-        case markdown(String), image(UIImage), pdf(PDFDocument), failed
+        case markdown(String), pdf(PDFDocument), failed
     }
 
     var body: some View {
@@ -227,8 +211,6 @@ private struct ConversationExportPreview: View {
             switch contents {
             case .markdown(let text):
                 ScrollView { Text(verbatim: text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding() }
-            case .image(let image):
-                ScrollView { Image(uiImage: image).resizable().scaledToFit().accessibilityLabel("分享长图") }
             case .pdf(let document):
                 DocumentPDFView(document: document)
             case .failed:
@@ -256,7 +238,7 @@ private struct ConversationExportPreview: View {
             }
             ToolbarItem(placement: .confirmationAction) {
                 switch contents {
-                case .markdown, .image, .pdf:
+                case .markdown, .pdf:
                     ShareLink(item: url) { Label("分享", systemImage: "square.and.arrow.up") }
                 default: EmptyView()
                 }
@@ -265,7 +247,6 @@ private struct ConversationExportPreview: View {
         .task(id: url) {
             switch url.pathExtension {
             case "pdf": contents = PDFDocument(url: url).map(Contents.pdf) ?? .failed
-            case "png": contents = UIImage(contentsOfFile: url.path).map(Contents.image) ?? .failed
             default: contents = (try? String(contentsOf: url, encoding: .utf8)).map(Contents.markdown) ?? .failed
             }
         }

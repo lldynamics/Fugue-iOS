@@ -58,7 +58,7 @@ struct ConversationSearchResults: View {
                         Button { onSelectBookHit?(hit) } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack(spacing: 6) {
-                                    Image(systemName: "book.closed.fill").foregroundStyle(.teal)
+                                    Image(systemName: "book.closed.fill").foregroundStyle(AppPreferences.shared.accentTheme.readableText)
                                     Text(verbatim: hit.bookTitle).fontWeight(.semibold).lineLimit(1)
                                     Text("·")
                                     Text(verbatim: hit.sectionTitle).lineLimit(1)

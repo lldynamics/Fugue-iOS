@@ -44,7 +44,6 @@ extension ChatDetailView {
             conversation: conversation,
             draft: draft,
             providers: providers,
-            presets: presets,
             isGenerating: session.isGenerating,
             requestOptions: $requestOptions,
             onOpenModelPicker: beginModelSetup,
@@ -113,7 +112,7 @@ extension ChatDetailView {
                                 ) {
                                     workspaceNavigation.openBookshelf()
                                 }
-                                if preferences.showsBookFriends {
+                                if preferences.showsFriendsWorkspace {
                                     padQuickEntryCard(
                                         title: String(localized: "好友与圆桌"),
                                         subtitle: String(localized: "书中好友伴读与持续记忆"),

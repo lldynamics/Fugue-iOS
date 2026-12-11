@@ -42,6 +42,7 @@ final class ChatGPTAuthorization {
     }
 
     func authorizeInBrowser(previous: ChatGPTPlanSession?, present: (@MainActor @Sendable (URL) -> Void)? = nil) async throws -> (URL, URL) {
+        try ChatGPTPlan.requireEnabled()
         let hostID = try Self.hostID()
         let callback = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -173,12 +174,24 @@ final class ChatGPTAuthorization {
                     self.close(connection); return
                 }
                 self.validatedConnections.insert(ObjectIdentifier(connection))
-                let reply = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
-                connection.send(content: Data(reply.utf8), completion: .contentProcessed { [weak self] _ in
+                connection.send(content: Self.callbackReceipt(), completion: .contentProcessed { [weak self] _ in
                     MainActor.assumeIsolated { self?.finish(.success(callback)) }
                 })
             }
         }
+    }
+
+    /// Acknowledges only receipt of the callback, not successful token exchange.
+    /// It must never interpolate the request URL or any authorization parameters.
+    static func callbackReceipt() -> Data {
+        let message = String(localized: "授权响应已收到，请返回夜奔查看结果。", table: "ChatGPTConnection")
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+        let html = "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Fugue</title></head><body><main><p>\(message)</p></main></body></html>"
+        let contents = Data(html.utf8)
+        let header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(contents.count)\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; base-uri 'none'; frame-ancestors 'none'\r\nConnection: close\r\n\r\n"
+        return Data(header.utf8) + contents
     }
 
     private func close(_ connection: NWConnection) {

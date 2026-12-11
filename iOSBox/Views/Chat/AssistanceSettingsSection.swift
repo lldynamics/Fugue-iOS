@@ -5,20 +5,9 @@ struct AssistanceSettingsSection: View {
     @Bindable var conversation: Conversation
 
     var body: some View {
-        Section {
-            Toggle("使用个人记忆", isOn: binding(\.usePersonalMemory))
-            if conversation.assistanceSettings.usePersonalMemory {
-                NavigationLink("本会话使用的记忆") {
-                    MemoryScopePicker(selection: Binding(get: { conversation.assistanceSettings.scopedMemoryIDs },
-                                                          set: { conversation.assistanceSettings.scopedMemoryIDs = $0 }))
-                }
-            }
-            NavigationLink("管理个人长期记忆") { PersonalMemoryView() }
-        } header: { Text("跨模型个人记忆") } footer: {
-            Text("开启后，将启用的记忆发送给此会话使用的模型。发送前可选择「本次不使用记忆」。")
-        }
+        ChatPersonalMemorySettingsSection(conversation: conversation)
         if !conversation.isGroupMode {
-            Section { ModelRoutingLink(conversation: conversation) }
+            Section("高级功能") { ModelRoutingLink(conversation: conversation) }
         }
 
         Section {
@@ -36,6 +25,82 @@ struct AssistanceSettingsSection: View {
         Binding(get: { conversation.assistanceSettings[keyPath: keyPath] }, set: { conversation.assistanceSettings[keyPath: keyPath] = $0 })
     }
 
+}
+
+/// The same per-conversation opt-in controls are used by chat settings and backup review.
+struct ChatPersonalMemorySettingsSection: View {
+    @Bindable var conversation: Conversation
+    var saveNow: (() throws -> Void)? = nil
+    @State private var toggleSaveFailed = false
+    @State private var scopeSaveFailed = false
+
+    var body: some View {
+        Section {
+            Toggle("使用个人记忆", isOn: memoryBinding(\.usePersonalMemory) { toggleSaveFailed = true })
+                .memoryReviewSaveAlert(isPresented: $toggleSaveFailed)
+            if conversation.assistanceSettings.usePersonalMemory {
+                if let target = conversation.primaryTarget {
+                    Text("本对话允许在请求 \(target.modelDisplayName) 时使用你选择的个人记忆。", tableName: "VoiceMemory")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                NavigationLink("本会话使用的记忆") {
+                    MemoryScopePicker(selection: memoryBinding(\.scopedMemoryIDs) { scopeSaveFailed = true })
+                        .memoryReviewSaveAlert(isPresented: $scopeSaveFailed)
+                }
+            }
+            else {
+                Text("本对话不会发送个人记忆；普通聊天记录仍按上下文设置使用。", tableName: "VoiceMemory")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            NavigationLink("管理个人长期记忆") { PersonalMemoryView() }
+        } header: { Text("跨模型个人记忆") } footer: {
+            Text("开启后，将启用的记忆发送给此会话使用的模型。发送前可选择「本次不使用记忆」。")
+        }
+    }
+
+    private func memoryBinding<Value: Equatable>(
+        _ keyPath: WritableKeyPath<AssistanceSettings, Value>,
+        onFailure: @escaping () -> Void
+    ) -> Binding<Value> {
+        Binding(get: { conversation.assistanceSettings[keyPath: keyPath] }, set: { value in
+            do {
+                try ChatMemorySettingEdit.apply(value, to: keyPath, in: conversation, save: saveNow)
+            } catch {
+                onFailure()
+            }
+        })
+    }
+}
+
+@MainActor
+enum ChatMemorySettingEdit {
+    static func apply<Value: Equatable>(
+        _ value: Value,
+        to keyPath: WritableKeyPath<AssistanceSettings, Value>,
+        in conversation: Conversation,
+        save: (() throws -> Void)?
+    ) throws {
+        let previous = conversation.assistanceSettings[keyPath: keyPath]
+        guard value != previous else { return }
+        conversation.assistanceSettings[keyPath: keyPath] = value
+        do {
+            try save?()
+        } catch {
+            // Revert only this field, preserving unrelated pending edits in the context.
+            conversation.assistanceSettings[keyPath: keyPath] = previous
+            throw error
+        }
+    }
+}
+
+private extension View {
+    func memoryReviewSaveAlert(isPresented: Binding<Bool>) -> some View {
+        alert(Text("无法保存记忆设置，请重试。", tableName: "BackupRecoveryMemory"), isPresented: isPresented) {
+            Button("好", role: .cancel) {}
+        }
+    }
 }
 
 struct ModelRoutingLink: View {

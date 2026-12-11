@@ -117,45 +117,33 @@ final class UIAuditRegressionTests: XCTestCase {
         return button
     }
 
-    func testUnavailableGroupModelSurvivesOpeningAndSaving() {
+    func testArchivedRoundtableWithUnavailableModelsStillReads() {
         let app = launch(["-ui-test-personas", "-ui-test-model-details", "-ui-audit-stale-group-model"])
         app.openWorkspaceDrawerIfNeeded()
         let group = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "失效模型测试群")).firstMatch
         XCTAssertTrue(group.waitForExistence(timeout: 10), app.debugDescription)
         group.tap()
-        let groupTitle = app.navigationBars.buttons.matching(NSPredicate(format: "label CONTAINS %@", "失效模型测试群")).firstMatch
-        XCTAssertTrue(groupTitle.waitForExistence(timeout: 10), app.debugDescription)
-        groupTitle.tap()
-        let member = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "测试成员")).firstMatch
-        for _ in 0..<5 where !member.isHittable { app.swipeUp() }
-        XCTAssertTrue(member.waitForExistence(timeout: 10), app.debugDescription)
-        XCTAssertTrue(member.label.contains("已移除的服务商"), member.label)
-        XCTAssertTrue(member.label.contains("old-model"), member.label)
-        XCTAssertTrue(member.label.contains("模型待连接"), member.label)
-        app.buttons["保存"].tap()
-        XCTAssertTrue(groupTitle.waitForExistence(timeout: 8), app.debugDescription)
-        groupTitle.tap()
-        let savedMember = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "测试成员")).firstMatch
-        for _ in 0..<5 where !savedMember.isHittable { app.swipeUp() }
-        XCTAssertTrue(savedMember.label.contains("已移除的服务商"), savedMember.label)
-        XCTAssertTrue(savedMember.label.contains("old-model"), savedMember.label)
+        XCTAssertTrue(app.staticTexts["chat.archivedRoundtable"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "测试群内讨论")).firstMatch.exists)
+        XCTAssertFalse(app.buttons["chatComposer.model"].exists)
+        XCTAssertFalse(app.buttons["chatComposer.send"].exists)
     }
 
-    func testExistingEmptyGroupDoesNotApplyDefaultTemplate() {
+    func testArchivedEmptyRoundtableDoesNotExposeTemplates() {
         let app = launch(["-ui-test-personas", "-ui-test-source-layout"])
         app.openWorkspaceDrawerIfNeeded()
         let group = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "读书小组")).firstMatch
         XCTAssertTrue(group.waitForExistence(timeout: 10), app.debugDescription)
         group.tap()
-        let title = app.navigationBars.buttons.matching(NSPredicate(format: "label CONTAINS %@", "读书小组")).firstMatch
-        XCTAssertTrue(title.waitForExistence(timeout: 10), app.debugDescription)
-        title.tap()
-        let hint = app.staticTexts["该群暂无成员，请选择上方模板或手动添加成员。"]
-        for _ in 0..<4 where !hint.isHittable { app.swipeUp() }
-        XCTAssertTrue(hint.exists, app.debugDescription)
+        XCTAssertTrue(app.staticTexts["chat.archivedRoundtable"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(app.navigationBars.buttons.matching(NSPredicate(format: "label CONTAINS %@", "读书小组")).firstMatch.exists)
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "林晓")).firstMatch.exists)
-        XCTAssertFalse(app.buttons["保存"].isEnabled)
-        capture("Empty group remains empty", app: app)
+        let more = app.buttons["更多操作"].firstMatch
+        XCTAssertTrue(more.isHittable, app.debugDescription)
+        more.tap()
+        XCTAssertTrue(app.buttons["分享与导出"].exists)
+        XCTAssertFalse(app.buttons["配置圆桌群聊角色"].exists)
+        capture("Empty roundtable stays archived", app: app)
     }
 
     func testModelInspectorShowsDirectionalMediaCapabilities() {
@@ -185,7 +173,7 @@ final class UIAuditRegressionTests: XCTestCase {
         let amount = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "USD <")).firstMatch
         XCTAssertTrue(amount.waitForExistence(timeout: 10), app.debugDescription)
         capture("Small nonzero estimate", app: app)
-        let close = app.navigationBars["用量与测速"].buttons["完成"]
+        let close = app.navigationBars["用量与费用账本"].buttons["完成"]
         if close.isHittable { close.tap() }
         app.openWorkspaceSettings()
         let provider = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "币种缺失测试")).firstMatch
@@ -267,12 +255,11 @@ final class UIAuditRegressionTests: XCTestCase {
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "sample-a")).firstMatch.waitForExistence(timeout: 8), app.debugDescription)
     }
 
-    func testEmptyPresetsAndBookActionsAreIdentifiable() {
+    func testLibraryOmitsPresetsAndKeepsBookActionsIdentifiable() {
         let app = launch(["-ui-test-personas", "-ui-test-source-layout"])
         app.openWorkspaceLibrary()
-        app.selectWorkshopSection("助手预设")
-        XCTAssertTrue(app.staticTexts["暂无助手预设"].waitForExistence(timeout: 8), app.debugDescription)
-        XCTAssertTrue(app.buttons["新建助手"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["workspace.workshop.presets"].exists)
+        XCTAssertFalse(app.buttons["新建助手"].exists)
         app.selectWorkshopSection("书架")
         XCTAssertTrue(app.buttons["开始阅读《山路手记》"].waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(app.buttons["开始阅读《走访笔记》"].exists)
@@ -280,22 +267,19 @@ final class UIAuditRegressionTests: XCTestCase {
         XCTAssertTrue(app.buttons["《走访笔记》的书籍操作"].exists)
     }
 
-    func testLargeTypeRoundtablesHaveRoomForTitlesAndActions() {
-        let app = launch(["-ui-test-personas", "-iosbox.pref.moduleGroupChatEnabled", "NO", "-iosbox.pref.simpleDailyMode", "NO",
+    func testLegacyRoundtablePreferenceDoesNotRevealCreationAtLargeType() {
+        let app = launch(["-ui-test-personas", "-iosbox.pref.moduleGroupChatEnabled", "YES", "-iosbox.pref.simpleDailyMode", "NO",
                           "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"])
         app.openWorkspaceLibrary()
-        app.setOptionalModule("optionalModules.roundtables", enabled: true)
-        app.selectWorkshopSection("圆桌")
-        let title = app.staticTexts["创业点子审委会"]
-        XCTAssertTrue(title.waitForExistence(timeout: 8), app.debugDescription)
-        let start = app.buttons["开始 创业点子审委会 圆桌对话"]
-        XCTAssertTrue(start.exists)
-        let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: UITraitCollection(preferredContentSizeCategory: .accessibilityLarge))
-        let fullTitleWidth = (title.label as NSString).size(withAttributes: [.font: font]).width
-        XCTAssertGreaterThanOrEqual(title.frame.width + 2, fullTitleWidth)
-        XCTAssertGreaterThanOrEqual(start.frame.minY, title.frame.maxY)
-        XCTAssertGreaterThanOrEqual(start.frame.height, 44)
-        capture("Roundtables with large text", app: app)
+        app.selectWorkshopSection("好友")
+        XCTAssertFalse(app.buttons["friends.roundtables"].exists)
+        let add = app.navigationBars.buttons["friends.addMenu"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 8), app.debugDescription)
+        add.tap()
+        XCTAssertTrue(app.buttons["新建人物档案"].exists)
+        XCTAssertTrue(app.buttons["从书中创建好友"].exists)
+        XCTAssertFalse(app.buttons["发起圆桌群聊"].exists)
+        capture("Friend creation without retired roundtables at large type", app: app)
     }
 
     func testLargeTypeModelControlsStackVertically() {

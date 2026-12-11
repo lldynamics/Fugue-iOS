@@ -51,7 +51,7 @@ extension XCUIApplication {
             if !library.isHittable { openWorkspaceDrawerIfNeeded(file: file, line: line) }
             library.tap()
         } else {
-            let workshop = buttons["工作台"]
+            let workshop = buttons["资料库"]
             if !workshop.isHittable { expandPadWorkspacesIfNeeded(file: file, line: line) }
             workshop.tap()
         }
@@ -75,52 +75,38 @@ extension XCUIApplication {
     }
 
     func selectWorkshopSection(_ title: String, file: StaticString = #filePath, line: UInt = #line) {
-        if UIDevice.current.userInterfaceIdiom == .pad && !navigationBars["工作台"].exists {
-            openWorkspaceLibrary(file: file, line: line)
-        }
-        if UIDevice.current.userInterfaceIdiom == .pad && ["好友", "书架"].contains(title) {
-            buttons["workshop.actions"].tap()
-            let menuItem = buttons.matching(NSPredicate(format: "label == %@ AND NOT (identifier BEGINSWITH %@)", title, "pad.space.")).firstMatch
-            menuItem.tap()
+        if title == "书架" {
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                let shelf = buttons["pad.space.bookshelf"]
+                if !shelf.isHittable { expandPadWorkspacesIfNeeded(file: file, line: line) }
+                shelf.tap()
+            } else {
+                openWorkspaceLibrary(file: file, line: line)
+                buttons["workspace.workshop.books"].tap()
+            }
             return
         }
-        let destinations = ["好友": "friends", "书架": "books",
-                            "助手预设": "presets", "圆桌": "roundtables", "学习": "study"]
-        if let section = destinations[title], buttons["workspace.settings"].isHittable {
-            let shortcut = buttons["workspace.workshop.\(section)"]
-            for _ in 0..<4 where !shortcut.isHittable { swipeUp() }
-            XCTAssertTrue(shortcut.isHittable, debugDescription, file: file, line: line)
-            if shortcut.isHittable { shortcut.tap() }
-            return
-        }
-        let segment = buttons.matching(
-            NSPredicate(format: "label == %@ AND NOT (identifier BEGINSWITH %@)", title, "pad.space.")
-        ).firstMatch
-        let categories = buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "分类")).firstMatch
+        openWorkspaceFriends(file: file, line: line)
+        if title == "学习" { buttons["friends.coach"].tap() }
+        if title == "圆桌" { buttons["friends.roundtables"].tap() }
+    }
 
-        for _ in 0..<4 where !segment.isHittable && !categories.isHittable {
-            swipeDown()
+    func openWorkspaceFriends(file: StaticString = #filePath, line: UInt = #line) {
+        if navigationBars["好友"].isHittable { return }
+        if navigationBars["书架"].buttons["完成"].isHittable { navigationBars["书架"].buttons["完成"].tap() }
+        let phone = UIDevice.current.userInterfaceIdiom == .phone
+        let entry = buttons[phone ? "workspace.tab.friends" : "pad.space.friends"]
+        if !entry.isHittable {
+            if phone { openWorkspaceDrawerIfNeeded(file: file, line: line) }
+            else { expandPadWorkspacesIfNeeded(file: file, line: line) }
         }
-        if segment.isHittable {
-            segment.tap()
-            return
-        }
-
-        XCTAssertTrue(categories.isHittable, debugDescription, file: file, line: line)
-        guard categories.isHittable else { return }
-        categories.tap()
-
-        let menuItem = menuItems[title]
-        let option = menuItem.exists ? menuItem : buttons.matching(NSPredicate(format: "label == %@", title)).firstMatch
-        XCTAssertTrue(option.waitForExistence(timeout: 5), debugDescription, file: file, line: line)
-        if option.exists { option.tap() }
+        XCTAssertTrue(entry.wait(for: \.isHittable, toEqual: true, timeout: 5), debugDescription, file: file, line: line)
+        entry.tap()
     }
 
     func setOptionalModule(_ identifier: String, enabled: Bool, file: StaticString = #filePath, line: UInt = #line) {
-        if UIDevice.current.userInterfaceIdiom == .pad && !navigationBars["工作台"].exists {
-            openWorkspaceLibrary(file: file, line: line)
-        }
-        let controls = buttons["library.optionalModules"]
+        openWorkspaceFriends(file: file, line: line)
+        let controls = buttons["friends.optionalModules"]
         for _ in 0..<5 where !controls.isHittable { swipeUp() }
         XCTAssertTrue(controls.isHittable, debugDescription, file: file, line: line)
         controls.tap()

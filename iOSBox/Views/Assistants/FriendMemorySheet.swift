@@ -170,7 +170,7 @@ struct FriendMemorySheet: View {
                 if let statusBanner {
                     Label(statusBanner, systemImage: "checkmark.circle.fill")
                         .font(.caption)
-                        .foregroundStyle(.green)
+                        .foregroundStyle(DS.StatusText.success)
                 }
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {

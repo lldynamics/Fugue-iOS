@@ -34,11 +34,11 @@ func friendDirectorySection<Item: Identifiable, Row: View>(
 struct LinkedChatFriendsSection: View {
     let conversations: [Conversation]
     var matching = ""
-    let onOpen: (UUID) -> Void
+    let onOpen: (Conversation) -> Void
 
     var body: some View {
         friendDirectorySection("对话好友", items: FriendsDirectoryFilter.linkedChats(conversations, matching: matching)) { chat in
-            Button { onOpen(chat.id) } label: {
+            Button { onOpen(chat) } label: {
                 PhoneWorkspaceRow(
                     title: chat.linkedFriendName ?? chat.title,
                     subtitle: String(localized: "继续原对话"),
@@ -62,18 +62,20 @@ struct FriendsAddMenu: View {
 
     var body: some View {
         Menu {
-            Button {
-                let ready = ProviderConfig.readyTargets(in: providers)
-                if let target = AppPreferences.shared.initialTarget(from: ready) ?? ready.first {
-                    createPersona(using: target)
-                } else {
-                    connecting = true
+            if AppPreferences.shared.showsBookFriends {
+                Button {
+                    let ready = ProviderConfig.readyTargets(in: providers)
+                    if let target = AppPreferences.shared.initialTarget(from: ready) ?? ready.first {
+                        createPersona(using: target)
+                    } else {
+                        connecting = true
+                    }
+                } label: {
+                    Label("新建人物档案", systemImage: "person.crop.circle.badge.plus")
                 }
-            } label: {
-                Label("新建人物档案", systemImage: "person.crop.circle.badge.plus")
-            }
-            Button(action: onCreateBookFriend) {
-                Label("从书中创建好友", systemImage: "book.pages")
+                Button(action: onCreateBookFriend) {
+                    Label("从书中创建好友", systemImage: "book.pages")
+                }
             }
             if let onCreateGroup {
                 Button(action: onCreateGroup) {
@@ -154,17 +156,50 @@ enum FriendsDirectoryFilter {
 struct FriendActionLabel: View {
     let title: LocalizedStringKey
     let icon: String
+    var badgeCount: Int = 0
+    @Environment(\.isFriendChatSidebar) private var inSidebar
+    @Environment(\.friendActionsIconOnly) private var iconOnly
 
     var body: some View {
         let theme = AppPreferences.shared.accentTheme
-        return Label(title, systemImage: icon)
-            .labelStyle(.titleAndIcon)
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(theme.readableText)
-            .padding(.horizontal, 12).padding(.vertical, 6)
-            .background(theme.softFill, in: Capsule())
-            .frame(minHeight: DS.TouchTarget.minimum)
-            .contentShape(Rectangle())
+        let compact = inSidebar || iconOnly
+        return Group {
+            if compact { Label(title, systemImage: icon).labelStyle(.iconOnly) }
+            else { Label(title, systemImage: icon).labelStyle(.titleAndIcon).lineLimit(1) }
+        }
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(theme.readableText)
+        .padding(.horizontal, compact ? 10 : 12).padding(.vertical, 6)
+        .background(theme.softFill, in: Capsule())
+        .overlay(alignment: .topTrailing) {
+            if compact, badgeCount > 0 {
+                Text(verbatim: "\(badgeCount)")
+                    .font(.caption2.weight(.bold).monospacedDigit())
+                    .foregroundStyle(theme.solidForeground)
+                    .padding(.horizontal, 4)
+                    .frame(minWidth: 16, minHeight: 16)
+                    .background(theme.solidFill, in: Capsule())
+                    .offset(x: 6, y: -6)
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(minHeight: DS.TouchTarget.minimum)
+        .contentShape(Rectangle())
+    }
+}
+
+/// Lays out friend action pills with titles when they fit, otherwise icon-only, otherwise stacked.
+struct FriendActionRow<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: DS.Spacing.sm) { content() }
+            HStack(spacing: DS.Spacing.sm) { content() }
+                .environment(\.friendActionsIconOnly, true)
+            VStack(alignment: .leading, spacing: 2) { content() }
+                .environment(\.friendActionsIconOnly, true)
+        }
     }
 }
 
@@ -182,7 +217,8 @@ struct FriendMemoryAndInviteButtons: View {
         Button(action: onOpenMemory) {
             FriendActionLabel(
                 title: memoryCount > 0 ? "记忆 \(memoryCount)" : "记忆",
-                icon: "brain.head.profile"
+                icon: "brain.head.profile",
+                badgeCount: memoryCount
             )
         }
         .buttonStyle(.plain)
@@ -289,7 +325,6 @@ struct FriendsSharedSheetsModifier: ViewModifier {
     @Binding var invitingBookChat: Conversation?
     @Binding var showGroupSetup: Bool
     let providers: [ProviderConfig]
-    let presets: [AssistantPreset]
     let onCreatedChat: (Conversation) -> Void
     let onDismissCreatedChat: () -> Void
 
@@ -314,7 +349,7 @@ struct FriendsSharedSheetsModifier: ViewModifier {
                 }
             }
             .sheet(isPresented: $showGroupSetup, onDismiss: onDismissCreatedChat) {
-                GroupCreationFlow(providers: providers, presets: presets) { created in
+                GroupCreationFlow(providers: providers) { created in
                     onCreatedChat(created)
                     showGroupSetup = false
                 }
@@ -345,7 +380,6 @@ extension View {
         invitingBookChat: Binding<Conversation?>,
         showGroupSetup: Binding<Bool>,
         providers: [ProviderConfig],
-        presets: [AssistantPreset],
         onCreatedChat: @escaping (Conversation) -> Void,
         onDismissCreatedChat: @escaping () -> Void
     ) -> some View {
@@ -357,7 +391,6 @@ extension View {
             invitingBookChat: invitingBookChat,
             showGroupSetup: showGroupSetup,
             providers: providers,
-            presets: presets,
             onCreatedChat: onCreatedChat,
             onDismissCreatedChat: onDismissCreatedChat
         ))

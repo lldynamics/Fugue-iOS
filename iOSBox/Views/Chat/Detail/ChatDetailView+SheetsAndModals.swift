@@ -4,6 +4,8 @@ import UIKit
 
 extension ChatDetailView {
     func presentSheet(_ sheet: ChatActiveSheet) {
+        // Keep the legacy routes decodable but do not present a roundtable editor.
+        guard sheet != .groupSetup, sheet != .bookInvitation else { return }
         pendingSheetDismissAction = nil
         sheetHandoff.present(sheet)
     }
@@ -121,8 +123,7 @@ extension ChatDetailView {
         case .groupSetup:
             GroupSetupSheet(
                 existingConversation: conversation,
-                providers: providers,
-                presets: presets
+                providers: providers
             )
             .presentationSizing(.page)
 

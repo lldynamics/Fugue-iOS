@@ -55,7 +55,7 @@ struct PhoneLibraryContinueReadingCard: View {
                     )
 
                     VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
-                        Text("继续阅读")
+                        Text("最近在读")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(theme.readableText)
 
@@ -92,38 +92,6 @@ struct PhoneLibraryContinueReadingCard: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("workspace.workshop.resumeReading")
-    }
-}
-
-struct PhoneLibraryPausedPracticeRow: View {
-    let paused: CoachPracticeSession
-    let theme: DS.AccentTheme
-    let onResume: () -> Void
-
-    var body: some View {
-        Button(action: onResume) {
-            HStack(spacing: DS.Spacing.md) {
-                DSIconTile(systemImage: "waveform", tint: theme.readableText, size: 36, cornerRadius: DS.Radius.sm)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("继续上次练习")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                    Text(verbatim: "\(paused.profile.languageName) · \(paused.displayTitle)")
-                        .font(.caption)
-                        .foregroundStyle(DS.Surface.inkSecondary)
-                        .lineLimit(1)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(DS.Surface.inkSecondary)
-                    .accessibilityHidden(true)
-            }
-            .frame(minHeight: DS.TouchTarget.minimum)
-            .dsCard(cornerRadius: DS.Radius.lg, fill: DS.Surface.card, padding: DS.Spacing.md)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 }
 

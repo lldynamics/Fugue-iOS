@@ -51,7 +51,7 @@ struct EnglishShadowingSectionView: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+                .background(DS.StatusText.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
             }
 
             ForEach(Array(drills.enumerated()), id: \.element.id) { index, drill in

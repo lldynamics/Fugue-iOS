@@ -1,3 +1,4 @@
+import FugueCore
 import SwiftUI
 import WebKit
 import UIKit

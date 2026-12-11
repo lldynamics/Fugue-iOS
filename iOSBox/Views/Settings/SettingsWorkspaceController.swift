@@ -17,6 +17,7 @@ final class SettingsWorkspaceController {
         let id = UUID()
         let title: String
         let message: String
+        var memoryReview: BackupRecoveryResult? = nil
     }
 
     enum ProbeState: Equatable {
@@ -34,6 +35,7 @@ final class SettingsWorkspaceController {
     var showExportPasswordAlert = false
     var includeDraftsInBackup = false
     var recoveryPlan: BackupRecoveryPlan?
+    var recoveryMemoryReview: BackupRecoveryResult?
     var exportPassword = ""
     var pendingEncryptedImportURL: URL?
     var importPassword = ""
@@ -259,8 +261,9 @@ private struct SettingsWorkspaceModalsModifier: ViewModifier {
                         defer { controller.isImporting = false }
                         do {
                             try await plan.prepareBlobFiles(for: selected)
-                            let summary = try plan.apply(selected, in: modelContext, connections: connections)
-                            controller.actionAlert = .init(title: summary.title, message: summary.description)
+                            let result = try plan.applyWithMemoryReview(selected, in: modelContext, connections: connections)
+                            controller.actionAlert = .init(title: result.summary.title, message: result.message,
+                                                           memoryReview: result.shouldOfferReview ? result : nil)
                         } catch {
                             controller.actionAlert = .init(title: String(localized: "导入失败"), message: error.localizedDescription)
                         }
@@ -282,8 +285,21 @@ private struct SettingsWorkspaceModalsModifier: ViewModifier {
                     controller.actionAlert = .init(title: String(localized: "无法打开文件"), message: error.localizedDescription)
                 }
             }
+            .sheet(item: $controller.recoveryMemoryReview) { result in
+                BackupRecoveryMemoryReviewSheet(result: result)
+            }
             .alert(item: $controller.actionAlert) { alert in
-                Alert(title: Text(alert.title), message: Text(alert.message), dismissButton: .default(Text("好")))
+                if let result = alert.memoryReview {
+                    Alert(
+                        title: Text(alert.title), message: Text(alert.message),
+                        primaryButton: .default(Text("查看记忆设置", tableName: "BackupRecoveryMemory")) {
+                            controller.recoveryMemoryReview = result
+                        },
+                        secondaryButton: .cancel(Text("完成"))
+                    )
+                } else {
+                    Alert(title: Text(alert.title), message: Text(alert.message), dismissButton: .default(Text("好")))
+                }
             }
             .alert("设置加密备份密码", isPresented: $controller.showExportPasswordAlert) {
                 SecureField("至少 8 位字符的密码", text: $controller.exportPassword)
@@ -405,7 +421,7 @@ struct SettingsBackupActionRows: View {
             workspace.exportPassword = ""
             workspace.showExportPasswordAlert = true
         } label: {
-            Label("导出密码加密备份 (含 API Key)", systemImage: "lock.doc.fill")
+            Label("导出密码加密备份 (含 API Key)", systemImage: "lock.doc")
                 .font(rowFont)
         }
         .disabled(workspace.isExporting || !PersistenceController.canCommitUserData(in: modelContext))

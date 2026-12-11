@@ -7,11 +7,18 @@ struct CodeBlockCard: View {
     var cacheable: Bool = true
 
     @Environment(\.openDockedArtifact) private var dockAction
+    @Environment(\.activeDockedSource) private var activeDockedSource
+    @State private var showsDockedSource = false
+
+    private var isDockedHere: Bool {
+        activeDockedSource?.language == language && activeDockedSource?.code == code
+    }
     @Environment(\.openDetachedArtifactWindow) private var openDetachedArtifactWindow
     @State private var showLineNumbers = AppPreferences.shared.codeDefaultLineNumbers
     @State private var isExpanded = false
     @State private var showArtifactPreview = false
     @State private var showInlinePreview = false
+    @State private var hasTrailingOverflow = false
 
     private var openDockedArtifact: (@MainActor (DockedArtifactPayload) -> Void)? {
         guard let dockAction, dockAction.availability.fits else { return nil }
@@ -35,30 +42,39 @@ struct CodeBlockCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
+            HStack(spacing: 2) {
                 Text(language.isEmpty ? "code" : language.lowercased())
                     .font(.caption.monospaced().weight(.medium))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
                     .draggable(code)
 
                 if ArtifactDocumentBuilder.isPreviewable(language: language) && cacheable {
-                    Button {
-                        DS.Motion.withAccessibleAnimation(.snappy(duration: 0.2)) {
-                            showInlinePreview.toggle()
+                    if isDockedHere {
+                        Button { showsDockedSource.toggle() } label: {
+                            MarkdownChromeChip(
+                                icon: "chevron.left.forwardslash.chevron.right",
+                                title: showsDockedSource ? String(localized: "收起") : String(localized: "源码")
+                            )
                         }
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: showInlinePreview ? "chevron.left.forwardslash.chevron.right" : "eye.fill")
-                            Text(showInlinePreview ? String(localized: "源码") : String(localized: "内嵌预览"))
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier(showsDockedSource ? "artifact.source.expanded" : "artifact.source.collapsed")
+                    } else {
+                        Button {
+                            DS.Motion.withAccessibleAnimation(.snappy(duration: 0.2)) {
+                                showInlinePreview.toggle()
+                            }
+                        } label: {
+                            MarkdownChromeChip(
+                                icon: showInlinePreview ? "chevron.left.forwardslash.chevron.right" : "eye.fill",
+                                title: showInlinePreview ? String(localized: "源码") : String(localized: "内嵌预览"),
+                                foreground: Color.accentColor,
+                                fill: Color.accentColor.opacity(0.12)
+                            )
                         }
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3.5)
-                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                        .buttonStyle(.plain)
+                        .hoverEffect(.highlight)
                     }
-                    .buttonStyle(.plain)
-                    .hoverEffect(.highlight)
 
                     Button {
                         if let openDockedArtifact {
@@ -67,31 +83,24 @@ struct CodeBlockCard: View {
                             showArtifactPreview = true
                         }
                     } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: openDockedArtifact != nil ? "sidebar.right" : "arrow.up.left.and.arrow.down.right")
-                            Text("预览")
-                        }
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3.5)
-                        .background(Color.primary.opacity(0.06), in: Capsule())
+                        MarkdownChromeChip(
+                            icon: openDockedArtifact != nil ? "sidebar.right" : "arrow.up.left.and.arrow.down.right",
+                            title: String(localized: "预览")
+                        )
                     }
                     .buttonStyle(.plain)
                     .hoverEffect(.highlight)
                 }
 
-                Spacer()
+                Spacer(minLength: 0)
 
                 Button {
                     showLineNumbers.toggle()
                 } label: {
-                    Image(systemName: showLineNumbers ? "list.number" : "number")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(showLineNumbers ? Color.accentColor : .secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 4)
-                        .background(Color.primary.opacity(0.06), in: Capsule())
+                    MarkdownChromeChip(
+                        icon: showLineNumbers ? "list.number" : "number",
+                        foreground: showLineNumbers ? Color.accentColor : .secondary
+                    )
                 }
                 .buttonStyle(.plain)
                 .hoverEffect(.highlight)
@@ -99,8 +108,8 @@ struct CodeBlockCard: View {
 
                 MarkdownCopyButton(text: code, idleTitle: String(localized: "复制代码"))
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
+            .padding(.leading, 12)
+            .padding(.trailing, 4)
             .background(Color.primary.opacity(0.05))
             .contextMenu {
                 Button {
@@ -133,7 +142,9 @@ struct CodeBlockCard: View {
 
             Divider().opacity(0.4)
 
-            if showInlinePreview && ArtifactDocumentBuilder.isPreviewable(language: language) && cacheable {
+            if isDockedHere && !showsDockedSource {
+                EmptyView()
+            } else if showInlinePreview && !isDockedHere && ArtifactDocumentBuilder.isPreviewable(language: language) && cacheable {
                 LimitedInlineArtifactPreview(language: language, code: code)
             } else {
                 ScrollView(.horizontal, showsIndicators: true) {
@@ -153,6 +164,24 @@ struct CodeBlockCard: View {
                             .textSelection(.enabled)
                     }
                     .padding(12)
+                }
+                .onScrollGeometryChange(for: Bool.self) { geometry in
+                    geometry.contentSize.width - geometry.contentOffset.x - geometry.containerSize.width > 4
+                } action: { _, overflows in
+                    hasTrailingOverflow = overflows
+                }
+                .overlay(alignment: .trailing) {
+                    // Signals that long lines continue off-screen and can be scrolled horizontally.
+                    if hasTrailingOverflow {
+                        LinearGradient(
+                            colors: [DS.Surface.subtle.opacity(0), DS.Surface.subtle.opacity(0.92)],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                        .frame(width: 28)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                    }
                 }
 
                 if isLongCode {
@@ -185,6 +214,7 @@ struct CodeBlockCard: View {
                 ArtifactContentRuleListProvider.prewarm()
             }
         }
+        .onChange(of: isDockedHere) { _, _ in showsDockedSource = false }
         .sheet(isPresented: $showArtifactPreview) {
             ArtifactPreviewSheet(language: language, code: code)
         }

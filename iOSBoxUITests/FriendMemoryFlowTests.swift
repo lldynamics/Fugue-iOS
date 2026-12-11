@@ -61,15 +61,13 @@ final class FriendMemoryFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["查看可导入的文章"].waitForExistence(timeout: 5))
     }
 
-    func testExistingGroupOpensFromFriendsDirectory() {
+    func testArchivedRoundtableIsNotInFriendsDirectory() {
         let app = launchFriendsWorkspace(useFriendsTab: true)
-        let group = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "读书小组")).firstMatch
-        XCTAssertTrue(group.waitForExistence(timeout: 5), app.debugDescription)
-        group.tap()
-        let enter = app.buttons["进入群聊"]
-        if enter.exists { enter.tap() }
-        let title = app.navigationBars.buttons.matching(NSPredicate(format: "label CONTAINS %@", "读书小组")).firstMatch
-        XCTAssertTrue(title.waitForExistence(timeout: 5), app.debugDescription)
+        let add = app.navigationBars.buttons["friends.addMenu"]
+        XCTAssertTrue(add.waitForExistence(timeout: 8), app.debugDescription)
+        let oldGroup = app.collectionViews.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "读书小组"))
+        XCTAssertEqual(oldGroup.count, 0)
+        XCTAssertFalse(app.collectionViews.staticTexts["圆桌群聊"].exists)
     }
 
     func testEmptyFriendSectionsStayHiddenUntilTheyHaveContent() {
@@ -118,9 +116,10 @@ final class FriendMemoryFlowTests: XCTestCase {
         XCTAssertTrue(menu.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertEqual(app.buttons.matching(identifier: "friends.addMenu").count, 1)
         XCTAssertGreaterThan(menu.frame.midX, app.frame.midX)
-        for (action, title) in [("新建人物档案", "人物档案"), ("从书中创建好友", "书中好友"), ("发起圆桌群聊", "发起圆桌群聊")] {
+        for (action, title) in [("新建人物档案", "人物档案"), ("从书中创建好友", "书中好友")] {
             XCTAssertFalse(app.buttons[action].exists)
             menu.tap()
+            XCTAssertFalse(app.buttons["发起圆桌群聊"].exists)
             let option = app.buttons[action]
             XCTAssertTrue(option.waitForExistence(timeout: 5), app.debugDescription)
             option.tap()

@@ -3,15 +3,13 @@ import SwiftUI
 import UIKit
 
 /// iPad ⌘K quick switcher across workspace spaces, conversations, bookshelf volumes,
-/// assistant presets, friends, settings panels, and quick commands.
+/// friends, settings panels, and quick commands.
 struct PadCommandPaletteSheet: View {
     let conversations: [Conversation]
     let books: [BookVolume]
-    var presets: [AssistantPreset] = []
     let onSelectSpace: (WorkspaceNavigation.PadSpace) -> Void
     let onSelectConversation: (Conversation) -> Void
     let onOpenBook: (BookVolume) -> Void
-    var onSelectPreset: ((AssistantPreset) -> Void)? = nil
     var onSelectPersona: ((PersonaProfile) -> Void)? = nil
     var onSelectSettingsDestination: ((PadSettingsSplitView.Destination) -> Void)? = nil
     let onCreateNewChat: () -> Void
@@ -86,7 +84,6 @@ struct PadCommandPaletteSheet: View {
         case space(WorkspaceNavigation.PadSpace)
         case conversation(UUID)
         case book(UUID)
-        case preset(UUID)
         case persona(UUID)
         case settings(PadSettingsSplitView.Destination)
 
@@ -96,7 +93,6 @@ struct PadCommandPaletteSheet: View {
             case .space(let space): return "space.\(space.id)"
             case .conversation(let id): return "conversation.\(id.uuidString)"
             case .book(let id): return "book.\(id.uuidString)"
-            case .preset(let id): return "preset.\(id.uuidString)"
             case .persona(let id): return "persona.\(id.uuidString)"
             case .settings(let dest): return "settings.\(dest.hashValue)"
             }
@@ -123,7 +119,7 @@ struct PadCommandPaletteSheet: View {
 
     private var filteredSpaces: [WorkspaceNavigation.PadSpace] {
         var all: [WorkspaceNavigation.PadSpace] = [.chat, .bookshelf]
-        if preferences.showsBookFriends { all.append(.friends) }
+        if preferences.showsFriendsWorkspace { all.append(.friends) }
         all.append(.workshop)
         if preferences.showsUsageTab { all.append(.usage) }
         all.append(.settings)
@@ -152,14 +148,6 @@ struct PadCommandPaletteSheet: View {
         return base
     }
 
-    private var filteredPresets: [AssistantPreset] {
-        guard onSelectPreset != nil, !trimmedQuery.isEmpty else { return [] }
-        return Array(presets.filter {
-            $0.name.localizedStandardContains(trimmedQuery)
-                || $0.subtitle.localizedStandardContains(trimmedQuery)
-        }.prefix(5))
-    }
-
     private var filteredPersonas: [PersonaProfile] {
         guard onSelectPersona != nil, preferences.showsBookFriends, !trimmedQuery.isEmpty else { return [] }
         return Array(personas.filter { profile in
@@ -172,8 +160,8 @@ struct PadCommandPaletteSheet: View {
     private var filteredSettingsShortcuts: [SettingsShortcut] {
         guard onSelectSettingsDestination != nil, !trimmedQuery.isEmpty else { return [] }
         let catalog: [SettingsShortcut] = [
-            SettingsShortcut(destination: .newChatDefaults, title: String(localized: "新对话默认设置"), keywords: "默认 模型 助手 default", symbol: "bubble.left.and.text.bubble.right"),
-            SettingsShortcut(destination: .appearance, title: String(localized: "阅读与交互偏好"), keywords: "外观 主题 字体 衬线 极简 appearance theme font", symbol: "textformat.size"),
+            SettingsShortcut(destination: .newChatDefaults, title: String(localized: "新对话默认设置"), keywords: "默认 模型 default", symbol: "bubble.left.and.text.bubble.right"),
+            SettingsShortcut(destination: .appearance, title: String(localized: "阅读与交互偏好"), keywords: "外观 主题 字体 衬线 极简 appearance theme font", symbol: "eyeglasses"),
             SettingsShortcut(destination: .voice, title: String(localized: "语音转写与自然朗读"), keywords: "语音 朗读 TTS voice", symbol: "waveform"),
             SettingsShortcut(destination: .tokenSavings, title: String(localized: "Token 用量与节省"), keywords: "token 节省 缓存 cache", symbol: "slider.horizontal.3"),
             SettingsShortcut(destination: .webSearch, title: String(localized: "联网搜索"), keywords: "联网 搜索 tavily search", symbol: "globe"),
@@ -195,7 +183,6 @@ struct PadCommandPaletteSheet: View {
         items.append(contentsOf: filteredSpaces.map { .space($0) })
         items.append(contentsOf: filteredConversations.map { .conversation($0.id) })
         items.append(contentsOf: filteredBooks.map { .book($0.id) })
-        items.append(contentsOf: filteredPresets.map { .preset($0.id) })
         items.append(contentsOf: filteredPersonas.map { .persona($0.id) })
         items.append(contentsOf: filteredSettingsShortcuts.map { .settings($0.destination) })
         return items
@@ -214,7 +201,7 @@ struct PadCommandPaletteSheet: View {
                     Image(systemName: "magnifyingglass")
                         .font(.body.weight(.medium))
                         .foregroundStyle(theme.readableText)
-                    TextField("跳转对话、书架、助手、好友或设置…", text: $query)
+                    TextField("跳转对话、书架、好友或设置…", text: $query)
                         .textFieldStyle(.plain)
                         .focused($searchFocused)
                         .submitLabel(.search)
@@ -355,29 +342,6 @@ struct PadCommandPaletteSheet: View {
                                                 Label("在新窗口中打开阅读", systemImage: "uiwindow.split.2x1")
                                             }
                                         }
-                                    }
-                                }
-                            }
-                        }
-
-                        if !filteredPresets.isEmpty {
-                            Section("助手预设") {
-                                ForEach(filteredPresets) { preset in
-                                    paletteItemRow(PaletteItem.preset(preset.id), title: preset.name) {
-                                        AssistantEmojiIcon(emoji: preset.iconEmoji, font: .subheadline)
-                                            .frame(width: 28, height: 28)
-                                            .background(theme.softFill, in: RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
-                                    } subtitle: {
-                                        if !preset.subtitle.isEmpty {
-                                            Text(verbatim: preset.subtitle)
-                                                .font(.caption2)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
-                                        }
-                                    } trailing: {
-                                        Text("对话")
-                                            .font(.caption.weight(.medium))
-                                            .foregroundStyle(theme.readableText)
                                     }
                                 }
                             }
@@ -568,12 +532,6 @@ struct PadCommandPaletteSheet: View {
             hasExecuted = true
             dismiss()
             onOpenBook(book)
-        case .preset(let id):
-            guard let preset = filteredPresets.first(where: { $0.id == id })
-                ?? presets.first(where: { $0.id == id }) else { return }
-            hasExecuted = true
-            dismiss()
-            onSelectPreset?(preset)
         case .persona(let id):
             guard let profile = filteredPersonas.first(where: { $0.id == id })
                 ?? personas.first(where: { $0.id == id }) else { return }

@@ -2,8 +2,22 @@ import SwiftData
 import SwiftUI
 import UIKit
 
+struct FriendChatRoute {
+    var open: (@MainActor (Conversation) -> Void)?
+
+    @MainActor func callAsFunction(_ chat: Conversation) {
+        if let open { open(chat) }
+        else { SystemEntryRouter.shared.conversationID = chat.id }
+    }
+}
+
 extension EnvironmentValues {
+    @Entry var isFriendChatSidebar = false
+    /// Set by `FriendActionRow` when titled pills do not fit (long locales, narrow widths).
+    @Entry var friendActionsIconOnly = false
+    @Entry var friendChatRoute = FriendChatRoute()
     @Entry var usesPhoneWorkspace = false
+    @Entry var usesPhoneChatColumns = false
     @Entry var phoneWorkspaceWidth: CGFloat = 0
     @Entry var phoneHistoryVisible: Binding<Bool>? = nil
     @Entry var prefersTwoPagePDF = false
@@ -101,37 +115,22 @@ struct PhoneWorkspaceRow: View {
 }
 
 struct OptionalModuleControls: View {
-    var compact: Bool = false
     @State private var preferences = AppPreferences.shared
     @State private var showingModules = false
 
     var body: some View {
         Button { showingModules = true } label: {
-            if compact {
-                Text("管理模块")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(preferences.accentTheme.readableText)
-                    .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum, alignment: .trailing)
-                    .contentShape(Rectangle())
-            } else {
-                Label("管理可选功能", systemImage: "slider.horizontal.3")
-                    .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
+            DSRowLabel(title: "管理可选功能", systemImage: "slider.horizontal.3")
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier("library.optionalModules")
+        .accessibilityIdentifier("friends.optionalModules")
         .sheet(isPresented: $showingModules) {
             NavigationStack {
                 Form {
-                    Toggle("AI 英语私教", isOn: $preferences.moduleEnglishCoachEnabled)
+                    Toggle("语习私教", isOn: $preferences.moduleEnglishCoachEnabled)
                         .accessibilityIdentifier("optionalModules.english")
-                    Toggle("圆桌群聊", isOn: $preferences.moduleGroupChatEnabled)
-                        .disabled(preferences.simpleDailyMode)
-                        .accessibilityIdentifier("optionalModules.roundtables")
-                    if !preferences.showsEnglishCoach && (CoachRuntime.shared.loadFailure != nil || !CoachRuntime.shared.journalEntries.isEmpty || !CoachRuntime.shared.freePracticeSessions.isEmpty) {
-                        NavigationLink("学习日志") { EnglishCoachHubView(journalOnly: true) }
-                    }
+                    DisabledCoachJournalLink()
                 }
                 .navigationTitle("管理可选功能")
                 .navigationBarTitleDisplayMode(.inline)
@@ -143,6 +142,15 @@ struct OptionalModuleControls: View {
                 }
             }
             .presentationDetents([.medium, .large])
+        }
+    }
+}
+
+struct DisabledCoachJournalLink: View {
+    var body: some View {
+        let coach = CoachRuntime.shared
+        if !AppPreferences.shared.showsEnglishCoach && (coach.loadFailure != nil || !coach.journalEntries.isEmpty || !coach.freePracticeSessions.isEmpty) {
+            NavigationLink("学习日志") { EnglishCoachHubView(journalOnly: true) }
         }
     }
 }

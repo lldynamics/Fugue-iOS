@@ -47,6 +47,16 @@ final class PadVisualWalkthroughTests: XCTestCase {
         _ = app.descendants(matching: .any).matching(identifier: "chatComposer.input").firstMatch.waitForExistence(timeout: 8)
         try? await Task.sleep(for: .milliseconds(600))
         snap("01_landing_workspace_landscape")
+        let widePad = app.windows.firstMatch.frame.width >= 1180
+        if widePad {
+            XCTAssertTrue(app.navigationBars["新对话"].exists)
+            XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "选择模型")).count, 1)
+            XCTAssertTrue(app.buttons["study.home"].isHittable)
+            let chatTab = app.buttons["pad.space.chat"]
+            let shelfTab = app.buttons["pad.space.bookshelf"]
+            XCTAssertTrue(chatTab.isHittable && shelfTab.isHittable)
+            XCTAssertEqual(chatTab.frame.midY, shelfTab.frame.midY, accuracy: 2)
+        }
 
         // 2. Command Palette (⌘K) with Active Highlight & Shortcut Hints
         let cmdBtn = app.buttons["workspace.commandPalette"]
@@ -81,8 +91,16 @@ final class PadVisualWalkthroughTests: XCTestCase {
             previewBtn.tap()
             try? await Task.sleep(for: .milliseconds(2500))
             snap("04_docked_artifact_canvas_split")
+            let collapsible = app.buttons["artifact.source.collapsed"].firstMatch
             let closeCanvas = app.buttons["artifact.docked.close"]
-            if closeCanvas.exists { closeCanvas.tap() }
+            if closeCanvas.exists {
+                XCTAssertTrue(collapsible.exists)
+                if collapsible.isHittable {
+                    collapsible.tap()
+                    XCTAssertTrue(app.buttons["artifact.source.expanded"].firstMatch.exists)
+                }
+                closeCanvas.tap()
+            }
             try? await Task.sleep(for: .milliseconds(350))
         }
 
@@ -122,28 +140,38 @@ final class PadVisualWalkthroughTests: XCTestCase {
             snap("08_bookshelf_landscape")
         }
 
-        // 8. Dual-Column Friends & Roundtables Workspace
+        if widePad {
+            app.openWorkspaceLibrary()
+            XCTAssertTrue(app.staticTexts["知识沉淀"].firstMatch.waitForExistence(timeout: 5))
+            XCTAssertFalse(app.staticTexts["最近在读"].exists)
+            XCTAssertFalse(app.staticTexts["我的书架"].exists)
+            XCTAssertFalse(app.buttons["workspace.usage"].exists)
+            snap("08b_library_without_duplicate_bookshelf")
+        }
+
+        // 8. Friends Workspace
         app.expandPadWorkspacesIfNeeded()
         if app.buttons["pad.space.friends"].waitForExistence(timeout: 4) {
             app.buttons["pad.space.friends"].tap()
             try? await Task.sleep(for: .milliseconds(600))
             snap("09_friends_dual_column_landscape")
+            if widePad {
+                XCTAssertTrue(app.buttons["pad.space.chat"].isHittable)
+                XCTAssertTrue(app.buttons["pad.space.bookshelf"].isHittable)
+            }
         }
 
-        // 9. Workshop Multi-Column Presets Grid + Roundtables Grid + 2-Column English Coach Desk
-        app.openWorkspaceLibrary()
-        try? await Task.sleep(for: .milliseconds(600))
-        snap("10a_workshop_presets_multicolumn_grid")
-
-        if app.buttons["圆桌"].isHittable {
-            app.buttons["圆桌"].tap()
-            try? await Task.sleep(for: .milliseconds(500))
-            snap("10b_workshop_roundtables_multicolumn_grid")
-        }
-
+        // 9. Friends activities on iPad.
+        XCTAssertFalse(app.buttons["friends.roundtables"].exists)
         app.selectWorkshopSection("学习")
         try? await Task.sleep(for: .milliseconds(700))
         snap("11_english_coach_two_column_study_desk")
+        if widePad {
+            XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "coach.today.twoColumnDesk").firstMatch
+                .waitForExistence(timeout: 5), "The tutor should use the dual-column study desk on a 13-inch iPad")
+        }
+
+        app.navigationBars.buttons["完成"].firstMatch.tap()
 
         // 10. Usage & Speed Ledger 4-Column KPI Row + Dual-Column Leaderboard
         let dock = app.descendants(matching: .any).matching(identifier: "workspace.bottomDock").firstMatch

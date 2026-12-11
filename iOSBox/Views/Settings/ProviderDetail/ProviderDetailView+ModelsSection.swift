@@ -31,7 +31,7 @@ extension ProviderDetailView {
                         .foregroundStyle(fetchBannerIsError ? .red : .green)
                     Text(banner)
                         .font(.caption)
-                        .foregroundStyle(fetchBannerIsError ? Color.red : Color.secondary)
+                        .foregroundStyle(fetchBannerIsError ? DS.StatusText.error : Color.secondary)
                         .textSelection(.enabled)
                 }
             }
@@ -296,15 +296,15 @@ extension ProviderDetailView {
                                 if spec.supportsReasoning {
                                     Image(systemName: "brain")
                                         .font(.caption2)
-                                        .foregroundStyle(.purple.opacity(0.8))
+                                        .foregroundStyle(DS.Surface.inkSecondary)
                                 }
                                 if spec.supportsVision {
                                     Image(systemName: "eye")
                                         .font(.caption2)
-                                        .foregroundStyle(.blue.opacity(0.8))
+                                        .foregroundStyle(DS.Surface.inkSecondary)
                                 }
                                 if Self.isFreeModel(spec) {
-                                    DSBadge(text: String(localized: "免费"), style: .tinted(.green))
+                                    DSBadge(text: String(localized: "免费"), style: .tinted(DS.StatusText.success))
                                 }
                             }
                         }

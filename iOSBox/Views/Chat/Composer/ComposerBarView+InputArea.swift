@@ -91,8 +91,8 @@ extension ComposerBarView {
                 HStack {
                     ChatStartModeMenu(onOpenGroup: onOpenGroupSetup, onOpenOptions: onOpenOptions)
                     Spacer()
-                    if canChooseModel || !needsModel {
-                        ChatModelPickerButton(modelName: needsModel ? modelActionTitle : (effectiveTarget?.modelDisplayName ?? modelActionTitle), action: onOpenModelPicker)
+                    if !needsModel {
+                        ChatModelPickerButton(modelName: effectiveTarget?.modelDisplayName ?? modelActionTitle, action: onOpenModelPicker)
                             .disabled(isGenerating)
                     }
                 }
@@ -158,14 +158,9 @@ extension ComposerBarView {
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.primary)
                 }
-                if canChooseModel {
-                    Button(modelActionTitle, action: onOpenModelPicker)
-                        .hoverEffect(.highlight)
-                } else {
-                    Button(modelActionTitle, action: onOpenModelPicker)
-                        .hoverEffect(.highlight)
-                        .accessibilityIdentifier("chatComposer.model")
-                }
+                Button(modelActionTitle, action: onOpenModelPicker)
+                    .hoverEffect(.highlight)
+                    .accessibilityIdentifier("chatComposer.model")
             } else {
                 if widthClass == .regular {
                     Text(verbatim: preferences.hardwareKeyboardReturnToSend ? "↩" : "⌘↩")
@@ -193,23 +188,13 @@ extension ComposerBarView {
             return .ignored
         }
         if showSlashPopover {
-            let match = SlashCommandPopover.topMatch(
-                for: draft.text,
-                presets: conversation.isGroupMode ? [] : presets
-            )
-            if let cmd = match.command {
+            if let cmd = SlashCommandPopover.matches(for: draft.text).first {
                 if cmd.id == "clear-context" {
                     draft.text = ""
                     onInsertContextDivider()
                 } else {
                     draft.text = cmd.templatePrefix
                 }
-                return .handled
-            } else if let preset = match.preset {
-                conversation.applyPreset(preset)
-                try? modelContext.save()
-                draft.text = ""
-                preferences.triggerLightHaptic()
                 return .handled
             }
         }
@@ -263,6 +248,14 @@ extension ComposerBarView {
     var inputRow: some View {
         HStack(alignment: .bottom, spacing: DS.Spacing.sm) {
             attachmentButton
+            if usesPhoneChatColumns && inputFocus.wrappedValue {
+                Button { inputFocus.wrappedValue = false } label: {
+                    Label("完成", systemImage: "keyboard.chevron.compact.down")
+                        .labelStyle(.iconOnly)
+                        .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                }
+                .accessibilityIdentifier("chatComposer.dismissKeyboard")
+            }
 
             HStack(alignment: .bottom, spacing: DS.Spacing.xxs) {
                 TextField(composerPlaceholder, text: editableText, axis: .vertical)
@@ -457,7 +450,7 @@ extension ComposerBarView {
                 : String(localized: "发消息进群讨论，输入 @ 点名角色…")
         }
         if conversation.readingVolumeID != nil { return String(localized: "就这段继续提问…") }
-        return String(localized: "输入消息，支持 / 指令、@ 模型或发图…")
+        return String(localized: "问点什么，输入 / 用指令")
     }
 
     var mentionPopover: some View {

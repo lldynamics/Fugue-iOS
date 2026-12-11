@@ -311,7 +311,7 @@ extension ProviderDetailView {
                             Spacer()
                             Text("\(degradedCount) 项已降级")
                                 .font(.caption2)
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(DS.StatusText.warning)
                         }
                     }
                 }
@@ -488,7 +488,7 @@ extension ProviderDetailView {
                         if let secs = primaryCooling {
                             Text("主 Key 限流冷却剩余 \(secs)s")
                                 .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(DS.StatusText.warning)
                             Spacer()
                             Button("解除冷却") {
                                 clearCooldown(for: apiKeyInput)
@@ -513,7 +513,7 @@ extension ProviderDetailView {
                                 if let coolingSecs {
                                     Text("冷却 \(coolingSecs)s")
                                         .font(.caption2.monospacedDigit().weight(.medium))
-                                        .foregroundStyle(.orange)
+                                        .foregroundStyle(DS.StatusText.warning)
                                 } else if let probe = keyProbeStatus[digest] {
                                     Text(probe.text)
                                         .font(.caption2.monospacedDigit().weight(.medium))

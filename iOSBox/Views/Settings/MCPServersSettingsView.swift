@@ -68,7 +68,7 @@ struct MCPServersSettingsView: View {
                 Section {
                     Label(statusMessage, systemImage: statusIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                         .font(.footnote)
-                        .foregroundStyle(statusIsError ? Color.orange : Color.green)
+                        .foregroundStyle(statusIsError ? DS.StatusText.warning : DS.StatusText.success)
                 }
             }
         }

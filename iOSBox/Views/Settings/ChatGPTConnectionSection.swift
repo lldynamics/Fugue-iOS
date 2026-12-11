@@ -13,25 +13,29 @@ struct ChatGPTConnectionSection: View {
             if let provider, let saved = ChatGPTPlanSession.load(provider.credentialID), let email = saved.email {
                 Text(verbatim: email).foregroundStyle(.secondary)
             }
-            Button {
-                run { try await connect() }
-            } label: {
-                Text("使用 ChatGPT 继续", tableName: "ChatGPTConnection")
-            }
-            .accessibilityIdentifier("settings.connectChatGPT")
-            if let provider, provider.hasAuthentication {
+            if ChatGPTPlan.isEnabled {
                 Button {
-                    run {
-                        let id = provider.credentialID
-                        let models = try await ChatGPTPlan.catalog(for: id)
-                        try Task.checkCancellation()
-                        guard provider.modelContext != nil, provider.hasAuthentication else { throw ChatGPTPlanError.expired }
-                        let oldModels = provider.models
-                        let selection = provider.enabledModels.first { saved in models.contains { $0.id == saved.id } }?.id ?? models.first?.id
-                        provider.models = ProviderModelCatalog.merging(models, with: oldModels, choosing: selection)
-                        do { try context.save() } catch { provider.models = oldModels; throw error }
-                    }
-                } label: { Text("刷新订阅模型", tableName: "ChatGPTConnection") }
+                    run { try await connect() }
+                } label: {
+                    Text("使用 ChatGPT 继续", tableName: "ChatGPTConnection")
+                }
+                .accessibilityIdentifier("settings.connectChatGPT")
+                if let provider, provider.hasAuthentication {
+                    Button {
+                        run {
+                            let id = provider.credentialID
+                            let models = try await ChatGPTPlan.catalog(for: id)
+                            try Task.checkCancellation()
+                            guard provider.modelContext != nil, provider.hasAuthentication else { throw ChatGPTPlanError.expired }
+                            let oldModels = provider.models
+                            let selection = provider.enabledModels.first { saved in models.contains { $0.id == saved.id } }?.id ?? models.first?.id
+                            provider.models = ProviderModelCatalog.merging(models, with: oldModels, choosing: selection)
+                            do { try context.save() } catch { provider.models = oldModels; throw error }
+                        }
+                    } label: { Text("刷新订阅模型", tableName: "ChatGPTConnection") }
+                }
+            }
+            if let provider, let saved = ChatGPTPlanSession.load(provider.credentialID), !saved.refreshToken.isEmpty {
                 Button(role: .destructive) {
                     run { try await disconnect(provider) }
                 } label: { Text("断开 ChatGPT 连接", tableName: "ChatGPTConnection") }
@@ -44,7 +48,11 @@ struct ChatGPTConnectionSection: View {
                 }
             }
         } header: { Text(verbatim: "ChatGPT") } footer: {
-            Text("使用自己账号的订阅额度。对话由此设备直接发送给 OpenAI。", tableName: "ChatGPTConnection")
+            if ChatGPTPlan.isEnabled {
+                Text("使用自己账号的订阅额度。对话由此设备直接发送给 OpenAI。", tableName: "ChatGPTConnection")
+            } else {
+                Text("此版本未开放 ChatGPT 套餐接入，可改用 API 密钥。", tableName: "ChatGPTConnection")
+            }
         }
         .disabled(operation != nil)
         .onDisappear { operation?.cancel() }

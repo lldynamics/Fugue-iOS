@@ -6,6 +6,7 @@ struct PersonalMemoryView: View {
     @Query(sort: \PersonalMemory.createdAt) private var memories: [PersonalMemory]
     @State private var preferences = AppPreferences.shared
     @State private var editor: MemoryDraft?
+    @State private var pendingDeletion: PersonalMemory?
     @State private var error: String?
 
     var body: some View {
@@ -39,9 +40,17 @@ struct PersonalMemoryView: View {
                         }))
                         .labelsHidden()
                         .accessibilityLabel(String(localized: "启用记忆") + ": " + memory.content)
+                        Menu {
+                            Button("编辑") { editor = MemoryDraft(id: memory.id, text: memory.content) }
+                            Button("删除", role: .destructive) { pendingDeletion = memory }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                                .frame(minWidth: 32, minHeight: 44)
+                        }
+                        .accessibilityLabel(Text("记忆操作", tableName: "VoiceMemory"))
                     }
-                    .swipeActions {
-                        Button("删除", role: .destructive) { remove(memory) }
+                    .swipeActions(allowsFullSwipe: false) {
+                        Button("删除", role: .destructive) { pendingDeletion = memory }
                         Button("编辑") {
                             editor = MemoryDraft(id: memory.id, text: memory.content)
                         }
@@ -60,6 +69,19 @@ struct PersonalMemoryView: View {
         }
         .navigationTitle("个人长期记忆")
         .sheet(item: $editor) { draft in MemoryEditorSheet(draft: draft) }
+        .confirmationDialog(
+            Text("删除这条个人记忆？", tableName: "VoiceMemory"),
+            isPresented: Binding(get: { pendingDeletion != nil }, set: { if !$0 { pendingDeletion = nil } }),
+            presenting: pendingDeletion
+        ) { memory in
+            Button("删除", role: .destructive) {
+                pendingDeletion = nil
+                remove(memory)
+            }
+            Button("取消", role: .cancel) { pendingDeletion = nil }
+        } message: { memory in
+            Text(verbatim: memory.content)
+        }
     }
 
     private func remove(_ memory: PersonalMemory) {

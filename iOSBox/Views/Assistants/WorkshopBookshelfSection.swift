@@ -20,7 +20,9 @@ struct WorkshopBookshelfSection: View {
             if books.isEmpty {
                 LocalReadingSampleButton()
             } else {
-                NavigationLink("书架语义检索") { SemanticShelfView() }
+                NavigationLink { SemanticShelfView() } label: {
+                    Label("书架语义检索", systemImage: "text.magnifyingglass")
+                }
                     .accessibilityIdentifier("bookshelf.semanticSearch")
                 Button(action: onStartLibraryDiscussion) {
                     Label("用一组资料新建对话", systemImage: "books.vertical")
@@ -38,7 +40,7 @@ struct WorkshopBookshelfSection: View {
             }
             .disabled(importingBook)
             Button(action: onShowReadingNotes) {
-                Label("阅读笔记", systemImage: "book.and.pencil")
+                DSRowLabel(title: "阅读笔记", systemImage: "book.pages")
             }
 
             ForEach(ocrQueue.orderedJobs) { job in
@@ -80,7 +82,15 @@ struct WorkshopBookshelfSection: View {
         let layout = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
         return layout {
             HStack(spacing: DS.Spacing.md) {
-                DSIconTile(systemImage: "text.book.closed.fill", tint: theme.readableText, size: 38, cornerRadius: DS.Radius.sm)
+                // Same generated cover as the library shelf so a book looks identical everywhere.
+                BookshelfBookCover(
+                    title: nil,
+                    color: BookshelfReadingMetrics.coverColor(for: book),
+                    width: 34,
+                    height: 46,
+                    cornerRadius: DS.Radius.xs / 2,
+                    spineWidth: 4
+                )
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: book.title).font(.headline).foregroundStyle(.primary)
                     if let chapter = savedChapter, !book.chapterTitles.isEmpty {

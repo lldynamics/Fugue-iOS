@@ -80,6 +80,8 @@ struct EnglishTodayLessonView: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                     }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("coach.today.twoColumnDesk")
                 } else {
                     scenarioHeroCard(lesson)
                     chunksSection(lesson)

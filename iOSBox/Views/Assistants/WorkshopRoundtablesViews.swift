@@ -9,8 +9,9 @@ enum WorkshopRoundtableActions {
         profiles: [PersonaProfile],
         in modelContext: ModelContext,
         onNeedSetup: () -> Void,
-        onOpenConversation: (UUID) -> Void
+        onOpenConversation: (Conversation) -> Void
     ) {
+        guard AppPreferences.shared.showsGroupChat else { return }
         let ready = ProviderConfig.readyTargets(in: providers)
         guard !ready.isEmpty else {
             onNeedSetup()
@@ -32,7 +33,7 @@ enum WorkshopRoundtableActions {
         conv.assistanceSettings = settings
         modelContext.insert(conv)
         try? modelContext.save()
-        onOpenConversation(conv.id)
+        onOpenConversation(conv)
     }
 
     static func deleteCustomTemplateButton(_ template: GroupRoomTemplate, preferences: AppPreferences) -> some View {
@@ -49,7 +50,7 @@ struct WorkshopRoundtablesPadStage: View {
     let profiles: [PersonaProfile]
     let preferences: AppPreferences
     let onNeedGroupSetup: () -> Void
-    let onOpenConversation: (UUID) -> Void
+    let onOpenConversation: (Conversation) -> Void
 
     @Environment(\.modelContext) private var modelContext
 
@@ -172,7 +173,7 @@ struct WorkshopRoundtablesListSection: View {
     let profiles: [PersonaProfile]
     let preferences: AppPreferences
     let onNeedGroupSetup: () -> Void
-    let onOpenConversation: (UUID) -> Void
+    let onOpenConversation: (Conversation) -> Void
 
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize

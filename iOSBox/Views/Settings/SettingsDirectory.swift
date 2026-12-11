@@ -15,6 +15,7 @@ struct SettingsDirectory {
         case voice
         case lab(LabMode)
         case usageLedger
+        case modelBenchmark
         case tokenSavings
         case webSearch
         case mcpServers
@@ -29,7 +30,7 @@ struct SettingsDirectory {
 
         private static let fixedStorageKeys: [(Destination, String)] = [
             (.overview, "overview"), (.newChatDefaults, "newChatDefaults"), (.appearance, "appearance"),
-            (.voice, "voice"), (.usageLedger, "usageLedger"), (.tokenSavings, "tokenSavings"),
+            (.voice, "voice"), (.usageLedger, "usageLedger"), (.modelBenchmark, "modelBenchmark"), (.tokenSavings, "tokenSavings"),
             (.webSearch, "webSearch"), (.mcpServers, "mcpServers"), (.personalMemory, "personalMemory"),
             (.knowledgeSearch, "knowledgeSearch"), (.quickEntryGuide, "quickEntryGuide"), (.scheduledTaskGroups, "scheduledTaskGroups"),
             (.backupAndPrivacy, "backupAndPrivacy"), (.webDAV, "webDAV"),
@@ -98,28 +99,32 @@ struct SettingsDirectory {
 
     private var chatAndDisplayCatalog: [Item] {
         [
-            Item(destination: .newChatDefaults, title: String(localized: "新对话默认设置"), keywords: "默认 模型 助手 new chat default", symbol: "bubble.left.and.text.bubble.right"),
-            Item(destination: .appearance, title: String(localized: "阅读与交互偏好"), keywords: "外观 主题 字体 衬线 极简 模块 appearance theme font", symbol: "textformat.size"),
+            Item(destination: .newChatDefaults, title: String(localized: "新对话默认设置"), keywords: "默认 模型 new chat default", symbol: "bubble.left.and.text.bubble.right"),
+            Item(destination: .appearance, title: String(localized: "阅读与交互偏好"), keywords: "外观 主题 字体 衬线 极简 模块 appearance theme font", symbol: "eyeglasses"),
             Item(destination: .voice, title: String(localized: "语音转写与自然朗读"), keywords: "语音 朗读 听写 TTS voice speech", symbol: "waveform")
         ]
     }
 
-    private var usageAndNetworkCatalog: [Item] {
+    private var usageAndBudgetCatalog: [Item] {
         [
             Item(destination: .tokenSavings, title: String(localized: "Token 用量与节省"), keywords: "token 节省 缓存 摘要 cache budget", symbol: "slider.horizontal.3"),
-            Item(destination: .usageLedger, title: String(localized: "用量与费用账本"), keywords: "用量 费用 测速 账本 usage ledger cost", symbol: "chart.bar.xaxis"),
-            Item(destination: .webSearch, title: String(localized: "联网搜索"), keywords: "联网 搜索 tavily exa brave searxng web search grounding", symbol: "globe"),
-            Item(destination: .mcpServers, title: String(localized: "MCP 外部工具服务"), keywords: "mcp tool remote plugin server 工具 插件", symbol: "puzzlepiece.extension")
+            Item(destination: .usageLedger, title: String(localized: "用量与费用账本"), keywords: "用量 费用 预算 账本 usage ledger cost budget", symbol: "chart.bar.xaxis"),
         ]
     }
 
     private var advancedCatalog: [Item] {
-        [
+        let labs = LabMode.allCases.map { mode in
+            Item(destination: .lab(mode), title: mode.title, keywords: "模型工具 实验室 lab workshop", symbol: mode.symbol)
+        }
+        return [
+            Item(destination: .modelBenchmark, title: String(localized: "模型测速", table: "AdvancedSettings"), keywords: "模型 测速 基准 性能 benchmark speed", symbol: "bolt.horizontal.circle"),
+            Item(destination: .webSearch, title: String(localized: "联网搜索"), keywords: "联网 搜索 tavily exa brave searxng web search grounding", symbol: "globe"),
+            Item(destination: .mcpServers, title: String(localized: "MCP 外部工具服务"), keywords: "mcp tool remote plugin server 工具 插件", symbol: "puzzlepiece.extension"),
             Item(destination: .personalMemory, title: String(localized: "个人长期记忆"), keywords: "记忆 memory", symbol: "brain.head.profile"),
             Item(destination: .knowledgeSearch, title: String(localized: "全文检索与知识库索引"), keywords: "全文 检索 索引 知识库 FTS search index", symbol: "magnifyingglass.circle"),
             Item(destination: .scheduledTaskGroups, title: String(localized: "AI 任务组", table: "TaskGroups"), keywords: "定时 自动化 锁屏 快捷指令 scheduled tasks shortcuts", symbol: "clock.arrow.circlepath"),
             Item(destination: .quickEntryGuide, title: String(localized: "小组件、控制中心与操作按钮"), keywords: "小组件 快捷指令 控制中心 widget shortcut", symbol: "square.grid.2x2")
-        ]
+        ] + labs
     }
 
     private var securityCatalog: [Item] {
@@ -136,15 +141,12 @@ struct SettingsDirectory {
     }
 
     var chatAndDisplayItems: [Item] { filteredItems(chatAndDisplayCatalog) }
-    var usageAndNetworkItems: [Item] { filteredItems(usageAndNetworkCatalog) }
-    var labItems: [LabMode] {
-        LabMode.allCases.filter { matchesSearch($0.title, "模型工具 实验室 lab workshop") }
-    }
+    var usageAndBudgetItems: [Item] { filteredItems(usageAndBudgetCatalog) }
     var advancedItems: [Item] { filteredItems(advancedCatalog) }
     var securityItems: [Item] { filteredItems(securityCatalog) }
 
     var allDirectoryNavItems: [Item] {
-        chatAndDisplayCatalog + usageAndNetworkCatalog + advancedCatalog + securityCatalog
+        chatAndDisplayCatalog + usageAndBudgetCatalog + advancedCatalog + securityCatalog
     }
 
     var matchesLanguageButton: Bool {
@@ -156,8 +158,7 @@ struct SettingsDirectory {
             || !filteredPendingProviders.isEmpty
             || !chatAndDisplayItems.isEmpty
             || matchesLanguageButton
-            || !usageAndNetworkItems.isEmpty
-            || !labItems.isEmpty
+            || !usageAndBudgetItems.isEmpty
             || !advancedItems.isEmpty
             || !securityItems.isEmpty
     }
@@ -187,6 +188,8 @@ struct SettingsDetailPanel: View {
             TokenSavingsSettingsView()
         case .usageLedger:
             RequestLedgerView(onClose: nil)
+        case .modelBenchmark:
+            RequestLedgerView(benchmarkOnly: true, benchmarkWorkspace: workspace)
         case .webSearch:
             SearchSettingsView()
         case .mcpServers:

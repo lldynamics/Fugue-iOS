@@ -39,7 +39,8 @@ final class ChatRuntime {
         searchIndexer: SearchIndexer = .shared,
         spotlightIndexer: SpotlightIndexService = .shared,
         cloudSync: CloudSyncRuntime = .shared,
-        liveActivity: LiveActivityCoordinator = .shared
+        liveActivity: LiveActivityCoordinator = .shared,
+        allowsLegacyRoundtableExecution: Bool = true
     ) {
         let resolvedSessions: ConversationSessionStore
         let resolvedLease: BackgroundExecutionLease
@@ -90,7 +91,8 @@ final class ChatRuntime {
             jobs: jobs,
             friendMemoryStore: friendMemoryStore,
             search: search,
-            liveActivity: liveActivity
+            liveActivity: liveActivity,
+            allowsLegacyExecution: allowsLegacyRoundtableExecution
         )
         let turns = TurnExecutionCoordinator(
             sessionStore: resolvedSessions,

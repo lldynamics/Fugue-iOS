@@ -70,7 +70,7 @@ final class WorkspaceUpgradeTests: XCTestCase {
         XCTAssertEqual(archive.presets.first?.memoryIDs, [])
     }
 
-    func testLibraryDiscussionReusesBooksAndAssistantWithoutDuplicatingMaterials() throws {
+    func testLibraryDiscussionUsesSelectedBooksAndIgnoresLegacyPresets() throws {
         let container = try workspace()
         let context = container.mainContext
         func store(_ title: String) throws -> BookVolume {
@@ -79,12 +79,12 @@ final class WorkspaceUpgradeTests: XCTestCase {
         let first = try store("first"), second = try store("second")
         let preset = AssistantPreset(name: "Editor", systemPrompt: "Review sources.")
         context.insert(preset)
-        let chat = try LibraryDiscussion.create(bookIDs: [second.id, first.id, second.id], preset: preset, target: nil, context: context)
+        let chat = try LibraryDiscussion.create(bookIDs: [second.id, first.id, second.id], target: nil, context: context)
         XCTAssertEqual(chat.assistanceSettings.knowledgeVolumeIDs, [second.id, first.id])
-        XCTAssertEqual(chat.assistantID, preset.id)
-        XCTAssertEqual(chat.systemPrompt, preset.systemPrompt)
+        XCTAssertNil(chat.assistantID)
+        XCTAssertTrue(chat.systemPrompt.isEmpty)
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<BookVolume>()), 2)
-        XCTAssertThrowsError(try LibraryDiscussion.create(bookIDs: [UUID()], preset: nil, target: nil, context: context))
+        XCTAssertThrowsError(try LibraryDiscussion.create(bookIDs: [UUID()], target: nil, context: context))
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<Conversation>()), 1)
     }
 

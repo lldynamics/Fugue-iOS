@@ -28,33 +28,17 @@ struct ProviderListView: View {
                     Section {
                         providerRows(accounts)
                     } header: {
-                        HStack {
-                            Text("已保存的服务商")
-                            Spacer()
-                            if accounts.contains(where: \.isReadyForChat) {
-                                Button {
-                                    Task { await workspace.probeAllReadyProviders(accounts) }
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        if workspace.isBatchProbing {
-                                            ProgressView().controlSize(.mini)
-                                        } else {
-                                            Image(systemName: "bolt.horizontal.circle")
-                                        }
-                                        Text(workspace.isBatchProbing ? String(localized: "巡检中…") : String(localized: "一键测速"))
-                                    }
-                                    .font(.caption)
-                                }
-                                .buttonStyle(.borderless)
-                                .disabled(workspace.isBatchProbing)
-                            }
-                        }
+                        Text("已保存的服务商")
                     }
                 }
                 if !pending.isEmpty {
                     Section {
                         if directory.trimmedSearch.isEmpty {
-                            DisclosureGroup("待配置的服务商（\(pending.count)）") { providerRows(pending) }
+                            DisclosureGroup {
+                                providerRows(pending)
+                            } label: {
+                                Label("待配置的服务商（\(pending.count)）", systemImage: "hourglass")
+                            }
                         } else {
                             providerRows(pending)
                         }
@@ -67,15 +51,8 @@ struct ProviderListView: View {
                         if directory.matchesLanguageButton { AppLanguageSettingsButton() }
                     }
                 }
-                if !directory.usageAndNetworkItems.isEmpty {
-                    Section("用量与联网") { settingLinks(directory.usageAndNetworkItems) }
-                }
-                if !directory.labItems.isEmpty {
-                    Section("模型工具") {
-                        ForEach(directory.labItems) { mode in
-                            NavigationLink(mode.title, value: SettingsDirectory.Destination.lab(mode))
-                        }
-                    }
+                if !directory.usageAndBudgetItems.isEmpty {
+                    Section { settingLinks(directory.usageAndBudgetItems) } header: { Text("费用与预算", tableName: "AdvancedSettings") }
                 }
                 if !directory.advancedItems.isEmpty || directory.trimmedSearch.isEmpty {
                     Section("高级功能") {
@@ -168,7 +145,7 @@ struct ProviderListView: View {
     }
 
     private var protocolGuide: some View {
-        DisclosureGroup("查看支持的 API 协议说明") {
+        DisclosureGroup {
             ForEach(APIProtocolType.allCases) { proto in
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: proto.symbolName)
@@ -184,6 +161,8 @@ struct ProviderListView: View {
                 .padding(.vertical, 2)
                 .foregroundStyle(.primary)
             }
+        } label: {
+            Label("查看支持的 API 协议说明", systemImage: "doc.text.magnifyingglass")
         }
     }
 

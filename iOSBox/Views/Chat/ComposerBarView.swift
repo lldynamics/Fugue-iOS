@@ -11,7 +11,6 @@ struct ComposerBarView: View {
     @Bindable var conversation: Conversation
     @Bindable var draft: ChatDraftState
     let providers: [ProviderConfig]
-    let presets: [AssistantPreset]
     let routedTarget: ResolvedModelTarget?
     let isGenerating: Bool
     @Binding var requestOptions: ComposerRequestOptions
@@ -34,6 +33,7 @@ struct ComposerBarView: View {
     @Environment(\.horizontalSizeClass) var widthClass
     @Environment(\.dynamicTypeSize) var typeSize
     @Environment(\.usesPhoneWorkspace) var usesPhoneWorkspace
+    @Environment(\.usesPhoneChatColumns) var usesPhoneChatColumns
     @Environment(\.modelContext) var modelContext
     @State var isCapabilityDrawerOpen = false
     @State var budgetEvaluation: MonthlyBudgetEvaluation?
@@ -64,7 +64,6 @@ struct ComposerBarView: View {
             if showSlashPopover {
                 SlashCommandPopover(
                     query: draft.text,
-                    presets: conversation.isGroupMode ? [] : presets,
                     onSelectCommand: { cmd in
                         if cmd.id == "clear-context" {
                             draft.text = ""
@@ -72,12 +71,6 @@ struct ComposerBarView: View {
                         } else {
                             draft.text = cmd.templatePrefix
                         }
-                    },
-                    onSelectPreset: { preset in
-                        conversation.applyPreset(preset)
-                        try? modelContext.save()
-                        draft.text = ""
-                        preferences.triggerLightHaptic()
                     }
                 )
             } else if showMentionPopover {
@@ -206,20 +199,16 @@ struct ComposerBarView: View {
             } else if writingFirst {
                 writingEditor
             } else {
-                let messageInput = inputRow.padding(.horizontal, 8).padding(.vertical, 6)
-                Group {
-                    if usesPhoneWorkspace && widthClass != .regular {
-                        messageInput
-                            .background(DS.Surface.card, in: RoundedRectangle(cornerRadius: DS.Radius.xl))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: DS.Radius.xl)
-                                    .strokeBorder(DS.Surface.strongBorder)
-                                    .allowsHitTesting(false)
-                            }
-                    } else {
-                        messageInput.dsFloatingIsland(cornerRadius: DS.Radius.island)
+                inputRow.padding(.horizontal, 8).padding(.vertical, 6)
+                    .background {
+                        if usesPhoneWorkspace && widthClass != .regular {
+                            RoundedRectangle(cornerRadius: DS.Radius.xl)
+                                .fill(DS.Surface.card)
+                                .strokeBorder(DS.Surface.strongBorder)
+                        } else {
+                            Color.clear.dsFloatingIsland(cornerRadius: DS.Radius.island)
+                        }
                     }
-                }
                     .padding(.horizontal, DS.Spacing.md)
                     .padding(.bottom, DS.Spacing.xs)
             }

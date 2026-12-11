@@ -142,7 +142,7 @@ struct DraftAttachmentReviewSheet: View {
 
                     }
                 }
-                if let error { Text(verbatim: error).foregroundStyle(.red) }
+                if let error { Text(verbatim: error).foregroundStyle(DS.StatusText.error) }
             }
             .navigationTitle("附件预览")
             .toolbar {

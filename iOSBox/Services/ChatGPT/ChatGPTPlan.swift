@@ -50,9 +50,10 @@ struct ChatGPTPlanSession: Codable, Equatable, Sendable {
 }
 
 enum ChatGPTPlanError: Error, LocalizedError {
-    case authorization, permission, expired, storage, models, service(Int)
+    case disabled, authorization, permission, expired, storage, models, service(Int)
     var errorDescription: String? {
         switch self {
+        case .disabled: String(localized: "此版本未开放 ChatGPT 套餐接入，可改用 API 密钥。", table: "ChatGPTConnection")
         case .authorization: String(localized: "无法验证 ChatGPT 登录，请重试。", table: "ChatGPTConnection")
         case .permission: String(localized: "请在 ChatGPT 授权页面允许夜奔使用订阅额度。", table: "ChatGPTConnection")
         case .expired: String(localized: "ChatGPT 授权已失效，请重新连接。", table: "ChatGPTConnection")
@@ -68,6 +69,13 @@ enum ChatGPTPlan {
     static let scope = "chatgpt.tokens.use.direct"
     static let registration = "dynamic_agent_client"
     static let protocolMarker = "chatgpt_plan_responses"
+    static let isEnabled = enablesPlan(Bundle.main.object(forInfoDictionaryKey: "IOSBoxChatGPTPlanEnabled"))
+
+    static func enablesPlan(_ value: Any?) -> Bool { (value as? String) == "YES" }
+
+    static func requireEnabled() throws {
+        guard isEnabled else { throw ChatGPTPlanError.disabled }
+    }
     static let http: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
@@ -87,6 +95,7 @@ enum ChatGPTPlan {
     }
 
     static func tokens(_ parameters: [String: String]) async throws -> Tokens {
+        try ChatGPTPlan.requireEnabled()
         var fields = parameters
         fields["resource"] = resource
         var request = URLRequest(url: URL(string: "https://auth.openai.com/api/accounts/oauth/token")!)
@@ -143,6 +152,7 @@ enum ChatGPTPlan {
     }
 
     static func catalog(accessToken: String) async throws -> [ModelSpec] {
+        try ChatGPTPlan.requireEnabled()
         var request = URLRequest(url: URL(string: resource + "/models")!)
         request.setValue("Bearer " + accessToken, forHTTPHeaderField: "Authorization")
         let (data, response) = try await BoundedHTTPDataReader.data(for: request, session: http, maxBytes: 2 * 1024 * 1024)
@@ -168,7 +178,12 @@ enum ChatGPTPlan {
 /// Deduplicates rotating refresh grants and prevents a late response from reviving a disconnected account.
 actor ChatGPTPlanTokens {
     static let shared = ChatGPTPlanTokens()
-    private var refreshing: [UUID: Task<String, Error>] = [:]
+    private struct RefreshFlight {
+        let id: UUID
+        let identity: ChatGPTPlanSession.AuthorizationIdentity
+        var waiters: [UUID: CheckedContinuation<Void, Error>]
+    }
+    private var refreshing: [UUID: RefreshFlight] = [:]
 
     private let refresh: @Sendable (ChatGPTPlanSession) async throws -> ChatGPTPlan.Tokens
 
@@ -178,34 +193,93 @@ actor ChatGPTPlanTokens {
     }) { self.refresh = refresh }
 
     func accessToken(for id: UUID, rejecting rejectedToken: String? = nil) async throws -> String {
-        if let pending = refreshing[id] { return try await pending.value }
-        guard let saved = ChatGPTPlanSession.load(id) else { throw ChatGPTPlanError.expired }
-        guard saved.scopes.contains(ChatGPTPlan.scope) else { throw ChatGPTPlanError.permission }
-        if saved.accessToken != rejectedToken, saved.expiresAt.timeIntervalSinceNow > 60 { return saved.accessToken }
-        guard !saved.refreshToken.isEmpty else { throw ChatGPTPlanError.expired }
-        let pending = Task {
-            let result: ChatGPTPlan.Tokens
-            do { result = try await refresh(saved) }
-            catch ChatGPTPlanError.expired {
-                try await MainActor.run {
-                    if ChatGPTPlanSession.load(id) == saved { try saved.signedOut().save(id) }
-                }
-                throw ChatGPTPlanError.expired
-            }
-            var updated = saved
-            updated.accessToken = result.access_token
-            updated.refreshToken = result.refresh_token ?? saved.refreshToken
-            updated.expiresAt = Date().addingTimeInterval(TimeInterval(result.expires_in))
-            if let scope = result.scope { updated.scopes = Set(scope.split(separator: " ").map(String.init)) }
-            try await MainActor.run {
-                guard ChatGPTPlanSession.load(id) == saved else { throw ChatGPTPlanError.expired }
-                try updated.save(id)
-            }
-            guard updated.scopes.contains(ChatGPTPlan.scope) else { throw ChatGPTPlanError.permission }
-            return updated.accessToken
+        try ChatGPTPlan.requireEnabled()
+        try Task.checkCancellation()
+        var saved = try currentSession(for: id)
+        let identity = saved.authorizationIdentity
+        if refreshing[id]?.identity != identity,
+           saved.accessToken != rejectedToken, !saved.accessToken.isEmpty,
+           saved.expiresAt.timeIntervalSinceNow > 60 { return saved.accessToken }
+
+        // If a shared flight returns the token this caller already knows was rejected,
+        // refresh the current generation once more, without parallel use of a rotating grant.
+        for _ in 0..<2 {
+            try await awaitRefresh(for: id, session: saved)
+            try Task.checkCancellation()
+            saved = try currentSession(for: id, matching: identity)
+            if saved.accessToken != rejectedToken, !saved.accessToken.isEmpty,
+               saved.expiresAt > Date() { return saved.accessToken }
         }
-        refreshing[id] = pending
-        defer { refreshing[id] = nil }
-        return try await pending.value
+        throw ChatGPTPlanError.service(401)
+    }
+
+    private func currentSession(
+        for id: UUID, matching identity: ChatGPTPlanSession.AuthorizationIdentity? = nil
+    ) throws -> ChatGPTPlanSession {
+        guard let saved = ChatGPTPlanSession.load(id),
+              identity == nil || saved.authorizationIdentity == identity else { throw ChatGPTPlanError.expired }
+        guard saved.scopes.contains(ChatGPTPlan.scope) else { throw ChatGPTPlanError.permission }
+        guard !saved.refreshToken.isEmpty else { throw ChatGPTPlanError.expired }
+        return saved
+    }
+
+    private func awaitRefresh(for account: UUID, session: ChatGPTPlanSession) async throws {
+        let waiter = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                guard !Task.isCancelled else { continuation.resume(throwing: CancellationError()); return }
+                let identity = session.authorizationIdentity
+                if let pending = refreshing[account], pending.identity == identity {
+                    refreshing[account]?.waiters[waiter] = continuation
+                    return
+                }
+                if let previous = refreshing.removeValue(forKey: account) {
+                    for value in previous.waiters.values { value.resume(throwing: ChatGPTPlanError.expired) }
+                }
+                let flight = UUID()
+                refreshing[account] = RefreshFlight(id: flight, identity: identity, waiters: [waiter: continuation])
+                // A rotating grant still needs to be saved when an individual caller cancels.
+                Task {
+                    let result: Result<Void, Error>
+                    do {
+                        try await refreshAndSave(session, for: account)
+                        result = .success(())
+                    } catch { result = .failure(error) }
+                    finish(account: account, flight: flight, result: result)
+                }
+            }
+        } onCancel: {
+            Task { await self.cancel(waiter: waiter, account: account) }
+        }
+    }
+
+    private func cancel(waiter: UUID, account: UUID) {
+        refreshing[account]?.waiters.removeValue(forKey: waiter)?.resume(throwing: CancellationError())
+    }
+
+    private func finish(account: UUID, flight: UUID, result: Result<Void, Error>) {
+        guard refreshing[account]?.id == flight, let pending = refreshing.removeValue(forKey: account) else { return }
+        for value in pending.waiters.values { value.resume(with: result) }
+    }
+
+    private func refreshAndSave(_ saved: ChatGPTPlanSession, for id: UUID) async throws {
+        let result: ChatGPTPlan.Tokens
+        do { result = try await refresh(saved) }
+        catch ChatGPTPlanError.expired {
+            try await MainActor.run {
+                if ChatGPTPlanSession.load(id) == saved { try saved.signedOut().save(id) }
+            }
+            throw ChatGPTPlanError.expired
+        }
+        var updated = saved
+        updated.accessToken = result.access_token
+        updated.refreshToken = result.refresh_token ?? saved.refreshToken
+        updated.expiresAt = Date().addingTimeInterval(TimeInterval(result.expires_in))
+        if let scope = result.scope { updated.scopes = Set(scope.split(separator: " ").map(String.init)) }
+        try await MainActor.run {
+            guard ChatGPTPlanSession.load(id) == saved else { throw ChatGPTPlanError.expired }
+            try updated.save(id)
+        }
+        guard updated.scopes.contains(ChatGPTPlan.scope) else { throw ChatGPTPlanError.permission }
     }
 }

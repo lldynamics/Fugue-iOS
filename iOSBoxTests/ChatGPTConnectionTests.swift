@@ -142,6 +142,21 @@ final class ChatGPTConnectionTests: XCTestCase {
         XCTAssertEqual(URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems?.last?.value, "oaiapp_local")
     }
 
+    func testCallbackReceiptIsStaticPrivateUTF8HTML() throws {
+        let response = String(decoding: ChatGPTAuthorization.callbackReceipt(), as: UTF8.self)
+        let parts = response.components(separatedBy: "\r\n\r\n")
+        XCTAssertEqual(parts.count, 2)
+        let header = try XCTUnwrap(parts.first)
+        let html = try XCTUnwrap(parts.dropFirst().first)
+        XCTAssertTrue(header.contains("Content-Type: text/html; charset=utf-8"))
+        XCTAssertTrue(header.contains("Content-Length: \(html.utf8.count)\r\n"))
+        XCTAssertTrue(header.contains("Cache-Control: no-store"))
+        XCTAssertTrue(header.contains("Referrer-Policy: no-referrer"))
+        XCTAssertTrue(header.contains("default-src 'none'"))
+        XCTAssertTrue(html.contains("<main><p>"))
+        XCTAssertFalse(html.contains("http"))
+    }
+
     func testCatalogUsesAccountSlugsAndOnlyVisibleModels() throws {
         let data = Data(#"{"models":[{"slug":"visible","display_name":"Preferred","visibility":"list"},{"slug":"hidden","visibility":"hide"},{"slug":"visible","visibility":"list"},{"slug":"second","visibility":"list"}]}"#.utf8)
         let models = try ChatGPTPlan.parseModels(data)
@@ -171,6 +186,83 @@ final class ChatGPTConnectionTests: XCTestCase {
         XCTAssertThrowsError(try verify(jwt, "oaiapp_A", "other"))
         XCTAssertThrowsError(try verify(jwt, "oaiapp_A", "n", 2001))
         XCTAssertThrowsError(try verify(message + "." + encode(Data(repeating: 0, count: signature.count))))
+    }
+
+    func testPlanBuildFlagDefaultsToDisabledForMissingOrUnexpandedValues() {
+        XCTAssertTrue(ChatGPTPlan.enablesPlan("YES"))
+        for value: Any? in [nil, "NO", "", "$(IOSBOX_CHATGPT_PLAN_ENABLED)", true] {
+            XCTAssertFalse(ChatGPTPlan.enablesPlan(value))
+        }
+    }
+
+    func testRejectedTokenThatMatchesTheFirstRefreshOutputIsNeverReturned() async throws {
+        let id = UUID()
+        defer { KeychainService.shared.deleteSecret(account: ChatGPTPlanSession.account(id)) }
+        let initial = ChatGPTPlanSession(clientID: "oaiapp_fixture", subject: "fixture", email: nil,
+                                         idToken: "fixture", accessToken: "old", refreshToken: "first",
+                                         expiresAt: .distantPast, scopes: [ChatGPTPlan.scope])
+        try initial.save(id)
+        let manager = ChatGPTPlanTokens { saved in
+            switch saved.refreshToken {
+            case "first":
+                return ChatGPTPlan.Tokens(access_token: "rejected", refresh_token: "second",
+                                          id_token: nil, expires_in: 3600, scope: nil, token_type: "bearer")
+            case "second":
+                return ChatGPTPlan.Tokens(access_token: "usable", refresh_token: "third",
+                                          id_token: nil, expires_in: 3600, scope: nil, token_type: "bearer")
+            default:
+                XCTFail("Unexpected third refresh")
+                throw ChatGPTPlanError.expired
+            }
+        }
+        let value = try await manager.accessToken(for: id, rejecting: "rejected")
+        XCTAssertEqual(value, "usable")
+        XCTAssertEqual(ChatGPTPlanSession.load(id)?.refreshToken, "third")
+    }
+
+    func testCancelingOneWaiterDoesNotDiscardRotatingRefreshForOtherCaller() async throws {
+        actor RefreshGate {
+            var open = false
+            var continuation: CheckedContinuation<Void, Never>?
+            func wait() async {
+                if open { return }
+                await withCheckedContinuation { continuation = $0 }
+            }
+            func release() {
+                open = true
+                continuation?.resume()
+                continuation = nil
+            }
+        }
+        let id = UUID()
+        defer { KeychainService.shared.deleteSecret(account: ChatGPTPlanSession.account(id)) }
+        let initial = ChatGPTPlanSession(clientID: "oaiapp_fixture", subject: "fixture", email: nil,
+                                         idToken: "fixture", accessToken: "old", refreshToken: "before",
+                                         expiresAt: .distantPast, scopes: [ChatGPTPlan.scope])
+        try initial.save(id)
+        let started = expectation(description: "Synthetic refresh started")
+        let canceled = expectation(description: "Waiter canceled before response")
+        let gate = RefreshGate()
+        let manager = ChatGPTPlanTokens { _ in
+            started.fulfill()
+            await gate.wait()
+            return ChatGPTPlan.Tokens(access_token: "replacement", refresh_token: "after",
+                                      id_token: nil, expires_in: 3600, scope: nil, token_type: "bearer")
+        }
+        let first = Task {
+            do { _ = try await manager.accessToken(for: id); XCTFail("Canceled waiter received a token") }
+            catch is CancellationError { canceled.fulfill() }
+            catch { XCTFail("Expected cancellation, got " + error.localizedDescription) }
+        }
+        await fulfillment(of: [started], timeout: 2)
+        let other = Task { try await manager.accessToken(for: id) }
+        first.cancel()
+        await fulfillment(of: [canceled], timeout: 2)
+        await gate.release()
+        await first.value
+        let value = try await other.value
+        XCTAssertEqual(value, "replacement")
+        XCTAssertEqual(ChatGPTPlanSession.load(id)?.refreshToken, "after")
     }
 
     func testConcurrentRefreshesRotateOnceAndARevokedGrantStaysDisconnected() async throws {

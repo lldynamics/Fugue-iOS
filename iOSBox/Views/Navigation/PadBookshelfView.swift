@@ -44,6 +44,7 @@ private struct PadBookshelfContent: View {
 
     @AppStorage("iosbox.pad.bookshelfSort") private var sortRaw: String = PadBookshelfSortOption.recentRead.rawValue
     @AppStorage("iosbox.pad.bookshelfListStyle") private var useListLayout = false
+    @State private var bookshelfWidth: CGFloat = 0
     @State private var filterOption: PadBookshelfFilterOption = .all
     @State private var searchText = ""
     @State private var pickingBookFile = false
@@ -58,6 +59,22 @@ private struct PadBookshelfContent: View {
     @State private var createdLibraryChatID: UUID?
     @State private var preferences = AppPreferences.shared
     @State private var ocrQueue = BackgroundPDFOCRQueue.shared
+
+    private func bookshelfToolbarLabel(_ title: LocalizedStringKey, symbol: String) -> some View {
+        Group {
+            if bookshelfWidth >= 930 && !dynamicTypeSize.isAccessibilitySize {
+                HStack(spacing: 4) {
+                    Image(systemName: symbol).accessibilityHidden(true)
+                    Text(title).font(.caption)
+                }
+                .accessibilityElement(children: .combine)
+            } else {
+                Label(title, systemImage: symbol)
+                    .labelStyle(.iconOnly)
+                    .accessibilityLabel(Text(title))
+            }
+        }
+    }
 
     private var theme: DS.AccentTheme { preferences.accentTheme }
     private var sortOption: PadBookshelfSortOption {
@@ -204,27 +221,28 @@ private struct PadBookshelfContent: View {
                     .background(DS.Surface.canvas)
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { bookshelfWidth = $0 }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if !books.isEmpty {
                     NavigationLink {
                         SemanticShelfView()
                     } label: {
-                        Label("书架语义检索", systemImage: "sparkle.magnifyingglass")
+                        bookshelfToolbarLabel("书架语义检索", symbol: "sparkle.magnifyingglass")
                     }
                     .accessibilityIdentifier("bookshelf.semanticSearch")
 
                     Button {
                         startingLibraryDiscussion = true
                     } label: {
-                        Label("用一组资料新建对话", systemImage: "books.vertical")
+                        bookshelfToolbarLabel("用一组资料新建对话", symbol: "books.vertical")
                     }
                 }
 
                 Button {
                     showingReadingNotes = true
                 } label: {
-                    Label("阅读笔记", systemImage: "book.and.pencil")
+                    bookshelfToolbarLabel("阅读笔记", symbol: "book.pages")
                 }
 
                 Button {
@@ -233,7 +251,7 @@ private struct PadBookshelfContent: View {
                     if importingBook {
                         ProgressView().controlSize(.small)
                     } else {
-                        Label("从文件导入书籍", systemImage: "plus")
+                        bookshelfToolbarLabel("从文件导入书籍", symbol: "plus")
                     }
                 }
                 .disabled(importingBook)

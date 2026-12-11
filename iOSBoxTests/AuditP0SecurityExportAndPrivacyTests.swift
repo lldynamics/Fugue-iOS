@@ -1,3 +1,4 @@
+import FugueCore
 import Foundation
 import PDFKit
 import Speech
@@ -356,11 +357,7 @@ struct AuditP0SecurityExportAndPrivacyTests {
         })
 
         // 1. Custom AssistantPreset must not be exposed in background entity queries while locked
-        let lockedSkills = try SkillPresetEntityQuery().all(
-            context: context,
-            preferences: prefs,
-            lockController: lockController
-        )
+        let lockedSkills = try await SkillPresetEntityQuery().suggestedEntities()
         #expect(!lockedSkills.contains { $0.name.contains("私密财务顾问") })
         #expect(!lockedSkills.contains { $0.systemPrompt.contains("CONFIDENTIAL_LEDGER_PROMPT") })
 
@@ -391,16 +388,12 @@ struct AuditP0SecurityExportAndPrivacyTests {
             )
         }
 
-        // 3. After authenticating, execution succeeds and preset entity still avoids serializing raw systemPrompt
+        // 3. After authenticating, execution succeeds and retired presets remain unavailable
         let unlocked = await lockController.authenticate { _ in true }
         #expect(unlocked)
-        let unlockedSkills = try SkillPresetEntityQuery().all(
-            context: context,
-            preferences: prefs,
-            lockController: lockController
-        )
-        let matchedPreset = try #require(unlockedSkills.first { $0.name.contains("私密财务顾问") })
-        #expect(matchedPreset.systemPrompt.isEmpty)
+        let unlockedSkills = try await SkillPresetEntityQuery().suggestedEntities()
+        #expect(!unlockedSkills.contains { $0.id == "preset:\(customPreset.id)" })
+        #expect(unlockedSkills.map(\.id) == lockedSkills.map(\.id))
 
         let conv = try ShortcutService.start(
             text: "解锁后正常提问",

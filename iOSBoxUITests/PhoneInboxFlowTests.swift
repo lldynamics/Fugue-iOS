@@ -8,7 +8,10 @@ final class PhoneInboxFlowTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-ui-test-workspaces", "-ui-test-source-layout", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"] + arguments
         app.launch()
-        XCTAssertTrue(app.buttons["inbox.resume"].waitForExistence(timeout: 8))
+        let window = app.windows.firstMatch
+        let isWide = window.horizontalSizeClass == .regular && window.verticalSizeClass == .regular && window.frame.width >= 640
+        let entry = isWide ? app.buttons["workspace.tab.friends"] : app.buttons["inbox.resume"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 8), app.debugDescription)
         return app
     }
 
@@ -34,6 +37,36 @@ final class PhoneInboxFlowTests: XCTestCase {
         XCTAssertTrue(firstAnswer.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(secondAnswer.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertFalse(app.buttons["并排横滑"].exists)
+    }
+
+    func testComposerSuggestionFillsDraftWithoutSendingWithKeyboardVisible() throws {
+        let app = try launch()
+        try XCTSkipUnless(app.windows.firstMatch.horizontalSizeClass == .compact)
+        app.buttons["inbox.archive"].tap()
+        let chat = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "访谈笔记对比")).firstMatch
+        XCTAssertTrue(chat.waitForExistence(timeout: 5))
+        chat.tap()
+        let input = app.descendants(matching: .any).matching(identifier: "chatComposer.input").firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        input.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        let picker = app.buttons["composer.suggestReply"]
+        XCTAssertTrue(picker.isHittable, app.debugDescription)
+        picker.tap()
+        let first = app.buttons["composer.replySuggestion.0"]
+        let second = app.buttons["composer.replySuggestion.1"]
+        XCTAssertTrue(first.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(first.isHittable)
+        XCTAssertTrue(second.isHittable)
+        XCTAssertLessThanOrEqual(first.frame.maxY, second.frame.minY)
+        let proposed = first.label
+        first.tap()
+        XCTAssertFalse(first.exists)
+        XCTAssertEqual(input.value as? String, proposed)
+        let message = app.staticTexts.matching(NSPredicate(format: "label == %@", proposed)).firstMatch
+        XCTAssertFalse(message.exists, "The proposed reply must remain a draft")
+        input.typeText("7")
+        XCTAssertTrue((input.value as? String)?.contains("7") == true)
     }
 
     func testDuoFoldPreservesLegacyAnswers() throws {
@@ -63,7 +96,6 @@ final class PhoneInboxFlowTests: XCTestCase {
         try XCTSkipUnless(window.horizontalSizeClass == .regular && window.verticalSizeClass == .regular
                           && window.frame.width >= 800, "Requires a wide, unfolded phone.")
         let a = "访谈笔记对比"
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", a)).firstMatch.tap()
         let history = app.descendants(matching: .any).matching(identifier: "chat.history.list").firstMatch
         let input = app.descendants(matching: .any).matching(identifier: "chatComposer.input").firstMatch
         XCTAssertTrue(history.waitForExistence(timeout: 5))
@@ -74,31 +106,105 @@ final class PhoneInboxFlowTests: XCTestCase {
             XCTAssertTrue(row.waitForExistence(timeout: 5), app.debugDescription)
             row.tap()
         }
+        select(a)
         input.tap()
         input.typeText("71942")
         XCTAssertEqual(input.value as? String, "71942")
         app.buttons["workspace.history.newChat"].tap()
         XCTAssertNotEqual(input.value as? String, "71942")
-        input.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         input.typeText("82653")
+        app.buttons["chatComposer.dismissKeyboard"].tap()
         select(a)
         XCTAssertEqual(input.value as? String, "71942")
         select("82653")
         XCTAssertEqual(input.value as? String, "82653")
     }
 
+    func testDuoConversationAndFriendColumnsRetainDraftAcrossFolding() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["FUGUE_TEST_DUO_POSES"] == "1")
+        let app = try launch(["-ui-test-personas"])
+        let window = app.windows.firstMatch
+        let history = app.collectionViews["chat.history.list"]
+        let friends = app.collectionViews["friends.chatList"]
+        let input = app.descendants(matching: .any).matching(identifier: "chatComposer.input").firstMatch
+        let conversationTab = app.buttons["workspace.tab.conversation"]
+        let friendsTab = app.buttons["workspace.tab.friends"]
+
+        func checkColumns(_ list: XCUIElement) {
+            XCTAssertTrue(list.waitForExistence(timeout: 5), app.debugDescription)
+            XCTAssertTrue(input.waitForExistence(timeout: 5))
+            XCTAssertLessThanOrEqual(list.frame.maxX, input.frame.minX)
+            XCTAssertEqual(list.frame.width, (window.frame.width - 1) / 3, accuracy: 1)
+            print("Duo pane frames window=\(window.frame) list=\(list.frame) composer=\(input.frame)")
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = list.identifier
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+
+        XCTAssertEqual(window.horizontalSizeClass, .regular)
+        checkColumns(history)
+        let conversationWidth = history.frame.width
+        app.buttons["workspace.history.newChat"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        input.typeText("71942")
+        app.buttons["chatComposer.dismissKeyboard"].tap()
+        friendsTab.tap()
+        let persona = friends.buttons["林舟"]
+        XCTAssertTrue(persona.waitForExistence(timeout: 5), app.debugDescription)
+        persona.tap()
+        checkColumns(friends)
+        XCTAssertEqual(friends.frame.width, conversationWidth, accuracy: 2)
+        input.tap()
+        input.typeText("82653")
+        app.buttons["chatComposer.dismissKeyboard"].tap()
+
+        conversationTab.tap()
+        XCTAssertTrue(history.waitForExistence(timeout: 5))
+        XCTAssertEqual(input.value as? String, "71942")
+        friendsTab.tap()
+        XCTAssertTrue(friends.waitForExistence(timeout: 5))
+        XCTAssertEqual(input.value as? String, "82653")
+        input.tap()
+        app.typeText("0")
+        let beforeFold = try XCTUnwrap(input.value as? String)
+        XCTAssertEqual(beforeFold.replacingOccurrences(of: "0", with: ""), "82653")
+        XCTAssertEqual(beforeFold.count, 6)
+        print("Duo friend draft awaiting closed")
+        XCTAssertTrue(window.wait(for: \.horizontalSizeClass, toEqual: .compact, timeout: 90))
+        XCTAssertTrue(friends.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(input.value as? String, beforeFold)
+        app.typeText("1")
+        let afterFold = beforeFold.replacingOccurrences(of: "0", with: "01")
+        XCTAssertEqual(input.value as? String, afterFold)
+        print("Duo friend draft awaiting open")
+        XCTAssertTrue(window.wait(for: \.horizontalSizeClass, toEqual: .regular, timeout: 90))
+        checkColumns(friends)
+        XCTAssertEqual(input.value as? String, afterFold)
+    }
+
     func testResumeAndNewQuestionKeepIndependentDrafts() throws {
         let app = try launch()
         let resume = app.buttons["inbox.resume"]
+        let recent = app.buttons["inbox.resumeRecent"]
         let newQuestion = app.buttons["inbox.newQuestion"]
         let input = app.descendants(matching: .any).matching(identifier: "chatComposer.input").firstMatch
         let original = "帮我把这份走访笔记整理成三个要点。"
         XCTAssertTrue(resume.label.contains(original))
+        XCTAssertTrue(recent.waitForExistence(timeout: 5))
+        XCTAssertTrue(recent.label.contains("继续最近对话"), recent.label)
+        XCTAssertFalse(recent.label.contains(original))
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "inbox.recent.")).count, 3)
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "iPhone conversation inbox"
         shot.lifetime = .keepAlways
         add(shot)
+
+        recent.tap()
+        XCTAssertTrue(input.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertNotEqual(input.value as? String, original)
+        goBack(in: app)
 
         resume.tap()
         XCTAssertTrue(input.waitForExistence(timeout: 5), app.debugDescription)
@@ -119,25 +225,40 @@ final class PhoneInboxFlowTests: XCTestCase {
         XCTAssertEqual(input.value as? String, original)
     }
 
-    func testGroupComposerKeepsBudgetReviewWithoutHostControls() throws {
-        let app = try launch(["-ui-test-personas", "-ui-test-model-details", "-ui-test-group-cost",
-                              "-iosbox.pref.monthlyBudgetLimit", "1", "-iosbox.pref.monthlyBudgetCurrency", "USD"])
-        let chat = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "费用确认圆桌")).firstMatch
-        XCTAssertTrue(chat.waitForExistence(timeout: 5))
+    func testHistoricalRoundtableOpensFromArchiveAndExportsWithoutComposer() throws {
+        let orientation = XCUIDevice.shared.orientation
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = orientation }
+        let app = try launch()
+        try XCTSkipUnless(app.windows.firstMatch.horizontalSizeClass == .compact,
+                          "Requires an iPhone with compact width in portrait.")
+        app.buttons["inbox.archive"].tap()
+        let chat = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "读书小组")).firstMatch
+        for _ in 0..<3 where !chat.isHittable { app.swipeUp() }
+        XCTAssertTrue(chat.isHittable, app.debugDescription)
         chat.tap()
-        let input = app.descendants(matching: .any).matching(identifier: "chatComposer.input").firstMatch
-        XCTAssertTrue(input.waitForExistence(timeout: 5))
-        for title in ["继续聊一轮", "发起表决", "总结纪要"] {
-            XCTAssertFalse(app.buttons[title].exists)
+        XCTAssertTrue(app.staticTexts["历史圆桌 · 只读"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["chat.archivedRoundtable"].exists)
+        let original = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "从哪一章开始？")).firstMatch
+        XCTAssertTrue(original.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "chatComposer.input").firstMatch.exists)
+        XCTAssertFalse(app.buttons["chatComposer.send"].exists)
+
+        app.buttons["更多操作"].tap()
+        XCTAssertFalse(app.buttons["配置圆桌群聊角色"].exists)
+        app.buttons["分享与导出"].tap()
+        let export = app.navigationBars["分享与导出"]
+        XCTAssertTrue(export.waitForExistence(timeout: 6), app.debugDescription)
+        for format in ["Markdown", "PDF"] {
+            let choice = app.buttons[format].firstMatch
+            XCTAssertTrue(choice.exists, app.debugDescription)
+            choice.tap()
+            app.buttons["预览导出文件"].tap()
+            XCTAssertTrue(app.navigationBars["导出预览"].waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(app.buttons["分享"].exists)
+            goBack(in: app)
+            XCTAssertTrue(export.waitForExistence(timeout: 5), app.debugDescription)
         }
-        input.tap()
-        input.typeText("Discuss this")
-        app.buttons["chatComposer.send"].tap()
-        let review = app.navigationBars["发送前确认"]
-        XCTAssertTrue(review.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertTrue(app.staticTexts["sendReview.budget"].exists)
-        review.buttons["取消"].tap()
-        XCTAssertEqual(input.value as? String, "Discuss this")
     }
 
     func testBatchExportPreviewsBeforeShowingShareAction() throws {
@@ -187,8 +308,11 @@ final class PhoneInboxFlowTests: XCTestCase {
         if !library.isHittable { goBack(in: app) }
         library.tap()
         XCTAssertTrue(app.navigationBars["资料库"].waitForExistence(timeout: 5))
-        for id in ["books", "presets", "friends"] {
-            XCTAssertTrue(app.buttons["workspace.workshop.\(id)"].exists)
+        XCTAssertTrue(app.buttons["workspace.workshop.books"].exists)
+        // Friends have their own tab, so the library no longer repeats that entry.
+        XCTAssertFalse(app.buttons["workspace.workshop.friends"].exists)
+        for id in ["workspace.workshop.presets", "friends.coach", "friends.roundtables"] {
+            XCTAssertFalse(app.buttons[id].exists)
         }
         let libraryShot = XCTAttachment(screenshot: app.screenshot())
         libraryShot.name = "iPhone library"

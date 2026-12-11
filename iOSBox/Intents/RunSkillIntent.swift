@@ -55,58 +55,26 @@ struct SkillPresetEntity: AppEntity {
 
 struct SkillPresetEntityQuery: EntityStringQuery {
     func entities(for identifiers: [String]) async throws -> [SkillPresetEntity] {
-        let allItems = try await all()
+        let allItems = SkillPresetEntity.builtInWorkflowSkills
         return allItems.filter { identifiers.contains($0.id) }
     }
 
     func entities(matching string: String) async throws -> [SkillPresetEntity] {
-        let allItems = try await all()
+        let allItems = SkillPresetEntity.builtInWorkflowSkills
         return allItems.filter {
             ($0.name + " " + $0.subtitle).localizedCaseInsensitiveContains(string)
         }
     }
 
     func suggestedEntities() async throws -> [SkillPresetEntity] {
-        try await all()
+        SkillPresetEntity.builtInWorkflowSkills
     }
 
-    @MainActor
-    func all(
-        context suppliedContext: ModelContext? = nil,
-        preferences suppliedPreferences: AppPreferences? = nil,
-        lockController suppliedLockController: AppLockController? = nil
-    ) throws -> [SkillPresetEntity] {
-        if ShortcutService.isAppLocked(preferences: suppliedPreferences, lockController: suppliedLockController) {
-            return SkillPresetEntity.builtInWorkflowSkills
-        }
-        let context = suppliedContext ?? AppRuntime.persistence.container.mainContext
-        DataSeeder.seedIfNeeded(context: context)
-        let presets = try context.fetch(FetchDescriptor<AssistantPreset>(sortBy: [SortDescriptor(\.sortOrder)]))
-        let presetEntities = presets.map { p in
-            SkillPresetEntity(
-                id: "preset:\(p.id.uuidString)",
-                name: "\(p.iconEmoji) \(p.name)",
-                subtitle: p.subtitle,
-                systemPrompt: "",
-                userPrefix: ""
-            )
-        }
-        return SkillPresetEntity.builtInWorkflowSkills + presetEntities
-    }
-}
-
-enum SkillBookContext: String, AppEnum {
-    case questionOnly, includeExcerpts
-    static let typeDisplayRepresentation: TypeDisplayRepresentation = "绑定书目"
-    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
-        .questionOnly: "仅发送本次输入",
-        .includeExcerpts: "附上匹配的书摘"
-    ]
 }
 
 struct RunSkillIntent: AppIntent {
     static let title: LocalizedStringResource = "运行 AI 技能"
-    static let description = IntentDescription("调用「夜奔」中的自定义助手或结构化技能（如提取账单 JSON、提炼待办、翻译总结），支持绑定操作按钮与快捷指令流水线。")
+    static let description = IntentDescription("调用「夜奔」中的结构化技能（如提取账单 JSON、提炼待办、翻译总结），支持绑定操作按钮与快捷指令流水线。")
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
     #if compiler(>=6.2)
     @available(iOS 26.0, *) static var supportedModes: IntentModes { [.background, .foreground(.dynamic)] }
@@ -124,21 +92,18 @@ struct RunSkillIntent: AppIntent {
     @Parameter(title: "指定模型（留空自动选就绪模型）")
     var model: ModelEntity?
 
-    @Parameter(title: "绑定书目")
-    var bookContext: SkillBookContext?
-
     static var parameterSummary: some ParameterSummary {
         Summary("运行技能 \(\.$skill)") {
             \.$input
             \.$image
             \.$model
-            \.$bookContext
         }
     }
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
         let lock = try ShortcutService.lockAuthorization()
+        guard SkillPresetEntity.builtInWorkflowSkills.contains(where: { $0.id == skill.id }) else { throw SystemEntryError.invalidInput }
         var processedImage: MessageAttachment?
         if let image {
             if let url = image.fileURL {
@@ -175,19 +140,6 @@ struct RunSkillIntent: AppIntent {
         }
 
         try ShortcutService.requireUnlocked(since: lock)
-        let books = try ShortcutService.boundBooks(for: skill, context: context)
-        var approvedBooks: [ShortcutService.BoundBook] = []
-        if !books.isEmpty && bookContext != .questionOnly {
-            let dialog: IntentDialog = "可将此技能绑定的 \(books.count) 本书中匹配的原文随本次输入发给 \(recipient.label)。可在「夜奔」中查看绑定书目。"
-            if let bookContext {
-                if bookContext == .includeExcerpts {
-                    try await requestConfirmation(dialog: dialog)
-                    approvedBooks = books
-                }
-            } else if try await $bookContext.requestDisambiguation(among: [.questionOnly, .includeExcerpts], dialog: dialog) == .includeExcerpts {
-                approvedBooks = books
-            }
-        }
         try Task.checkCancellation()
         try ShortcutService.requireUnlocked(since: lock)
         guard try ShortcutService.recipientSnapshot(for: chosenModelID, context: context) == recipient else {
@@ -199,7 +151,6 @@ struct RunSkillIntent: AppIntent {
             rawInput: input ?? "",
             modelID: chosenModelID,
             image: processedImage,
-            approvedBooks: approvedBooks,
             context: context
         )
         return try await answer(in: conversation)

@@ -3,7 +3,7 @@ import SwiftUI
 
 @MainActor
 enum LibraryDiscussion {
-    static func create(bookIDs: [UUID], preset: AssistantPreset?, target: ResolvedModelTarget?, context: ModelContext) throws -> Conversation {
+    static func create(bookIDs: [UUID], target: ResolvedModelTarget?, context: ModelContext) throws -> Conversation {
         guard PersistenceController.canCommitUserData(in: context) else { throw BookImportError.cannotSave }
         var seen = Set<UUID>()
         let ids = bookIDs.filter { seen.insert($0).inserted }
@@ -13,7 +13,6 @@ enum LibraryDiscussion {
             return book
         }
         let chat = Conversation(title: books.map(\.title).joined(separator: " · "), primaryTarget: target)
-        if let preset { chat.applyPreset(preset) }
         chat.assistanceSettings.knowledgeVolumeIDs = ids
         context.insert(chat)
         do { try context.save() }
@@ -24,13 +23,11 @@ enum LibraryDiscussion {
 
 struct LibraryDiscussionSheet: View {
     @Query(sort: \BookVolume.title) private var books: [BookVolume]
-    @Query(sort: \AssistantPreset.sortOrder) private var presets: [AssistantPreset]
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
     @Query(sort: \Conversation.updatedAt, order: .reverse) private var chats: [Conversation]
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @State private var ids = Set<UUID>()
-    @State private var presetID: UUID?
     @State private var error: String?
     let onCreate: (Conversation) -> Void
 
@@ -51,14 +48,9 @@ struct LibraryDiscussionSheet: View {
                         ForEach(previousSets) { chat in
                             Button(chat.title) {
                                 ids = Set(chat.assistanceSettings.knowledgeVolumeIDs)
-                                presetID = presets.first { $0.id == chat.assistantID }?.id
                             }
                         }
                     }
-                }
-                Picker("助手预设", selection: $presetID) {
-                    Text("不使用助手").tag(UUID?.none)
-                    ForEach(presets) { Text($0.name).tag(Optional($0.id)) }
                 }
                 Section("参考资料（最多 12 本）") {
                     ForEach(books) { book in
@@ -77,7 +69,7 @@ struct LibraryDiscussionSheet: View {
                         .disabled(!ids.contains(book.id) && ids.count >= 12)
                     }
                 }
-                if let error { Text(error).foregroundStyle(.red) }
+                if let error { Text(error).foregroundStyle(DS.StatusText.error) }
             }
             .navigationTitle("用一组资料新建对话")
             .toolbar {
@@ -86,7 +78,7 @@ struct LibraryDiscussionSheet: View {
                     Button("新建对话") {
                         do {
                             let target = AppPreferences.shared.initialTarget(from: ProviderConfig.readyTargets(in: providers))
-                            let chat = try LibraryDiscussion.create(bookIDs: books.map(\.id).filter(ids.contains), preset: presets.first { $0.id == presetID }, target: target, context: context)
+                            let chat = try LibraryDiscussion.create(bookIDs: books.map(\.id).filter(ids.contains), target: target, context: context)
                             onCreate(chat)
                         } catch { self.error = error.localizedDescription }
                     }.disabled(ids.isEmpty)

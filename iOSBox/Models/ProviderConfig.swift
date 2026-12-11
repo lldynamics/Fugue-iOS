@@ -186,7 +186,7 @@ final class ProviderConfig {
 
     func hasAuthentication(in store: any CredentialsStore) -> Bool {
         if usesChatGPTPlan {
-            guard baseURL == ChatGPTPlan.resource, let saved = ChatGPTPlanSession.load(credentialID, store: store) else { return false }
+            guard ChatGPTPlan.isEnabled, baseURL == ChatGPTPlan.resource, let saved = ChatGPTPlanSession.load(credentialID, store: store) else { return false }
             return !saved.refreshToken.isEmpty && saved.scopes.contains(ChatGPTPlan.scope)
         }
         return store.hasAPIKey(for: credentialID) || resolvedCustomHeaders(in: store).contains {
@@ -200,6 +200,7 @@ final class ProviderConfig {
               let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
               url.host?.lowercased() != "api.example.com",
               !NetworkLocation.isInsecureServiceURL(baseURL) else { return false }
+        if usesChatGPTPlan { return hasAuthentication }
         return NetworkLocation.isLocalOrPrivate(baseURL: baseURL) || hasAuthentication
     }
 

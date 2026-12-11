@@ -448,24 +448,11 @@ final class UIAndFeatureUpgradesTests: XCTestCase {
 
         let preset = AssistantPreset(name: "Library", systemPrompt: "Answer briefly.")
         ctx.insert(preset)
-        let book = try BookLibrary.store(PreparedBook(BookManuscript(title: "Orchid notes", chapters: [
-            BookChapter(title: "Orchid", text: "The orchid specimen has a violet petal.")
-        ])), in: ctx)
-        try PresetKnowledgeStore.shared.setVolumeIDs([book.id], for: preset.id)
-        defer { try? PresetKnowledgeStore.shared.setVolumeIDs([], for: preset.id) }
-        let skill = SkillPresetEntity(id: "preset:\(preset.id)", name: preset.name, subtitle: "", systemPrompt: "", userPrefix: "")
-        let books = try ShortcutService.boundBooks(for: skill, context: ctx)
-        XCTAssertEqual(books, [.init(id: book.id, title: book.title)])
-        for approved in [[], books] {
-            let chat = try ShortcutService.startSkill(skill: skill, rawInput: "orchid specimen", modelID: resolvedModelID,
-                approvedBooks: approved, context: ctx, chat: mockEngine, consentDefaults: consentDefaults)
-            _ = try await ShortcutService.answer(for: ShortcutService.Turn(chat, chat: mockEngine),
-                                                  within: .seconds(10), chat: mockEngine)
-            XCTAssertEqual(promptCapture.get().contains("violet petal"), !approved.isEmpty)
-        }
-        book.title = "Renamed"
-        XCTAssertThrowsError(try ShortcutService.startSkill(skill: skill, rawInput: "orchid", modelID: resolvedModelID,
-            approvedBooks: books, context: ctx, chat: mockEngine, consentDefaults: consentDefaults))
+        let retired = SkillPresetEntity(id: "preset:\(preset.id)", name: preset.name, subtitle: "", systemPrompt: "", userPrefix: "")
+        let resolved = try await SkillPresetEntityQuery().entities(for: [retired.id])
+        XCTAssertTrue(resolved.isEmpty)
+        XCTAssertThrowsError(try ShortcutService.startSkill(skill: retired, rawInput: "orchid", modelID: resolvedModelID,
+            context: ctx, chat: mockEngine, consentDefaults: consentDefaults))
 
         // Spotlight indexing & deep-link identifier round-trip (opt-in enabled)
         SpotlightIndexService.shared.setEnabled(true)

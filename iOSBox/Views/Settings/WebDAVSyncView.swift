@@ -216,15 +216,15 @@ struct WebDAVSyncView: View {
                 if let validationError = draft.validationError {
                     Label(validationError, systemImage: "exclamationmark.triangle.fill")
                         .font(.footnote)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(DS.StatusText.warning)
                 } else if draft.hasUnsavedChanges(comparedTo: savedDraft) {
                     Label("有未保存的配置修改", systemImage: "pencil.circle.fill")
                         .font(.footnote)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(DS.StatusText.warning)
                 } else if savedDraft.hasAnyConfiguredValue {
                     Label("配置已保存至本机与钥匙串", systemImage: "checkmark.circle.fill")
                         .font(.footnote)
-                        .foregroundStyle(.green)
+                        .foregroundStyle(DS.StatusText.success)
                 }
 
                 Button {
@@ -286,7 +286,7 @@ struct WebDAVSyncView: View {
                 Button {
                     Task { await runSmartBidirectionalSync() }
                 } label: {
-                    Label("立即同步", systemImage: "icloud.and.arrow.up.and.down")
+                    Label("立即同步", systemImage: "arrow.triangle.2.circlepath.icloud")
                 }
                 .disabled(!canSyncEncrypted || activeBusy || !PersistenceController.canCommitUserData(in: modelContext))
 

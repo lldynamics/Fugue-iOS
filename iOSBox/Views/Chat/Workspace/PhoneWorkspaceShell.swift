@@ -10,7 +10,7 @@ extension ConversationListView {
                     phoneConversationWorkspace.toolbar(phoneTabBarVisibility, for: .tabBar)
                 }
                 .accessibilityIdentifier("workspace.tab.conversation")
-                if preferences.showsBookFriends {
+                if preferences.showsFriendsWorkspace {
                     Tab("好友", systemImage: "person.2", value: .friends) {
                         phoneFriendsStack.toolbar(phoneTabBarVisibility, for: .tabBar)
                     }
@@ -26,17 +26,19 @@ extension ConversationListView {
                 PhoneWorkspaceTabBar(
                     selection: phoneTab,
                     accent: theme,
-                    showsFriends: preferences.showsBookFriends
+                    showsFriends: preferences.showsFriendsWorkspace
                 ) { tab in
-                    if tab == .conversation && tab == phoneTab { phonePath.removeAll() }
+                    if tab == .conversation && tab == phoneTab && !usesPhoneChatColumns { phonePath.removeAll() }
                     else { selectPhoneTab(tab) }
                 }
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { phoneWindowWidth = $0 }
         .environment(\.usesPhoneWorkspace, true)
+        .environment(\.usesPhoneChatColumns, usesPhoneChatColumns)
         .tint(theme.tintColor)
         .background(DS.Surface.canvas.ignoresSafeArea())
-        .onChange(of: preferences.showsBookFriends) { _, shows in
+        .onChange(of: preferences.showsFriendsWorkspace) { _, shows in
             if !shows && phoneTab == .friends {
                 phoneTab = .conversation
             }
@@ -53,7 +55,7 @@ extension ConversationListView {
         Binding(
             get: { phoneTab },
             set: { tab in
-                if tab == .conversation && tab == phoneTab {
+                if tab == .conversation && tab == phoneTab && !usesPhoneChatColumns {
                     phonePath.removeAll()
                 } else {
                     selectPhoneTab(tab)
@@ -70,28 +72,69 @@ extension ConversationListView {
     private var phoneTabBarVisibility: Visibility {
         // Native TabView stays behind the keyboard automatically; hiding it on keyboard
         // presentation would collapse iOS 27.1's vertical side tab bar during search.
-        usesSystemTabBar && (phoneTab != .conversation || phonePath.last != .chat) ? .visible : .hidden
+        usesSystemTabBar && (usesPhoneChatColumns || !phoneShowsChat) ? .visible : .hidden
     }
 
-    @ViewBuilder
     private var phoneFriendsStack: some View {
-        if horizontalSizeClass == .regular {
-            PadFriendsWorkspaceView()
-        } else {
-            NavigationStack {
-                PhoneFriendsView()
+        GeometryReader { geometry in
+            HStack(spacing: 0) {
+                if usesPhoneChatColumns {
+                    NavigationStack {
+                        phoneFriendDirectory
+                            .modifier(PhoneSidebarToolbarCompatModifier())
+                    }
+                    .modifier(PhoneSidebarToolbarCompatModifier())
+                    .frame(width: max(0, geometry.size.width - 1) / 3)
+                    Divider().frame(width: 1)
+                }
+                NavigationStack {
+                    Group {
+                        if usesPhoneChatColumns {
+                            ContentUnavailableView("选择一位好友或创建角色", systemImage: "person.2")
+                        } else {
+                            phoneFriendDirectory
+                        }
+                    }
+                    .navigationDestination(isPresented: Binding(
+                        get: { phoneFriendChat != nil },
+                        set: { if !$0 { phoneFriendChat = nil } }
+                    )) {
+                        if let chat = phoneFriendChat, !chat.isDeleted {
+                            ChatDetailView(conversation: chat, onOpenConversation: { phoneFriendChat = $0 })
+                                .id(chat.id)
+                                .navigationBarBackButtonHidden(usesPhoneChatColumns)
+                        }
+                    }
+                }
+            }
+            .onChange(of: usesPhoneChatColumns && phoneTab == .friends, initial: true) { _, active in
+                guard active, phoneFriendChat == nil else { return }
+                phoneFriendChat = conversations.first {
+                    (preferences.showsBookFriends && ($0.linkedFriendName != nil || $0.activeBookFriend != nil || $0.assistanceSettings.privatePersona != nil))
+                        || (preferences.showsGroupChat && $0.isGroupMode)
+                }
+            }
+            .onChange(of: conversations.map(\.id)) { _, ids in
+                if let chat = phoneFriendChat, !ids.contains(chat.id) { phoneFriendChat = nil }
             }
         }
+    }
+
+    private var phoneFriendDirectory: some View {
+        PhoneFriendsView()
+            .environment(\.isFriendChatSidebar, usesPhoneChatColumns)
+            .environment(\.friendChatRoute, FriendChatRoute(open: { phoneFriendChat = $0 }))
     }
 
     private var phoneLibraryStack: some View {
         NavigationStack {
             PhoneLibraryView(
                 books: books,
-                onOpenSection: { section in
-                    if let workspaceNavigation { workspaceNavigation.openWorkshop(section) }
+                onOpenBookshelf: {
+                    if let workspaceNavigation { workspaceNavigation.openBookshelf() }
                     else { selectSection?(1) }
                 },
+                onOpenFriends: { selectPhoneTab(.friends) },
                 onResumeReading: { chat in
                     SystemEntryRouter.shared.openOriginalForChatID = chat.id
                     openConversation(chat)
@@ -99,6 +142,7 @@ extension ConversationListView {
                 onOpenConversation: { chat in
                     openConversation(chat)
                 },
+                onOpenSavedMessage: openSearchRoute,
                 onOpenBookmarks: {
                     showBookmarksHub = true
                 },
@@ -121,17 +165,15 @@ extension ConversationListView {
 
     private var phoneConversationWorkspace: some View {
         GeometryReader { geometry in
-            let sidebarWidth: CGFloat = 240
-            let minimumDetailWidth: CGFloat = 480
-            let canShowHistory = phonePath.last == .chat && horizontalSizeClass == .regular
-                && verticalSizeClass == .regular && geometry.size.width >= sidebarWidth + 1 + minimumDetailWidth
+            let sidebarWidth = max(0, geometry.size.width - 1) / 3
+            let canShowHistory = usesPhoneChatColumns && phonePath.last != .archive
             let needsFullDetail = splitSelection?.readingVolumeID != nil || phoneDetailPanelOpen
             let showsHistory = phoneHistoryOverride ?? !needsFullDetail
             let showsOverlayHistory = canShowHistory && showsHistory && needsFullDetail
             HStack(spacing: 0) {
                 if canShowHistory && showsHistory && !needsFullDetail {
                     phoneSidebarContainer(width: sidebarWidth)
-                    Divider()
+                    Divider().frame(width: 1)
                 }
                 // Keep the same stack, selected conversation and live editor across resizes.
                 phoneInboxStack
@@ -164,6 +206,16 @@ extension ConversationListView {
                     }
                 }
             }
+            .onChange(of: usesPhoneChatColumns && phoneTab == .conversation && phonePath.isEmpty, initial: true) { _, needsChat in
+                guard needsChat else { return }
+                if let chat = conversations.first {
+                    openConversation(chat)
+                } else {
+                    let draft = newDraft()
+                    landingDraft = draft
+                    openConversation(draft)
+                }
+            }
             .onPreferenceChange(ChatSidePanelPreference.self) { open in
                 if open != phoneDetailPanelOpen { phoneHistoryOverride = nil }
                 phoneDetailPanelOpen = open
@@ -192,6 +244,7 @@ extension ConversationListView {
                     phoneHistory(.phoneArchive)
                 case .chat:
                     stageDetailContent
+                        .navigationBarBackButtonHidden(usesPhoneChatColumns && !phonePath.contains(.archive))
                 }
             }
         }

@@ -19,13 +19,13 @@ extension ConversationListView {
         let regular = filtered.filter { !$0.isPinned && !draftIDs.contains($0.id) }
 
         let list = List {
+            if layout == .phoneSidebar && searchQuery.text.isEmpty && !isBatchSelecting {
+                Section { studyEntry }
+            }
             if !compact && searchQuery.text.isEmpty {
-                if !isBatchSelecting {
-                    Section { studyEntry }
-                }
-                PadWorkspaceSection(activeSpace: activePadSpace) {
-                    padSpaceSectionRows
-                }
+                padSpaceSectionRows
+                    .listRowInsets(EdgeInsets(top: 2, leading: 10, bottom: 4, trailing: 10))
+                    .listRowBackground(Color.clear)
             }
 
             if !compact && searchQuery.text.isEmpty && !conversations.isEmpty {
@@ -91,8 +91,12 @@ extension ConversationListView {
 
             if searchQuery.text.isEmpty {
                 if !drafts.isEmpty {
-                    Section("草稿") {
+                    Section {
                         ForEach(drafts) { conv in conversationRow(conv, layout: layout) }
+                    } header: {
+                        Text("草稿")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(DS.Surface.inkSecondary)
                     }
                 }
                 if !pinned.isEmpty {
@@ -250,7 +254,8 @@ extension ConversationListView {
                 Text("草稿").fontWeight(.semibold).foregroundStyle(theme.readableText).fixedSize()
                 if showsDraftSummary { Text(verbatim: summary).foregroundStyle(DS.Surface.inkSecondary) }
             } else if conv.messageCount > 0 {
-                let preview = conv.lastMessagePreview.trimmingCharacters(in: .whitespacesAndNewlines)
+                // Older stores saved raw Markdown previews; strip at display time too.
+                let preview = MarkdownPreviewText.strip(conv.lastMessagePreview)
                 let fallbackText: String = {
                     if !preview.isEmpty { return preview }
                     if chatRuntime.sessions.isGenerating(in: conv.id) { return String(localized: "正在生成…") }
@@ -289,20 +294,9 @@ extension ConversationListView {
     private func conversationRow(_ conv: Conversation, layout: HistoryLayout) -> some View {
         let compact = layout != .padSidebar
         let isSelected = (usesPhoneWorkspace || activePadSpace == .chat) && (splitSelection ?? landingDraft)?.id == conv.id && splitSearchRoute == nil
-        let draftHeading = layout == .phoneArchive ? nil : ChatDraftStore.shared.previews[conv.id]?.heading(for: conv)
+        let draftHeading = ChatDraftStore.shared.previews[conv.id]?.heading(for: conv)
         let rowBody = HStack(spacing: DS.Spacing.sm) {
-            if layout == .phoneArchive {
-                let symbol = conv.isGroupMode ? "person.2" : "doc.text"
-                Image(systemName: symbol)
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(theme.readableText)
-                    .frame(width: 30)
-                    .accessibilityHidden(true)
-            } else if layout == .padSidebar {
-                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                    .fill(isSelected ? theme.solidFill : Color.clear)
-                    .frame(width: 3, height: 28)
-                    .accessibilityHidden(true)
+            if layout == .padSidebar {
                 ZStack {
                     RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
                         .fill(isSelected ? theme.softFill : DS.Surface.subtle)
@@ -326,7 +320,7 @@ extension ConversationListView {
                     if conv.isGroupMode || !(conv.folderTag ?? "").isEmpty {
                         HStack(spacing: DS.Spacing.xs) { conversationBadges(conv) }
                     }
-                    Text(conv.updatedAt, style: .relative)
+                    ConversationDateLabel.text(for: conv.updatedAt)
                         .font(.caption2)
                         .foregroundStyle(DS.Surface.inkSecondary)
                 } else {
@@ -342,7 +336,7 @@ extension ConversationListView {
                                 .font(.caption2)
                                 .foregroundStyle(theme.readableText)
                         } else {
-                            Text(conv.updatedAt, style: .relative)
+                            ConversationDateLabel.text(for: conv.updatedAt)
                                 .font(.caption2)
                                 .foregroundStyle(DS.Surface.inkSecondary)
                         }
@@ -401,7 +395,7 @@ extension ConversationListView {
                 }
                 .listRowBackground(
                     RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
-                        .fill(isSelected ? theme.softFill : (compact ? DS.Surface.canvas : DS.Surface.card))
+                        .fill(isSelected ? theme.softFill : (compact ? DS.Surface.canvas : Color.clear))
                         .padding(.vertical, compact ? 0 : 2)
                 )
             }
@@ -481,7 +475,7 @@ extension ConversationListView {
     @ViewBuilder
     private func conversationBadges(_ conv: Conversation) -> some View {
         if conv.isGroupMode {
-            DSBadge(text: String(localized: "群聊"), style: .tinted(.indigo))
+            DSBadge(text: String(localized: "群聊"), style: .accent(theme))
         }
         if let tag = conv.folderTag, !tag.isEmpty {
             DSBadge(text: tag, style: .neutral)
@@ -619,26 +613,5 @@ private struct WideArchiveContentMargins: ViewModifier {
         content
             .contentMargins(.horizontal, horizontalMargin, for: .scrollContent)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-    }
-}
-
-private struct PadWorkspaceSection<Rows: View>: View {
-    let activeSpace: WorkspaceNavigation.PadSpace
-    @ViewBuilder let rows: () -> Rows
-    @AppStorage("iosbox.pad.workspaceExpanded") private var isExpanded = true
-
-    var body: some View {
-        Section(isExpanded: $isExpanded) {
-            rows()
-        } header: {
-            HStack {
-                Text("工作空间")
-                if !isExpanded { Text(verbatim: activeSpace.title) }
-            }
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(DS.Surface.inkSecondary)
-            .frame(minHeight: DS.TouchTarget.minimum)
-            .accessibilityIdentifier("pad.space.disclosure")
-        }
     }
 }

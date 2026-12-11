@@ -13,6 +13,12 @@ enum LabMode: String, Identifiable, CaseIterable {
         case .local: String(localized: "本机摘要与改写")
         }
     }
+    var symbol: String {
+        switch self {
+        case .extract: "tablecells"
+        case .local: "text.redaction"
+        }
+    }
 }
 
 struct ModelWorkshop: View {

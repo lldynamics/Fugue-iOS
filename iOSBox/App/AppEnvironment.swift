@@ -70,7 +70,8 @@ final class AppEnvironment {
         self.sessionStore = resolvedSessions
         self.chat = chat ?? ChatRuntime(
             sessionStore: resolvedSessions,
-            searchIndexer: search.indexer
+            searchIndexer: search.indexer,
+            allowsLegacyRoundtableExecution: false
         )
         self.lockController = lockController
         self.friendMemory = friendMemory

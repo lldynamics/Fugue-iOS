@@ -20,6 +20,7 @@ final class ContinueLearningFlowTests: XCTestCase {
         let exercise = app.staticTexts["study.exercise"]
         XCTAssertTrue(home.waitForExistence(timeout: 10))
         home.tap()
+        tapCurrentGoal(in: app)
         XCTAssertTrue(generate.waitForExistence(timeout: 5))
         XCTAssertFalse(generate.isEnabled)
         field("study.goal").tap()
@@ -54,6 +55,7 @@ final class ContinueLearningFlowTests: XCTestCase {
         app.launch()
         XCTAssertTrue(home.waitForExistence(timeout: 10))
         home.tap()
+        tapCurrentGoal(in: app)
         XCTAssertTrue(exercise.waitForExistence(timeout: 6))
         XCTAssertEqual(exercise.label, edited)
     }
@@ -77,6 +79,7 @@ final class ContinueLearningFlowTests: XCTestCase {
         let home = app.buttons["study.home"].firstMatch
         XCTAssertTrue(home.isHittable, app.debugDescription)
         home.tap()
+        tapCurrentGoal(in: app)
         XCTAssertTrue(app.buttons["study.save"].waitForExistence(timeout: 5))
     }
 
@@ -96,6 +99,7 @@ final class ContinueLearningFlowTests: XCTestCase {
         }
         XCTAssertTrue(home.waitForExistence(timeout: 10), app.debugDescription)
         home.tap()
+        tapCurrentGoal(in: app)
         XCTAssertTrue(save.waitForExistence(timeout: 5))
         XCTAssertFalse(save.isEnabled)
         let goal = "Explain opportunity cost"
@@ -126,8 +130,58 @@ final class ContinueLearningFlowTests: XCTestCase {
         XCTAssertTrue(restoredHome.waitForExistence(timeout: 10), app.debugDescription)
         if UIDevice.current.userInterfaceIdiom == .phone { XCTAssertFalse(app.buttons["inbox.resume"].exists) }
         restoredHome.tap()
+        tapCurrentGoal(in: app)
         XCTAssertTrue(exercise.waitForExistence(timeout: 6))
         XCTAssertEqual(exercise.label, question)
         XCTAssertEqual(composer.value as? String, attempt)
+    }
+
+    func testSharedLearningHomeKeepsEnglishLessonAndGeneralGoalIndependent() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-ui-test-workspaces", "-ui-test-learning-journal", "-ui-test-sample-lesson",
+                               "-ui-test-unfinished-lesson", "-iosbox.pref.moduleEnglishCoachEnabled", "YES",
+                               "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        let home = app.buttons["study.home"].firstMatch
+        XCTAssertTrue(home.waitForExistence(timeout: 10), app.debugDescription)
+        home.tap()
+        let english = app.buttons["study.hub.english"]
+        XCTAssertTrue(english.waitForExistence(timeout: 5))
+        XCTAssertTrue(english.label.contains("Bookshop conversation"), english.label)
+        english.tap()
+        XCTAssertTrue(app.staticTexts["Bookshop conversation"].waitForExistence(timeout: 5))
+        app.navigationBars.buttons["完成"].firstMatch.tap()
+
+        home.tap()
+        tapCurrentGoal(in: app)
+        let goal = app.descendants(matching: .any)["study.goal"].firstMatch
+        XCTAssertTrue(goal.waitForExistence(timeout: 5))
+        goal.tap()
+        goal.typeText("Recall the next circuit inspection step")
+        let question = app.descendants(matching: .any)["study.nextQuestion"].firstMatch
+        question.tap()
+        question.typeText("What should the crew verify first?")
+        app.buttons["study.save"].tap()
+        let exercise = app.staticTexts["study.exercise"].firstMatch
+        XCTAssertTrue(exercise.waitForExistence(timeout: 6))
+        XCTAssertEqual(exercise.label, "What should the crew verify first?")
+
+        let back = app.buttons["BackButton"].firstMatch
+        (back.isHittable ? back : app.navigationBars.buttons.element(boundBy: 0)).tap()
+        XCTAssertTrue(home.waitForExistence(timeout: 6))
+        home.tap()
+        XCTAssertTrue(english.waitForExistence(timeout: 5))
+        XCTAssertTrue(english.label.contains("Bookshop conversation"), english.label)
+        tapCurrentGoal(in: app)
+        XCTAssertTrue(exercise.waitForExistence(timeout: 6))
+        XCTAssertEqual(exercise.label, "What should the crew verify first?")
+    }
+
+    private func tapCurrentGoal(in app: XCUIApplication) {
+        let goal = app.buttons["study.hub.goal"].firstMatch
+        XCTAssertTrue(goal.waitForExistence(timeout: 5), app.debugDescription)
+        goal.tap()
     }
 }

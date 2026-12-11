@@ -56,6 +56,21 @@ struct PhoneInboxLayoutMetrics: Equatable {
     }
 }
 
+/// One date style for every conversation list: 今天 / 昨天 / weekday / month-day / full date.
+/// Avoids live-ticking relative times ("9 秒") that pull attention in long lists.
+enum ConversationDateLabel {
+    static func text(for date: Date, calendar: Calendar = .current, now: Date = .now) -> Text {
+        if calendar.isDateInToday(date) { return Text("今天") }
+        if calendar.isDateInYesterday(date) { return Text("昨天") }
+        if let lastWeek = calendar.date(byAdding: .day, value: -7, to: calendar.startOfDay(for: now)),
+           date > lastWeek, date < now {
+            return Text(date, format: .dateTime.weekday(.abbreviated))
+        }
+        if calendar.isDate(date, equalTo: now, toGranularity: .year) { return Text(date, format: .dateTime.month().day()) }
+        return Text(date, style: .date)
+    }
+}
+
 struct PhoneInboxView<Preview: View>: View {
     let conversations: [Conversation]
     let theme: DS.AccentTheme
@@ -73,19 +88,17 @@ struct PhoneInboxView<Preview: View>: View {
     @State private var layout = PhoneInboxLayoutMetrics.resolve(containerSize: .zero)
     private let drafts = ChatDraftStore.shared
 
-    private func latestDraft(excluding studyID: UUID?) -> Conversation? {
-        let dates = drafts.draftDates
-        guard !dates.isEmpty else { return nil }
-        return conversations.lazy.filter { $0.id != studyID && dates[$0.id] != nil }
-            .max { dates[$0.id, default: .distantPast] < dates[$1.id, default: .distantPast] }
-    }
-
     var body: some View {
         let studyID = studyEntry.conversation?.id
-        let draft = latestDraft(excluding: studyID)
-        let otherChats = conversations.lazy.filter { $0.id != draft?.id && $0.id != studyID }
-        let activeRecent = Array(otherChats.filter { $0.messageCount > 0 }.prefix(3))
-        let recent = activeRecent.isEmpty ? Array(otherChats.prefix(3)) : activeRecent
+        let resume = ConversationHomeResume.resolve(
+            from: conversations, excluding: studyID, draftDates: drafts.draftDates
+        )
+        let featuredIDs = resume.featuredIDs
+        let otherChats = conversations.lazy.filter { !featuredIDs.contains($0.id) && $0.id != studyID && !$0.isDeleted }
+        // Fill the space above the compose bar instead of stopping at three rows.
+        let recentLimit = layout.isCompactHeight ? 3 : (layout.usesTwoColumns ? 8 : 5)
+        let activeRecent = Array(otherChats.filter { $0.messageCount > 0 }.prefix(recentLimit))
+        let recent = activeRecent.isEmpty ? Array(otherChats.prefix(recentLimit)) : activeRecent
         let sectionSpacing = layout.isCompactHeight ? DS.Spacing.lg : DS.Spacing.xxl
         let rowPadding = (layout.isCompactHeight || layout.usesTwoColumns) ? DS.Spacing.md : DS.Spacing.lg
 
@@ -93,7 +106,7 @@ struct PhoneInboxView<Preview: View>: View {
             if conversations.isEmpty {
                 VStack(spacing: 0) {
                     searchButton.padding(.horizontal, DS.Spacing.xl)
-                    studyEntry.padding(.horizontal, DS.Spacing.xl).padding(.top, DS.Spacing.sm)
+                    studyEntry.homeEntryCard().padding(.horizontal, DS.Spacing.xl).padding(.top, DS.Spacing.sm)
                     emptyState
                 }
                 .frame(maxWidth: 720)
@@ -109,10 +122,7 @@ struct PhoneInboxView<Preview: View>: View {
                         ScrollView {
                             VStack(alignment: .leading, spacing: sectionSpacing) {
                                 searchButton
-                                studyEntry
-                                if let draft, let summary = drafts.previews[draft.id]?.summary {
-                                    draftButton(summary: summary) { resumeDraft(draft) }
-                                }
+                                entryCards(resume)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.top, DS.Spacing.sm)
@@ -143,10 +153,7 @@ struct PhoneInboxView<Preview: View>: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: sectionSpacing) {
                         searchButton
-                        studyEntry
-                        if let draft, let summary = drafts.previews[draft.id]?.summary {
-                            draftButton(summary: summary) { resumeDraft(draft) }
-                        }
+                        entryCards(resume)
                         recentSection(recent: recent, rowPadding: rowPadding)
                     }
                     .frame(maxWidth: 720, alignment: .leading)
@@ -251,24 +258,31 @@ struct PhoneInboxView<Preview: View>: View {
         .frame(maxHeight: .infinity)
     }
 
-    private func draftButton(summary: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: DS.Spacing.sm) {
-                Text("待续草稿").font(.subheadline.weight(.medium)).foregroundStyle(DS.Surface.inkSecondary)
-                Text(verbatim: summary).font(.custom("STSongti-SC-Regular", size: 22, relativeTo: .title3))
-                    .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
-                HStack(spacing: DS.Spacing.sm) {
-                    Text("接着写")
-                    Image(systemName: "arrow.right").accessibilityHidden(true)
-                }
-                .font(.headline).foregroundStyle(theme.readableText)
-            }
-            .padding(.leading, DS.Spacing.lg)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(alignment: .leading) { Rectangle().fill(theme.tintColor).frame(width: 2) }
-            .contentShape(Rectangle())
+    private func entryCards(_ resume: ConversationHomeResume) -> some View {
+        VStack(alignment: .leading, spacing: DS.Spacing.sm) {
+            resumeCards(resume)
+            studyEntry.homeEntryCard()
         }
-        .accessibilityIdentifier("inbox.resume")
+    }
+
+    @ViewBuilder
+    private func resumeCards(_ resume: ConversationHomeResume) -> some View {
+        if let recent = resume.recentConversation {
+            ConversationHomeResumeButton(
+                conversation: recent, kind: .recent(hasDraft: resume.recentHasDraft),
+                summary: drafts.previews[recent.id]?.summary, theme: theme
+            ) {
+                if resume.recentHasDraft { resumeDraft(recent) }
+                else { openConversation(recent) }
+            }
+            .accessibilityIdentifier("inbox.resumeRecent")
+        }
+        if let draft = resume.standaloneDraft {
+            ConversationHomeResumeButton(
+                conversation: draft, kind: .draft, summary: drafts.previews[draft.id]?.summary, theme: theme
+            ) { resumeDraft(draft) }
+            .accessibilityIdentifier("inbox.resume")
+        }
     }
 
     private func recentRow(_ chat: Conversation, verticalPadding: CGFloat) -> some View {
@@ -294,14 +308,7 @@ struct PhoneInboxView<Preview: View>: View {
     }
 
     private func dateLabel(_ date: Date) -> Text {
-        if calendar.isDateInToday(date) { return Text("今天") }
-        if calendar.isDateInYesterday(date) { return Text("昨天") }
-        if let lastWeek = calendar.date(byAdding: .day, value: -7, to: calendar.startOfDay(for: .now)),
-           date > lastWeek, date < .now {
-            return Text(date, format: .dateTime.weekday(.abbreviated))
-        }
-        if calendar.isDate(date, equalTo: .now, toGranularity: .year) { return Text(date, format: .dateTime.month().day()) }
-        return Text(date, style: .date)
+        ConversationDateLabel.text(for: date, calendar: calendar)
     }
 
     private func composeBar(horizontalPadding: CGFloat) -> some View {
@@ -316,11 +323,15 @@ struct PhoneInboxView<Preview: View>: View {
             .accessibilityIdentifier("inbox.attach")
             Rectangle().fill(DS.Surface.strongBorder).frame(width: 1, height: 20).accessibilityHidden(true)
             Button { compose(.writing) } label: {
-                Text("写个新问题…").foregroundStyle(DS.Surface.inkSecondary)
+                Text("开始对话")
+                    .font(.headline)
+                    .foregroundStyle(theme.solidForeground)
                     .padding(.horizontal, DS.Spacing.md)
-                    .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
+                    .background(theme.solidFill, in: Capsule())
                     .contentShape(Rectangle())
             }
+            .accessibilityHint("写个新问题…")
             .accessibilityIdentifier("inbox.newQuestion")
             .keyboardShortcut("n", modifiers: .command)
         }
@@ -328,6 +339,7 @@ struct PhoneInboxView<Preview: View>: View {
         .background(DS.Surface.card, in: Capsule())
         .overlay { Capsule().strokeBorder(DS.Surface.strongBorder).allowsHitTesting(false) }
         .padding(.horizontal, horizontalPadding)
-        .padding(.vertical, DS.Spacing.sm)
+        .padding(.top, DS.Spacing.xs)
+        .padding(.bottom, DS.Spacing.xxs)
     }
 }

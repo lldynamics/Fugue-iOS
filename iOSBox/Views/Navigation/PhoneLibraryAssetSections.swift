@@ -3,7 +3,6 @@ import SwiftUI
 struct PhoneLibraryKnowledgeGridSection: View {
     let readingAnnotationsCount: Int
     let bookmarksCount: Int
-    let enabledMemoryCount: Int
     let booksCount: Int
     let theme: DS.AccentTheme
     let onOpenNotes: () -> Void
@@ -24,11 +23,10 @@ struct PhoneLibraryKnowledgeGridSection: View {
                 .accessibilityAddTraits(.isHeader)
 
             LazyVGrid(columns: columns, spacing: DS.Spacing.sm) {
-                statButtonTile(title: "阅读笔记", count: readingAnnotationsCount, symbol: "book.and.pencil", id: "library.tile.notes", action: onOpenNotes)
-                statButtonTile(title: "跨会话收藏", count: bookmarksCount, symbol: "bookmark", id: "library.tile.bookmarks", action: onOpenBookmarks)
-                statLinkTile(title: "个人记忆", count: enabledMemoryCount, symbol: "brain.head.profile", id: "library.tile.memory") {
-                    PersonalMemoryView()
-                }
+                statButtonTile(title: "阅读笔记", count: readingAnnotationsCount, symbol: "book.pages", id: "library.tile.notes",
+                               emptyHint: "阅读时选中段落即可保存", action: onOpenNotes)
+                statButtonTile(title: "跨会话收藏", count: bookmarksCount, symbol: "bookmark", id: "library.tile.bookmarks",
+                               emptyHint: "在回复的「更多」里收藏", action: onOpenBookmarks)
                 statLinkTile(title: "语义检索", count: booksCount, symbol: "sparkle.magnifyingglass", id: "library.tile.semantic") {
                     SemanticShelfView()
                 }
@@ -36,9 +34,10 @@ struct PhoneLibraryKnowledgeGridSection: View {
         }
     }
 
-    private func statButtonTile(title: LocalizedStringKey, count: Int, symbol: String, id: String, action: @escaping () -> Void) -> some View {
+    private func statButtonTile(title: LocalizedStringKey, count: Int, symbol: String, id: String,
+                                emptyHint: LocalizedStringKey? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            statTileContent(title: title, count: count, symbol: symbol)
+            statTileContent(title: title, count: count, symbol: symbol, emptyHint: emptyHint)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(id)
@@ -49,136 +48,45 @@ struct PhoneLibraryKnowledgeGridSection: View {
         count: Int,
         symbol: String,
         id: String,
+        emptyHint: LocalizedStringKey? = nil,
         @ViewBuilder destination: () -> Destination
     ) -> some View {
         NavigationLink(destination: destination) {
-            statTileContent(title: title, count: count, symbol: symbol)
+            statTileContent(title: title, count: count, symbol: symbol, emptyHint: emptyHint)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(id)
     }
 
-    private func statTileContent(title: LocalizedStringKey, count: Int, symbol: String) -> some View {
-        VStack(alignment: .leading, spacing: DS.Spacing.sm) {
+    /// A zero count shows a one-line hint instead of a large "0", so empty tiles invite action.
+    private func statTileContent(title: LocalizedStringKey, count: Int, symbol: String, emptyHint: LocalizedStringKey? = nil) -> some View {
+        let showsHint = count == 0 && emptyHint != nil
+        return VStack(alignment: .leading, spacing: DS.Spacing.sm) {
             HStack(alignment: .center) {
                 DSIconTile(systemImage: symbol, tint: theme.readableText, size: 32, cornerRadius: DS.Radius.xs)
                 Spacer()
-                Text(verbatim: "\(count)")
-                    .font(.title3.monospacedDigit().weight(.bold))
-                    .foregroundStyle(.primary)
+                if !showsHint {
+                    Text(verbatim: "\(count)")
+                        .font(.title3.monospacedDigit().weight(.bold))
+                        .foregroundStyle(.primary)
+                }
             }
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                if showsHint, let emptyHint {
+                    Text(emptyHint)
+                        .font(.caption)
+                        .foregroundStyle(DS.Surface.inkSecondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
         .frame(maxWidth: .infinity, minHeight: 84, alignment: .leading)
         .dsCard(cornerRadius: DS.Radius.lg, fill: DS.Surface.card, padding: DS.Spacing.md)
-        .contentShape(Rectangle())
-    }
-}
-
-struct PhoneLibraryAssistantsToolsSection: View {
-    let presetsCount: Int
-    let friendCount: Int
-    let roundtableCount: Int
-    let dueCoachCount: Int
-    let preferences: AppPreferences
-    let theme: DS.AccentTheme
-    let onOpenSection: (AssistantListView.WorkshopSection) -> Void
-    let onOpenCoachHub: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: DS.Spacing.sm) {
-            HStack(alignment: .center) {
-                Text("助手与学习")
-                    .font(.headline)
-                    .foregroundStyle(.primary)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                OptionalModuleControls(compact: true)
-            }
-
-            VStack(spacing: 0) {
-                shortcutRow(.presets, title: "助手预设", countText: "\(presetsCount)", symbol: "sparkles")
-
-                if preferences.showsBookFriends {
-                    sectionRowDivider
-                    shortcutRow(.friends, title: "好友", countText: friendCount > 0 ? "\(friendCount)" : nil, symbol: "person.2")
-                }
-
-                if preferences.showsGroupChat {
-                    sectionRowDivider
-                    shortcutRow(.roundtables, title: "圆桌沙龙", countText: "\(roundtableCount)", symbol: "person.3")
-                }
-
-                if preferences.showsEnglishCoach {
-                    sectionRowDivider
-                    Button(action: onOpenCoachHub) {
-                        groupedRowContent(
-                            title: String(localized: "语习私教"),
-                            countText: dueCoachCount > 0 ? "\(dueCoachCount)" : nil,
-                            symbol: "waveform.and.mic"
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("workspace.workshop.study")
-                }
-            }
-            .background(DS.Surface.card, in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
-                    .strokeBorder(DS.Surface.hairline, lineWidth: 1)
-            )
-        }
-    }
-
-    private var sectionRowDivider: some View {
-        Divider().overlay(DS.Surface.hairline).padding(.leading, 48)
-    }
-
-    private func shortcutRow(
-        _ section: AssistantListView.WorkshopSection,
-        title: String.LocalizationValue,
-        countText: String?,
-        symbol: String
-    ) -> some View {
-        Button {
-            onOpenSection(section)
-        } label: {
-            groupedRowContent(title: String(localized: title), countText: countText, symbol: symbol)
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("workspace.workshop.\(section.id)")
-    }
-
-    private func groupedRowContent(title: String, countText: String?, symbol: String) -> some View {
-        HStack(spacing: DS.Spacing.md) {
-            Image(systemName: symbol)
-                .font(.body.weight(.medium))
-                .foregroundStyle(theme.readableText)
-                .frame(width: 24)
-                .accessibilityHidden(true)
-
-            Text(verbatim: title)
-                .font(.body.weight(.medium))
-                .foregroundStyle(.primary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            if let countText, !countText.isEmpty {
-                Text(verbatim: countText)
-                    .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(DS.Surface.inkSecondary)
-            }
-
-            Image(systemName: "chevron.right")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(DS.Surface.inkSecondary)
-                .accessibilityHidden(true)
-        }
-        .padding(.horizontal, DS.Spacing.md)
-        .padding(.vertical, DS.Spacing.xs)
-        .frame(minHeight: DS.TouchTarget.minimum)
         .contentShape(Rectangle())
     }
 }

@@ -45,6 +45,8 @@ private struct RequestLedgerRecordsProvider<Content: View>: View {
 
 struct RequestLedgerView: View {
     var onClose: (() -> Void)? = nil
+    var benchmarkOnly = false
+    var benchmarkWorkspace: SettingsWorkspaceController? = nil
 
     private struct PricingTarget: Identifiable {
         let provider: ProviderConfig
@@ -245,49 +247,48 @@ struct RequestLedgerView: View {
                     }
                 }
 
-                Section {
-                    let speedSummary = overallMedianTPS(in: modelRows)
-                    let speedText = speedSummary.map { "\($0.tps.formatted(.number.precision(.fractionLength(1)))) tok/s" } ?? "—"
-                    let speedDetail = speedSummary.map { String(localized: "\($0.count) 样本") }
-                    let kpiColumnCount: Int = {
-                        if dynamicTypeSize.isAccessibilitySize { return 1 }
-                        if horizontalSizeClass == .regular && !rows.isEmpty { return 4 }
-                        return 2
-                    }()
+                if !benchmarkOnly {
+                    Section {
+                        let kpiColumnCount: Int = {
+                            if dynamicTypeSize.isAccessibilitySize { return 1 }
+                            if horizontalSizeClass == .regular && !rows.isEmpty { return 3 }
+                            return 2
+                        }()
 
-                    LazyVGrid(
-                        columns: Array(
-                            repeating: GridItem(.flexible(), spacing: DS.Spacing.sm, alignment: .top),
-                            count: kpiColumnCount
-                        ),
-                        spacing: DS.Spacing.sm
-                    ) {
-                        DSMetricTile(
-                            title: String(localized: "预估费用"),
-                            value: RequestLedger.costOverviewText(totals: totals, modelRecords: modelRows, requestCount: rows.count),
-                            detail: additionalCostDetail(totals: totals, savings: savings, unpricedCount: unpricedCount)
-                        )
-                        DSMetricTile(
-                            title: String(localized: "请求次数"), value: "\(rows.count)",
-                            detail: String(localized: "完整 \(usage.succeeded)")
-                        )
-                        if !rows.isEmpty {
-                            DSMetricTile(title: String(localized: "中位速率"), value: speedText,
-                                         detail: speedDetail, valueTint: theme.readableText)
-                            DSMetricTile(title: String(localized: "已知 Token"),
-                                         value: compactTokenText(LLMUsage.saturatedSum(usage.prompt, usage.completion)),
-                                         detail: usage.cached > 0 ? String(localized: "缓存命中 \(compactTokenText(usage.cached))") : nil)
+                        LazyVGrid(
+                            columns: Array(
+                                repeating: GridItem(.flexible(), spacing: DS.Spacing.sm, alignment: .top),
+                                count: kpiColumnCount
+                            ),
+                            spacing: DS.Spacing.sm
+                        ) {
+                            DSMetricTile(
+                                title: String(localized: "预估费用"),
+                                value: RequestLedger.costOverviewText(totals: totals, modelRecords: modelRows, requestCount: rows.count, compact: true),
+                                detail: additionalCostDetail(totals: totals, savings: savings, unpricedCount: unpricedCount)
+                            )
+                            DSMetricTile(
+                                title: String(localized: "请求次数"), value: "\(rows.count)",
+                                detail: String(localized: "完整 \(usage.succeeded)")
+                            )
+                            if !rows.isEmpty {
+                                DSMetricTile(title: String(localized: "已知 Token"),
+                                             value: compactTokenText(LLMUsage.saturatedSum(usage.prompt, usage.completion)),
+                                             detail: usage.cached > 0 ? String(localized: "缓存命中 \(compactTokenText(usage.cached))") : nil)
+                            }
+                        }
+                        // Zero horizontal inset so tiles line up with the grouped cards above and below.
+                        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                        .listRowBackground(Color.clear)
+                        if rows.isEmpty {
+                            Text(emptyMessage).foregroundStyle(.primary)
+                                .accessibilityIdentifier("usage.empty")
                         }
                     }
-                    .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
-                    .listRowBackground(Color.clear)
-                    if rows.isEmpty {
-                        Text(emptyMessage).foregroundStyle(.primary)
-                            .accessibilityIdentifier("usage.empty")
-                    }
+                    .listSectionSpacing(DS.Spacing.md)
                 }
 
-                if budgetEval.level != .unconfigured {
+                if !benchmarkOnly && budgetEval.level != .unconfigured {
                     let otherCurrencies = RequestLedger.sortedCurrencies(monthSpentByCurrency)
                         .filter { $0.caseInsensitiveCompare(budgetEval.currency) != .orderedSame && (monthSpentByCurrency[$0] ?? 0) > 0 }
                     let ratio = min(1.0, max(0.0, budgetEval.limit > 0 ? budgetEval.spent / budgetEval.limit : 0))
@@ -332,7 +333,7 @@ struct RequestLedgerView: View {
                 }
 
                 filterSection(records: records)
-                if !rows.isEmpty {
+                if !benchmarkOnly && !rows.isEmpty {
                     Section("Token 与费用明细") {
                         let buckets = RequestLedger.trendBuckets(rows, period: period)
                         if buckets.count >= 2 {
@@ -417,7 +418,20 @@ struct RequestLedgerView: View {
                 let groups = RequestLedger.groups(modelRows)
                 let rankedSpeedGroups = Array(groups.filter { $0.medianTPS != nil }.prefix(6))
 
-                if !groups.isEmpty {
+                if benchmarkOnly {
+                    let speedSummary = overallMedianTPS(in: modelRows)
+                    if let speedSummary {
+                        Section {
+                            DSMetricTile(title: String(localized: "中位速率"),
+                                         value: "\(speedSummary.tps.formatted(.number.precision(.fractionLength(1)))) tok/s",
+                                         detail: String(localized: "\(speedSummary.count) 样本"))
+                        }
+                    } else if groups.isEmpty {
+                        Section { Text(emptyMessage).foregroundStyle(.secondary) }
+                    }
+                }
+
+                if benchmarkOnly && !groups.isEmpty {
                     Section {
                         if rankedSpeedGroups.count >= 2 {
                             VStack(alignment: .leading, spacing: 6) {
@@ -431,6 +445,14 @@ struct RequestLedgerView: View {
                                     )
                                     .foregroundStyle(theme.tintColor.gradient)
                                     .cornerRadius(4)
+                                    // Model names sit above each bar instead of in a y-axis column,
+                                    // so long "model (provider)" labels never overlap the bars.
+                                    .annotation(position: .top, alignment: .leading, spacing: 2) {
+                                        Text(verbatim: item.modelName)
+                                            .font(.caption2)
+                                            .foregroundStyle(DS.Surface.inkSecondary)
+                                            .lineLimit(1)
+                                    }
                                     .annotation(position: .trailing) {
                                         if let tps = item.medianTPS {
                                             Text("\(tps.formatted(.number.precision(.fractionLength(1))))")
@@ -439,7 +461,8 @@ struct RequestLedgerView: View {
                                         }
                                     }
                                 }
-                                .frame(height: CGFloat(max(horizontalSizeClass == .regular ? 165 : 90, rankedSpeedGroups.count * (horizontalSizeClass == .regular ? 38 : 34))))
+                                .chartYAxis(.hidden)
+                                .frame(height: CGFloat(max(horizontalSizeClass == .regular ? 165 : 110, rankedSpeedGroups.count * (horizontalSizeClass == .regular ? 46 : 44))))
                             }
                             .padding(.vertical, DS.Spacing.xxs)
                         }
@@ -469,7 +492,7 @@ struct RequestLedgerView: View {
                     }
                 }
 
-                if !rows.isEmpty {
+                if !benchmarkOnly && !rows.isEmpty {
                     Section("请求明细") {
                         ForEach(Array(rows.prefix(visibleLimit))) { record in
                             let rowPricingTarget = isUnpricedCompletedModelRecord(record)
@@ -528,7 +551,7 @@ struct RequestLedgerView: View {
             .frame(maxWidth: horizontalSizeClass == .regular ? 960 : .infinity)
             .frame(maxWidth: .infinity)
             .background(DS.Surface.grouped.ignoresSafeArea())
-            .navigationTitle("用量与测速")
+            .navigationTitle(benchmarkOnly ? String(localized: "模型测速", table: "AdvancedSettings") : String(localized: "用量与费用账本"))
             .toolbar {
                 if let onClose {
                     ToolbarItem(placement: .cancellationAction) {
@@ -536,9 +559,27 @@ struct RequestLedgerView: View {
                             .tint(.primary)
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(action: openBudgetEditor) { Label("月度预算", systemImage: "gauge.with.dots.needle.50percent") }
-                        .accessibilityIdentifier("usage.budget")
+                if benchmarkOnly {
+                    if let benchmarkWorkspace, providers.contains(where: \.isReadyForChat) {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button {
+                                Task { await benchmarkWorkspace.probeAllReadyProviders(providers) }
+                            } label: {
+                                if benchmarkWorkspace.isBatchProbing {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Label("一键测速", systemImage: "bolt.horizontal.circle")
+                                }
+                            }
+                            .disabled(benchmarkWorkspace.isBatchProbing)
+                            .accessibilityIdentifier("settings.modelBenchmark.probeAll")
+                        }
+                    }
+                } else {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button(action: openBudgetEditor) { Label("月度预算", systemImage: "gauge.with.dots.needle.50percent") }
+                            .accessibilityIdentifier("usage.budget")
+                    }
                 }
             }
             .onChange(of: referenceDate) { _, _ in resetListingPagination() }

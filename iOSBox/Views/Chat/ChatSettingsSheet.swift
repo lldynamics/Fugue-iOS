@@ -3,7 +3,6 @@ import SwiftData
 
 struct ChatSettingsSheet: View {
     @Bindable var conversation: Conversation
-    @Query(sort: \AssistantPreset.sortOrder) private var presets: [AssistantPreset]
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     @State private var preferences = AppPreferences.shared
@@ -12,41 +11,6 @@ struct ChatSettingsSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                if !presets.isEmpty && !conversation.isGroupMode {
-                    Section("一键套用助手角色") {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                ForEach(presets) { preset in
-                                    let active = conversation.assistantID == preset.id
-                                    Button {
-                                        conversation.applyPreset(preset)
-                                    } label: {
-                                        HStack(spacing: 5) {
-                                            Text(preset.iconEmoji)
-                                            Text(preset.name)
-                                                .font(.caption.weight(.medium))
-                                        }
-                                        .padding(.horizontal, 11)
-                                        .padding(.vertical, 7)
-                                        .background(
-                                            active ? preferences.accentTheme.softFill : DS.Surface.subtle,
-                                            in: Capsule()
-                                        )
-                                        .overlay(
-                                            Capsule().strokeBorder(
-                                                active ? preferences.accentTheme.tintColor : DS.Surface.hairline,
-                                                lineWidth: 1
-                                            )
-                                        )
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            .padding(.vertical, 4)
-                        }
-                    }
-                }
-
                 Section {
                     TextField("输入系统提示词（System Prompt）…", text: $conversation.systemPrompt, axis: .vertical)
                         .lineLimit(3...10)

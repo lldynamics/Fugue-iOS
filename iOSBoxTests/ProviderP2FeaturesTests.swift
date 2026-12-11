@@ -149,7 +149,7 @@ final class ProviderP2FeaturesTests: XCTestCase {
         prefs.defaultTargetID = t1.id
         prefs.defaultFallbackTargetID = t2.id
 
-        let chat = prefs.newChat(providers: [p1, p2], presets: [])
+        let chat = prefs.newChat(providers: [p1, p2])
         XCTAssertEqual(chat.primaryTarget?.id, t1.id)
         XCTAssertTrue(chat.assistanceSettings.fallbackEnabled)
         XCTAssertEqual(chat.assistanceSettings.fallbackTargets.map(\.id), [t2.id])

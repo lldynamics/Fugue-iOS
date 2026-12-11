@@ -2,6 +2,7 @@ import SwiftData
 import SwiftUI
 
 struct BookFriendsDirectorySection: View {
+    @Environment(\.friendChatRoute) private var openFriendConversation
     let conversations: [Conversation]
     let books: [BookVolume]
     let allowsGroupInvitations: Bool
@@ -26,9 +27,9 @@ struct BookFriendsDirectorySection: View {
             let book = books.first { $0.id == friend.bookID }
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Button { SystemEntryRouter.shared.conversationID = chat.id } label: {
+                    Button { openFriendConversation(chat) } label: {
                         HStack {
-                            DSIconTile(systemImage: "book.pages", tint: theme.readableText, size: 38)
+                            DSIconTile(systemImage: "book.pages", tint: theme.readableText, size: 38, cornerRadius: 19)
                             VStack(alignment: .leading) {
                                 Text(verbatim: friend.name).font(.headline)
                                 Text("来自《\(friend.bookTitle)》 · \(friend.progressLabel(in: book))")
@@ -44,7 +45,7 @@ struct BookFriendsDirectorySection: View {
                         Menu {
                             ForEach(history.chats) { thread in
                                 if let scope = thread.activeBookFriend {
-                                    Button { SystemEntryRouter.shared.conversationID = thread.id } label: {
+                                    Button { openFriendConversation(thread) } label: {
                                         Text(verbatim: "\(scope.progressLabel(in: book)) · \(thread.updatedAt.formatted(date: .abbreviated, time: .shortened))")
                                     }
                                 }
@@ -55,11 +56,8 @@ struct BookFriendsDirectorySection: View {
                 }
                 let subject = FriendMemorySubject.bookFriend(friend)
                 let activeCount = memoryStore.activeVisibleEntryCount(for: subject)
-                let layout = dynamicTypeSize.isAccessibilitySize
-                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-                    : AnyLayout(HStackLayout(spacing: 8))
-                layout {
-                    Button { SystemEntryRouter.shared.conversationID = chat.id } label: {
+                FriendActionRow {
+                    Button { openFriendConversation(chat) } label: {
                         FriendActionLabel(title: "私聊", icon: "bubble.left")
                     }
                     .buttonStyle(.plain)
@@ -89,9 +87,9 @@ struct PhoneFriendsView: View {
     @Query(sort: \Conversation.updatedAt, order: .reverse) private var conversations: [Conversation]
     @Query(sort: \BookVolume.importedAt, order: .reverse) private var books: [BookVolume]
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
-    @Query(sort: \AssistantPreset.sortOrder) private var presets: [AssistantPreset]
 
     @State private var preferences = AppPreferences.shared
+    @State private var module: FriendsModule?
     @State private var searchText = ""
     @State private var showBookFriends = false
     @State private var preselectedBookID: UUID?
@@ -99,7 +97,8 @@ struct PhoneFriendsView: View {
     @State private var invitedProfile: GroupMember?
     @State private var inviting: Conversation?
     @State private var activeMemorySubject: FriendMemorySubject?
-    @State private var createdChatID: UUID?
+    @Environment(\.friendChatRoute) private var openFriendConversation
+    @State private var createdChat: Conversation?
     @State private var listWidth: CGFloat = 0
 
     private var wideContentMargin: CGFloat? {
@@ -113,30 +112,36 @@ struct PhoneFriendsView: View {
 
     var body: some View {
         List {
-            LinkedChatFriendsSection(conversations: conversations, matching: searchText) { id in
-                SystemEntryRouter.shared.conversationID = id
+            if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                FriendsModulesSection(destination: $module)
+                if preferences.showsBookFriends && EmptyFriendsView.isNeeded(profiles: profiles, conversations: conversations, showsGroupChat: preferences.showsGroupChat) {
+                    EmptyFriendsView().listRowBackground(Color.clear)
+                }
             }
+            if preferences.showsBookFriends {
+                LinkedChatFriendsSection(conversations: conversations, matching: searchText, onOpen: openFriendConversation.callAsFunction)
 
-            PersonaDirectorySection(
-                profiles: profiles,
-                invite: { invitedProfile = $0 },
-                allowsGroupInvitations: preferences.showsGroupChat,
-                searchQuery: searchText,
-                onOpenMemory: { activeMemorySubject = $0 }
-            )
+                PersonaDirectorySection(
+                    profiles: profiles,
+                    invite: { invitedProfile = $0 },
+                    allowsGroupInvitations: preferences.showsGroupChat,
+                    searchQuery: searchText,
+                    onOpenMemory: { activeMemorySubject = $0 }
+                )
 
-            BookFriendsDirectorySection(
-                conversations: conversations,
-                books: books,
-                allowsGroupInvitations: preferences.showsGroupChat,
-                searchQuery: searchText,
-                onInviteBookFriend: { inviting = $0 },
-                onOpenMemory: { activeMemorySubject = $0 }
-            )
+                BookFriendsDirectorySection(
+                    conversations: conversations,
+                    books: books,
+                    allowsGroupInvitations: preferences.showsGroupChat,
+                    searchQuery: searchText,
+                    onInviteBookFriend: { inviting = $0 },
+                    onOpenMemory: { activeMemorySubject = $0 }
+                )
+            }
 
             if preferences.showsGroupChat {
                 friendDirectorySection("圆桌群聊", items: filteredGroupChats) { group in
-                    Button { SystemEntryRouter.shared.conversationID = group.id } label: {
+                    Button { openFriendConversation(group) } label: {
                         PhoneWorkspaceRow(
                             title: group.title,
                             subtitle: group.groupMembers.map(\.name).joined(separator: " · "),
@@ -147,6 +152,7 @@ struct PhoneFriendsView: View {
                 }
             }
         }
+        .accessibilityIdentifier("friends.chatList")
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .contentMargins(.horizontal, wideContentMargin, for: .scrollContent)
@@ -154,13 +160,13 @@ struct PhoneFriendsView: View {
         .background(DS.Surface.canvas)
         .overlay {
             let trimmedQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-            if EmptyFriendsView.isNeeded(profiles: profiles, conversations: conversations, showsGroupChat: preferences.showsGroupChat) {
-                EmptyFriendsView()
-            } else if !trimmedQuery.isEmpty,
-                      filteredGroupChats.isEmpty,
-                      FriendsDirectoryFilter.linkedChats(conversations, matching: trimmedQuery).isEmpty,
-                      FriendsDirectoryFilter.profiles(profiles, matching: trimmedQuery).isEmpty,
-                      FriendsDirectoryFilter.bookFriends(conversations, books: books, matching: trimmedQuery).isEmpty {
+            if !trimmedQuery.isEmpty,
+               (!preferences.showsGroupChat || filteredGroupChats.isEmpty),
+               (!preferences.showsBookFriends || (
+                   FriendsDirectoryFilter.linkedChats(conversations, matching: trimmedQuery).isEmpty &&
+                   FriendsDirectoryFilter.profiles(profiles, matching: trimmedQuery).isEmpty &&
+                   FriendsDirectoryFilter.bookFriends(conversations, books: books, matching: trimmedQuery).isEmpty
+               )) {
                 ContentUnavailableView.search(text: searchText)
             }
         }
@@ -171,17 +177,20 @@ struct PhoneFriendsView: View {
             prompt: "搜索好友或书名"
         )
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                FriendsAddMenu(
-                    providers: providers,
-                    onCreateBookFriend: {
-                        preselectedBookID = books.first?.id
-                        showBookFriends = true
-                    },
-                    onCreateGroup: preferences.showsGroupChat ? { showGroupSetup = true } : nil
-                )
+            if preferences.showsBookFriends || preferences.showsGroupChat {
+                ToolbarItem(placement: .topBarTrailing) {
+                    FriendsAddMenu(
+                        providers: providers,
+                        onCreateBookFriend: {
+                            preselectedBookID = books.first?.id
+                            showBookFriends = true
+                        },
+                        onCreateGroup: preferences.showsGroupChat ? { showGroupSetup = true } : nil
+                    )
+                }
             }
         }
+        .modifier(FriendsModulePresentation(destination: $module, providers: providers, profiles: profiles, onOpenConversation: openFriendConversation.callAsFunction))
         .friendsSharedSheets(
             showBookFriends: $showBookFriends,
             preselectedBookID: preselectedBookID,
@@ -190,15 +199,14 @@ struct PhoneFriendsView: View {
             invitingBookChat: $inviting,
             showGroupSetup: $showGroupSetup,
             providers: providers,
-            presets: presets,
-            onCreatedChat: { createdChatID = $0.id },
+            onCreatedChat: { createdChat = $0 },
             onDismissCreatedChat: routeCreatedChatIfNeeded
         )
     }
 
     private func routeCreatedChatIfNeeded() {
-        guard let id = createdChatID else { return }
-        createdChatID = nil
-        SystemEntryRouter.shared.conversationID = id
+        guard let chat = createdChat else { return }
+        createdChat = nil
+        openFriendConversation(chat)
     }
 }

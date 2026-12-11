@@ -24,7 +24,7 @@
 
 ### 书架和知识库
 
-在 iPhone 前往「资料库 → 书架」（iPad 为「工作台 → 书架」）导入文档（支持 `TXT / MD / EPUB / PDF / DOCX / XLSX / PPTX`），或在对话中绑定书架资料；可在「设置 → 全文检索与知识库索引」查看或重建本地检索索引。
+在 iPhone 前往「资料库 → 书架」（iPad 也可直接打开「书架」）导入文档（支持 `TXT / MD / EPUB / PDF / DOCX / XLSX / PPTX`），或在对话中绑定书架资料；可在「设置 → 全文检索与知识库索引」查看或重建本地检索索引。
 
 在「设置 → 关于与隐私声明」可以撤回对话发送授权，也可以管理 Spotlight、实时活动和桌面小组件的预览选项。「设置 → 隐私锁与防窥遮罩」可配置设备认证。
 
@@ -66,7 +66,7 @@ If you have a billing question, check the provider and request count in Settings
 
 ### Bookshelf and knowledge search
 
-Import documents (`TXT / MD / EPUB / PDF / DOCX / XLSX / PPTX`) in **Library → Bookshelf** on iPhone (**Workspace → Bookshelf** on iPad) or link bookshelf documents to a chat. You can view or rebuild the local search index in Settings → Full-Text Search & Knowledge Index.
+Import documents (`TXT / MD / EPUB / PDF / DOCX / XLSX / PPTX`) in **Library → Bookshelf** on iPhone (**Library → Bookshelf** on iPad) or link bookshelf documents to a chat. You can view or rebuild the local search index in Settings → Full-Text Search & Knowledge Index.
 
 In Settings → About & Privacy, you can withdraw chat sending permission and manage previews for Spotlight, Live Activities, and Home Screen widgets. Go to Settings → Privacy Lock & Blur Shield to configure device authentication.
 

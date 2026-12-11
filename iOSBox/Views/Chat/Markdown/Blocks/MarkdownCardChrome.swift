@@ -22,18 +22,43 @@ struct MarkdownCopyButton: View {
                 }
             }
         } label: {
-            HStack(spacing: 4) {
-                Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                Text(copied ? String(localized: "已复制") : idleTitle)
-            }
-            .font(.caption2.weight(.medium))
-            .foregroundStyle(copied ? .green : .secondary)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(Color.primary.opacity(0.06), in: Capsule())
+            MarkdownChromeChip(
+                icon: copied ? "checkmark" : "doc.on.doc",
+                title: copied ? String(localized: "已复制") : idleTitle,
+                foreground: copied ? DS.StatusText.success : .secondary
+            )
         }
         .buttonStyle(.plain)
         .hoverEffect(.highlight)
+    }
+}
+
+/// Small capsule used in code/table card headers. Keeps a 44pt hit area and
+/// collapses to icon-only at accessibility text sizes so headers never wrap mid-word.
+struct MarkdownChromeChip: View {
+    let icon: String
+    var title: String? = nil
+    var foreground: Color = .secondary
+    var fill: Color = Color.primary.opacity(0.06)
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        let showsTitle = title != nil && !dynamicTypeSize.isAccessibilitySize
+        HStack(spacing: 4) {
+            Image(systemName: icon)
+            if showsTitle, let title {
+                Text(verbatim: title).lineLimit(1).fixedSize()
+            }
+        }
+        .font(.caption2.weight(.semibold))
+        .foregroundStyle(foreground)
+        .padding(.horizontal, showsTitle ? 8 : 7)
+        .padding(.vertical, 4)
+        .background(fill, in: Capsule())
+        .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: title ?? ""))
     }
 }
 
@@ -50,8 +75,8 @@ struct MarkdownCardHeader: View {
             Spacer()
             MarkdownCopyButton(text: copyText, idleTitle: copyTitle)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
+        .padding(.leading, 12)
+        .padding(.trailing, 4)
         .background(Color.primary.opacity(0.05))
     }
 }

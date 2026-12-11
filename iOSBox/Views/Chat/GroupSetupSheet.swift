@@ -19,7 +19,6 @@ struct GroupSetupSheet: View {
     var invitedFriend: BookFriend? = nil
     var invitedProfile: GroupMember? = nil
     let providers: [ProviderConfig]
-    let presets: [AssistantPreset]
     var onCreated: ((Conversation) -> Void)? = nil
 
     @Environment(\.modelContext) private var modelContext
@@ -159,19 +158,6 @@ struct GroupSetupSheet: View {
 
                             Spacer()
 
-                            if !presets.isEmpty {
-                                Menu {
-                                    ForEach(presets) { preset in
-                                        Button("\(preset.iconEmoji) \(preset.name)") {
-                                            addMemberFromPreset(preset)
-                                        }
-                                    }
-                                } label: {
-                                    Label("从助手拉人", systemImage: "sparkles")
-                                        .font(.subheadline.weight(.medium))
-                                }
-                                .disabled(members.count >= 6)
-                            }
                         }
                     }
                 } header: {
@@ -376,7 +362,7 @@ struct GroupSetupSheet: View {
                                     .foregroundStyle(DS.StatusText.warning)
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 1)
-                                    .background(Color.orange.opacity(0.12), in: Capsule())
+                                    .background(DS.StatusText.warning.opacity(0.12), in: Capsule())
                             }
                         }
                         Text("\(m.target.providerName) · \(m.target.modelDisplayName)")
@@ -619,16 +605,6 @@ struct GroupSetupSheet: View {
         )
     }
 
-    private func addMemberFromPreset(_ preset: AssistantPreset) {
-        appendMember(
-            name: preset.name,
-            title: "",
-            emoji: preset.iconEmoji,
-            rolePrompt: preset.systemPrompt,
-            temperature: preset.temperature
-        )
-    }
-
     private func applyGroupSettings(to settings: inout AssistanceSettings, members sanitizedMembers: [GroupMember]) {
         settings.isGroupMode = true
         settings.groupMembers = sanitizedMembers
@@ -639,7 +615,7 @@ struct GroupSetupSheet: View {
     }
 
     private func saveGroupConfiguration() {
-        guard canConfirm else { return }
+        guard AppPreferences.shared.showsGroupChat, canConfirm else { return }
         let sanitizedMembers: [GroupMember] = members.enumerated().compactMap { idx, m in
             if let profile = profiles.first(where: { $0.id == m.profileID }), let shared = try? profile.member() {
                 return shared.inRoom(replacing: m)

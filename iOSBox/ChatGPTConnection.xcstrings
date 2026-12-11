@@ -408,6 +408,74 @@
           }
         }
       }
+    },
+    "授权响应已收到，请返回夜奔查看结果。": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "授权响应已收到，请返回夜奔查看结果。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Authorization response received. Return to Fugue to see the result."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Authorization response received. Return to Fugue to see the result."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "授權回應已收到，請返回夜奔查看結果。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "認証応答を受信しました。Fugue に戻って結果を確認してください。"
+          }
+        }
+      }
+    },
+    "此版本未开放 ChatGPT 套餐接入，可改用 API 密钥。": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此版本未开放 ChatGPT 套餐接入，可改用 API 密钥。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ChatGPT plan access is off in this build. You can use an API key instead."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ChatGPT plan access is off in this build. You can use an API key instead."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此版本未開放 ChatGPT 方案存取，可改用 API 金鑰。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このビルドでは ChatGPT プランを利用できません。代わりに API キーを使用できます。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

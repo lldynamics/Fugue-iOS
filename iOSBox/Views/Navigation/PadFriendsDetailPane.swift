@@ -90,7 +90,6 @@ struct PadFriendsDetailPane: View {
     private func personaDetail(_ profile: PersonaProfile) -> some View {
         let member = try? profile.member()
         let subject = FriendMemorySubject.persona(profile)
-        let summary = memoryStore.visibleSummary(for: subject)
         let entries = memoryStore.visibleEntries(for: subject, includeDisabled: false)
 
         return detailScrollContainer {
@@ -132,25 +131,6 @@ struct PadFriendsDetailPane: View {
                 onChat: { onOpenPrivateChat(profile) },
                 onInvite: { onInvitePersona(profile) }
             )
-
-            if let prompt = member?.rolePrompt, !prompt.isEmpty {
-                detailSectionCard("人物设定与说话风格", spacing: DS.Spacing.xs) {
-                    Text(verbatim: prompt)
-                        .font(.body)
-                        .foregroundStyle(.primary)
-                }
-            }
-
-            memoryOverviewCard(subject: subject, summary: summary, entries: entries, name: profile.name)
-
-            if let persona = member?.persona, !persona.materials.isEmpty {
-                detailSectionCard("人物参考资料") {
-                    ForEach(persona.materials) { material in
-                        Label(material.title, systemImage: "doc.text")
-                            .font(.subheadline)
-                    }
-                }
-            }
         }
     }
 
@@ -217,7 +197,7 @@ struct PadFriendsDetailPane: View {
     private func groupDetail(_ group: Conversation) -> some View {
         detailScrollContainer {
             HStack(spacing: DS.Spacing.lg) {
-                DSIconTile(systemImage: "person.3.fill", tint: .indigo, size: 58, cornerRadius: DS.Radius.lg)
+                DSIconTile(systemImage: "person.3.fill", tint: AppPreferences.shared.accentTheme.readableText, size: 58, cornerRadius: DS.Radius.lg)
                 VStack(alignment: .leading, spacing: DS.Spacing.xs) {
                     Text(verbatim: group.title)
                         .font(.system(.title2, design: .serif).weight(.bold))

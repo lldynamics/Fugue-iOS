@@ -58,6 +58,7 @@ final class TurnExecutionCoordinator {
         automaticAIPlan: AutomaticAIRecipientPlan? = nil,
         authorizationIsCurrent: () -> Bool = { true }
     ) async -> SendOutcome {
+        guard groups.allowsLegacyExecution || !conversation.isGroupMode else { return .noAvailableModel }
         let trimmed = newText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !userMessage.attachments.isEmpty else { return .emptyInput }
         if let onStopAndWait {
@@ -102,6 +103,7 @@ final class TurnExecutionCoordinator {
         context: ModelContext,
         automaticAIPlan: AutomaticAIRecipientPlan? = nil
     ) {
+        guard groups.allowsLegacyExecution || !conversation.isGroupMode else { return }
         guard !sessionStore.isGenerating(in: conversation.id), !mutator.hasUnsavedTurn(in: conversation.id),
               PersistenceController.canCommitUserData(in: context) else { return }
         let requested = overrideTarget ?? SendTargetPlanner.replyTarget(assistantMessage, in: conversation, providers: providers)
@@ -244,6 +246,7 @@ final class TurnExecutionCoordinator {
         context: ModelContext,
         automaticAIPlan: AutomaticAIRecipientPlan? = nil
     ) {
+        guard groups.allowsLegacyExecution || !conversation.isGroupMode else { return }
         guard !sessionStore.isGenerating(in: conversation.id), !mutator.hasUnsavedTurn(in: conversation.id),
               PersistenceController.canCommitUserData(in: context),
               !assistantMessage.isStreaming,

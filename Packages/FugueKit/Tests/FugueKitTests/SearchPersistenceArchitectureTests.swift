@@ -6,7 +6,7 @@ import Testing
 
 @Suite("Search & RAG Persistence Layered Architecture")
 struct SearchPersistenceArchitectureTests {
-    @Test("SQLiteSearchDatabase initializes Schema v3, protects disk files, manages index_state, and self-heals corruption")
+    @Test("SQLiteSearchDatabase initializes Schema v3, manages index_state, and self-heals corruption")
     func sqliteDatabaseLifecycleAndRecovery() throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("fugue-search-db-\(UUID().uuidString)", isDirectory: true)
@@ -25,9 +25,43 @@ struct SearchPersistenceArchitectureTests {
 
         try database.setStateValue("ready", forKey: "bootstrapped_v4")
         #expect(database.stateValue(forKey: "bootstrapped_v4") == "ready")
+    }
 
-        let resourceValues = try dbURL.resourceValues(forKeys: [.isExcludedFromBackupKey])
-        #expect(resourceValues.isExcludedFromBackup == true)
+    @Test("SQLiteSearchDatabase sets backup exclusion on volumes that support it")
+    func sqliteBackupExclusionOnSupportedVolume() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fugue-search-backup-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        var probeURL = dir.appendingPathComponent("attribute-probe")
+        try Data().write(to: probeURL)
+        var requested = URLResourceValues()
+        requested.isExcludedFromBackup = true
+        do {
+            try probeURL.setResourceValues(requested)
+        } catch {
+            // Some sandboxes and volumes reject this extended attribute. Probe a
+            // separate file so an implementation regression cannot skip itself.
+            let error = error as NSError
+            let underlying = (error.userInfo[NSUnderlyingErrorKey] as? NSError) ?? error
+            let deniedPOSIX: Set<Int> = [
+                Int(POSIXErrorCode.EPERM.rawValue), Int(POSIXErrorCode.EACCES.rawValue),
+                Int(POSIXErrorCode.ENOTSUP.rawValue), Int(POSIXErrorCode.EROFS.rawValue)
+            ]
+            if (underlying.domain == NSPOSIXErrorDomain && deniedPOSIX.contains(underlying.code))
+                || (error.domain == NSCocoaErrorDomain && error.code == CocoaError.fileWriteNoPermission.rawValue) {
+                return
+            }
+            throw error
+        }
+        let probeReadback = try URL(fileURLWithPath: probeURL.path).resourceValues(forKeys: [.isExcludedFromBackupKey])
+        guard probeReadback.isExcludedFromBackup == true else { return }
+
+        let dbURL = dir.appendingPathComponent("index.sqlite")
+        let database = SQLiteSearchDatabase(databaseURL: dbURL)
+        _ = try database.ensureOpen()
+        #expect(try dbURL.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
     }
 
     @Test("An interrupted index lookup reports an error and can be retried")

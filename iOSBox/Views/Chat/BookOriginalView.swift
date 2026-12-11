@@ -58,6 +58,7 @@ struct BookOriginalView: View {
     let showsInlineFollowUp: Bool
     let onPopOutToWindow: (() -> Void)?
     let onOpenCompanion: (() -> Void)?
+    let readingLayoutControl: AnyView?
     let onCaptureImage: ((MessageAttachment) -> Void)?
     let quote: (ReadingCitation) -> Void
 
@@ -92,6 +93,7 @@ struct BookOriginalView: View {
          openShelf: (() -> Void)?,
          onPopOutToWindow: (() -> Void)? = nil,
          onOpenCompanion: (() -> Void)? = nil,
+         readingLayoutControl: AnyView? = nil,
          onCaptureImage: ((MessageAttachment) -> Void)? = nil,
          quote: @escaping (ReadingCitation) -> Void) {
         self.volumeID = volumeID
@@ -103,6 +105,7 @@ struct BookOriginalView: View {
         self.showsInlineFollowUp = showsInlineFollowUp
         self.onPopOutToWindow = onPopOutToWindow
         self.onOpenCompanion = onOpenCompanion
+        self.readingLayoutControl = readingLayoutControl
         self.onCaptureImage = onCaptureImage
         self.quote = quote
         _books = Query(filter: #Predicate<BookVolume> { $0.id == volumeID })
@@ -143,6 +146,7 @@ struct BookOriginalView: View {
                     openShelf: openShelf,
                     onOpenCompanion: onOpenCompanion,
                     onPopOutToWindow: onPopOutToWindow,
+                    readingLayoutControl: readingLayoutControl,
                     onSelectChapter: { request = ReadingRequest(chapter: $0) }
                 )
             }

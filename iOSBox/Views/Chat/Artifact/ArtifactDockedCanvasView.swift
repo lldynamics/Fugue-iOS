@@ -30,6 +30,7 @@ struct DetachedArtifactWindowAction {
 }
 
 extension EnvironmentValues {
+    @Entry var activeDockedSource: DockedArtifactPayload? = nil
     @Entry var openDockedArtifact: DockedArtifactAction? = nil
     @Entry var openDetachedArtifactWindow: DetachedArtifactWindowAction? = nil
 }

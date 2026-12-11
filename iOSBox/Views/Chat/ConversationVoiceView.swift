@@ -41,6 +41,7 @@ struct ConversationVoiceView<Timeline: View>: View {
     @State private var showPhotoPicker = false
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var showBookPagePicker = false
+    @State private var showPersonalMemory = false
     @State private var proposedCallMemories: [String] = []
 
     init(chat: Conversation, omitMemory: Bool, voice: LiveVoiceRuntime = LiveVoiceRuntime(),
@@ -162,6 +163,16 @@ struct ConversationVoiceView<Timeline: View>: View {
                 Task { await voice.sendImage(image, caption: caption) }
             }
         }
+        .sheet(isPresented: $showPersonalMemory) {
+            NavigationStack {
+                PersonalMemoryView()
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("完成") { showPersonalMemory = false }
+                        }
+                    }
+            }
+        }
         .aiConsentSheet(consent)
         .interactiveDismissDisabled(writer != nil && voice.state.isRunning)
         .onAppear {
@@ -220,6 +231,20 @@ struct ConversationVoiceView<Timeline: View>: View {
                 }
                 .dsCard(cornerRadius: DS.Radius.lg, fill: DS.Surface.card, padding: DS.Spacing.md)
 
+                if let saved = ConversationVoiceContext.lastSavedTranscript(in: chat) {
+                    VStack(alignment: .leading, spacing: DS.Spacing.xs) {
+                        Text("上次已保存的通话转写", tableName: "VoiceMemory")
+                            .font(.subheadline.weight(.semibold))
+                        Text(verbatim: saved.content)
+                            .font(.callout)
+                            .lineLimit(3)
+                            .textSelection(.enabled)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .dsCard(cornerRadius: DS.Radius.md, fill: DS.Surface.card, padding: DS.Spacing.md)
+                    .accessibilityIdentifier("chatLive.lastSavedTranscript")
+                }
+
                 if accounts.isEmpty {
                     VStack(alignment: .leading, spacing: DS.Spacing.md) {
                         Text("实时通话支持 OpenAI 官方（Responses API）与 Google Gemini 官方账号。")
@@ -249,6 +274,9 @@ struct ConversationVoiceView<Timeline: View>: View {
                             .pickerStyle(.segmented)
                             .frame(maxWidth: 200)
                         }
+
+                        Divider().overlay(DS.Surface.hairline)
+                        memorySharingReview
 
                         if !allowedMemories.isEmpty {
                             Divider().overlay(DS.Surface.hairline)
@@ -326,6 +354,28 @@ struct ConversationVoiceView<Timeline: View>: View {
             .frame(maxWidth: .infinity)
             .padding(DS.Spacing.lg)
         }
+    }
+
+    private var memorySharingReview: some View {
+        VStack(alignment: .leading, spacing: DS.Spacing.xs) {
+            if let provider = selectedAccount {
+                let model = RealtimeModelDiscoveryPicker.resolvedModelID(for: provider)
+                if !model.isEmpty {
+                    let target = provider.makeTarget(for: ModelSpec(id: model))
+                    let count = snapshot(target, now: .now).personalMemoryCount
+                    if count > 0 {
+                        Text("本次会向 \(provider.name) · \(model) 发送 \(count) 条个人记忆。", tableName: "VoiceMemory")
+                    } else {
+                        Text("本次通话不发送个人记忆。", tableName: "VoiceMemory")
+                    }
+                }
+            }
+            Button("管理个人长期记忆") { showPersonalMemory = true }
+                .accessibilityIdentifier("chatLive.managePersonalMemory")
+        }
+        .font(.caption)
+        .foregroundStyle(DS.Surface.inkSecondary)
+        .accessibilityIdentifier("chatLive.memorySharingReview")
     }
 
     private var activeCallContent: some View {

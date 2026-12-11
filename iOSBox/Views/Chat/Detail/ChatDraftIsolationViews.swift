@@ -44,7 +44,6 @@ struct ChatComposerHost: View {
     let conversation: Conversation
     let draft: ChatDraftState
     let providers: [ProviderConfig]
-    let presets: [AssistantPreset]
     let isGenerating: Bool
     @Binding var requestOptions: ComposerRequestOptions
     let onOpenModelPicker: () -> Void
@@ -77,30 +76,35 @@ struct ChatComposerHost: View {
     }
 
     var body: some View {
-        ComposerBarView(
-            conversation: conversation,
-            draft: draft,
-            providers: providers,
-            presets: presets,
-            routedTarget: routedTarget,
-            isGenerating: isGenerating,
-            requestOptions: $requestOptions,
-            onOpenModelPicker: onOpenModelPicker,
-            onOpenGroupSetup: onOpenGroupSetup,
-            onOpenOptions: onOpenOptions,
-            onManageKnowledge: onManageKnowledge,
-            onOpenLiveCall: onOpenLiveCall,
-            onOpenAudioTranscription: onOpenAudioTranscription,
-            externalDocumentScanTrigger: externalDocumentScanTrigger,
-            writingFirst: writingFirst,
-            needsModel: needsModel,
-            canChooseModel: canChooseModel,
-            inputFocus: inputFocus,
-            phoneEntry: $phoneEntry,
-            onInsertContextDivider: onInsertContextDivider,
-            onSend: onSend,
-            onStop: onStop
-        )
+        VStack(alignment: .leading, spacing: 4) {
+            if !writingFirst, !conversation.isGroupMode, !isGenerating {
+                ComposerSuggestionsView(conversation: conversation, draft: draft, inputFocus: inputFocus)
+                    .id(conversation.id)
+            }
+            ComposerBarView(
+                conversation: conversation,
+                draft: draft,
+                providers: providers,
+                routedTarget: routedTarget,
+                isGenerating: isGenerating,
+                requestOptions: $requestOptions,
+                onOpenModelPicker: onOpenModelPicker,
+                onOpenGroupSetup: onOpenGroupSetup,
+                onOpenOptions: onOpenOptions,
+                onManageKnowledge: onManageKnowledge,
+                onOpenLiveCall: onOpenLiveCall,
+                onOpenAudioTranscription: onOpenAudioTranscription,
+                externalDocumentScanTrigger: externalDocumentScanTrigger,
+                writingFirst: writingFirst,
+                needsModel: needsModel,
+                canChooseModel: canChooseModel,
+                inputFocus: inputFocus,
+                phoneEntry: $phoneEntry,
+                onInsertContextDivider: onInsertContextDivider,
+                onSend: onSend,
+                onStop: onStop
+            )
+        }
     }
 }
 

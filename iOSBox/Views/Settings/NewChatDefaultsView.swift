@@ -3,7 +3,6 @@ import SwiftUI
 
 struct NewChatDefaultsView: View {
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
-    @Query(sort: \AssistantPreset.sortOrder) private var presets: [AssistantPreset]
     @State private var preferences = AppPreferences.shared
     @State private var connecting = false
 
@@ -45,17 +44,6 @@ struct NewChatDefaultsView: View {
             }
 
             Section {
-                Picker("默认助手", selection: $preferences.defaultAssistantID) {
-                    Text("不使用助手").tag(UUID?.none)
-                    if let id = preferences.defaultAssistantID, !presets.contains(where: { $0.id == id }) {
-                        Text("原默认助手已移除").tag(Optional(id))
-                    }
-                    ForEach(presets) { preset in Text(verbatim: preset.name).tag(Optional(preset.id)) }
-                }
-                .accessibilityIdentifier("newChat.defaultAssistant")
-            } footer: { Text("只应用于新对话。助手绑定的知识库可在每次发送前关闭。") }
-
-            Section {
                 OnDeviceUtilityToggle()
                 if !targets.isEmpty || preferences.defaultUtilityTargetID != nil {
                     UtilityModelPicker(targets: targets)
@@ -83,7 +71,7 @@ struct OnDeviceUtilityToggle: View {
                 .accessibilityIdentifier("newChat.preferOnDeviceUtility")
             Text(availability.statusLabel)
                 .font(.caption)
-                .foregroundStyle(availability.isAvailable ? Color.secondary : Color.orange)
+                .foregroundStyle(availability.isAvailable ? Color.secondary : DS.StatusText.warning)
         }
     }
 }

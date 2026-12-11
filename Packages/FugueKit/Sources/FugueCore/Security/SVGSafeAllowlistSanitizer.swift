@@ -1,8 +1,6 @@
-import SwiftUI
-import WebKit
-import UIKit
+import Foundation
 
-enum SVGSafeAllowlistSanitizer {
+public enum SVGSafeAllowlistSanitizer {
     private static let svgNS = "http://www.w3.org/2000/svg"
     private static let xlinkNS = "http://www.w3.org/1999/xlink"
     private static let maxInputUTF8Bytes = 2 * 1024 * 1024
@@ -62,7 +60,7 @@ enum SVGSafeAllowlistSanitizer {
         var emittedXlinkNS: Bool = false
     }
 
-    static func sanitize(_ rawSVG: String) -> String {
+    public static func sanitize(_ rawSVG: String) -> String {
         let boundedInput: String
         if rawSVG.utf8.count > maxInputUTF8Bytes {
             let prefixBytes = rawSVG.utf8.prefix(maxInputUTF8Bytes)

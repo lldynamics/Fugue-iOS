@@ -79,7 +79,18 @@ import XCTest
         } catch ScheduledGroupError.readOnlyDestination {}
         XCTAssertEqual(sends, 1)
         XCTAssertEqual(group.runs.first?.steps.first?.state, .succeeded)
+        XCTAssertEqual(group.runs.first?.steps.first?.deliveryState, .pending)
         XCTAssertEqual(group.runs.first?.finished, false)
+
+        let revisionBeforeRename = group.revision
+        group.pause()
+        XCTAssertFalse(try group.applyApprovedEdit(name: "Renamed fixture", prompts: [task],
+                                                  consentRevision: group.consentRevision))
+        XCTAssertFalse(group.enabled)
+        XCTAssertEqual(group.revision, revisionBeforeRename)
+        try groups.mainContext.save()
+        try group.resume(defaults: defaults)
+        try groups.mainContext.save()
 
         previous.isStreaming = false
         try context.save()
@@ -99,6 +110,80 @@ import XCTest
         XCTAssertEqual(result.parentMessageID, previous.id)
         XCTAssertEqual(sends, 1)
         XCTAssertEqual(group.runs.first?.finished, true)
+        XCTAssertEqual(group.runs.first?.steps.first?.deliveryState, .written)
+        let reloadedSteps = try ModelContext(groups).fetch(FetchDescriptor<ScheduledStepResult>())
+        XCTAssertEqual(reloadedSteps.first?.deliveryState, .written)
+    }
+
+    func testPausedEditDoesNotReenableAndOldRunCannotUseChangedPrompt() async throws {
+        let db = try store()
+        let context = db.mainContext
+        let (group, defaults) = try fixture(in: context)
+        let oldRevision = group.revision
+        group.pause()
+        var prompts = try group.prompts()
+        prompts[0].input = "Changed fixture"
+        XCTAssertTrue(try group.applyApprovedEdit(name: group.name, prompts: prompts,
+                                                 consentRevision: group.consentRevision))
+        XCTAssertFalse(group.enabled)
+        XCTAssertNotEqual(group.revision, oldRevision)
+        try context.save()
+        AppCompliance.setAcceptedAIDisclosure(false, defaults: defaults)
+        XCTAssertThrowsError(try group.resume(defaults: defaults))
+        XCTAssertFalse(group.enabled)
+        AppCompliance.setAcceptedAIDisclosure(true, defaults: defaults)
+        // A newly reviewed grant is required if consent was revoked.
+        _ = try group.applyApprovedEdit(name: group.name, prompts: prompts,
+                                       consentRevision: AppCompliance.consentRevision(defaults: defaults))
+        try group.resume(defaults: defaults)
+        try context.save()
+        let runner = ScheduledGroupRunner()
+        do {
+            try await runner.run(group, in: context, defaults: defaults) { _, check in
+                group.pause()
+                try group.resume(defaults: defaults)
+                try context.save()
+                try check()
+                XCTFail("An old active invocation must not regain authorization")
+                return "Unexpected"
+            }
+            XCTFail("The invalidated invocation must stop")
+        } catch ScheduledGroupError.authorization {}
+    }
+
+    func testGeneratedResultPersistsWhenOriginalDestinationDisappears() async throws {
+        let groups = try store()
+        let schema = Schema(versionedSchema: CurrentSchema.self)
+        let chats = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true))
+        let context = chats.mainContext
+        let destination = Conversation(title: "Fixture original")
+        let unrelated = Conversation(title: "Fixture unrelated")
+        context.insert(destination)
+        context.insert(unrelated)
+        try context.save()
+        let (group, defaults) = try fixture(in: groups.mainContext)
+        group.promptsData = try JSONEncoder().encode([
+            ScheduledPrompt(title: "Check fixture", input: "Prompt only", modelID: "fixture",
+                            recipientFingerprint: "approved", destinationConversationID: destination.id)
+        ])
+        try groups.mainContext.save()
+        do {
+            try await ScheduledGroupRunner().run(group, in: groups.mainContext, defaults: defaults, providerContext: context) { _, _ in
+                context.delete(destination)
+                try context.save()
+                return "Generated fixture"
+            }
+            XCTFail("A missing destination must not look delivered")
+        } catch ScheduledGroupError.missingDestination {}
+        let reloaded = ModelContext(groups)
+        let step = try XCTUnwrap(try reloaded.fetch(FetchDescriptor<ScheduledStepResult>()).first)
+        XCTAssertEqual(step.state, .succeeded)
+        XCTAssertEqual(step.deliveryState, .missing)
+        XCTAssertEqual(step.output, "Generated fixture")
+        XCTAssertEqual(step.run?.finished, true)
+        let remaining = try ModelContext(chats).fetch(FetchDescriptor<Conversation>())
+        XCTAssertEqual(remaining.count, 1)
+        XCTAssertTrue(remaining.first?.messages.isEmpty == true)
     }
 
     func testFailureDoesNotDiscardOrSkipIndependentResultsAndOverlapIsRejected() async throws {
@@ -131,6 +216,7 @@ import XCTest
         let steps = run.steps.sorted { $0.position < $1.position }
         XCTAssertTrue(run.finished)
         XCTAssertEqual(steps.map(\.state), [.succeeded, .failed, .succeeded])
+        XCTAssertEqual(steps[1].output, ScheduledFailureReason.connectivity.rawValue)
         XCTAssertEqual(steps.first?.output, "morning!")
         XCTAssertEqual(steps.last?.output, "review!")
     }
@@ -183,6 +269,7 @@ import XCTest
         } catch ScheduledGroupError.authorization {}
         XCTAssertTrue(group.runs.isEmpty)
         group.consentRevision = AppCompliance.consentRevision(defaults: defaults)
+        try ctx.save() // A Shortcut may only use the committed authorization.
         var attempts = 0
         do {
             try await runner.run(group, in: ctx, defaults: defaults) { _, check in

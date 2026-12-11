@@ -32,43 +32,11 @@ extension ComposerBarView {
                     .accessibilityLabel("收起工具面板")
                 }
             }
-            ScrollView(.horizontal, showsIndicators: true) {
-                HStack(spacing: DS.Spacing.sm) {
-                    drawerTile(title: String(localized: "相册"), systemImage: "photo.on.rectangle") {
-                        isCapabilityDrawerOpen = false
-                        showPhotoPicker = true
-                    }
-                    .disabled(!draft.isLoaded || draft.processingAttachments > 0)
-
-                    drawerTile(title: String(localized: "拍照"), systemImage: "camera") {
-                        isCapabilityDrawerOpen = false
-                        showCameraPicker = true
-                    }
-                    .disabled(!draft.isLoaded || draft.processingAttachments > 0)
-
-                    drawerTile(title: String(localized: "扫描文档"), systemImage: "doc.viewfinder") {
-                        isCapabilityDrawerOpen = false
-                        if DocumentScannerView.isSupported {
-                            showDocumentScanner = true
-                        } else {
-                            draft.attachmentError = String(localized: "当前设备不支持文档相机扫描，可通过「相册」或「拍照」导入图片后点击本地 OCR 转文字。")
-                        }
-                    }
-                    .disabled(!draft.isLoaded || draft.processingAttachments > 0)
-
-                    drawerTile(title: String(localized: "文件"), systemImage: "doc.badge.plus") {
-                        isCapabilityDrawerOpen = false
-                        showFileImporter = true
-                    }
-                    .disabled(!draft.isLoaded || draft.processingAttachments > 0)
-
-                    if !usesPhoneWorkspace || UIPasteboard.general.hasImages {
-                        drawerTile(title: String(localized: "粘贴图片"), systemImage: "doc.on.clipboard") {
-                            isCapabilityDrawerOpen = false
-                            pasteImagesFromClipboard()
-                        }
-                        .disabled(!draft.isLoaded || draft.processingAttachments > 0)
-                    }
+            // Equal-width tiles when they fit; scroll only when they don't (large text, extra tiles).
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: DS.Spacing.sm) { attachmentTiles }
+                ScrollView(.horizontal, showsIndicators: true) {
+                    HStack(spacing: DS.Spacing.sm) { attachmentTiles }
                 }
             }
 
@@ -104,17 +72,6 @@ extension ComposerBarView {
                         .accessibilityIdentifier("chatComposer.thinkingMenu")
                         .disabled(isGenerating)
                     }
-
-                    drawerTogglePill(
-                        title: String(localized: "开始新话题"),
-                        systemImage: "scissors",
-                        isActive: false
-                    ) {
-                        isCapabilityDrawerOpen = false
-                        onInsertContextDivider()
-                    }
-                    .disabled(isGenerating)
-                    .accessibilityHint("保留历史消息，后续请求不再携带分割线之前的上下文。")
 
                     if !preferences.simpleDailyMode {
                         if !conversation.isGroupMode {
@@ -158,10 +115,74 @@ extension ComposerBarView {
             Text("联网搜索仅本次；原生联网、思考与工具用于本会话。")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
-            Text("新话题保留历史，后续请求不携带分割线前的上下文。")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+
+            Divider().opacity(0.45)
+
+            // An action, not a setting: kept apart from the toggles above.
+            Button {
+                isCapabilityDrawerOpen = false
+                onInsertContextDivider()
+            } label: {
+                HStack(spacing: DS.Spacing.sm) {
+                    Image(systemName: "scissors")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(theme.readableText)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("开始新话题").font(.subheadline.weight(.medium)).foregroundStyle(.primary)
+                        Text("新话题保留历史，后续请求不携带分割线前的上下文。")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(isGenerating)
+            .accessibilityLabel("开始新话题")
+            .accessibilityHint("保留历史消息，后续请求不再携带分割线之前的上下文。")
         }
+    }
+
+    @ViewBuilder
+    private var attachmentTiles: some View {
+                    drawerTile(title: String(localized: "相册"), systemImage: "photo.on.rectangle") {
+                        isCapabilityDrawerOpen = false
+                        showPhotoPicker = true
+                    }
+                    .disabled(!draft.isLoaded || draft.processingAttachments > 0)
+
+                    drawerTile(title: String(localized: "拍照"), systemImage: "camera") {
+                        isCapabilityDrawerOpen = false
+                        showCameraPicker = true
+                    }
+                    .disabled(!draft.isLoaded || draft.processingAttachments > 0)
+
+                    drawerTile(title: String(localized: "扫描文档"), systemImage: "doc.viewfinder") {
+                        isCapabilityDrawerOpen = false
+                        if DocumentScannerView.isSupported {
+                            showDocumentScanner = true
+                        } else {
+                            draft.attachmentError = String(localized: "当前设备不支持文档相机扫描，可通过「相册」或「拍照」导入图片后点击本地 OCR 转文字。")
+                        }
+                    }
+                    .disabled(!draft.isLoaded || draft.processingAttachments > 0)
+
+                    drawerTile(title: String(localized: "文件"), systemImage: "doc.badge.plus") {
+                        isCapabilityDrawerOpen = false
+                        showFileImporter = true
+                    }
+                    .disabled(!draft.isLoaded || draft.processingAttachments > 0)
+
+                    if !usesPhoneWorkspace || UIPasteboard.general.hasImages {
+                        drawerTile(title: String(localized: "粘贴图片"), systemImage: "doc.on.clipboard") {
+                            isCapabilityDrawerOpen = false
+                            pasteImagesFromClipboard()
+                        }
+                        .disabled(!draft.isLoaded || draft.processingAttachments > 0)
+                    }
     }
 
     var capabilityDrawer: some View {
@@ -249,7 +270,7 @@ extension ComposerBarView {
                     .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                     .multilineTextAlignment(.center)
             }
-            .frame(width: typeSize.isAccessibilitySize ? 105 : 68)
+            .frame(minWidth: typeSize.isAccessibilitySize ? 105 : 68, maxWidth: .infinity)
             .frame(minHeight: typeSize.isAccessibilitySize ? 66 : 52)
             .background(DS.Surface.canvas, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
             .overlay(

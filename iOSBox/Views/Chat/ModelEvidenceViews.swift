@@ -102,7 +102,7 @@ struct CapabilityChecks: View {
                 }
             }
             Text("每项发送一个合成样本，服务商可能计费。").font(.footnote)
-            if let error { Text(error).foregroundStyle(.red) }
+            if let error { Text(error).foregroundStyle(DS.StatusText.error) }
             Button(task == nil ? "运行所选测试（\(selected.count)）" : "停止测试") {
                 if let task { task.cancel(); return }
                 run(CapabilityProbe.allCases.filter(selected.contains))

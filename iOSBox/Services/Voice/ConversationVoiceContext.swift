@@ -17,6 +17,17 @@ struct ConversationVoiceContext: Equatable {
     let instructions: String
     let history: [Turn]
     let friendMemoryText: String?
+    let personalMemoryCount: Int
+
+    /// Presentation-only resume hint. Use the active branch and the same divider/exclusion rules as a new call.
+    @MainActor
+    static func lastSavedTranscript(in chat: Conversation) -> ChatMessage? {
+        PromptAssembler.eligiblePromptContext(ConversationTree.activeMessages(in: chat)).last {
+            $0.assistanceMetadata.isLiveVoiceTranscript == true &&
+                ($0.role == .user || $0.role == .assistant) && !$0.isStreaming &&
+                !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
 
     @MainActor
     init(chat: Conversation, target: ResolvedModelTarget, omitMemory: Bool,
@@ -26,6 +37,7 @@ struct ConversationVoiceContext: Equatable {
         let eligible = PromptAssembler.eligiblePromptContext(active)
         let memory = PromptAssembler.prepareMemory(conversation: chat, omitMemory: omitMemory,
                                                    selectedIDs: selectedIDs, topic: PromptAssembler.bookQuestion(in: eligible), context: context)
+        personalMemoryCount = memory.count
         var blocks = [memory.systemPrompt]
         if AppPreferences.shared.autoRollingSummaryEnabled, chat.contextMessageLimit > 0,
            let summary = RollingContextSummaryStore.shared.summary(for: chat.id),
@@ -113,6 +125,7 @@ final class ConversationVoiceWriter {
                                       createdAt: line.startedAt)
                 message.assistanceMetadata.selectedMemoryIDs = selectedMemoryIDs
                 message.assistanceMetadata.omittedMemory = omitMemory
+                message.assistanceMetadata.isLiveVoiceTranscript = true
                 message.conversation = chat
                 context.insert(message)
                 if !chat.messages.contains(where: { $0.id == message.id }) { chat.messages.append(message) }

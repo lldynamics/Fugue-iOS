@@ -2,6 +2,38 @@ import XCTest
 
 @MainActor
 final class OptionalModuleFlowTests: XCTestCase {
+    func testFriendsCoachLinksIntoLearningHubWithoutRoundtableWhenDirectoryDisabled() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-ui-test-workspaces", "-ui-test-personas", "-iosbox.pref.moduleBookFriendsEnabled", "NO",
+                               "-iosbox.pref.moduleEnglishCoachEnabled", "YES", "-iosbox.pref.moduleGroupChatEnabled", "YES",
+                               "-iosbox.pref.simpleDailyMode", "NO", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        app.openWorkspaceLibrary()
+        XCTAssertTrue(app.navigationBars["资料库"].waitForExistence(timeout: 5), app.debugDescription)
+        for id in ["friends.coach", "friends.roundtables", "workspace.workshop.study", "workspace.workshop.roundtables", "workspace.workshop.presets"] {
+            XCTAssertFalse(app.buttons[id].exists)
+        }
+
+        app.openWorkspaceFriends()
+        XCTAssertFalse(app.buttons["friends.roundtables"].exists)
+        let coach = app.buttons["friends.coach"]
+        XCTAssertTrue(coach.waitForExistence(timeout: 5), app.debugDescription)
+        coach.tap()
+        let today = app.buttons.matching(NSPredicate(format: "label == %@ AND selected == YES", "今日英语")).firstMatch
+        XCTAssertTrue(today.waitForExistence(timeout: 5), app.debugDescription)
+        let back = app.navigationBars.buttons["BackButton"].firstMatch
+        let learning = app.navigationBars.buttons["继续学习"].firstMatch
+        let returnToHub = learning.exists ? learning : back
+        XCTAssertTrue(returnToHub.waitForExistence(timeout: 5), app.debugDescription)
+        returnToHub.tap()
+        XCTAssertTrue(app.buttons["study.hub.goal"].waitForExistence(timeout: 5), app.debugDescription)
+        let english = app.buttons["study.hub.english"]
+        XCTAssertTrue(english.isHittable, app.debugDescription)
+        english.tap()
+        XCTAssertTrue(today.waitForExistence(timeout: 5), app.debugDescription)
+    }
+
     private func openJournalWithModuleDisabled(_ arguments: [String] = []) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -10,8 +42,8 @@ final class OptionalModuleFlowTests: XCTestCase {
                                "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"] + arguments
         app.launch()
         if UIDevice.current.userInterfaceIdiom == .pad { app.openWorkspaceDrawerIfNeeded() }
-        app.openWorkspaceLibrary()
-        let manage = app.buttons["library.optionalModules"]
+        app.openWorkspaceFriends()
+        let manage = app.buttons["friends.optionalModules"]
         for _ in 0..<3 where !manage.isHittable { app.swipeUp() }
         manage.tap()
         XCTAssertEqual(app.switches["optionalModules.english"].value as? String, "0")
@@ -44,9 +76,7 @@ final class OptionalModuleFlowTests: XCTestCase {
                                "-iosbox.pref.moduleEnglishCoachEnabled", "YES",
                                "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
-        if UIDevice.current.userInterfaceIdiom == .pad { app.openWorkspaceDrawerIfNeeded() }
-        app.openWorkspaceLibrary()
-        app.selectWorkshopSection("学习")
+        openEnglishFromLearningHome(in: app)
         let finish = app.buttons["完成今日训练并记入学习日志"]
         for _ in 0..<12 where !finish.isHittable { app.swipeUp() }
         XCTAssertTrue(finish.isHittable, app.debugDescription)
@@ -63,9 +93,7 @@ final class OptionalModuleFlowTests: XCTestCase {
                                "-ui-test-unfinished-lesson", "-iosbox.pref.moduleEnglishCoachEnabled", "YES",
                                "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
-        if UIDevice.current.userInterfaceIdiom == .pad { app.openWorkspaceDrawerIfNeeded() }
-        app.openWorkspaceLibrary()
-        app.selectWorkshopSection("学习")
+        openEnglishFromLearningHome(in: app)
         let original = app.staticTexts["Bookshop conversation"]
         XCTAssertTrue(original.waitForExistence(timeout: 5), app.debugDescription)
         app.buttons["排课微调"].tap()
@@ -85,35 +113,34 @@ final class OptionalModuleFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["完成今日训练并记入学习日志"].exists)
     }
 
-    func testEnableEnglishFromLibraryOpenStudyAndTurnItOffAgain() {
+    private func openEnglishFromLearningHome(in app: XCUIApplication) {
+        let home = app.buttons["study.home"].firstMatch
+        XCTAssertTrue(home.waitForExistence(timeout: 10), app.debugDescription)
+        home.tap()
+        let english = app.buttons["study.hub.english"]
+        XCTAssertTrue(english.waitForExistence(timeout: 5), app.debugDescription)
+        english.tap()
+    }
+
+    func testEnableEnglishFromFriendsOpenStudyAndTurnItOffAgain() {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-ui-test-workspaces", "-iosbox.pref.moduleEnglishCoachEnabled", "NO",
                                "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
         if UIDevice.current.userInterfaceIdiom == .pad { app.openWorkspaceDrawerIfNeeded() }
-        app.openWorkspaceLibrary()
-        let studyShortcut = app.buttons["workspace.workshop.study"]
-        let isPhone = UIDevice.current.userInterfaceIdiom == .phone
-        if isPhone { XCTAssertFalse(studyShortcut.exists) }
+        app.openWorkspaceFriends()
+        let studyShortcut = app.buttons["friends.coach"]
+        XCTAssertFalse(studyShortcut.exists)
 
         app.setOptionalModule("optionalModules.english", enabled: true)
-        app.selectWorkshopSection("学习")
-        let onboardingHeadline = app.staticTexts["定制你的无课本 AI 语习私教"]
-        XCTAssertTrue(onboardingHeadline.waitForExistence(timeout: 5), app.debugDescription)
-        if isPhone {
-            XCTAssertTrue(app.staticTexts["语习私教"].exists)
-            app.navigationBars.buttons["完成"].firstMatch.tap()
-        } else {
-            app.selectWorkshopSection("书架")
-        }
+        XCTAssertTrue(studyShortcut.waitForExistence(timeout: 5), app.debugDescription)
+        studyShortcut.tap()
+        let today = app.buttons.matching(NSPredicate(format: "label == %@ AND selected == YES", "今日英语")).firstMatch
+        XCTAssertTrue(today.waitForExistence(timeout: 5), app.debugDescription)
+        app.navigationBars.buttons["完成"].firstMatch.tap()
         app.setOptionalModule("optionalModules.english", enabled: false)
         XCTAssertFalse(studyShortcut.exists)
-        XCTAssertFalse(onboardingHeadline.exists)
-        if !isPhone {
-            let categories = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "分类")).firstMatch
-            if categories.isHittable { categories.tap() }
-            XCTAssertFalse(app.buttons["学习"].exists)
-        }
+        XCTAssertFalse(today.exists)
     }
 }

@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+@testable import iOSBox
 
 struct PersonaFeedReader {
     typealias Fetch = @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
@@ -29,7 +30,7 @@ struct PersonaFeedReader {
         }
     }
 
-    /// Reads public articles only when the user chooses a blog in the reference material importer.
+    /// Replays an old feed format using the injected test transport.
     func blogEntries(at address: URL) async throws -> (url: URL, items: [PersonaFeedItem]) {
         var url = address
         for attempt in 0...1 {
