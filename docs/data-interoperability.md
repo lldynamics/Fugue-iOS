@@ -59,7 +59,7 @@ Fugue/v2/
 
 ## 4. 增量同步与并发锁规则
 
-1. 新加密 ZIP 的 KDF 和清单声明格式 3，保留冷热状态固定文件名及原有 AAD。新版 WebDAV 清单声明格式 3，AAD 使用 `fugue.v2.revisioned-manifest`。客户端读取既有格式 2 的加密 ZIP、固定路径的远端清单和正文。只支持格式 2 的客户端无法解密格式 3 的远端清单。
+1. 新加密 ZIP 的 KDF（`kdf.json`）和清单均声明 `formatVersion = 3`，保留冷热状态固定文件名及原有 AAD。新版 WebDAV 的远端清单（`manifest.enc`）声明 `formatVersion = 3`（AAD 使用 `fugue.v2.revisioned-manifest`），但 WebDAV 远端 `kdf.json` **固定要求 `formatVersion = 2`**（严格校验 `2...2`，不接受 `3`）。客户端同时兼容读取既有格式 2 的加密 ZIP、固定路径的远端清单和正文。只支持格式 2 的客户端无法解密格式 3 的远端清单。
 2. 新加密清单中 `usesKeyedBlobNames = true` 时，附件文件名为 `hex(HMAC-SHA256(key, UTF8("fugue.blob.name." + lowercaseSHA256))) + ".enc"`，AAD 与明文摘要校验沿用格式 2。清单只引用当前快照需要的文件。迁移已有远端目录后，先前版本的历史文件会保留。
 3. 新远端清单中 `usesRevisionPaths = true` 时，冷热正文分别存为 `hot-<hotRevisionDigest>.enc` 和 `cold-<coldRevisionDigest>.enc`。读端解密后校验明文摘要。首次创建 KDF 使用 `If-None-Match: *`。完成附件与正文上传后，通过条件 PUT 或 WebDAV 锁发布清单。
 4. 默认配置 `Fugue/fugue-sync.enc.json` 继续对应 `Fugue/v2`。自定义名如 `Fugue/work.json` 对应 `Fugue/work.json.sync/v2`。如需继续使用旧版本把多个文件名合并到的目录，可显式配置 `Fugue/v2`。

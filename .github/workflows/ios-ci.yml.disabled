@@ -59,7 +59,7 @@ jobs:
 
       - name: Verify String Catalogs & InfoPlist compliance
         run: |
-          python3 scripts/generate_string_catalogs.py --verify-synced
+          python3 scripts/generate_string_catalogs.py --check
           python3 - <<'PY'
           import json, re
           from pathlib import Path
@@ -209,7 +209,7 @@ jobs:
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.id }}" \
             -parallel-testing-enabled NO \
             -only-testing:iOSBoxUITests/PhoneInboxFlowTests/testResumeAndNewQuestionKeepIndependentDrafts \
-            -only-testing:iOSBoxUITests/ModelPickerFlowTests/testArenaSendReviewShowsModelsAndCancelPreservesDraft
+            -only-testing:iOSBoxUITests/ModelPickerFlowTests/testEmptyPickerCanCancelOrVerifyAndReturnToTheSameDraft
 
   ui-regression-ipad:
     name: iPad Layout & Extended UI Regression

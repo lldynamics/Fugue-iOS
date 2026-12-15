@@ -20,7 +20,7 @@
 
 夜奔是一款为 iPhone 和 iPad 设计的多模型 AI 对话与阅读工具。接入你已有的模型 API 或局域网模型，在同一处提问、阅读资料和整理结果。
 
-• 按任务切换回答模型，或用 AI 圆桌让不同角色讨论同一个问题。
+• 按任务切换回答模型。保留不同版本的回复，随时回看或从已有消息创建对话分支。
 
 • 带着原文提问。导入 TXT、MD、EPUB、PDF、DOCX、XLSX 或 PPTX 文档，绑定书架资料后可查看回答引用的原文片段。读书时也可以和书中角色对话，按阅读进度限制参考章节。
 
@@ -32,7 +32,7 @@
 
 ### 关键词
 
-大模型对话,资料检索,语音笔记,模型接入,文档阅读,圆桌群聊,文档扫描
+大模型对话,资料检索,语音笔记,模型接入,文档阅读,对话收藏,文档扫描
 
 ## English
 
@@ -52,7 +52,7 @@ Connect your own models and ask questions about documents from your bookshelf. S
 
 Fugue brings AI chat and document reading together on iPhone and iPad. Connect a model API you already use or a model on your local network. Ask questions, read your sources, and organize the results in one app.
 
-• Switch models as you work, or set up an AI roundtable to discuss a question from different perspectives.
+• Switch models as you work. Revisit earlier replies or start a new conversation from a message.
 
 • Ask questions with the source at hand. Import TXT, MD, EPUB, PDF, DOCX, XLSX, or PPTX documents, link them to a chat, and see the passages cited in an answer. You can also chat with a character from a book and limit references to chapters you’ve reached.
 
@@ -64,7 +64,7 @@ Requests go directly from your device to the model services you configure. API k
 
 ### Keywords
 
-document search,voice notes,local models,OCR,roundtable
+document search,voice notes,local models,OCR,bookmarks
 
 ## App Review 审核备注草稿
 
@@ -102,4 +102,4 @@ Review contact: **[Enter name, phone number, and email]**
 1. Open Fugue, tap **Ask a new question…**, then tap **Connect a Model** above the message field.
 2. Expand **Import connection details**, paste the block above and tap **Detect** (or copy it first and tap **Read Clipboard to Detect**), tap **Test connection**, and then tap **Save and Continue**.
 3. Send a sample message. On the first request, review the recipient and data disclosure sheet, then tap **Agree and Send** to proceed.
-4. To try document Q&A, open **Library → Bookshelf** (**Library → Bookshelf** on iPad), import a sample file (`TXT / MD / EPUB / PDF / DOCX / XLSX / PPTX`), and link it to a chat to see cited passages.
+4. To try document Q&A, open **Library → Bookshelf** on iPhone (or **Bookshelf** on iPad), import a sample file (`TXT / MD / EPUB / PDF / DOCX / XLSX / PPTX`), and link it to a chat to see cited passages.

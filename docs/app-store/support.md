@@ -8,7 +8,7 @@
 
 夜奔（Fugue）适用于运行 iOS 18 或 iPadOS 18 及以上版本的 iPhone 和 iPad。要开始聊天，请准备一个可用的模型接口。公网接口通常需要 API Key。允许免鉴权的自部署局域网接口可将密钥留空。
 
-如果你使用 ChatGPT 订阅，在「连接模型」选择「OpenAI 官方」，点「使用 ChatGPT 继续」。在系统浏览器确认账号和订阅额度授权，返回夜奔后即可使用该账号提供的模型。服务商详情可以刷新模型、断开连接或查看额度。换机后需要重新授权。
+仅在显示「使用 ChatGPT 继续」的版本中，才可尝试连接支持的订阅。没有此入口时，请使用独立的 API 密钥。若要连接订阅，在「连接模型」选择「OpenAI 官方」，点「使用 ChatGPT 继续」。在系统浏览器确认账号和订阅额度授权，返回夜奔后即可使用该账号提供的模型。服务商详情可以刷新模型、断开连接或查看额度。换机后需要重新授权。
 
 使用 API Key 可按以下步骤连接。
 
@@ -50,7 +50,7 @@
 
 Fugue runs on iPhone with iOS 18 or later and iPad with iPadOS 18 or later. To start chatting, set up a working model endpoint. Public endpoints typically require an API key. You can leave the key blank for a self-hosted endpoint on your local network that allows unauthenticated access.
 
-To use your ChatGPT plan, open **Connect a Model**, choose OpenAI, and tap **Continue with ChatGPT**. Confirm your account and authorize plan usage in the system browser. Fugue loads the models available to your account. In provider settings you can refresh models, disconnect, or manage usage. Sign in again when moving to a new device.
+Only builds that show **Continue with ChatGPT** support connecting eligible plans. If the option is missing, use a separate API key. To connect a plan, open **Connect a Model**, choose OpenAI, and tap **Continue with ChatGPT**. Confirm your account and authorize plan usage in the system browser. Fugue loads the models available to your account. In provider settings you can refresh models, disconnect, or manage usage. Sign in again when moving to a new device.
 
 To connect with an API key, follow these steps.
 
@@ -66,7 +66,7 @@ If you have a billing question, check the provider and request count in Settings
 
 ### Bookshelf and knowledge search
 
-Import documents (`TXT / MD / EPUB / PDF / DOCX / XLSX / PPTX`) in **Library → Bookshelf** on iPhone (**Library → Bookshelf** on iPad) or link bookshelf documents to a chat. You can view or rebuild the local search index in Settings → Full-Text Search & Knowledge Index.
+Import documents (`TXT / MD / EPUB / PDF / DOCX / XLSX / PPTX`) in **Library → Bookshelf** on iPhone (or **Bookshelf** on iPad) or link bookshelf documents to a chat. You can view or rebuild the local search index in Settings → Full-Text Search & Knowledge Index.
 
 In Settings → About & Privacy, you can withdraw chat sending permission and manage previews for Spotlight, Live Activities, and Home Screen widgets. Go to Settings → Privacy Lock & Blur Shield to configure device authentication.
 

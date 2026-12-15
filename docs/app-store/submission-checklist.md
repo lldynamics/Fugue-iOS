@@ -14,7 +14,7 @@ Release 的 Archive/Install 阶段会离线检查这两项是否缺失、格式�
 
 ### 后续版本的 ChatGPT 登录复核
 
-首版已提交审核，保留现有 ChatGPT 登录。后续版本提审时，由发布方复核发行方式是否符合 OpenAI 对开源应用动态注册的适用条件、授权范围和回调要求，并用审核用账号验证登录、双重认证切换、返回应用、断开和重新授权。[OpenAI Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source)
+Release 默认关闭 ChatGPT 套餐入口（`IOSBOX_CHATGPT_PLAN_ENABLED=NO`）。请按归档包的实际设置核对支持文档、商店截图与审核步骤。仅在发行版启用时，由发布方复核发行方式是否符合 OpenAI 对开源应用动态注册的适用条件、授权范围和回调要求，并用审核用账号验证登录、双重认证切换、返回应用、断开和重新授权。[OpenAI Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source)
 
 按发行地区和实际入口核对账户管理外链、数字服务与第三方授权，准备可供审核员使用的测试路径及必要的授权说明。相关条款包括 2.1、3.1.1 和 5.2.2。[Apple App Review Guidelines](https://developer.apple.com/app-store/review/guidelines/)
 
