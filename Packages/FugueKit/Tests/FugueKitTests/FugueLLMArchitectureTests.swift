@@ -475,4 +475,77 @@ struct FugueLLMArchitectureTests {
         } catch { }
         #expect(attempts.withLock { $0 } == ["first"])
     }
+
+    @Test("Protocol and realtime adapters redact echoed secrets and bound tool calls")
+    func adaptersRedactSecretsAndBoundToolCalls() throws {
+        let secret = "sk-1234567890abcdefghijklmnop"
+        let errorPayload = Data(#"{"error":{"message":"Rejected token sk-1234567890abcdefghijklmnop"}}"#.utf8)
+
+        do {
+            _ = try AnthropicAdapter.parseNonStreamingResponse(errorPayload)
+            Issue.record("Expected Anthropic error")
+        } catch let LLMError.apiError(message) {
+            #expect(!message.contains(secret))
+        }
+
+        do {
+            _ = try OpenAIResponsesAdapter.parseNonStreamingResponse(errorPayload)
+            Issue.record("Expected Responses error")
+        } catch let LLMError.apiError(message) {
+            #expect(!message.contains(secret))
+        }
+
+        var state = OpenAIResponsesAdapter.StreamParserState()
+        do {
+            _ = try OpenAIResponsesAdapter.parseSSEEventObject(["type": "error", "message": "Bearer \(secret)"], state: &state)
+            Issue.record("Expected SSE error")
+        } catch let LLMError.apiError(message) {
+            #expect(!message.contains(secret))
+        }
+
+        var oaiRT = OpenAIRealtimeVoiceAdapter()
+        let oaiEvents = oaiRT.decodeServerFrame(["error": ["message": "Bad key \(secret)"]], rates: nil)
+        if case .serverError(_, _, let msg)? = oaiEvents.first {
+            #expect(!msg.contains(secret))
+        } else {
+            Issue.record("Expected OpenAI realtime serverError")
+        }
+
+        var gemRT = GeminiLiveVoiceAdapter()
+        let gemEvents = gemRT.decodeServerFrame(["error": ["message": "Bad key \(secret)"]], rates: nil)
+        if case .serverError(_, _, let msg)? = gemEvents.first {
+            #expect(!msg.contains(secret))
+        } else {
+            Issue.record("Expected Gemini realtime serverError")
+        }
+
+        // Responses streaming rejects > 64 active function calls and cleans up emitted calls.
+        var toolState = OpenAIResponsesAdapter.StreamParserState()
+        for idx in 0..<64 {
+            _ = try OpenAIResponsesAdapter.parseSSEEventObject([
+                "type": "response.output_item.added",
+                "item": ["type": "function_call", "id": "item_\(idx)", "call_id": "call_\(idx)", "name": "fn", "arguments": "{}"]
+            ], state: &toolState)
+        }
+        #expect(throws: LLMError.self) {
+            _ = try OpenAIResponsesAdapter.parseSSEEventObject([
+                "type": "response.output_item.added",
+                "item": ["type": "function_call", "id": "item_overflow", "call_id": "call_overflow", "name": "fn", "arguments": "{}"]
+            ], state: &toolState)
+        }
+        _ = try OpenAIResponsesAdapter.parseSSEEventObject([
+            "type": "response.function_call_arguments.done",
+            "item_id": "item_0",
+            "arguments": "{}"
+        ], state: &toolState)
+        #expect(toolState.activeFunctionCalls["item_0"] == nil)
+
+        var idOverflowState = OpenAIResponsesAdapter.StreamParserState()
+        #expect(throws: LLMError.self) {
+            _ = try OpenAIResponsesAdapter.parseSSEEventObject([
+                "type": "response.output_item.added",
+                "item": ["type": "function_call", "id": String(repeating: "x", count: 300), "call_id": "c1", "name": "fn", "arguments": "{}"]
+            ], state: &idOverflowState)
+        }
+    }
 }

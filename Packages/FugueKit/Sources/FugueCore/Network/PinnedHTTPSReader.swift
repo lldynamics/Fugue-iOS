@@ -458,6 +458,7 @@ public enum PinnedHTTPSReader {
                 stream.src_ptr = base
                 stream.src_size = rawBuffer.count
                 while true {
+                    let previousSrcSize = stream.src_size
                     stream.dst_ptr = dstBuffer
                     stream.dst_size = chunkSize
                     let status = compression_stream_process(&stream, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
@@ -467,7 +468,10 @@ public enum PinnedHTTPSReader {
                         output.append(dstBuffer, count: produced)
                     }
                     switch status {
-                    case COMPRESSION_STATUS_OK: if produced == 0 && stream.src_size == 0 { return }
+                    case COMPRESSION_STATUS_OK:
+                        if produced == 0 && (stream.src_size == 0 || stream.src_size == previousSrcSize) {
+                            throw URLError(.cannotDecodeContentData)
+                        }
                     case COMPRESSION_STATUS_END: return
                     default: throw URLError(.cannotDecodeContentData)
                     }

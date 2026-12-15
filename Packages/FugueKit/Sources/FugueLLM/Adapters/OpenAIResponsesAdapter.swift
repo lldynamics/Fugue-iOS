@@ -491,13 +491,16 @@ public enum OpenAIResponsesAdapter {
         return found
     }
 
+    private static let maximumFunctionCalls = 64
+    private static let maximumToolIdentifierBytes = 256
+
     public static func parseSSEEventObject(
         _ obj: [String: Any],
         state: inout StreamParserState
     ) throws -> [LLMStreamEvent] {
         if let err = obj["error"] as? [String: Any],
            let message = err["message"] as? String {
-            throw LLMError.apiError(message)
+            throw LLMError.apiError(EndpointRedactor.redactSecrets(in: message))
         }
 
         let eventType = obj["type"] as? String ?? ""
@@ -542,7 +545,11 @@ public enum OpenAIResponsesAdapter {
                 let callID = (item["call_id"] as? String) ?? itemID
                 let name = (item["name"] as? String) ?? ""
                 let args = (item["arguments"] as? String) ?? ""
-                guard args.utf8.count <= 64 * 1024 else { throw LLMError.unavailableTool }
+                guard (state.activeFunctionCalls[itemID] != nil || state.activeFunctionCalls.count < maximumFunctionCalls),
+                      itemID.utf8.count <= maximumToolIdentifierBytes,
+                      callID.utf8.count <= maximumToolIdentifierBytes,
+                      name.utf8.count <= maximumToolIdentifierBytes,
+                      args.utf8.count <= 64 * 1024 else { throw LLMError.unavailableTool }
                 state.activeFunctionCalls[itemID] = (callID: callID, name: name, arguments: args)
             }
 
@@ -560,18 +567,22 @@ public enum OpenAIResponsesAdapter {
         case "response.function_call_arguments.done":
             let itemID = (obj["item_id"] as? String) ?? ""
             let finalArgs = (obj["arguments"] as? String)
-            if var entry = state.activeFunctionCalls[itemID] {
+            if var entry = state.activeFunctionCalls.removeValue(forKey: itemID) {
                 if let finalArgs {
                     guard finalArgs.utf8.count <= 64 * 1024 else { throw LLMError.unavailableTool }
                     entry.arguments = finalArgs
                 }
-                state.activeFunctionCalls[itemID] = entry
-                if !entry.name.isEmpty && state.emittedToolCallIDs.insert(entry.callID).inserted {
-                    emitted.append(.toolCall(LLMToolCall(
-                        id: entry.callID,
-                        name: entry.name,
-                        argumentsJSON: entry.arguments.isEmpty ? "{}" : entry.arguments
-                    )))
+                if !entry.name.isEmpty {
+                    guard state.emittedToolCallIDs.contains(entry.callID) || state.emittedToolCallIDs.count < maximumFunctionCalls else {
+                        throw LLMError.unavailableTool
+                    }
+                    if state.emittedToolCallIDs.insert(entry.callID).inserted {
+                        emitted.append(.toolCall(LLMToolCall(
+                            id: entry.callID,
+                            name: entry.name,
+                            argumentsJSON: entry.arguments.isEmpty ? "{}" : entry.arguments
+                        )))
+                    }
                 }
             }
 
@@ -584,16 +595,24 @@ public enum OpenAIResponsesAdapter {
             if let item = obj["item"] as? [String: Any],
                (item["type"] as? String) == "function_call" {
                 let itemID = (item["id"] as? String) ?? (item["call_id"] as? String) ?? ""
-                let callID = (item["call_id"] as? String) ?? state.activeFunctionCalls[itemID]?.callID ?? itemID
-                let name = (item["name"] as? String) ?? state.activeFunctionCalls[itemID]?.name ?? ""
-                let args = (item["arguments"] as? String) ?? state.activeFunctionCalls[itemID]?.arguments ?? "{}"
-                guard args.utf8.count <= 64 * 1024 else { throw LLMError.unavailableTool }
-                if !name.isEmpty && !callID.isEmpty && state.emittedToolCallIDs.insert(callID).inserted {
-                    emitted.append(.toolCall(LLMToolCall(
-                        id: callID,
-                        name: name,
-                        argumentsJSON: args.isEmpty ? "{}" : args
-                    )))
+                let cached = state.activeFunctionCalls.removeValue(forKey: itemID)
+                let callID = (item["call_id"] as? String) ?? cached?.callID ?? itemID
+                let name = (item["name"] as? String) ?? cached?.name ?? ""
+                let args = (item["arguments"] as? String) ?? cached?.arguments ?? "{}"
+                guard callID.utf8.count <= maximumToolIdentifierBytes,
+                      name.utf8.count <= maximumToolIdentifierBytes,
+                      args.utf8.count <= 64 * 1024 else { throw LLMError.unavailableTool }
+                if !name.isEmpty && !callID.isEmpty {
+                    guard state.emittedToolCallIDs.contains(callID) || state.emittedToolCallIDs.count < maximumFunctionCalls else {
+                        throw LLMError.unavailableTool
+                    }
+                    if state.emittedToolCallIDs.insert(callID).inserted {
+                        emitted.append(.toolCall(LLMToolCall(
+                            id: callID,
+                            name: name,
+                            argumentsJSON: args.isEmpty ? "{}" : args
+                        )))
+                    }
                 }
             }
 
@@ -609,16 +628,24 @@ public enum OpenAIResponsesAdapter {
                     let kind = item["type"] as? String ?? ""
                     if kind == "function_call" {
                         let itemID = (item["id"] as? String) ?? (item["call_id"] as? String) ?? ""
-                        let callID = (item["call_id"] as? String) ?? state.activeFunctionCalls[itemID]?.callID ?? (itemID.isEmpty ? UUID().uuidString : itemID)
-                        let name = (item["name"] as? String) ?? state.activeFunctionCalls[itemID]?.name ?? ""
-                        let args = (item["arguments"] as? String) ?? state.activeFunctionCalls[itemID]?.arguments ?? "{}"
-                        guard args.utf8.count <= 64 * 1024 else { throw LLMError.unavailableTool }
-                        if !name.isEmpty && state.emittedToolCallIDs.insert(callID).inserted {
-                            emitted.append(.toolCall(LLMToolCall(
-                                id: callID,
-                                name: name,
-                                argumentsJSON: args.isEmpty ? "{}" : args
-                            )))
+                        let cached = state.activeFunctionCalls.removeValue(forKey: itemID)
+                        let callID = (item["call_id"] as? String) ?? cached?.callID ?? (itemID.isEmpty ? UUID().uuidString : itemID)
+                        let name = (item["name"] as? String) ?? cached?.name ?? ""
+                        let args = (item["arguments"] as? String) ?? cached?.arguments ?? "{}"
+                        guard callID.utf8.count <= maximumToolIdentifierBytes,
+                              name.utf8.count <= maximumToolIdentifierBytes,
+                              args.utf8.count <= 64 * 1024 else { throw LLMError.unavailableTool }
+                        if !name.isEmpty {
+                            guard state.emittedToolCallIDs.contains(callID) || state.emittedToolCallIDs.count < maximumFunctionCalls else {
+                                throw LLMError.unavailableTool
+                            }
+                            if state.emittedToolCallIDs.insert(callID).inserted {
+                                emitted.append(.toolCall(LLMToolCall(
+                                    id: callID,
+                                    name: name,
+                                    argumentsJSON: args.isEmpty ? "{}" : args
+                                )))
+                            }
                         }
                     } else if allowTextFallback && kind == "message", let content = item["content"] as? [[String: Any]] {
                         for part in content {
@@ -644,11 +671,11 @@ public enum OpenAIResponsesAdapter {
             let resp = obj["response"] as? [String: Any]
             let errObj = resp?["error"] as? [String: Any]
             let msg = (errObj?["message"] as? String) ?? String(localized: "Responses API 请求失败")
-            throw LLMError.apiError(msg)
+            throw LLMError.apiError(EndpointRedactor.redactSecrets(in: msg))
 
         case "error":
             let msg = (obj["message"] as? String) ?? String(localized: "Responses API 流式错误")
-            throw LLMError.apiError(msg)
+            throw LLMError.apiError(EndpointRedactor.redactSecrets(in: msg))
 
         default:
             break
@@ -700,7 +727,7 @@ public enum OpenAIResponsesAdapter {
             throw LLMError.emptyResponse
         }
         if let err = obj["error"] as? [String: Any], let msg = err["message"] as? String {
-            throw LLMError.apiError(msg)
+            throw LLMError.apiError(EndpointRedactor.redactSecrets(in: msg))
         }
         var state = StreamParserState(retainsToolOutput: retainsToolOutput)
         var events: [LLMStreamEvent] = []
@@ -735,7 +762,12 @@ public enum OpenAIResponsesAdapter {
                           let name = item["name"] as? String, !name.isEmpty {
                     let callID = (item["call_id"] as? String) ?? (item["id"] as? String) ?? UUID().uuidString
                     let args = (item["arguments"] as? String) ?? "{}"
-                    guard args.utf8.count <= 64 * 1024 else { throw LLMError.unavailableTool }
+                    guard callID.utf8.count <= maximumToolIdentifierBytes,
+                          name.utf8.count <= maximumToolIdentifierBytes,
+                          args.utf8.count <= 64 * 1024,
+                          state.emittedToolCallIDs.contains(callID) || state.emittedToolCallIDs.count < maximumFunctionCalls else {
+                        throw LLMError.unavailableTool
+                    }
                     if state.emittedToolCallIDs.insert(callID).inserted {
                         events.append(.toolCall(LLMToolCall(id: callID, name: name, argumentsJSON: args.isEmpty ? "{}" : args)))
                     }

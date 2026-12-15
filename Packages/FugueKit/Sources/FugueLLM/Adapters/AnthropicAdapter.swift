@@ -265,7 +265,7 @@ public enum AnthropicAdapter {
             case "error":
                 if let err = obj["error"] as? [String: Any],
                    let msg = err["message"] as? String {
-                    throw LLMError.apiError(msg)
+                    throw LLMError.apiError(EndpointRedactor.redactSecrets(in: msg))
                 }
 
             default:
@@ -316,7 +316,7 @@ public enum AnthropicAdapter {
             throw LLMError.emptyResponse
         }
         if let err = obj["error"] as? [String: Any], let msg = err["message"] as? String {
-            throw LLMError.apiError(msg)
+            throw LLMError.apiError(EndpointRedactor.redactSecrets(in: msg))
         }
         var events: [LLMStreamEvent] = []
         if let blocks = obj["content"] as? [[String: Any]] {

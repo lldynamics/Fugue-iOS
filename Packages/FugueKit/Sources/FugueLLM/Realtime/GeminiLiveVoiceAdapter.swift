@@ -246,7 +246,7 @@ public struct GeminiLiveVoiceAdapter: RealtimeVoiceProtocolAdapter {
     public mutating func decodeServerFrame(_ event: [String: Any], rates: PracticeAudioRates?) -> [RealtimeServerEvent] {
         if let error = event["error"] as? [String: Any] {
             let code = (error["status"] as? String) ?? (error["code"] as? Int).map(String.init)
-            let message = (error["message"] as? String) ?? String(localized: "语音服务发生错误")
+            let message = EndpointRedactor.redactSecrets(in: (error["message"] as? String) ?? String(localized: "语音服务发生错误"))
             return [.serverError(code: code, eventID: nil, message: message)]
         }
 

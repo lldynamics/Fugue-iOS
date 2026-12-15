@@ -217,7 +217,7 @@ public enum OpenAICompatibleAdapter {
 
             if let errDict = obj["error"] as? [String: Any],
                let errMsg = errDict["message"] as? String {
-                throw LLMError.apiError(errMsg)
+                throw LLMError.apiError(EndpointRedactor.redactSecrets(in: errMsg))
             }
 
             if let usage = obj["usage"] as? [String: Any] {
@@ -686,12 +686,17 @@ public enum OpenAICompatibleAdapter {
             }
         }
         if let toolCalls = message["tool_calls"] as? [[String: Any]] {
+            guard toolCalls.count <= 64 else { throw LLMError.unavailableTool }
             for tc in toolCalls {
                 let rawID = (tc["id"] as? String) ?? ""
                 let tcID = rawID.isEmpty ? UUID().uuidString : rawID
+                guard tcID.utf8.count <= 256 else { throw LLMError.unavailableTool }
                 if let fn = tc["function"] as? [String: Any],
                    let name = fn["name"] as? String, !name.isEmpty {
                     let args = (fn["arguments"] as? String) ?? "{}"
+                    guard name.utf8.count <= 256, args.utf8.count <= 64 * 1024 else {
+                        throw LLMError.unavailableTool
+                    }
                     continuation.yield(.toolCall(LLMToolCall(id: tcID, name: name, argumentsJSON: args)))
                 }
             }

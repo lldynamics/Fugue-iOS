@@ -3,11 +3,12 @@ import FugueExtensionShared
 import Security
 
 public enum SystemEntryError: LocalizedError, Sendable {
-    case unavailable, noModel, invalidInput, pdfLimit, timeout, storage, importFailed, credentials(OSStatus)
+    case unavailable, noModel, invalidInput, retiredSkill, pdfLimit, timeout, storage, importFailed, credentials(OSStatus)
     public var errorDescription: String? {
         switch self {
         case .unavailable: return String(localized: "共享空间不可用，请检查主 App 与分享扩展的 App Group 签名配置。")
         case .noModel: return String(localized: "没有可用模型，请先在「夜奔」的服务商设置中启用模型与系统分享。")
+        case .retiredSkill: return String(localized: "该自定义技能已停用，请在快捷指令中重新选择内置技能。")
         case .invalidInput: return String(localized: "请提供文字、网页链接、图片或有效的 PDF 文件。")
         case .pdfLimit: return String(localized: "每次可分享一个 PDF，原文件上限为 16 MB。")
         case .timeout: return String(localized: "分享处理已超时，已保留收到的内容。可回到「夜奔」查看并重答。")

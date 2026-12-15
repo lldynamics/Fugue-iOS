@@ -253,7 +253,7 @@ public struct OpenAIRealtimeVoiceAdapter: RealtimeVoiceProtocolAdapter {
         if let error = event["error"] as? [String: Any] {
             let code = error["code"] as? String
             let eventID = error["event_id"] as? String ?? (event["event_id"] as? String)
-            let message = (error["message"] as? String) ?? String(localized: "语音服务发生错误")
+            let message = EndpointRedactor.redactSecrets(in: (error["message"] as? String) ?? String(localized: "语音服务发生错误"))
             return [.serverError(code: code, eventID: eventID, message: message)]
         }
 
