@@ -84,13 +84,13 @@
 
 ### 本地回归
 
-运行以下命令检查 FugueKit、Release 元数据、iOS 构建、六张翻译表以及 iOSBoxTests。可用 `IPHONE_DESTINATION` 和 `DERIVED_DATA_PATH` 指定模拟器及构建目录。
+运行以下命令检查 FugueKit、脚本测试、iOS 构建、各语言资源表同步以及 iOSBoxTests。可用 `DERIVED_DATA_PATH` 指定构建目录。
 
 ```bash
 ./scripts/local_regression.sh
 ```
 
-同时运行完整 UI 测试时，设置 `RUN_UI_TESTS=1` 和 `IPAD_DESTINATION`。脚本先在 iPhone 运行 UI 测试，再在 iPad 运行，设备限定的用例按测试中的条件跳过。GitHub Actions 保持关闭。
+完整本机回归使用 `RUN_UI_TESTS=1 ./scripts/local_regression.sh`。脚本依次在 iPhone、iPad 运行 UI 测试，设备限定的用例按测试中的条件跳过。运行前须安装 `~/.codex/bin/simulator-session.py`，脚本自动取得或沿用共享锁并校验分配的 UDID。手动指定 `IPHONE_DESTINATION` 或 `IPAD_DESTINATION` 时使用 `platform=iOS Simulator,id=<UDID>`，必须和分配结果一致。配置失效时先修复共享映射。GitHub Actions 保持关闭。
 
 ---
 
