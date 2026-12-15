@@ -200,7 +200,9 @@ struct BuiltInPrivacyPolicyView: View {
 
                     policyBlock(
                         title: String(localized: "2. 向第三方服务商的直连传输"),
-                        detail: String(localized: "确认发送后，所选模型会收到消息、上下文、附件及启用的记忆。连接 ChatGPT 会向 OpenAI 授权并在本机钥匙串保存令牌。实时语音将麦克风音频发往所选语音服务。你可在隐私设置中撤回发送授权。")
+                        detail: ChatGPTPlan.isEnabled
+                            ? String(localized: "确认发送后，所选模型会收到消息、上下文、附件及启用的记忆。连接 ChatGPT 会向 OpenAI 授权并在本机钥匙串保存令牌。实时语音将麦克风音频发往所选语音服务。你可在隐私设置中撤回发送授权。")
+                            : String(localized: "确认发送后，所选模型会收到消息、上下文、附件及启用的记忆。实时语音将麦克风音频发往所选语音服务。你可在隐私设置中撤回发送授权。")
                     )
 
                     Text(AIDataConsentSheet.webSearchGroundingSummary)

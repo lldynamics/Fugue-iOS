@@ -240,6 +240,8 @@ final class StreamingSlotState {
 
     func complete(finalContent: String? = nil, finalReasoning: String? = nil, thinkingDurationMs: Int? = nil) {
         cancelCoalesceTask()
+        if finalContent.map({ $0 != stagedContent }) == true || finalReasoning.map({ $0 != stagedReasoning }) == true ||
+            thinkingDurationMs.map({ $0 != stagedThinkingDurationMs }) == true { dirtyForCheckpoint = true }
         if let finalContent { stagedContent = finalContent }
         if let finalReasoning { stagedReasoning = finalReasoning }
         if let thinkingDurationMs { stagedThinkingDurationMs = thinkingDurationMs }
@@ -275,15 +277,12 @@ final class StreamingSlotState {
     }
 
     private func publishStagedToUI(isReasoning: Bool) {
-        if liveContent != stagedContent {
-            liveContent = stagedContent
-        }
-        if liveReasoning != stagedReasoning {
-            liveReasoning = stagedReasoning
-        }
-        if let stagedThinkingDurationMs, thinkingDurationMs != stagedThinkingDurationMs {
-            thinkingDurationMs = stagedThinkingDurationMs
-        }
+        // A checkpoint retry may have no new tokens to display.
+        guard liveContent != stagedContent || liveReasoning != stagedReasoning ||
+                thinkingDurationMs != stagedThinkingDurationMs else { return }
+        liveContent = stagedContent
+        liveReasoning = stagedReasoning
+        thinkingDurationMs = stagedThinkingDurationMs
         lastPublishedAt = .now
         framePublishCount += 1
         liveActivityHandler?(stagedContent, isReasoning)

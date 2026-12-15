@@ -51,9 +51,9 @@ struct ConversationVoiceContext: Equatable {
         if let friend = chat.activeBookFriend {
             blocks.append(friend.systemInstruction(preferEnglish: english))
             subject = .bookFriend(friend)
-        } else if let persona = chat.assistanceSettings.privatePersona, persona.target.id == target.id {
+        } else if let persona = chat.assistanceSettings.privatePersona {
             blocks.append(persona.rolePrompt)
-            subject = FriendMemorySubject.subjects(in: chat).first
+            subject = FriendMemorySubject.from(member: persona)
         } else {
             subject = nil
         }

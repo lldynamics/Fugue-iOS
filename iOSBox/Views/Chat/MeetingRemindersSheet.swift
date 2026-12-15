@@ -9,13 +9,15 @@ struct MeetingRemindersSheet: View {
     @Environment(\.dismiss) private var dismiss
     private let source: ChatMessage?
     private let url: URL?
+    private let fromStage: Bool
 
-    init(reply: ChatMessage) {
+    init(reply: ChatMessage, stageActions: String? = nil) {
         self.reply = reply
-        let source = MeetingActionItem.source(for: reply)
+        fromStage = stageActions != nil
+        let source = stageActions == nil ? MeetingActionItem.source(for: reply) : reply
         self.source = source
         url = source.flatMap { message in message.conversation.map { SystemDeepLink.meetingURL(conversation: $0.id, message: message.id) } }
-        _items = State(initialValue: MeetingActionItem.parse(reply.content))
+        _items = State(initialValue: stageActions.map(MeetingActionItem.stageItems) ?? MeetingActionItem.parse(reply.content))
     }
 
     var body: some View {
@@ -40,12 +42,13 @@ struct MeetingRemindersSheet: View {
                             items.append(.init(id: UUID().uuidString, title: "", selected: true))
                         } label: { Label("手动添加待办", systemImage: "plus") }
                     } footer: {
-                        Text("只保存勾选的事项。提醒中的链接会打开这次会议的原文。")
+                        if fromStage { Text("只保存勾选的事项。提醒中的链接会打开这份总结最后一条来源消息。") }
+                        else { Text("只保存勾选的事项。提醒中的链接会打开这次会议的原文。") }
                     }
                 }
                 if let error { Text(verbatim: error).foregroundStyle(DS.StatusText.error) }
             }
-            .navigationTitle("会议待办")
+            .navigationTitle(fromStage ? String(localized: "下一步") : String(localized: "会议待办"))
             .navigationBarTitleDisplayMode(.inline)
             .disabled(saving)
             .interactiveDismissDisabled(saving)

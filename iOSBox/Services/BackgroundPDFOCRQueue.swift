@@ -106,6 +106,11 @@ final class BackgroundPDFOCRQueue {
     @ObservationIgnored private var owners: [UUID: ObjectIdentifier] = [:]
     @ObservationIgnored private var serialWorkerTail: Task<Void, Never>?
     @ObservationIgnored private let serialOCRWorker = PDFOCRWorker()
+    private let beforeBatch: (@MainActor () async -> Void)?
+
+    init(beforeBatch: (@MainActor () async -> Void)? = nil) {
+        self.beforeBatch = beforeBatch
+    }
 
     var orderedJobs: [PDFOCRJobProgress] {
         activeJobs.values.sorted { $0.bookTitle < $1.bookTitle }
@@ -143,7 +148,7 @@ final class BackgroundPDFOCRQueue {
             let record = PDFOCRJobStore.Record(remaining: remaining, total: result.totalPDFPages, omitted: omitted)
             try store?.save(record, for: id)
             start(id, title: book.title, input: store.map(PDFOCRInput.retained) ?? .memory(data),
-                  record: record, context: context)
+                  record: record, container: container)
         } else {
             try store?.remove(id)
             retainedStores.removeValue(forKey: id)
@@ -155,14 +160,15 @@ final class BackgroundPDFOCRQueue {
     }
 
     func resumePending(in context: ModelContext) async {
-        guard PersistenceController.canCommitUserData(in: context), let store = PDFOCRJobStore(container: context.container) else { return }
+        let container = context.container
+        guard PersistenceController.canCommitUserData(in: context), let store = PDFOCRJobStore(container: container) else { return }
         let ids: [UUID]
         do { ids = try await Task.detached(priority: .utility) { try store.ids() }.value }
         catch {
             FugueLog.ocr.error("Could not enumerate saved OCR jobs: \(error.localizedDescription, privacy: .public)")
             return
         }
-        let reader = ModelContext(context.container)
+        let reader = ModelContext(container)
         for id in ids {
             guard !Task.isCancelled else { return }
             guard activeJobs[id] == nil else { continue }
@@ -178,14 +184,14 @@ final class BackgroundPDFOCRQueue {
                 record.recognized += record.remaining.filter { readable.contains($0 + 1) }.count
                 record.remaining.removeAll { readable.contains($0 + 1) || !available.contains($0 + 1) }
                 if record.noReadableText && !readable.isEmpty { record.noReadableText = false }
-                start(id, title: title, input: .retained(store), record: record, context: context)
+                start(id, title: title, input: .retained(store), record: record, container: container)
             } catch {
                 retainedStores[id] = store
-                owners[id] = ObjectIdentifier(context.container)
+                owners[id] = ObjectIdentifier(container)
                 activeJobs[id] = Self.failedJob(id: id, title: title, message: error.localizedDescription, canRetry: true)
                 retryActions[id] = { [weak self] in
                     self?.stopInMemory(id)
-                    Task { await self?.resumePending(in: context) }
+                    Task { await self?.resumePending(in: container.mainContext) }
                 }
             }
         }
@@ -214,20 +220,20 @@ final class BackgroundPDFOCRQueue {
         guard !remainingPageIndices.isEmpty else { return }
         start(bookID, title: bookTitle, input: .memory(pdfData),
               record: .init(remaining: remainingPageIndices, total: totalPDFPages, recognized: previouslyRecognized,
-                            omitted: omittedLegacyPages), context: modelContext, batchSize: batchSize)
+                            omitted: omittedLegacyPages), container: modelContext.container, batchSize: batchSize)
     }
 
     private func start(_ id: UUID, title: String, input: PDFOCRInput, record: PDFOCRJobStore.Record,
-                       context: ModelContext, batchSize: Int = 8) {
+                       container: ModelContainer, batchSize: Int = 8) {
         stopInMemory(id)
         let generation = UUID()
         jobTokens[id] = generation
-        owners[id] = ObjectIdentifier(context.container)
+        owners[id] = ObjectIdentifier(container)
         retainedStores[id] = input.store
         activeJobs[id] = PDFOCRJobProgress(id: id, bookTitle: title, completedPages: Self.completedCount(for: record),
             totalPages: record.total, recognizedNewPages: record.recognized, omittedLegacyPages: record.omitted)
         if record.noReadableText {
-            offerBlankRetry(id, title: title, input: input, record: record, context: context, batchSize: batchSize)
+            offerBlankRetry(id, title: title, input: input, record: record, container: container, batchSize: batchSize)
             return
         }
 
@@ -245,10 +251,17 @@ final class BackgroundPDFOCRQueue {
             var cursor = record
             do {
                 while !cursor.remaining.isEmpty {
+                    guard !token.isCancelled, self.jobTokens[id] == generation else { return }
+                    if let beforeBatch = self.beforeBatch {
+                        await beforeBatch()
+                        guard !token.isCancelled, self.jobTokens[id] == generation else { return }
+                    }
                     let pages = cursor.remaining.prefix(min(4, max(1, batchSize)))
                     let batch = try await self.processQueuedBatch(pages, input: input, id: id, total: record.total,
-                                                                  container: context.container, cancellation: token)
-                    if batch.changed { await self.didUpdateBook(id, in: context.container) }
+                                                                  container: container, cancellation: token)
+                    // A committed batch still needs index invalidation if its owner
+                    // was suspended while the worker was saving. Never advance a stale cursor.
+                    if batch.changed { await self.didUpdateBook(id, in: container) }
                     guard !token.isCancelled, self.jobTokens[id] == generation else { return }
                     var next = cursor
                     next.recognized += batch.recognized
@@ -260,11 +273,11 @@ final class BackgroundPDFOCRQueue {
                 }
                 guard !token.isCancelled else { return }
                 if cursor.recognized == 0 && cursor.omitted.isEmpty {
-                    guard let book = try BookLibrary.find(id, in: ModelContext(context.container)) else { throw BookImportError.unavailable }
+                    guard let book = try BookLibrary.find(id, in: ModelContext(container)) else { throw BookImportError.unavailable }
                     if !book.chapterManifest.contains(where: { !$0.previewSnippet.isEmpty }) {
                         cursor.noReadableText = true
                         try input.store?.save(cursor, for: id)
-                        self.offerBlankRetry(id, title: title, input: input, record: cursor, context: context, batchSize: batchSize)
+                        self.offerBlankRetry(id, title: title, input: input, record: cursor, container: container, batchSize: batchSize)
                         return
                     }
                 }
@@ -282,7 +295,7 @@ final class BackgroundPDFOCRQueue {
                 guard !token.isCancelled, self.jobTokens[id] == generation else { return }
                 self.activeJobs[id]?.status = .failed(message: error.localizedDescription, remaining: cursor.remaining, canRetry: true)
                 self.retryActions[id] = { [weak self] in
-                    self?.start(id, title: title, input: input, record: cursor, context: context, batchSize: batchSize)
+                    self?.start(id, title: title, input: input, record: cursor, container: container, batchSize: batchSize)
                 }
             }
         }
@@ -293,7 +306,9 @@ final class BackgroundPDFOCRQueue {
                                     container: ModelContainer, cancellation: PDFOCRCancellationToken) async throws -> (recognized: Int, changed: Bool) {
         let previous = serialWorkerTail
         let worker = serialOCRWorker
-        let batch = Task(priority: .utility) {
+        // Keep the queue at utility priority, but give each bounded Vision batch
+        // normal priority so a busy device can still make progress on a scan.
+        let batch = Task(priority: .medium) {
             await previous?.value
             try Task.checkCancellation()
             return try await worker.process(pages, input: input, id: id, total: total,
@@ -313,14 +328,14 @@ final class BackgroundPDFOCRQueue {
     }
 
     private func offerBlankRetry(_ id: UUID, title: String, input: PDFOCRInput, record: PDFOCRJobStore.Record,
-                                 context: ModelContext, batchSize: Int) {
+                                 container: ModelContainer, batchSize: Int) {
         activeJobs[id]?.status = .noReadableText
         retryActions[id] = { [weak self] in
             guard let self else { return }
             let retry = PDFOCRJobStore.Record(remaining: Array(0..<record.total), total: record.total)
             do {
                 try input.store?.save(retry, for: id)
-                self.start(id, title: title, input: input, record: retry, context: context, batchSize: batchSize)
+                self.start(id, title: title, input: input, record: retry, container: container, batchSize: batchSize)
             } catch {
                 self.activeJobs[id]?.status = .failed(message: error.localizedDescription, remaining: retry.remaining, canRetry: true)
             }
@@ -337,6 +352,12 @@ final class BackgroundPDFOCRQueue {
         owners[id] = nil
         retainedStores[id] = nil
         activeJobs[id] = nil
+    }
+
+    func cancelAndWait(bookID: UUID, in container: ModelContainer) async {
+        let task = owners[bookID] == ObjectIdentifier(container) ? runningTasks[bookID] : nil
+        cancel(bookID: bookID, in: container)
+        await task?.value
     }
 
     func cancel(bookID: UUID, in container: ModelContainer? = nil) {

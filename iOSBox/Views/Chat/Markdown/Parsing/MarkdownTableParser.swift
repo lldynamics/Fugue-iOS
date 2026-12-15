@@ -14,11 +14,11 @@ enum MarkdownTableParser {
         guard start + 1 < lines.count else { return nil }
         let headerLine = lines[start].trimmingCharacters(in: .whitespaces)
         guard headerLine.contains("|"),
-              let alignments = parseDelimiterRow(lines[start + 1].trimmingCharacters(in: .whitespaces)) else {
+              let delimiters = parseDelimiterRow(lines[start + 1].trimmingCharacters(in: .whitespaces)) else {
             return nil
         }
         let header = splitRow(headerLine)
-        guard header.count == alignments.count, header.count >= 1 else { return nil }
+        guard header.count == delimiters.count, header.count >= 1 else { return nil }
 
         var rows: [[String]] = []
         var columns = header.count
@@ -38,28 +38,58 @@ enum MarkdownTableParser {
             index += 1
         }
         if oversized {
+            let source = lines[start..<index]
             var preview = ""
-            for line in lines[start..<index] {
-                let remaining = maximumFallbackPreviewBytes - preview.utf8.count
-                guard remaining > 1 else { break }
-                preview += String(decoding: line.utf8.prefix(remaining - 1), as: UTF8.self) + "\n"
+            for line in source {
+                let separator = preview.isEmpty ? "" : "\n"
+                let remaining = maximumFallbackPreviewBytes - preview.utf8.count - separator.utf8.count
+                if line.utf8.count > remaining {
+                    // Preserve original rows for copy and lazy full-text viewing. Prefer
+                    // a complete row boundary, even when a cell is a single huge line.
+                    if preview.isEmpty {
+                        for character in line {
+                            guard preview.utf8.count + character.utf8.count <= maximumFallbackPreviewBytes else { break }
+                            preview.append(character)
+                        }
+                    }
+                    return (.tablePreview(lines: Array(source), preview: preview), index, 0)
+                }
+                preview += separator + line
             }
             return (.codeBlock(language: "", code: preview), index, 0)
+        }
+        let alignments = delimiters.enumerated().map { column, explicit in
+            explicit ?? inferredAlignment(column: column, rows: rows)
         }
         return (.table(MarkdownTable(header: header, alignments: alignments, rows: rows)), index, columns * (rows.count + 1))
     }
 
-    static func parseDelimiterRow(_ line: String) -> [MarkdownTable.Alignment]? {
+    // Resolve once while parsing. Missing or empty cells do not disqualify a numeric column.
+    private static func inferredAlignment(column: Int, rows: [[String]]) -> MarkdownTable.Alignment {
+        var hasNumber = false
+        for row in rows where column < row.count && !row[column].isEmpty {
+            guard Double(row[column])?.isFinite == true else { return .leading }
+            hasNumber = true
+        }
+        return hasNumber ? .trailing : .leading
+    }
+
+    private static func parseDelimiterRow(_ line: String) -> [MarkdownTable.Alignment?]? {
         guard line.contains("-") else { return nil }
         let cells = splitRow(line)
         guard !cells.isEmpty else { return nil }
-        var result: [MarkdownTable.Alignment] = []
+        var result: [MarkdownTable.Alignment?] = []
         for cell in cells {
             let starts = cell.hasPrefix(":")
             let ends = cell.hasSuffix(":")
             let dashes = cell.trimmingCharacters(in: CharacterSet(charactersIn: ":"))
             guard dashes.count >= 1, dashes.allSatisfy({ $0 == "-" }) else { return nil }
-            result.append(starts && ends ? .center : (ends ? .trailing : .leading))
+            switch (starts, ends) {
+            case (true, true): result.append(.center)
+            case (true, false): result.append(.leading)
+            case (false, true): result.append(.trailing)
+            case (false, false): result.append(nil)
+            }
         }
         return result
     }

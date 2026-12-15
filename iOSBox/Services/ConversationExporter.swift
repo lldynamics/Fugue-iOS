@@ -141,13 +141,20 @@ enum ConversationExporter {
                 let references = ReadingReferences(knowledge: meta.knowledgeEvidence, book: meta.bookReply,
                                                    friend: conversation.activeBookFriend, limits: conversation.readingChapterLimits)
                 if !references.sources.isEmpty {
+                    let report = ReadingEvidenceReport(references, reply: msg.content)
                     lines.append("")
-                    lines.append("**\(String(localized: "知识库引用"))**")
+                    lines.append("**\(report.summary)**")
                     for source in references.sources {
                         lines.append("")
-                        lines.append("[\(source.number)] \(source.documentTitle) · \(source.chapter)")
+                        lines.append("[\(source.number)] \(source.documentTitle) · \(source.chapter) · \(report.label(for: source))")
                         lines.append("> \(source.excerpt.replacingOccurrences(of: "\n", with: "\n> "))")
                     }
+                }
+                if let latest = ReadingClaimReport.latest(meta.claimChecks, allowedBook: conversation.activeBookFriend?.bookID,
+                                                         chapterLimits: conversation.readingChapterLimits) {
+                    lines.append("")
+                    lines.append("**\(latest.summary)**")
+                    lines.append(String(localized: "仅统计本版最近一次送核的内容。模型判断可能有误，请对照原文。"))
                 }
 
             case .system, .tool:

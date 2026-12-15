@@ -134,11 +134,6 @@ extension ConversationListView {
                     if let workspaceNavigation { workspaceNavigation.openBookshelf() }
                     else { selectSection?(1) }
                 },
-                onOpenFriends: { selectPhoneTab(.friends) },
-                onResumeReading: { chat in
-                    SystemEntryRouter.shared.openOriginalForChatID = chat.id
-                    openConversation(chat)
-                },
                 onOpenConversation: { chat in
                     openConversation(chat)
                 },

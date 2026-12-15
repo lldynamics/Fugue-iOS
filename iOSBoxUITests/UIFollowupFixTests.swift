@@ -65,7 +65,10 @@ final class UIFollowupFixTests: XCTestCase {
         let legacy = app.buttons["刷新 币种缺失测试 的模型列表"]
         XCTAssertTrue(local.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(legacy.exists, app.debugDescription)
-        for control in [local, legacy] {
+        let info = app.buttons["modelPicker.info.sample-a"].firstMatch
+        let star = app.buttons["modelPicker.favorite.sample-a"].firstMatch
+        for control in [local, legacy, info, star] {
+            XCTAssertTrue(control.isHittable, control.label)
             XCTAssertGreaterThanOrEqual(control.frame.width, 44, control.label)
             XCTAssertGreaterThanOrEqual(control.frame.height, 44, control.label)
         }
@@ -73,7 +76,10 @@ final class UIFollowupFixTests: XCTestCase {
         var issues: [String] = []
         try app.performAccessibilityAudit(for: [.hitRegion, .contrast]) { issue in
             guard let element = issue.element, element.isHittable else { return true }
-            if ["识图", "思考", "刷新 本地模型 的模型列表", "刷新 币种缺失测试 的模型列表"].contains(element.label),
+            let modelControl = element.identifier.hasPrefix("modelPicker.info.")
+                || element.identifier.hasPrefix("modelPicker.favorite.")
+                || ["识图（本地标记）", "思考（本地标记）", "刷新 本地模型 的模型列表", "刷新 币种缺失测试 的模型列表"].contains(element.label)
+            if modelControl,
                issue.compactDescription.contains("failed") || issue.compactDescription.contains("too small") {
                 issues.append("\(element.label): \(issue.compactDescription)")
             }
@@ -131,13 +137,20 @@ final class UIFollowupFixTests: XCTestCase {
         XCTAssertFalse(full.buttons["邀请 旅人 进群"].exists)
     }
 
-    func testWebDAVExplainsDisabledSyncAndKeepsFieldLabels() {
-        let app = launch()
+    private func openWebDAV(in app: XCUIApplication) {
         app.openWorkspaceSettings()
-        let webDAV = app.buttons["settings.webDAV"]
-        reveal(webDAV, in: app)
+        // On iPad, swiping the window scrolls the overview instead of the settings sidebar.
+        let directory = app.collectionViews["settings.providerList"]
+        XCTAssertTrue(directory.waitForExistence(timeout: 5), app.debugDescription)
+        let webDAV = directory.buttons["settings.webDAV"]
+        reveal(webDAV, in: directory)
         XCTAssertTrue(webDAV.isHittable, app.debugDescription)
         webDAV.tap()
+    }
+
+    func testWebDAVExplainsDisabledSyncAndKeepsFieldLabels() {
+        let app = launch()
+        openWebDAV(in: app)
         let path = app.textFields["远端文件路径"]
         XCTAssertTrue(path.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertEqual(path.value as? String, "Fugue/fugue-sync.enc.json")
@@ -160,11 +173,7 @@ final class UIFollowupFixTests: XCTestCase {
 
     func testIncompleteWebDAVConfigurationStillAllowsTurningSyncOff() {
         let app = launch(["-iosbox.pref.webDAVAutoSyncEnabled", "YES"])
-        app.openWorkspaceSettings()
-        let webDAV = app.buttons["settings.webDAV"]
-        reveal(webDAV, in: app)
-        XCTAssertTrue(webDAV.isHittable, app.debugDescription)
-        webDAV.tap()
+        openWebDAV(in: app)
         let toggle = app.switches["开启自动静默同步"]
         reveal(toggle, in: app)
         XCTAssertTrue(toggle.isHittable && toggle.isEnabled, app.debugDescription)

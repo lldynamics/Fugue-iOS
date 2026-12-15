@@ -649,7 +649,7 @@ final class ChatArchitectureTests: XCTestCase {
         try context.save()
 
         let mutator = ConversationMutator(sessionStore: ConversationSessionStore())
-        let forked = mutator.forkConversation(upTo: a, in: source, context: context)
+        let forked = try mutator.forkConversation(upTo: a, in: source, context: context)
         XCTAssertEqual(forked.messageCount, 2)
         XCTAssertEqual(forked.lastMessagePreview, "Fork reply preview")
     }

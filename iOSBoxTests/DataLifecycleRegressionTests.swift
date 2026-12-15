@@ -16,6 +16,30 @@ final class DataLifecycleRegressionTests: XCTestCase {
         )
     }
 
+    func testOCRCancellationDrainsOnlyTheOwningContainer() async throws {
+        let first = try container(), second = try container()
+        var entered = false
+        var finished = false
+        let queue = BackgroundPDFOCRQueue {
+            entered = true
+            try? await Task.sleep(for: .seconds(5))
+            finished = true
+        }
+        let id = UUID()
+        queue.enqueue(bookID: id, bookTitle: "Scan", pdfData: Data(), remainingPageIndices: [0],
+                      totalPDFPages: 1, modelContext: first.mainContext)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !entered, ContinuousClock.now < deadline { await Task.yield() }
+        XCTAssertTrue(entered)
+        await queue.cancelAndWait(bookID: id, in: second)
+        XCTAssertEqual(queue.activeJobs[id]?.status, .running)
+        await queue.cancelAndWait(bookID: id, in: first)
+        XCTAssertTrue(finished)
+        XCTAssertNil(queue.activeJobs[id])
+        queue.retry(bookID: id)
+        XCTAssertNil(queue.activeJobs[id])
+    }
+
     func testOCRFailureRetainsUncommittedPagesAndRetryFillsOriginalBook() async throws {
         let db = try container()
         let queue = BackgroundPDFOCRQueue()

@@ -18,7 +18,9 @@ final class ModelPickerFlowTests: XCTestCase {
         let cancelLabel = NSPredicate(format: "label IN %@", ["Cancel", "取消"])
         let systemCancel = system.alerts.buttons.matching(cancelLabel).firstMatch
         if systemCancel.waitForExistence(timeout: 8) {
-            systemCancel.tap()
+            // SpringBoard exposes Cancel while the dialog is still animating.
+            tapWhenSettled(systemCancel, in: system)
+            XCTAssertTrue(systemCancel.waitForNonExistence(timeout: 5))
         } else {
             // An installation that previously allowed sign-in can open the browser directly.
             let browser = XCUIApplication(bundleIdentifier: "com.apple.SafariViewService")
@@ -30,7 +32,7 @@ final class ModelPickerFlowTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
     }
 
-    func testModeMenuContainsRoundtableAndRequestOptions() {
+    func testModeMenuKeepsRequestOptionsAndRetiresRoundtable() {
         let app = XCUIApplication()
         app.launchArguments = ["-ui-test-workspaces", "-ui-test-personas", "-ui-test-model-details",
                                "-iosbox.pref.simpleDailyMode", "NO", "-iosbox.pref.moduleGroupChatEnabled", "YES", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
@@ -40,7 +42,7 @@ final class ModelPickerFlowTests: XCTestCase {
         XCTAssertTrue(mode.waitForExistence(timeout: 8), app.debugDescription)
         mode.tap()
         XCTAssertTrue(app.buttons["请求选项"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["圆桌群聊"].exists)
+        XCTAssertFalse(app.buttons["圆桌群聊"].exists)
         XCTAssertFalse(app.buttons["多模型对比"].exists)
     }
 
@@ -85,7 +87,7 @@ final class ModelPickerFlowTests: XCTestCase {
         app.launchArguments = ["-ui-test-model-picker", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
         if UIDevice.current.userInterfaceIdiom == .phone { app.buttons["inbox.newQuestion"].tap() }
-        app.buttons["chatComposer.model"].tap()
+        tapWhenSettled(app.buttons["chatComposer.model"], in: app)
         app.buttons["导入连接信息"].tap()
         let config = app.secureTextFields["quickSetup.configInput"]
         let form = app.collectionViews["quickSetup.form"]
@@ -215,7 +217,7 @@ final class ModelPickerFlowTests: XCTestCase {
                                "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
         if UIDevice.current.userInterfaceIdiom == .phone { app.buttons["inbox.resume"].tap() }
-        app.buttons["chatComposer.model"].tap()
+        tapWhenSettled(app.buttons["chatComposer.model"], in: app)
         app.buttons["modelPicker.configure"].tap()
 
         let service = app.buttons["providerSetup.service"]
@@ -271,6 +273,21 @@ final class ModelPickerFlowTests: XCTestCase {
         XCTAssertEqual(key.value as? String, original)
     }
 
+    private func tapWhenSettled(_ button: XCUIElement, in app: XCUIApplication) {
+        var previous: CGRect?
+        let ready = NSPredicate { _, _ in
+            guard button.exists && button.isHittable && button.isEnabled else {
+                previous = nil
+                return false
+            }
+            let frame = button.frame
+            defer { previous = frame }
+            return !frame.isEmpty && frame == previous && app.frame.contains(frame)
+        }
+        wait(for: [XCTNSPredicateExpectation(predicate: ready, object: nil)], timeout: 8)
+        button.tap()
+    }
+
     private func selectDeepSeek(in app: XCUIApplication) {
         let templates = app.collectionViews["providerSetup.templates"]
         XCTAssertTrue(templates.waitForExistence(timeout: 5), app.debugDescription)
@@ -293,6 +310,17 @@ final class ModelPickerFlowTests: XCTestCase {
 
     private func waitForSettledKeyboard(in app: XCUIApplication, nextTo element: XCUIElement) {
         let keyboard = app.keyboards.firstMatch
+        if UIDevice.current.userInterfaceIdiom == .pad && !keyboard.waitForExistence(timeout: 2) {
+            // A previous sheet may have left only the hardware-keyboard accessory bar.
+            let accessory = app.buttons["键盘"].firstMatch
+            if accessory.isHittable {
+                accessory.tap()
+                let show = app.buttons.matching(NSPredicate(
+                    format: "label IN %@", ["显示键盘", "显示屏幕键盘", "Show Keyboard", "Show Onscreen Keyboard"]
+                )).firstMatch
+                if show.waitForExistence(timeout: 2) { show.tap() }
+            }
+        }
         XCTAssertTrue(keyboard.waitForExistence(timeout: 5), app.debugDescription)
         var previous: [CGRect]?
         let settled = NSPredicate { _, _ in

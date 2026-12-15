@@ -1,0 +1,139 @@
+import Foundation
+import SwiftData
+
+/// Membership is carried by conversations, so restoring a subset restores a
+/// usable workspace. Model configuration is a reference, never credentials.
+struct ChatProject: Identifiable, Codable, Equatable, Sendable {
+    var id = UUID()
+    var name = ""
+    var instruction = ""
+    var notes = ""
+    var defaultModelID = ""
+    var bookIDs: [UUID] = []
+    var revision = UUID()
+    var modifiedAt: TimeInterval = 0
+
+    var isValid: Bool {
+        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && name.count <= 80 &&
+        instruction.count <= 4000 && notes.count <= 8000 &&
+        bookIDs.count <= 12 && Set(bookIDs).count == bookIDs.count && modifiedAt.isFinite
+    }
+
+    /// Restoring an older chat or editing an unrelated option must not roll
+    /// back the project's notes. Keep local membership if two projects conflict.
+    static func merged(_ local: Self?, _ incoming: Self?) -> Self? {
+        guard let local else { return incoming?.isValid == true ? incoming : nil }
+        guard let incoming, incoming.id == local.id, incoming.isValid else { return local }
+        return !local.isValid || incoming.isNewer(than: local) ? incoming : local
+    }
+
+    struct Group: Identifiable {
+        var project: ChatProject
+        var members: [Conversation]
+        var id: UUID { project.id }
+    }
+
+    /// Preserve the query's recency order for both projects and their conversations.
+    @MainActor
+    static func groups(in chats: [Conversation]) -> [Group] {
+        var positions = [UUID: Int]()
+        var groups = [Group]()
+        for chat in chats where !chat.isDeleted {
+            guard let project = chat.assistanceSettings.project, project.isValid else { continue }
+            if let i = positions[project.id] {
+                if project.isNewer(than: groups[i].project) { groups[i].project = project }
+                groups[i].members.append(chat)
+            } else {
+                positions[project.id] = groups.count
+                groups.append(Group(project: project, members: [chat]))
+            }
+        }
+        return groups
+    }
+
+    @MainActor
+    static func profiles(in chats: [Conversation]) -> [Self] { groups(in: chats).map(\.project) }
+
+    private func isNewer(than other: Self) -> Bool {
+        modifiedAt == other.modifiedAt ? revision.uuidString > other.revision.uuidString : modifiedAt > other.modifiedAt
+    }
+
+    @MainActor
+    func makeChat(providers: [ProviderConfig], books: [BookVolume]) throws -> Conversation {
+        guard isValid else {
+            throw ModelTaskError.invalid(String(localized: "项目资料已变更，请检查所选书目。"))
+        }
+        let availableBookIDs = Set(books.map(\.id))
+        let localBookIDs = bookIDs.filter { availableBookIDs.contains($0) }
+        let target: ResolvedModelTarget?
+        if defaultModelID.isEmpty {
+            target = AppPreferences.shared.initialTarget(from: ProviderConfig.readyTargets(in: providers))
+        } else {
+            guard let option = TaskModel.options(providers).first(where: { $0.id == defaultModelID }) else {
+                throw ModelTaskError.invalid(String(localized: "项目模型不可用，请先调整项目设置。"))
+            }
+            target = option.provider.makeTarget(for: option.spec)
+        }
+        let chat = Conversation(systemPrompt: instruction, primaryTarget: target)
+        chat.folderTag = name
+        var settings = AssistanceSettings()
+        settings.project = self
+        settings.usePersonalMemory = false
+        settings.scopedMemoryIDs = []
+        settings.knowledgeVolumeIDs = localBookIDs
+        chat.assistanceSettings = settings
+        return chat
+    }
+
+    /// Changes to defaults never silently change what an existing conversation sends.
+    @MainActor
+    func save(replacing original: Self?, in chats: [Conversation], context: ModelContext,
+              providers: [ProviderConfig], books: [BookVolume], startChat: Bool) throws -> Conversation? {
+        let group = Self.groups(in: chats).first { $0.id == id }
+        guard PersistenceController.canCommitUserData(in: context), isValid, group?.project == original else {
+            throw ChatMaterial.Failure.changed
+        }
+        var next = self
+        next.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if self != original {
+            next.revision = UUID()
+            next.modifiedAt = max(Date.now.timeIntervalSince1970, modifiedAt.nextUp)
+            guard next.modifiedAt.isFinite else { throw ChatMaterial.Failure.changed }
+        }
+        let newChat = startChat ? try next.makeChat(providers: providers, books: books) : nil
+        let members = group?.members ?? []
+        guard newChat != nil || !members.isEmpty else { throw ChatMaterial.Failure.changed }
+        if context.hasChanges { try context.save() }
+        let before = members.map { ($0, $0.assistanceSettingsData, $0.folderTag) }
+        do {
+            if self != original {
+                for member in members {
+                    if member.folderTag == member.assistanceSettings.project?.name {
+                        member.setFolderTag(next.name)
+                    }
+                    member.assistanceSettings.project = next
+                }
+            }
+            if let newChat { context.insert(newChat) }
+            try context.save()
+        } catch {
+            if let newChat { context.delete(newChat) }
+            for (member, data, tag) in before {
+                member.assistanceSettingsData = data
+                member.folderTag = tag
+            }
+            throw error
+        }
+        CloudSyncRuntime.shared.markWorkspaceChanged(in: context)
+        return newChat
+    }
+}
+
+extension Conversation {
+    var canJoinProject: Bool {
+        guard !isDeleted, modeRaw == "single", !isArenaMode else { return false }
+        let settings = assistanceSettings
+        return settings.project == nil && !settings.isGroupMode && settings.bookFriend == nil &&
+            settings.privatePersona == nil && settings.studyCheckpoint == nil
+    }
+}

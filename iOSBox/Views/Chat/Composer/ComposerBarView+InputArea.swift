@@ -13,8 +13,9 @@ extension ComposerBarView {
         VStack(alignment: .leading, spacing: 0) {
             let target = needsModel ? nil : effectiveTarget
             let firstConnection = writingFirst && needsModel && !canChooseModel
+            let compactHint = firstConnection && typeSize.isAccessibilitySize && inputFocus.wrappedValue
             let modelTitle = target?.modelDisplayName ?? modelActionTitle
-            if firstConnection {
+            if firstConnection && !compactHint {
                 Text("可以先写问题，连接模型后发送。")
                     .font(.subheadline)
                     .foregroundStyle(DS.Surface.inkSecondary)
@@ -23,7 +24,7 @@ extension ComposerBarView {
                     .padding(.top, DS.Spacing.sm)
                     .accessibilityIdentifier("chatComposer.connectionHint")
             }
-            HStack(spacing: DS.Spacing.sm) {
+            let modelHeader = HStack(spacing: DS.Spacing.sm) {
                 Button {
                     isCapabilityDrawerOpen = false
                     onOpenModelPicker()
@@ -48,18 +49,29 @@ extension ComposerBarView {
                 .disabled(isGenerating)
                 .layoutPriority(1)
                 .accessibilityLabel(Text(verbatim: [modelTitle, target?.providerName ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")))
-                .accessibilityHint("选择模型")
+                .accessibilityHint(compactHint ? Text("可以先写问题，连接模型后发送。") : Text("选择模型"))
                 .accessibilityIdentifier("chatComposer.model")
 
                 if hasActiveStatusChips {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: DS.Spacing.xs) { statusChips }
                     }
+                    .frame(minWidth: DS.TouchTarget.minimum)
                 } else {
                     Spacer(minLength: 0)
                 }
 
                 if hasDraftContent { tokenMeter }
+            }
+            Group {
+                if offersReplySuggestions && inlineSuggestions {
+                    ComposerSuggestionsView(conversation: conversation, draft: draft, inputFocus: inputFocus) {
+                        modelHeader
+                    }
+                    .id(conversation.id)
+                } else {
+                    modelHeader
+                }
             }
             .padding(.horizontal, DS.Spacing.md)
 
@@ -96,7 +108,8 @@ extension ComposerBarView {
                             .disabled(isGenerating)
                     }
                 }
-                TextField("写下你的问题…", text: editableText, axis: .vertical)
+                TextField("写下你的问题…", text: editableText,
+                          prompt: Text("写下你的问题…").foregroundColor(DS.Surface.inputHint), axis: .vertical)
                     .font(widthClass == .regular ? .title3 : .body)
                     .lineLimit(3...7)
                     .frame(minHeight: widthClass == .regular ? 104 : nil, alignment: .topLeading)
@@ -258,7 +271,8 @@ extension ComposerBarView {
             }
 
             HStack(alignment: .bottom, spacing: DS.Spacing.xxs) {
-                TextField(composerPlaceholder, text: editableText, axis: .vertical)
+                TextField(composerPlaceholder, text: editableText,
+                          prompt: Text(verbatim: composerPlaceholder).foregroundColor(DS.Surface.inputHint), axis: .vertical)
                     .accessibilityIdentifier("chatComposer.input")
                     .focused(inputFocus)
                     .disabled(!draft.isLoaded)
@@ -348,8 +362,9 @@ extension ComposerBarView {
                         searchQueryAutoSync = false
                         requestOptions.searchQuery = $0
                     }
-                ))
-                .font(.caption)
+                ), prompt: Text(verbatim: placeholder).foregroundColor(DS.Surface.inputHint))
+                .font(.footnote)
+                .frame(minHeight: DS.TouchTarget.minimum)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .accessibilityIdentifier("chatComposer.providerPageURL")
@@ -357,30 +372,40 @@ extension ComposerBarView {
                     setWebMode(.off)
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.body)
+                        .foregroundStyle(DS.Surface.inkSecondary)
+                        .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("关闭")
+                .accessibilityHint("关闭搜索")
+                .accessibilityIdentifier("chatComposer.search.close")
             }
             if readingPage {
                 Text(tavilyConfigured
                      ? String(localized: "网址会发给 Tavily。读取成功后，正文会发给你选择的模型。夜奔不会直接下载网页。")
                      : String(localized: "还没配置 Tavily，网址不会发送。可以从 Safari 分享正文，或选择已保存的 PDF。"))
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DS.Surface.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("chatComposer.providerPageDisclosure")
                 if !tavilyConfigured {
-                    Button("改用 PDF") {
+                    Button {
                         setWebMode(.off)
                         showFileImporter = true
+                    } label: {
+                        Text("改用 PDF")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(theme.readableText)
+                            .frame(minHeight: DS.TouchTarget.minimum)
+                            .contentShape(Rectangle())
                     }
-                    .font(.caption.weight(.semibold))
                 }
             }
         }
         .padding(.horizontal, DS.Spacing.md)
-        .padding(.vertical, 7)
+        .padding(.bottom, readingPage ? DS.Spacing.xs : 0)
         .background(theme.softFill, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
         .padding(.horizontal, DS.Spacing.md)
     }
@@ -389,21 +414,34 @@ extension ComposerBarView {
     }
 
     private func quoteBanner(_ quoted: String, inline: Bool) -> some View {
-        HStack(spacing: DS.Spacing.sm) {
+        HStack(spacing: 0) {
             Capsule()
                 .fill(theme.tintColor.opacity(0.7))
-                .frame(width: 2.5, height: 18)
+                .frame(width: 2.5, height: 30)
+                .padding(.trailing, DS.Spacing.sm)
                 .accessibilityHidden(true)
-            Text(verbatim: quoted)
-                .accessibilityIdentifier("chatComposer.quote")
-                .font(.footnote)
-                .foregroundStyle(DS.Surface.inkSecondary)
-                .lineLimit(inline ? (typeSize.isAccessibilitySize ? 2 : 1) : 2)
-                .fixedSize(horizontal: false, vertical: !inline)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            if let items = draft.quotedMaterials {
+                Button { presentComposerTool(.materials) } label: {
+                    Label("组合引用（\(items.count)）", systemImage: "rectangle.stack")
+                        .lineLimit(1).frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
+                }
+                .accessibilityIdentifier("chatComposer.quotes")
+            } else {
+                ComposerQuotePreview(quoted: quoted, origin: draft.quoteOrigin, inline: inline)
+            }
+            if let origin = draft.quoteOrigin, let open = onOpenQuoteOrigin {
+                Button { open(origin) } label: {
+                    Image(systemName: "arrow.up.right.square")
+                        .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                }
+                .buttonStyle(ComposerPressStyle())
+                .accessibilityLabel("查看出处")
+                .accessibilityIdentifier("chatComposer.quote.source")
+            }
             Button {
                 draft.quotedText = nil
                 draft.save()
+                preferences.triggerSelectionHaptic()
             } label: {
                 Image(systemName: "xmark.circle.fill")
                     .font(inline ? .footnote : .caption)
@@ -411,7 +449,7 @@ extension ComposerBarView {
                     .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(ComposerPressStyle())
             .accessibilityLabel("移除引用")
         }
         .padding(.leading, DS.Spacing.md)
@@ -421,23 +459,34 @@ extension ComposerBarView {
     }
 
     var draftRecoveryBanner: some View {
-        HStack(spacing: DS.Spacing.sm) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(DS.StatusText.warning)
-                .font(.caption)
-            Text("草稿暂未读取成功")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Spacer()
-            Button("重试") {
-                draft.load()
+        let notice = Label("草稿暂未读取成功", systemImage: "exclamationmark.triangle.fill")
+            .font(.footnote)
+            .foregroundStyle(DS.StatusText.warning)
+        let actions = HStack(spacing: DS.Spacing.md) {
+            Button { draft.load() } label: {
+                Text("重试")
+                    .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                    .contentShape(Rectangle())
             }
-            .font(.caption.weight(.semibold))
-            Button("重置草稿", role: .destructive) {
-                draft.discardUnreadableDraft()
+            Button(role: .destructive) { draft.discardUnreadableDraft() } label: {
+                Text("重置草稿")
+                    .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                    .contentShape(Rectangle())
             }
-            .font(.caption.weight(.semibold))
         }
+        .font(.footnote.weight(.semibold))
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: DS.Spacing.sm) {
+                notice.fixedSize()
+                Spacer(minLength: 0)
+                actions.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
+                notice
+                actions
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 14)
         .padding(.vertical, DS.Spacing.xs)
     }
@@ -523,7 +572,100 @@ extension ComposerBarView {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
                 .background(.regularMaterial, in: Capsule())
+                .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// Only reorder a known book heading. A draft may contain a bounded excerpt or an
+/// annotation, so never substitute the unbounded original for what will be sent.
+struct ComposerQuoteSummary {
+    let excerpt: String
+    let source: String?
+
+    init(quoted: String, origin: QuoteOrigin?) {
+        if case .book(let citation) = origin {
+            let label = [citation.documentTitle, citation.chapter].filter { !$0.isEmpty }.joined(separator: " · ")
+            let savedHeading = "《\(SavedLibraryItem.quoteHeading(label))》"
+            for (heading, separator) in [(citation.quoteHeading, "\n"), (savedHeading, " ")] {
+                let prefix = heading + separator
+                guard quoted.hasPrefix(prefix) else { continue }
+                let content = quoted.dropFirst(prefix.count).drop(while: \.isWhitespace)
+                if !content.isEmpty {
+                    excerpt = String(content)
+                    source = heading
+                    return
+                }
+            }
+        }
+        excerpt = quoted
+        source = nil
+    }
+
+    var spokenText: String { source.map { excerpt + "\n" + $0 } ?? excerpt }
+}
+
+private struct ComposerQuotePreview: View {
+    let quoted: String
+    let origin: QuoteOrigin?
+    let inline: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var showingQuote = false
+
+    var body: some View {
+        let summary = ComposerQuoteSummary(quoted: quoted, origin: origin)
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: summary.excerpt)
+                    .font(.footnote)
+                    .foregroundStyle(.primary)
+                    .lineLimit(inline && !typeSize.isAccessibilitySize ? 1 : 2)
+                    .accessibilityLabel(Text(verbatim: summary.spokenText))
+                    .accessibilityIdentifier("chatComposer.quote")
+                if let source = summary.source, !typeSize.isAccessibilitySize {
+                    Text(verbatim: source)
+                        .font(.caption)
+                        .foregroundStyle(DS.Surface.inkSecondary)
+                        .lineLimit(1)
+                        .accessibilityHidden(true)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture { showingQuote = true }
+
+            Button { showingQuote = true } label: {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.footnote)
+                    .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(ComposerPressStyle())
+            .accessibilityLabel("查看完整引用")
+            .accessibilityIdentifier("chatComposer.quote.expand")
+        }
+        .sheet(isPresented: $showingQuote) {
+            NavigationStack {
+                ScrollView {
+                    Text(verbatim: quoted)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding()
+                        .accessibilityIdentifier("chatComposer.quote.fullText")
+                }
+                .background(DS.Surface.canvas)
+                .navigationTitle("查看完整引用")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") { showingQuote = false }
+                            .accessibilityIdentifier("chatComposer.quote.done")
+                    }
+                }
+            }
+            .presentationDetents([.medium, .large])
+        }
     }
 }

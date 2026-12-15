@@ -9,8 +9,34 @@ import UIKit
 final class AppRuntime {
     static let shared = AppRuntime(store: PersistenceController.makeContainer())
     private(set) var store: PersistenceController.Result
+    @ObservationIgnored private var workspaceObserversActive = false
+    @ObservationIgnored private var mainContextSaveObserver: NSObjectProtocol?
 
     init(store: PersistenceController.Result) { self.store = store }
+
+    func startWorkspaceObservers() {
+        workspaceObserversActive = true
+        attachCurrentStoreObservers()
+    }
+
+    private func attachCurrentStoreObservers() {
+        if let observer = mainContextSaveObserver {
+            NotificationCenter.default.removeObserver(observer)
+            mainContextSaveObserver = nil
+        }
+        let container = store.container
+        Task { await SearchIndexer.shared.attach(container: container) }
+        guard !container.configurations.allSatisfy(\.isStoredInMemoryOnly) else { return }
+        mainContextSaveObserver = NotificationCenter.default.addObserver(
+            forName: ModelContext.didSave,
+            object: container.mainContext,
+            queue: .main
+        ) { _ in
+            Task { @MainActor in
+                CloudSyncRuntime.shared.markLocalDataChanged()
+            }
+        }
+    }
 
     // Intents may run after unlock, before a scene has received its activation notification.
     static var persistence: PersistenceController.Result {
@@ -29,6 +55,9 @@ final class AppRuntime {
         let next = open()
         if PersistenceController.canCommitUserData(in: next.container.mainContext) || next.startupNotice != store.startupNotice {
             store = next
+            if workspaceObserversActive {
+                attachCurrentStoreObservers()
+            }
         }
     }
 }

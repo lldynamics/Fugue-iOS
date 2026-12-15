@@ -11,6 +11,9 @@ final class SafariLocalShareFlowTests: XCTestCase {
         let url = try XCTUnwrap(URL(string: fixture))
         XCTAssertEqual(url.host, "127.0.0.1")
         continueAfterFailure = false
+        let original = XCUIDevice.shared.orientation
+        XCUIDevice.shared.orientation = .landscapeLeft
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = original }
         let app = XCUIApplication()
         let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
@@ -33,6 +36,11 @@ final class SafariLocalShareFlowTests: XCTestCase {
         XCTAssertTrue(share.waitForExistence(timeout: 5), safari.debugDescription)
         share.tap()
 
+        // Safari loads the system share service asynchronously on a fresh simulator.
+        let activities = safari.collectionViews["activityCollectionView"].firstMatch
+        if !activities.waitForExistence(timeout: 10) {
+            _ = springboard.collectionViews["activityCollectionView"].firstMatch.waitForExistence(timeout: 5)
+        }
         let appNames = NSPredicate(format: "label IN %@", ["夜奔", "Fugue"])
         func shareApp(in process: XCUIApplication) -> XCUIElement? {
             let cell = process.cells.matching(appNames).firstMatch
@@ -55,11 +63,14 @@ final class SafariLocalShareFlowTests: XCTestCase {
         XCTAssertTrue((preview.value as? String)?.contains(marker) == true,
                       "Safari must hand over page text, not just its URL")
         let save = safari.buttons["share.saveDraft"].firstMatch
-        let window = safari.windows.firstMatch
-        for _ in 0..<3 where !save.isHittable {
-            // Keep the swipe in the host sheet's margin, not inside its text editor.
-            let start = window.coordinate(withNormalizedOffset: CGVector(dx: 0.854, dy: 0.73))
-            let end = window.coordinate(withNormalizedOffset: CGVector(dx: 0.854, dy: 0.42))
+        // On smaller landscape iPads the sheet is much narrower than the Safari window.
+        // Drag in the form margin so the text editor does not consume the gesture.
+        let form = safari.collectionViews.containing(.textView, identifier: "发送内容预览").firstMatch
+        XCTAssertTrue(form.waitForExistence(timeout: 5), safari.debugDescription)
+        for _ in 0..<3 {
+            if save.isHittable { break }
+            let start = form.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.77))
+            let end = form.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.35))
             start.press(forDuration: 0.1, thenDragTo: end)
         }
         XCTAssertTrue(save.isHittable, safari.debugDescription)

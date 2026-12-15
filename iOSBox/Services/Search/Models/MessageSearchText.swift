@@ -1,62 +1,99 @@
 import Foundation
 import FuguePersistence
 
-// MARK: - In-Conversation Message Search (Multi-Term Enhanced)
-
-struct MessageSearchText: Sendable {
+/// Value snapshots also key the search task. Editing a reply, swapping branches
+/// or changing a bookmark invalidates results even if the last ID is unchanged.
+struct MessageSearchText: Equatable, Sendable {
     struct Match: Identifiable, Sendable {
         let id: UUID
+        let index: Int
         let excerpt: SearchExcerpt?
     }
 
+    /// Observe in pages. A streaming checkpoint only rereads the changed page
+    /// from SwiftData. Identity checks also catch reordered or replaced objects.
+    @MainActor
+    final class Snapshot {
+        private var source: [ChatMessage] = []
+        private var pages: [ObservedCacheValidity] = []
+        private var rows: [MessageSearchText] = []
+
+        func read(_ messages: [ChatMessage]) -> [MessageSearchText] {
+            if !source.elementsEqual(messages, by: ===) {
+                source = messages
+                pages.removeAll(keepingCapacity: true)
+                rows.removeAll(keepingCapacity: true)
+                rows.reserveCapacity(messages.count)
+            }
+            for (page, start) in stride(from: 0, to: messages.count, by: 64).enumerated() {
+                if page < pages.count, pages[page].isValid { continue }
+                let signal = ObservedCacheValidity()
+                let end = min(start + 64, messages.count)
+                let values = signal.tracking { messages[start..<end].map(MessageSearchText.init) }
+                if page == pages.count {
+                    pages.append(signal)
+                    rows.append(contentsOf: values)
+                } else {
+                    pages[page] = signal
+                    rows.replaceSubrange(start..<end, with: values)
+                }
+                _ = signal.isValid
+            }
+            return rows
+        }
+    }
+
+    private struct LegacyFlags: Decodable {
+        let isContextDivider: Bool?
+        let isBookmarked: Bool?
+    }
+
     let id: UUID
-    let content: String
-    let reasoning: String
-    let attachmentNames: [String]
-    let metadata: Data?
-    let isContextDividerFlag: Bool
-    let isBookmarkedFlag: Bool
+    private let content: String
+    private let reasoning: String
+    private let attachments: Data
+    private let metadata: Data?
+    private let divider: Bool
+    private let bookmarked: Bool
 
     init(_ message: ChatMessage) {
         id = message.id
         content = message.content
         reasoning = message.reasoningContent
-        attachmentNames = AttachmentSearchMetadataCache.shared.fileNames(
-            for: message.id,
-            data: message.attachmentsData
-        )
+        attachments = message.attachmentsData
         metadata = message.assistanceMetadataData
-        isContextDividerFlag = message.isContextDivider
-        isBookmarkedFlag = message.isBookmarked
+        divider = message.isContextDivider
+        bookmarked = message.isBookmarked
     }
 
-    nonisolated static func matches(in messages: [Self], query: String, bookmarksOnly: Bool) async throws -> [Match] {
+    @concurrent
+    static func matches(in messages: [Self], query: String, bookmarksOnly: Bool) async throws -> [Match] {
+        let search = SearchExcerpt.Query(query)
         let decoder = JSONDecoder()
         var results: [Match] = []
-        for row in messages {
+        for (index, row) in messages.enumerated() {
             try Task.checkCancellation()
-            let needsDecode = (!row.isContextDividerFlag && !row.isBookmarkedFlag) ? nil : true
-            let meta = needsDecode == nil && row.metadata != nil
-                ? (try? decoder.decode(AssistanceMetadata.self, from: row.metadata!))
-                : nil
-            let isDivider = row.isContextDividerFlag || (meta?.isContextDivider == true)
-            let isBookmarked = row.isBookmarkedFlag || (meta?.isBookmarked == true)
-            guard !isDivider, !bookmarksOnly || isBookmarked else { continue }
-            if query.isEmpty {
-                if bookmarksOnly { results.append(Match(id: row.id, excerpt: nil)) }
-                continue
+            guard !row.divider else { continue }
+            let flags = row.metadata.flatMap { try? decoder.decode(LegacyFlags.self, from: $0) }
+            guard flags?.isContextDivider != true, !bookmarksOnly || row.bookmarked || flags?.isBookmarked == true else { continue }
+            if search.text.isEmpty {
+                if bookmarksOnly { results.append(Match(id: row.id, index: index, excerpt: nil)) }
+            } else if let excerpt = row.excerpt(for: search) {
+                results.append(Match(id: row.id, index: index, excerpt: excerpt))
             }
-            let attachmentNames = row.attachmentNames
-            let excerpt = SearchExcerpt(in: row.content, query: query)
-                ?? SearchExcerpt(in: row.reasoning, query: query)
-                ?? attachmentNames.lazy.compactMap { SearchExcerpt(in: $0, query: query) }.first
-                ?? {
-                    let combined = ([row.content, row.reasoning] + attachmentNames).joined(separator: "\n")
-                    guard SearchTokenizer.matchesAllTerms(in: combined, query: query) else { return nil }
-                    return SearchExcerpt.fallbackSnippet(in: row.content.isEmpty ? row.reasoning : row.content, query: query)
-                }()
-            if let excerpt { results.append(Match(id: row.id, excerpt: excerpt)) }
         }
         return results
+    }
+
+    private func excerpt(for query: SearchExcerpt.Query) -> SearchExcerpt? {
+        if let match = SearchExcerpt(in: content, query: query) ?? SearchExcerpt(in: reasoning, query: query) { return match }
+        let names = AttachmentSearchMetadataCache.shared.joinedFileNames(for: id, data: attachments)
+        if let match = SearchExcerpt(in: names, query: query) { return match }
+        // A plain single term has already been checked in every field.
+        guard query.terms != [query.text] else { return nil }
+        let fields = [content, reasoning, names].filter { !$0.isEmpty }
+        guard query.terms.allSatisfy({ term in fields.contains { $0.localizedStandardContains(term) } }),
+              let preview = fields.first else { return nil }
+        return SearchExcerpt.fallbackSnippet(in: preview, query: query.text)
     }
 }

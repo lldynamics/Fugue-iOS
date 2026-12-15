@@ -1,13 +1,13 @@
 import Foundation
 
-struct SearchSource: Codable, Identifiable, Sendable {
+struct SearchSource: Equatable, Codable, Identifiable, Sendable {
     var id: Int
     var title: String
     var url: URL
     var snippet: String
 }
 
-struct SearchEvidence: Codable, Sendable {
+struct SearchEvidence: Equatable, Codable, Sendable {
     var query: String
     var searchedAt: Date
     var sources: [SearchSource]

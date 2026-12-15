@@ -1,6 +1,6 @@
 import Foundation
 
-struct CoachPersistedState: Codable {
+struct CoachPersistedState: Codable, Sendable {
     var hasCompletedOnboarding: Bool = false
     var profile: EnglishLearnerProfile = EnglishLearnerProfile()
     var memory: EnglishLearnerMemory = EnglishLearnerMemory()

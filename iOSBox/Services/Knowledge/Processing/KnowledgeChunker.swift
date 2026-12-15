@@ -93,24 +93,34 @@ enum KnowledgeChunker {
         }
     }
 
-    static func restoreChunks(from storedMeta: [RAGLexicalCandidate], chapters: [BookChapter]) -> [KnowledgeChunk] {
-        storedMeta.compactMap { meta in
-            guard chapters.indices.contains(meta.sectionIndex) else { return nil }
-            let slice = BookChapterCASHelper.sliceUTF16Text(
-                chapterText: chapters[meta.sectionIndex].text,
-                utf16Offset: meta.utf16Offset,
-                utf16Length: meta.utf16Length
-            )
-            guard !slice.isEmpty else { return nil }
-            return KnowledgeChunk(
-                chunkID: meta.chunkID,
-                volumeID: meta.volumeID,
-                documentTitle: meta.documentTitle,
-                sectionIndex: meta.sectionIndex,
-                sectionTitle: meta.sectionTitle,
-                text: slice,
-                utf16Offset: meta.utf16Offset
-            )
+    /// SQLite returns a single volume's rows in section/offset order. Read and validate
+    /// every chapter, including chapters with no indexed rows, before releasing its source text.
+    static func restoreChunks(
+        from metadata: [RAGLexicalCandidate],
+        chapterCount: Int,
+        loadText: (Int) throws -> String
+    ) rethrows -> [KnowledgeChunk] {
+        var chunks: [KnowledgeChunk] = []
+        chunks.reserveCapacity(metadata.count)
+        var row = metadata.startIndex
+        for section in 0..<chapterCount {
+            try autoreleasepool {
+                let text = try loadText(section)
+                while row < metadata.endIndex, metadata[row].sectionIndex <= section {
+                    let meta = metadata[row]
+                    row += 1
+                    guard meta.sectionIndex == section else { continue }
+                    let slice = BookChapterCASHelper.sliceUTF16Text(
+                        chapterText: text, utf16Offset: meta.utf16Offset, utf16Length: meta.utf16Length
+                    )
+                    guard !slice.isEmpty else { continue }
+                    chunks.append(KnowledgeChunk(
+                        chunkID: meta.chunkID, volumeID: meta.volumeID, documentTitle: meta.documentTitle,
+                        sectionIndex: section, sectionTitle: meta.sectionTitle, text: slice, utf16Offset: meta.utf16Offset
+                    ))
+                }
+            }
         }
+        return chunks
     }
 }

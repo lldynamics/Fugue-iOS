@@ -17,6 +17,7 @@ enum LinkedConversationFriend {
 struct ImportedSettingsVersion: Codable, Equatable {
     let digest: UUID
     let exportedAt: Date
+    var portableDigest: Bool?
 }
 
 struct ConversationOrganizationEdits: Codable, Equatable {
@@ -40,8 +41,10 @@ struct MessagePresenceChange: Codable, Equatable {
     static func record(_ ids: [UUID], deleted: Bool, in changes: inout [UUID: Self]) {
         let now = Date().timeIntervalSince1970
         for id in ids {
-            let previous = changes[id]?.time ?? 0
-            changes[id] = Self(time: max(now, previous.nextUp), deleted: deleted)
+            let previous = changes[id]?.time
+            let base = (previous?.isFinite == true ? previous! : 0)
+            let nextTime = max(now, base.nextUp)
+            changes[id] = Self(time: nextTime.isFinite ? nextTime : now, deleted: deleted)
         }
     }
 
@@ -66,9 +69,9 @@ private struct StoredConversationSettings: Codable {
     private enum CodingKeys: String, CodingKey { case backupState }
     init() {}
     init(from decoder: Decoder) throws {
-        settings = try AssistanceSettings(from: decoder)
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        backupState = try container.decodeIfPresent(ConversationBackupState.self, forKey: .backupState) ?? .init()
+        settings = (try? AssistanceSettings(from: decoder)) ?? AssistanceSettings()
+        backupState = (try? container.decodeIfPresent(ConversationBackupState.self, forKey: .backupState)) ?? .init()
     }
     func encode(to encoder: Encoder) throws {
         try settings.encode(to: encoder)
@@ -137,7 +140,7 @@ final class Conversation {
 
     /// True for the placeholder title in any language the app has run in.
     static func isDefaultTitle(_ title: String) -> Bool {
-        title == defaultTitle || title == "新对话" || title == "New Chat"
+        title == defaultTitle || title == "新对话" || title == "新對話" || title == "New Chat" || title == "新しいチャット"
     }
 
     init(
@@ -198,7 +201,10 @@ final class Conversation {
             return decoded
         }
         set {
-            let encoded = try? JSONEncoder().encode(newValue)
+            guard let encoded = try? JSONEncoder().encode(newValue) else {
+                FugueLog.persistence.error("Failed to encode conversation settings; preserving existing blob")
+                return
+            }
             assistanceSettingsData = encoded
             cachedSettingsSource = encoded
             cachedSettingsDecoded = newValue
@@ -271,7 +277,10 @@ final class Conversation {
 
     private func recordOrganizationEdit(_ field: WritableKeyPath<ConversationOrganizationEdits, TimeInterval?>) {
         var edits = backupState.organizationEdits ?? .init()
-        edits[keyPath: field] = Date().timeIntervalSince1970
+        let previous = edits[keyPath: field]
+        let base = (previous?.isFinite == true ? previous! : 0)
+        let nextTime = max(Date.now.timeIntervalSince1970, base.nextUp)
+        edits[keyPath: field] = nextTime.isFinite ? nextTime : Date.now.timeIntervalSince1970
         backupState.organizationEdits = edits
         if let modelContext {
             if field == \.tag {

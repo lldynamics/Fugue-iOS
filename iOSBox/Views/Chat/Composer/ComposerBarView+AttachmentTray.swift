@@ -17,6 +17,11 @@ extension ComposerBarView {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
+                Button { presentComposerTool(.materials) } label: {
+                    Label("关联资料", systemImage: "books.vertical")
+                        .font(.callout).frame(minHeight: DS.TouchTarget.minimum)
+                }
+                .accessibilityIdentifier("chatComposer.materials")
                 if usesCapabilityPopover {
                     Button {
                         isCapabilityDrawerOpen = false
@@ -24,7 +29,7 @@ extension ComposerBarView {
                         Image(systemName: "xmark")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
-                            .frame(width: 28, height: 28)
+                            .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -243,6 +248,7 @@ extension ComposerBarView {
                 Image(systemName: "xmark")
                     .font(.system(size: 8, weight: .bold))
                     .opacity(0.75)
+                    .accessibilityHidden(true)
             }
             .foregroundStyle(tint)
             .padding(.horizontal, DS.Spacing.sm)
@@ -253,9 +259,13 @@ extension ComposerBarView {
                     .overlay(Capsule().fill(theme.softFill))
                     .overlay(Capsule().strokeBorder(theme.tintColor.opacity(0.28), lineWidth: 1))
             }
+            .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .hoverEffect(.highlight)
+        .accessibilityLabel(Text(verbatim: title))
+        .accessibilityHint("关闭")
     }
 
     func drawerTile(title: String, systemImage: String, action: @escaping () -> Void) -> some View {
@@ -310,7 +320,8 @@ extension ComposerBarView {
 
     @ViewBuilder
     func pendingAttachmentChip(_ item: MessageAttachment) -> some View {
-        ZStack(alignment: .topTrailing) {
+        // Removal must not overlap the preview target or obscure the file name.
+        HStack(spacing: 0) {
             Button {
                 attachmentReview = DraftAttachmentReview(sources: [item], recognize: false)
             } label: {
@@ -328,14 +339,20 @@ extension ComposerBarView {
                             Text(item.fileName)
                                 .font(.caption2.weight(.medium))
                                 .lineLimit(1)
+                                .truncationMode(.middle)
                             Text(item.formattedSize)
                                 .font(.caption2)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(DS.Surface.inkSecondary)
                         }
                     }
-                    .padding(.horizontal, 10)
-                    .frame(height: 48)
-                    .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+                    .padding(.leading, DS.Spacing.sm)
+                    .padding(.vertical, DS.Spacing.xs)
+                    .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : 176, minHeight: 48, alignment: .leading)
+                    .containerRelativeFrame(typeSize.isAccessibilitySize ? .horizontal : [], alignment: .leading) { width, _ in
+                        // Keep the scaled remove button visible in the attachment scroller.
+                        min(520, max(DS.TouchTarget.minimum, width - 64))
+                    }
+                    .contentShape(Rectangle())
                 }
             }
             .buttonStyle(.plain)
@@ -347,16 +364,16 @@ extension ComposerBarView {
                 draft.save()
             } label: {
                 Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 17))
-                    .symbolRenderingMode(.palette)
-                    .foregroundStyle(.white, Color.black.opacity(0.68))
+                    .font(.body)
+                    .foregroundStyle(DS.Surface.inkSecondary)
+                    .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
             .hoverEffect(.highlight)
-            .offset(x: 5, y: -5)
             .accessibilityLabel("移除附件 \(item.fileName)")
         }
-        .padding(.top, 5)
-        .padding(.trailing, 5)
+        .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
     }
 
     // MARK: - Clipboard Paste & Drag-and-Drop
@@ -614,11 +631,10 @@ extension CrossWindowDragPayload {
         switch self {
         case .readingCitation(let citation):
             try? draft.addReadingCitation(citation)
-        case .quotedReply(let text, _):
+        case .quotedReply(let text, _, let origin):
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
-                draft.quotedText = String(trimmed.prefix(1600))
-                draft.save()
+                draft.addReplyQuote(trimmed, origin: origin)
             }
         }
     }

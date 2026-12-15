@@ -19,47 +19,28 @@ enum PadInspectorTab: String, CaseIterable, Identifiable {
 
 /// Inline outline & in-conversation search tab hosted inside the iPad docked inspector.
 struct ChatInspectorOutlineContent: View {
-    let conversation: Conversation
-    let messages: [ChatMessage]
+    let timeline: ConversationTimelineSnapshot
     let onJumpToMessage: (UUID) -> Void
     let onOpenQuestionDirectory: () -> Void
 
     @State private var query = ""
     @State private var onlyBookmarked = false
-    @State private var matches: [MessageSearchText.Match] = []
-    @State private var completedQuery: String = ""
-    @State private var completedBookmarksOnly: Bool = false
     @State private var preferences = AppPreferences.shared
 
     private var theme: DS.AccentTheme { preferences.accentTheme }
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var isFiltering: Bool { !trimmedQuery.isEmpty || onlyBookmarked }
 
-    private struct SearchKey: Equatable {
-        let query: String
-        let bookmarksOnly: Bool
-        let count: Int
-        let lastID: UUID?
-    }
-
     var body: some View {
-        let questions = ChatTopicScrubberView.PromptMilestone.questions(in: messages)
-        let siblings = ConversationTree.branchSiblingsMap(in: conversation)
-        let otherBranchCount = max(0, conversation.messages.count - messages.count)
-        let searchKey = SearchKey(
-            query: trimmedQuery,
-            bookmarksOnly: onlyBookmarked,
-            count: messages.count,
-            lastID: messages.last?.id
-        )
-
         List {
             Section {
                 HStack(spacing: DS.Spacing.xs) {
                     Image(systemName: "magnifyingglass")
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    TextField("在当前会话中搜索", text: $query)
+                        .foregroundStyle(DS.Surface.inkSecondary)
+                        .accessibilityHidden(true)
+                    TextField("在当前会话中搜索", text: $query,
+                              prompt: Text("在当前会话中搜索").foregroundColor(DS.Surface.inputHint))
                         .font(.subheadline)
                         .textFieldStyle(.plain)
                     if !query.isEmpty {
@@ -68,66 +49,26 @@ struct ChatInspectorOutlineContent: View {
                         } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .font(.footnote)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(DS.Surface.inkSecondary)
+                                .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .hoverEffect(.highlight)
                         .accessibilityLabel("清除搜索")
                     }
                 }
+                .frame(minHeight: DS.TouchTarget.minimum)
                 Toggle("仅显示已收藏消息", isOn: $onlyBookmarked)
                     .font(.subheadline)
             }
 
             if isFiltering {
-                if completedQuery != trimmedQuery || completedBookmarksOnly != onlyBookmarked {
-                    ProgressView("正在搜索…")
-                } else if matches.isEmpty {
-                    ContentUnavailableView(
-                        onlyBookmarked && trimmedQuery.isEmpty ? String(localized: "暂无收藏消息") : String(localized: "未找到匹配消息"),
-                        systemImage: onlyBookmarked ? "bookmark" : "magnifyingglass"
-                    )
-                    .listRowBackground(Color.clear)
-                } else {
-                    Section("匹配结果 (\(matches.count))") {
-                        let byID = Dictionary(uniqueKeysWithValues: messages.map { ($0.id, $0) })
-                        ForEach(matches) { match in
-                            if let msg = byID[match.id] {
-                                Button {
-                                    onJumpToMessage(msg.id)
-                                } label: {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        HStack(spacing: 6) {
-                                            Text(msg.role == .user
-                                                 ? String(localized: "提问")
-                                                 : ArenaSynthesis.visibleSpeakerName(for: msg))
-                                                .font(.caption.weight(.semibold))
-                                                .foregroundStyle(msg.role == .user ? theme.readableText : .secondary)
-                                            if msg.assistanceMetadata.isBookmarked {
-                                                Image(systemName: "bookmark.fill")
-                                                    .font(.caption2)
-                                                    .foregroundStyle(DS.StatusText.warning)
-                                            }
-                                            Spacer()
-                                            Text(msg.createdAt, format: .dateTime.month().day().hour().minute())
-                                                .font(.caption2)
-                                                .foregroundStyle(.tertiary)
-                                        }
-                                        Text(match.excerpt?.highlighted ?? AttributedString(msg.content))
-                                            .font(.caption)
-                                            .foregroundStyle(.primary)
-                                            .lineLimit(3)
-                                    }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .hoverEffect(.highlight)
-                            }
-                        }
-                    }
-                }
+                MessageSearchSection(messages: timeline.activeMessages, query: trimmedQuery, bookmarksOnly: onlyBookmarked,
+                                     inspectorAccent: theme.readableText, select: onJumpToMessage)
             } else {
+                let questions = timeline.promptMilestones
+                let otherBranchCount = timeline.totalMessageCount - timeline.activeMessages.count
                 if questions.isEmpty {
                     Section("问题目录") {
                         Text("发出提问后，这里会按顺序列出本会话的问题大纲。")
@@ -145,7 +86,7 @@ struct ChatInspectorOutlineContent: View {
                                         Text("第 \(question.index + 1) 问")
                                             .font(.caption2.monospacedDigit().weight(.semibold))
                                             .foregroundStyle(theme.readableText)
-                                        if let variants = siblings[question.id], variants.count > 1 {
+                                        if let variants = timeline.branchSiblingsByID[question.id], variants.count > 1 {
                                             DSBadge(text: String(localized: "\(variants.count) 个分支"), icon: "arrow.triangle.branch", style: .neutral)
                                         }
                                     }
@@ -176,27 +117,6 @@ struct ChatInspectorOutlineContent: View {
         }
         .scrollContentBackground(.hidden)
         .background(DS.Surface.grouped)
-        .task(id: searchKey) {
-            guard isFiltering else {
-                matches = []
-                completedQuery = ""
-                completedBookmarksOnly = false
-                return
-            }
-            if !trimmedQuery.isEmpty {
-                try? await Task.sleep(for: .milliseconds(160))
-            }
-            guard !Task.isCancelled else { return }
-            let found = (try? await MessageSearchText.matches(
-                in: messages.map(MessageSearchText.init),
-                query: trimmedQuery,
-                bookmarksOnly: onlyBookmarked
-            )) ?? []
-            guard !Task.isCancelled else { return }
-            matches = found
-            completedQuery = trimmedQuery
-            completedBookmarksOnly = onlyBookmarked
-        }
     }
 }
 
@@ -273,51 +193,57 @@ struct ChatInspectorSettingsContent: View {
 }
 
 /// Reusable inspector body used both inside iPad's native `.inspector(isPresented:)`
-/// panel and inside iPhone's modal `ChatContextInspectorSheet`.
+/// panel and inside the compact modal sheet.
 struct ChatContextInspectorContent: View {
     @Bindable var conversation: Conversation
-    let providers: [ProviderConfig]
+    let timeline: ConversationTimelineSnapshot
     @Binding var omitKnowledgeOnce: Bool
-    var onDismissIfModal: (() -> Void)? = nil
+    let modal: Bool
+    @Environment(\.dismiss) private var dismiss
     let onOpenModelPicker: () -> Void
     let onOpenKnowledgePicker: () -> Void
     let onOpenFullSettings: () -> Void
     let onOpenCitation: (ReadingCitation) -> Void
 
-    @Query(sort: \BookVolume.importedAt, order: .reverse) private var books: [BookVolume]
+    @Query private var boundBooks: [BookVolume]
     @Query private var conversationRecords: [RequestRecord]
     @State private var preferences = AppPreferences.shared
 
     init(
         conversation: Conversation,
-        providers: [ProviderConfig],
+        timeline: ConversationTimelineSnapshot,
         omitKnowledgeOnce: Binding<Bool>,
-        onDismissIfModal: (() -> Void)? = nil,
+        modal: Bool,
         onOpenModelPicker: @escaping () -> Void,
         onOpenKnowledgePicker: @escaping () -> Void,
         onOpenFullSettings: @escaping () -> Void,
         onOpenCitation: @escaping (ReadingCitation) -> Void
     ) {
         self.conversation = conversation
-        self.providers = providers
+        self.timeline = timeline
         self._omitKnowledgeOnce = omitKnowledgeOnce
-        self.onDismissIfModal = onDismissIfModal
+        self.modal = modal
         self.onOpenModelPicker = onOpenModelPicker
         self.onOpenKnowledgePicker = onOpenKnowledgePicker
         self.onOpenFullSettings = onOpenFullSettings
         self.onOpenCitation = onOpenCitation
+        let ids = conversation.assistanceSettings.knowledgeVolumeIDs
+        _boundBooks = Query(filter: #Predicate<BookVolume> { ids.contains($0.id) }, sort: \.importedAt, order: .reverse)
         let convID = conversation.id
         _conversationRecords = Query(filter: #Predicate<RequestRecord> { $0.conversationID == convID })
     }
 
     private var theme: DS.AccentTheme { preferences.accentTheme }
 
-    private func latestSources(in messages: [ChatMessage]) -> [ReadingCitation] {
-        guard let last = messages.last(where: { $0.role == .assistant && !$0.isStreaming }) else { return [] }
-        return ReadingReferences(knowledge: last.assistanceMetadata.knowledgeEvidence,
-                                 book: last.assistanceMetadata.bookReply,
-                                 friend: conversation.activeBookFriend,
-                                 limits: conversation.readingChapterLimits).sources
+    private func latestEvidence(in messages: [ChatMessage]) -> (ReadingEvidenceReport, ReadingClaimReport?)? {
+        guard let last = messages.last(where: { $0.role == .assistant && !$0.isStreaming }) else { return nil }
+        let meta = last.assistanceMetadata
+        let references = ReadingReferences(knowledge: meta.knowledgeEvidence, book: meta.bookReply,
+                                           friend: conversation.activeBookFriend, limits: conversation.readingChapterLimits)
+        let checks = ReadingClaimReport.latest(meta.claimChecks, allowedBook: conversation.activeBookFriend?.bookID,
+                                              chapterLimits: conversation.readingChapterLimits)
+        guard !references.sources.isEmpty || checks != nil else { return nil }
+        return (ReadingEvidenceReport(references, reply: last.content), checks)
     }
 
     private func tokenTotals(in messages: [ChatMessage]) -> (prompt: Int, completion: Int, cached: Int) {
@@ -329,7 +255,7 @@ struct ChatContextInspectorContent: View {
     }
 
     private func modalAction(_ action: @escaping () -> Void) {
-        onDismissIfModal?()
+        if modal { dismiss() }
         action()
     }
 
@@ -346,15 +272,38 @@ struct ChatContextInspectorContent: View {
     }
 
     var body: some View {
-        let messages = ConversationTree.activeMessages(in: conversation)
-        let sources = latestSources(in: messages)
+        if modal {
+            NavigationStack {
+                inspector
+                    .navigationTitle("会话检视器")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") { dismiss() }.fontWeight(.medium)
+                        }
+                    }
+            }
+        } else { inspector }
+    }
+
+    private var inspector: some View {
+        let messages = timeline.activeMessages
+        let evidence = latestEvidence(in: messages)
         let tokens = tokenTotals(in: messages)
 
-        List {
-            if !sources.isEmpty {
-                Section("最近回答实际使用的资料") {
-                    ForEach(sources, id: \.number) { source in
-                        ReadingCitationButton(citation: source) { citation in
+        return List {
+            if let (report, checks) = evidence {
+                Section("最近回答的参考资料") {
+                    Text(verbatim: report.summary).font(.subheadline)
+                    if let checks {
+                        Text(verbatim: checks.summary)
+                            .font(.footnote)
+                            .foregroundStyle(checks.needsReview ? DS.StatusText.warning : DS.Surface.inkSecondary)
+                        Text("仅统计本版最近一次送核的内容。模型判断可能有误，请对照原文。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    ForEach(report.references.sources, id: \.number) { source in
+                        ReadingCitationButton(citation: source, status: report.label(for: source)) { citation in
                             modalAction { onOpenCitation(citation) }
                         }
                     }
@@ -381,8 +330,6 @@ struct ChatContextInspectorContent: View {
             }
 
             if conversation.activeBookFriend == nil {
-                let boundIDs = Set(conversation.assistanceSettings.knowledgeVolumeIDs)
-                let boundBooks = books.filter { boundIDs.contains($0.id) }
                 Section("挂载参考知识库") {
                     if boundBooks.isEmpty {
                         Text("暂未绑定本地书架文档")
@@ -415,8 +362,8 @@ struct ChatContextInspectorContent: View {
 
             Section("本会话脉络与 Token 统计") {
                 LabeledContent("当前分支消息数", value: "\(messages.count)")
-                if conversation.messages.count > messages.count {
-                    LabeledContent("全部分支总节点", value: "\(conversation.messages.count)")
+                if timeline.totalMessageCount > messages.count {
+                    LabeledContent("全部分支总节点", value: "\(timeline.totalMessageCount)")
                 }
                 LabeledContent("累计输入 Token", value: tokens.prompt.formatted())
                 LabeledContent("累计输出 Token", value: tokens.completion.formatted())
@@ -460,41 +407,5 @@ struct ChatContextInspectorContent: View {
         }
         .scrollContentBackground(.hidden)
         .background(DS.Surface.grouped)
-    }
-}
-
-/// Unified Context Inspector sheet for compact screens.
-struct ChatContextInspectorSheet: View {
-    @Bindable var conversation: Conversation
-    let providers: [ProviderConfig]
-    @Binding var omitKnowledgeOnce: Bool
-    let onOpenModelPicker: () -> Void
-    let onOpenKnowledgePicker: () -> Void
-    let onOpenFullSettings: () -> Void
-    let onOpenCitation: (ReadingCitation) -> Void
-
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            ChatContextInspectorContent(
-                conversation: conversation,
-                providers: providers,
-                omitKnowledgeOnce: $omitKnowledgeOnce,
-                onDismissIfModal: { dismiss() },
-                onOpenModelPicker: onOpenModelPicker,
-                onOpenKnowledgePicker: onOpenKnowledgePicker,
-                onOpenFullSettings: onOpenFullSettings,
-                onOpenCitation: onOpenCitation
-            )
-            .navigationTitle("会话检视器")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                        .fontWeight(.medium)
-                }
-            }
-        }
     }
 }

@@ -211,6 +211,7 @@ enum FugueV2Packager {
         guard hotJSON.count <= FugueV2Constants.maximumArchiveBytes - (coldJSON?.count ?? 0) else {
             throw BackupError.fileTooLarge
         }
+        try validateShape(hotData: hotJSON, coldData: coldJSON)
         let manifest = FugueV2Manifest(
             formatVersion: FugueV2Constants.formatVersion,
             exportedAt: hotState.exportedAt,
@@ -266,6 +267,21 @@ enum FugueV2Packager {
         }
     }
 
+    // The writer must accept the same aggregate record and revision limits as the reader.
+    private static func validateShape(hotData: Data, coldData: Data?) throws {
+        let decoder = makeDecoder()
+        decoder.userInfo[BackupJSONImportShape.shapeKey] = BackupJSONImportShape.Shape.hot
+        let hotShape = try decoder.decode(BackupService.JSONImportShape.self, from: hotData)
+        if let coldData, !coldData.isEmpty {
+            decoder.userInfo[BackupJSONImportShape.shapeKey] = BackupJSONImportShape.Shape.cold
+            let coldShape = try decoder.decode(BackupService.JSONImportShape.self, from: coldData)
+            guard hotShape.recordsUsed + coldShape.recordsUsed <= BackupService.maximumJSONImportRecords,
+                  hotShape.revisionsUsed + coldShape.revisionsUsed <= BackupService.maximumArchiveRevisions else {
+                throw BackupError.fileTooLarge
+            }
+        }
+    }
+
     static func assembleFullPayload(
         hotData: Data,
         coldData: Data?,
@@ -281,16 +297,7 @@ enum FugueV2Packager {
                 throw FugueV2CryptoError.invalidManifest
             }
         }
-        decoder.userInfo[BackupJSONImportShape.shapeKey] = BackupJSONImportShape.Shape.hot
-        let hotShape = try decoder.decode(BackupService.JSONImportShape.self, from: hotData)
-        if let coldData, !coldData.isEmpty {
-            decoder.userInfo[BackupJSONImportShape.shapeKey] = BackupJSONImportShape.Shape.cold
-            let coldShape = try decoder.decode(BackupService.JSONImportShape.self, from: coldData)
-            guard hotShape.recordsUsed + coldShape.recordsUsed <= BackupService.maximumJSONImportRecords,
-                  hotShape.revisionsUsed + coldShape.revisionsUsed <= BackupService.maximumArchiveRevisions else {
-                throw BackupError.fileTooLarge
-            }
-        }
+        try validateShape(hotData: hotData, coldData: coldData)
         var hot = try decoder.decode(FugueV2HotStatePayload.self, from: hotData)
         if manifest?.isEncrypted != true {
             hot.providerSecrets = nil

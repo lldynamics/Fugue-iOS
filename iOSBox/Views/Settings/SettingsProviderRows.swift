@@ -132,6 +132,24 @@ struct SettingsProviderLabel: View {
     let provider: ProviderConfig
     let workspace: SettingsWorkspaceController
 
+    @ViewBuilder
+    private func providerFields<Fields: View>(
+        spacing: CGFloat, @ViewBuilder content: () -> Fields
+    ) -> some View {
+        // Resolve the provider's status once even when the compact row does not fit.
+        let fields = content()
+        let stacked = VStack(alignment: .leading, spacing: DS.Spacing.xxs) { fields }
+        if dynamicTypeSize.isAccessibilitySize {
+            stacked
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: spacing) { fields }
+                    .fixedSize(horizontal: true, vertical: false)
+                stacked
+            }
+        }
+    }
+
     var body: some View {
         let keyCount = provider.allAPIKeys.count
         let hasKey = provider.hasAuthentication
@@ -158,10 +176,7 @@ struct SettingsProviderLabel: View {
             )
 
             VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
-                let titleLayout = dynamicTypeSize.isAccessibilitySize
-                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: DS.Spacing.xxs))
-                    : AnyLayout(HStackLayout(spacing: DS.Spacing.xs))
-                titleLayout {
+                providerFields(spacing: DS.Spacing.xs) {
                     Text(provider.name)
                         .font(.body.weight(.semibold))
                         .foregroundStyle(provider.isEnabled ? .primary : .secondary)
@@ -169,10 +184,7 @@ struct SettingsProviderLabel: View {
                     DSBadge(text: provider.protocolType.shortBadge, style: .neutral)
                 }
 
-                let statusLayout = dynamicTypeSize.isAccessibilitySize
-                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: DS.Spacing.xxs))
-                    : AnyLayout(HStackLayout(spacing: DS.Spacing.sm))
-                statusLayout {
+                providerFields(spacing: DS.Spacing.sm) {
                     HStack(spacing: 4) {
                         Circle()
                             .fill(statusColor)
@@ -185,7 +197,7 @@ struct SettingsProviderLabel: View {
 
                     Text("已启用 \(provider.enabledModels.count) 个模型")
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DS.Surface.inkSecondary)
 
                     let coolingCount = provider.isEnabled
                         ? APIKeyPoolRouter.shared.coolingKeyCount(
@@ -203,7 +215,7 @@ struct SettingsProviderLabel: View {
                     if let balance = workspace.balanceStore.snapshot(for: provider) {
                         Text(verbatim: balance.formattedAvailable)
                             .font(.caption2.monospacedDigit().weight(.medium))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(DS.Surface.inkSecondary)
                     }
 
                     if let probe = workspace.probeStates[provider.id] {
@@ -225,8 +237,8 @@ struct SettingsProviderLabel: View {
                 if !trimmedNote.isEmpty {
                     Text(trimmedNote)
                         .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
+                        .foregroundStyle(DS.Surface.inkSecondary)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
                 }
             }
         }

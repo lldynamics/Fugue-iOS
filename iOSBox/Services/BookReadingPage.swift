@@ -1,6 +1,12 @@
 import Foundation
 
-struct ReadingCitation: Codable, Equatable, Sendable {
+/// Local provenance only: this identity is never appended to a model prompt.
+enum QuoteOrigin: Codable, Equatable, Hashable, Sendable {
+    case message(conversationID: UUID, messageID: UUID)
+    case book(ReadingCitation)
+}
+
+struct ReadingCitation: Codable, Equatable, Hashable, Sendable {
     let volumeID: UUID
     let documentTitle: String
     let chapter: String
@@ -19,7 +25,8 @@ struct ReadingCitation: Codable, Equatable, Sendable {
         chapterIndex = part.chapterIndex; utf16Offset = part.utf16Offset; excerpt = part.text; self.number = number
     }
 
-    var quotedText: String { "《\(documentTitle)》 · \(chapter)\n\(excerpt)" }
+    var quoteHeading: String { "《\(documentTitle)》 · \(chapter)" }
+    var quotedText: String { "\(quoteHeading)\n\(excerpt)" }
 
     func selecting(_ range: NSRange?) -> Self? {
         guard let range, range.length > 0, let substring = Range(range, in: excerpt), let utf16Offset, let chapterIndex else { return nil }

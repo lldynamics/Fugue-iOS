@@ -19,7 +19,7 @@ struct PersonalMemoryExtraction {
     init?(message: ChatMessage, conversation: Conversation, kind: RequestKind, answerTargets: [ResolvedModelTarget],
           providers: [ProviderConfig], plan: AutomaticAIRecipientPlan?) {
         let preferences = AppPreferences.shared
-        guard preferences.automaticPersonalMemory, kind == .answer, message.role == .user,
+        guard conversation.assistanceSettings.project == nil, preferences.automaticPersonalMemory, kind == .answer, message.role == .user,
               !message.assistanceMetadata.omittedMemory, !message.content.isEmpty else { return nil }
         if OnDeviceAssistantService.shouldUseForUtilityTasks {
             backend = .onDevice
@@ -45,7 +45,7 @@ struct PersonalMemoryExtraction {
 
     private func validate() throws {
         try Task.checkCancellation()
-        guard AppPreferences.shared.automaticPersonalMemory, AppPreferences.shared.personalMemoryGeneration == generation,
+        guard conversation.assistanceSettings.project == nil, AppPreferences.shared.automaticPersonalMemory, AppPreferences.shared.personalMemoryGeneration == generation,
               ChatExecutionUtilities.isAlive(conversation), ChatExecutionUtilities.isAlive(source),
               !source.assistanceMetadata.omittedMemory, source.content.prefix(6_000) == text,
               PromptAssembler.eligiblePromptContext(ConversationTree.activeMessages(in: conversation)).contains(where: { $0.id == source.id })

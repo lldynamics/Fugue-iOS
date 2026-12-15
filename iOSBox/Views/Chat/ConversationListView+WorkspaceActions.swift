@@ -276,7 +276,8 @@ extension ConversationListView {
     }
 
     var studyEntry: StudyHomeButton {
-        let chat = conversations.first { $0.modeRaw == "study" && !$0.isDeleted }
+        let goals = conversations.lazy.filter { $0.modeRaw == "study" && !$0.isDeleted }
+        let chat = goals.first { $0.assistanceSettings.studyCheckpoint?.activity == .active } ?? goals.first
         return StudyHomeButton(conversation: chat, onOpenConversation: openConversation) {
             do {
                 if let saved = try StudyCheckpoint.active(in: modelContext) { openConversation(saved) }
@@ -370,7 +371,7 @@ extension ConversationListView {
 
     func reusableEmptyConversation() -> Conversation? {
         conversations.first {
-            Conversation.isDefaultTitle($0.title) && $0.messageCount == 0 && !$0.isArenaMode &&
+            $0.modeRaw != "study" && Conversation.isDefaultTitle($0.title) && $0.messageCount == 0 && !$0.isArenaMode &&
             !$0.isGroupMode && $0.activeBookFriend == nil && $0.assistanceSettings.knowledgeVolumeIDs.isEmpty
         }
     }

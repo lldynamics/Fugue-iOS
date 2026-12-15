@@ -169,6 +169,7 @@ struct iOSBoxApp: App {
         }
         #endif
         _runtime = State(initialValue: AppRuntime.shared)
+        AppRuntime.shared.startWorkspaceObservers()
         AppLockController.shared.handleLaunch()
         SystemEntryRouter.shared.setLocked(AppLockController.shared.isLocked)
         Task.detached(priority: .utility) {
@@ -317,8 +318,13 @@ struct iOSBoxApp: App {
             } else if newPhase == .background {
                 let context = runtime.store.container.mainContext
                 BackgroundPDFOCRQueue.shared.suspend(in: context.container)
+                CoachRuntime.shared.flushVoiceCheckpoint()
                 guard PersistenceController.canCommitUserData(in: context) else { return }
-                try? context.save()
+                do {
+                    try context.save()
+                } catch {
+                    FugueLog.persistence.error("Background context save failed (code \((error as NSError).code))")
+                }
                 WidgetSnapshotService.shared.sync(context: context)
                 Task {
                     await CloudSyncRuntime.shared.syncAllIfNeeded(trigger: .background, context: context)

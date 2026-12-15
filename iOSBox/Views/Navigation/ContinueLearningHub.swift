@@ -8,13 +8,14 @@ struct ContinueLearningHub: View {
     }
 
     @Environment(\.modelContext) private var modelContext
-    @Query(sort: \Conversation.updatedAt, order: .reverse) private var conversations: [Conversation]
+    @Query(filter: #Predicate<Conversation> { $0.modeRaw == "study" }, sort: \Conversation.updatedAt, order: .reverse) private var conversations: [Conversation]
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
     @State private var preferences = AppPreferences.shared
     @State private var coach = CoachRuntime.shared
     @State private var path: [Page]
     @State private var goalDraft: Conversation?
     @State private var savedGoalChat: Conversation?
+    @State private var reviewing: Conversation?
     @State private var errorMessage: String?
 
     let onClose: () -> Void
@@ -36,26 +37,7 @@ struct ContinueLearningHub: View {
     var body: some View {
         NavigationStack(path: $path) {
             List {
-                Section("学习目标") {
-                    Button(action: openGoal) {
-                        VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
-                            Label {
-                                Text("接着学")
-                            } icon: { Image(systemName: "book.pages") }
-                            if let checkpoint {
-                                Text(verbatim: checkpoint.goal).font(.subheadline)
-                                if !checkpoint.stickingPoint.isEmpty {
-                                    Text("上次卡在「\(checkpoint.stickingPoint)」")
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                            } else {
-                                Text("设定一个学习目标").font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    .accessibilityIdentifier("study.hub.goal")
-                }
-
+                goals
                 Section {
                     if preferences.showsEnglishCoach {
                         NavigationLink(value: Page.english(nil)) {
@@ -117,6 +99,7 @@ struct ContinueLearningHub: View {
                     savedGoalChat = try entry.start(in: modelContext) { draft }
                 }
             }
+            .sheet(item: $reviewing) { StudyReviewSheet(chat: $0) }
             .alert("学习目标", isPresented: Binding(
                 get: { errorMessage != nil },
                 set: { if !$0 { errorMessage = nil } }
@@ -124,20 +107,90 @@ struct ContinueLearningHub: View {
         }
     }
 
-    private var checkpoint: StudyCheckpoint? {
-        conversations.first { $0.modeRaw == "study" && !$0.isDeleted }?.assistanceSettings.studyCheckpoint
+    @ViewBuilder
+    private var goals: some View {
+        let groups = Dictionary(grouping: conversations.filter { !$0.isDeleted }) { $0.assistanceSettings.studyCheckpoint?.activity }
+        let active = groups[.active] ?? []
+        Section("学习目标") {
+            if active.isEmpty {
+                Button {
+                    if let onStudyGoal { onStudyGoal() }
+                    else { goalDraft = preferences.newChat(providers: providers) }
+                } label: {
+                    VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
+                        Label { Text("开始学习", tableName: "ContinueLearning") } icon: { Image(systemName: "book.pages") }
+                        Text("设定一个学习目标").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityIdentifier("study.hub.goal")
+            } else {
+                ForEach(active) { chat in
+                    goalRow(chat, primary: chat.id == active.first?.id)
+                }
+                Button {
+                    goalDraft = preferences.newChat(providers: providers)
+                } label: { Label("新建学习目标", systemImage: "plus") }
+                .accessibilityIdentifier("study.hub.add")
+            }
+        }
+        ForEach(StudyCheckpoint.Status.allCases.filter { $0 != .active }, id: \.self) { state in
+            if let inactive = groups[state] {
+                DisclosureGroup {
+                    ForEach(inactive) { chat in goalRow(chat, primary: false) }
+                } label: {
+                    Label(state.label, systemImage: state.icon)
+                    Spacer()
+                    Text(verbatim: inactive.count.formatted()).foregroundStyle(.secondary)
+                }
+                .accessibilityIdentifier("study.hub.\(state.rawValue)")
+            }
+        }
     }
 
-    private func openGoal() {
-        if let onStudyGoal { onStudyGoal(); return }
-        do {
-            if let saved = try StudyCheckpoint.active(in: modelContext) {
-                onOpenConversation(saved)
-            } else {
-                goalDraft = preferences.newChat(providers: providers)
+    @ViewBuilder
+    private func goalRow(_ chat: Conversation, primary: Bool) -> some View {
+        if let checkpoint = chat.assistanceSettings.studyCheckpoint {
+            let due = checkpoint.dueCount()
+            HStack {
+                Button { onOpenConversation(chat) } label: {
+                    VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
+                        Text(verbatim: checkpoint.goal).font(.headline).lineLimit(2)
+                        if !checkpoint.stickingPoint.isEmpty {
+                            Text("上次卡在「\(checkpoint.stickingPoint)」")
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                        if due > 0 {
+                            Label("待复习 \(due)", systemImage: "clock").font(.caption)
+                        }
+                        if ChatDraftStore.shared.draftDates[chat.id] != nil {
+                            Label("待续草稿", systemImage: "pencil").font(.caption)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier(primary ? "study.hub.goal" : "study.hub.goal.\(chat.id)")
+                Menu {
+                    Button { reviewing = chat } label: { Label("练习与复习", systemImage: "checklist") }
+                    ForEach(StudyCheckpoint.Status.allCases.filter { $0 != checkpoint.activity }, id: \.self) { next in
+                        Button {
+                            var updated = checkpoint
+                            updated.status = next
+                            do { try updated.save(to: chat, replacing: checkpoint, in: modelContext) }
+                            catch { errorMessage = error.localizedDescription }
+                        } label: { Label(next.action, systemImage: next.icon) }
+                        .accessibilityIdentifier("study.state.\(next.rawValue)")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("管理目标「\(checkpoint.goal)」")
+                .accessibilityIdentifier("study.hub.manage.\(chat.id)")
             }
-        } catch {
-            errorMessage = error.localizedDescription
         }
     }
 }

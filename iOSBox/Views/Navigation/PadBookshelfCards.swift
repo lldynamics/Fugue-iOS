@@ -10,6 +10,7 @@ struct PadBookCardCallbacks {
 }
 
 struct PadBookGridCard: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let book: BookVolume
     let savedChapter: Int?
     let theme: DS.AccentTheme
@@ -24,34 +25,32 @@ struct PadBookGridCard: View {
                 Button {
                     callbacks.onStartReading(book)
                 } label: {
-                    ZStack(alignment: .bottomLeading) {
-                        RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
-                            .fill(coverTint)
-                            .frame(height: 112)
-                            .overlay(alignment: .leading) {
-                                Rectangle()
-                                    .fill(Color.black.opacity(0.15))
-                                    .frame(width: 10)
-                                    .clipShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
-                            }
-                            .overlay(alignment: .topTrailing) {
-                                Text("共 \(book.chapterTitles.count) 节")
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(.white.opacity(0.86))
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
-                                    .background(Color.black.opacity(0.18), in: Capsule())
-                                    .padding(10)
-                            }
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("共 \(book.chapterTitles.count) 节")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.black.opacity(0.18), in: Capsule())
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                            .padding(.horizontal, 10)
+                            .padding(.top, 10)
 
+                        Spacer(minLength: DS.Spacing.sm)
                         Text(verbatim: book.title)
                             .font(.system(.headline, design: .serif).weight(.bold))
                             .foregroundStyle(.white)
-                            .lineLimit(2)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                             .multilineTextAlignment(.leading)
                             .padding(.horizontal, 16)
                             .padding(.bottom, 12)
                     }
+                    .frame(minHeight: 112)
+                    .background(coverTint)
+                    .overlay(alignment: .leading) {
+                        Color.black.opacity(0.15).frame(width: 10)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
                     .contentShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
                 }
                 .buttonStyle(.plain)
@@ -63,14 +62,14 @@ struct PadBookGridCard: View {
                         let title = book.chapterTitles[index]
                         Text("上次读到 \(title.isEmpty ? String(localized: "第 \(index + 1) 节") : title)")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                            .foregroundStyle(DS.Surface.inkSecondary)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                             .accessibilityIdentifier("shelf.progress")
                     } else {
                         Text("尚未开始阅读")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                            .foregroundStyle(DS.Surface.inkSecondary)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                     }
                 }
 
@@ -97,6 +96,7 @@ struct PadBookGridCard: View {
 }
 
 struct PadBookListRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let book: BookVolume
     let savedChapter: Int?
     let callbacks: PadBookCardCallbacks
@@ -124,19 +124,19 @@ struct PadBookListRow: View {
                             Text(verbatim: book.title)
                                 .font(.system(.headline, design: .serif).weight(.bold))
                                 .foregroundStyle(.primary)
-                                .lineLimit(1)
+                                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
 
                             if let index = position?.index {
                                 let title = book.chapterTitles[index]
                                 Text("上次读到 \(title.isEmpty ? String(localized: "第 \(index + 1) 节") : title) · 共 \(book.chapterTitles.count) 节")
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
+                                    .foregroundStyle(DS.Surface.inkSecondary)
+                                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                             } else {
                                 Text("尚未开始阅读 · 共 \(book.chapterTitles.count) 节")
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
+                                    .foregroundStyle(DS.Surface.inkSecondary)
+                                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                             }
                         }
                         Spacer(minLength: 0)

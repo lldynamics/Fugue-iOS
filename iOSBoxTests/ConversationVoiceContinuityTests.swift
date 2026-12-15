@@ -46,6 +46,92 @@ final class ConversationVoiceContinuityTests: XCTestCase {
         XCTAssertNil(try JSONDecoder().decode(AssistanceMetadata.self, from: Data("{}".utf8)).isLiveVoiceTranscript)
     }
 
+    func testPrivateFriendIdentitySurvivesDifferentVoiceModelAndRespectsMemoryReview() throws {
+        let db = try database()
+        let context = db.mainContext
+        let provider = ProviderConfig(name: "Fixture", protocolType: .openAIResponses,
+                                      baseURL: "https://example.invalid/v1")
+        let textModel = provider.makeTarget(for: ModelSpec(id: "text-fixture"))
+        let voiceModel = provider.makeTarget(for: ModelSpec(id: "realtime-fixture"))
+        let member = GroupMember(name: "Fixture friend", rolePrompt: "ROLE_FIXTURE",
+                                 target: textModel).portableProfile
+        let chat = Conversation(primaryTarget: textModel)
+        chat.assistanceSettings.privatePersona = member
+        context.insert(chat)
+        let store = FriendMemoryStore(fileURL: nil, notifySyncChanges: false)
+        let subject = try XCTUnwrap(FriendMemorySubject.from(member: member))
+        _ = store.addEntry("FRIEND_MEMORY_FIXTURE", for: subject)
+        let unrelated = FriendMemorySubject.persona(profileID: UUID(), name: "Other fixture")
+        _ = store.addEntry("UNRELATED_MEMORY_FIXTURE", for: unrelated)
+
+        func snapshot(omit: Bool = false, include: Bool = true) -> ConversationVoiceContext {
+            ConversationVoiceContext(chat: chat, target: voiceModel, omitMemory: omit,
+                                     selectedIDs: [], context: context, includeFriendMemory: include,
+                                     friendMemoryStore: store)
+        }
+        XCTAssertNotEqual(textModel.id, voiceModel.id)
+        let allowed = snapshot()
+        XCTAssertTrue(allowed.instructions.contains("ROLE_FIXTURE"))
+        XCTAssertTrue(allowed.friendMemoryText?.contains("FRIEND_MEMORY_FIXTURE") == true)
+        XCTAssertFalse(allowed.instructions.contains("UNRELATED_MEMORY_FIXTURE"))
+        for denied in [snapshot(omit: true), snapshot(include: false)] {
+            XCTAssertTrue(denied.instructions.contains("ROLE_FIXTURE"))
+            XCTAssertNil(denied.friendMemoryText)
+            XCTAssertFalse(denied.instructions.contains("FRIEND_MEMORY_FIXTURE"))
+        }
+        store.setEnabled(false, for: subject)
+        XCTAssertNil(snapshot().friendMemoryText)
+        XCTAssertEqual(chat.primaryTarget?.id, textModel.id)
+        XCTAssertEqual(chat.assistanceSettings.privatePersona?.profileID, member.profileID)
+    }
+
+    func testVoiceReviewRejectsChangedMemorySelectionBeforeApproval() throws {
+        let db = try database()
+        let context = db.mainContext
+        let provider = ProviderConfig(name: "Synthetic service", protocolType: .openAIResponses,
+                                      baseURL: "https://example.invalid/v1")
+        let target = provider.makeTarget(for: ModelSpec(id: "voice-fixture"))
+        let persona = GroupMember(name: "Friend", rolePrompt: "ROLE_FIXTURE", target: target).portableProfile
+        let chat = Conversation(primaryTarget: target)
+        chat.assistanceSettings.privatePersona = persona
+        context.insert(chat)
+        let store = FriendMemoryStore(fileURL: nil, notifySyncChanges: false)
+        _ = store.addEntry("FRIEND_REVIEW_FIXTURE", for: try XCTUnwrap(FriendMemorySubject.from(member: persona)))
+        let suite = "VoiceReviewFixture.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let gate = AIConsentGate(defaults: defaults)
+        let approval = LiveVoicePolicy.microphoneApproval(provider: provider, model: target.modelID, coaching: false)
+        let now = Date()
+        var includeMemory = true
+        func snapshot() -> ConversationVoiceContext {
+            ConversationVoiceContext(chat: chat, target: target, omitMemory: false, selectedIDs: [],
+                                     context: context, includeFriendMemory: includeMemory,
+                                     friendMemoryStore: store, now: now)
+        }
+        let reviewed = snapshot()
+        var sent: [ConversationVoiceContext] = []
+        gate.perform(recipients: [approval.recipient], automaticRecipients: [approval.disclosure],
+                     automaticScopes: [approval.scope], isCurrent: { snapshot() == reviewed }) {
+            sent.append(reviewed)
+        }
+        let pending = try XCTUnwrap(gate.pending)
+        includeMemory = false
+        gate.approve(pending.id)
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertTrue(gate.requestChanged)
+        XCTAssertFalse(AppCompliance.hasAcceptedAutomaticRecipients([approval.scope], defaults: defaults))
+        let revised = snapshot()
+        gate.perform(recipients: [approval.recipient], automaticRecipients: [approval.disclosure],
+                     automaticScopes: [approval.scope], isCurrent: { snapshot() == revised }) {
+            sent.append(revised)
+        }
+        gate.approve(try XCTUnwrap(gate.pending).id)
+        XCTAssertEqual(sent.count, 1)
+        XCTAssertNil(sent.first?.friendMemoryText)
+        XCTAssertTrue(sent.first?.instructions.contains("ROLE_FIXTURE") == true)
+    }
+
     func testPersonalMemoryReviewReportsOnlyActuallyPreparedEntries() throws {
         let db = try database()
         let context = db.mainContext

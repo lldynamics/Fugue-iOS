@@ -165,4 +165,97 @@ final class SyncTombstonePrecisionTests: XCTestCase {
         XCTAssertEqual(all.filter { $0.kind == .conversation }.count, 5_000)
         XCTAssertEqual(all.filter { $0.kind == .preset }.count, SyncTombstoneStore.maximumEntries)
     }
+
+    func testRestoredNonProfileEntitiesSurviveOldTombstoneButNotNewDeletion() throws {
+        let dir = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("tombstones.json")
+        let container = try makeContainer()
+        let context = container.mainContext
+        let oldDate = Date(timeIntervalSince1970: second - 3_600)
+        let chat = Conversation(title: "Restored Chat")
+        chat.createdAt = oldDate
+        chat.updatedAt = oldDate
+        let memory = PersonalMemory(content: "Restored Memory", createdAt: oldDate)
+        memory.updatedTimestamp = oldDate.timeIntervalSince1970
+        let provider = ProviderConfig(name: "Restored Provider", protocolType: .openAICompatible, baseURL: "https://api.example.com/v1")
+        provider.updatedAt = oldDate
+        let annotation = ReadingAnnotation(.init(id: UUID(), volumeID: UUID(), bookTitle: "Book", chapterTitle: "Ch1",
+                                                 chapterIndex: 0, utf16Offset: 0, excerpt: "Quote", note: "Note", updatedAt: oldDate))
+        let cas = CASBlobStore(rootDirectory: dir.appendingPathComponent("cas", isDirectory: true))
+        let prepared = try PreparedBook(BookManuscript(title: "Restored Book", chapters: [BookChapter(title: "Ch1", text: "Hello")]), casStore: cas)
+        let book = BookVolume(id: prepared.id, title: "Restored Book", chapterManifest: prepared.chapterManifest, byteCount: prepared.data.count, importedAt: oldDate)
+        context.insert(chat)
+        context.insert(memory)
+        context.insert(provider)
+        context.insert(annotation)
+        context.insert(book)
+        try context.save()
+
+        let now = Date()
+        let store = SyncTombstoneStore(fileURL: file)
+        try store.recordRestorations([
+            (.conversation, chat.id),
+            (.memory, memory.id),
+            (.provider, provider.id),
+            (.readingAnnotation, annotation.id),
+            (.book, book.id)
+        ], now: now)
+
+        let reopened = SyncTombstoneStore(fileURL: file)
+        let oldDeletedAt = now.addingTimeInterval(-60)
+        let oldMarks = [
+            SyncTombstone(kind: .conversation, id: chat.id, deletedAt: oldDeletedAt),
+            SyncTombstone(kind: .memory, id: memory.id, deletedAt: oldDeletedAt),
+            SyncTombstone(kind: .provider, id: provider.id, deletedAt: oldDeletedAt),
+            SyncTombstone(kind: .readingAnnotation, id: annotation.id, deletedAt: oldDeletedAt),
+            SyncTombstone(kind: .book, id: book.id, deletedAt: oldDeletedAt)
+        ]
+        _ = try BackupService.apply(.full(archive(tombstones: oldMarks)), to: context,
+                                    knowledgeStore: PresetKnowledgeStore(fileURL: nil), tombstonePolicy: .enforce(reopened))
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Conversation>()).map(\.id), [chat.id])
+        XCTAssertEqual(try context.fetch(FetchDescriptor<PersonalMemory>()).map(\.id), [memory.id])
+        XCTAssertEqual(try context.fetch(FetchDescriptor<ProviderConfig>()).map(\.id), [provider.id])
+        XCTAssertEqual(try context.fetch(FetchDescriptor<ReadingAnnotation>()).map(\.id), [annotation.id])
+        XCTAssertEqual(try context.fetch(FetchDescriptor<BookVolume>()).map(\.id), [book.id])
+
+        let newerDeletedAt = now.addingTimeInterval(60)
+        let newerMarks = oldMarks.map { SyncTombstone(kind: $0.kind, id: $0.id, deletedAt: newerDeletedAt) }
+        _ = try BackupService.apply(.full(archive(tombstones: newerMarks)), to: context,
+                                    knowledgeStore: PresetKnowledgeStore(fileURL: nil), tombstonePolicy: .enforce(reopened))
+        XCTAssertTrue(try context.fetch(FetchDescriptor<Conversation>()).isEmpty)
+        XCTAssertTrue(try context.fetch(FetchDescriptor<PersonalMemory>()).isEmpty)
+        XCTAssertTrue(try context.fetch(FetchDescriptor<ProviderConfig>()).isEmpty)
+        XCTAssertTrue(try context.fetch(FetchDescriptor<ReadingAnnotation>()).isEmpty)
+        XCTAssertTrue(try context.fetch(FetchDescriptor<BookVolume>()).isEmpty)
+    }
+
+    func testSameArchiveBookReimportAfterOlderTombstonePreservesBookAndClearsTombstone() throws {
+        let dir = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = SyncTombstoneStore(fileURL: dir.appendingPathComponent("tombstones.json"))
+        let container = try makeContainer()
+        let context = container.mainContext
+        let cas = CASBlobStore(rootDirectory: dir.appendingPathComponent("cas", isDirectory: true))
+        let t1 = Date(timeIntervalSince1970: second)
+        let t2 = Date(timeIntervalSince1970: second + 60)
+        let t3 = Date(timeIntervalSince1970: second + 120)
+        let prepared = try PreparedBook(BookManuscript(title: "Guide", chapters: [BookChapter(title: "Ch1", text: "Original body")]), casStore: cas)
+        let localBook = BookVolume(id: prepared.id, title: "Guide", chapterManifest: prepared.chapterManifest, byteCount: prepared.data.count, importedAt: t1)
+        context.insert(localBook)
+        try context.save()
+
+        var incomingBook = try localBook.snapshot(includeChapters: true, casStore: cas)
+        incomingBook.importedAt = t3
+        let tombstone = SyncTombstone(kind: .book, id: localBook.id, deletedAt: t2)
+        let incoming = BackupArchive(formatVersion: BackupArchive.currentFormatVersion, exportedAt: t3, appVersion: "test",
+                                     providers: [], presets: [], conversations: [], books: [incomingBook], tombstones: [tombstone])
+        _ = try BackupService.apply(.full(incoming), to: context,
+                                    knowledgeStore: PresetKnowledgeStore(fileURL: nil),
+                                    tombstonePolicy: .enforce(store))
+        let surviving = try context.fetch(FetchDescriptor<BookVolume>())
+        XCTAssertEqual(surviving.map(\.id), [prepared.id])
+        XCTAssertEqual(surviving.first?.importedAt, t3)
+        XCTAssertNil(store.latestDeletion(kind: .book, id: prepared.id))
+    }
 }

@@ -5,7 +5,9 @@ import Foundation
 @MainActor
 struct ConversationTimelineSnapshot {
     static let pageSize = 60
-    static let openingPageSize = 6
+    // Give the initial window room for a first drag without inserting rows after the first paint.
+    static let openingPageSize = 24
+    private static let openingBatchSize = 18
 
     enum Page: Equatable {
         case latest
@@ -43,16 +45,42 @@ struct ConversationTimelineSnapshot {
     }
 
     func hiding(_ ids: Set<UUID>) -> Self {
-        Self(active: activeMessages.filter { !ids.contains($0.id) }, siblings: branchSiblingsByID, total: totalMessageCount)
+        // Live captions can precede persistence or belong to another branch.
+        guard ids.contains(where: { entryIndexByMessageID[$0] != nil }) else { return self }
+        return Self(active: activeMessages.filter { !ids.contains($0.id) }, siblings: branchSiblingsByID, total: totalMessageCount)
     }
+
+    func contains(_ message: ChatMessage) -> Bool { entryIndexByMessageID[message.id] != nil }
 
     func scrollAnchor(for messageID: UUID) -> String? {
         entryIndexByMessageID[messageID] == nil ? nil : messageID.uuidString
     }
 
-    func windowedEntries(_ page: Page = .latest) -> ArraySlice<ChatMessage> {
+    // Cap both the number and the cost of rows measured up front. A single tall
+    // Markdown reply makes replacing the stack at the next page boundary expensive.
+    static func hasCompactOpening(_ entries: ArraySlice<ChatMessage>) -> Bool {
+        guard !entries.isEmpty, entries.count <= openingPageSize else { return false }
+        return entries.allSatisfy { message in
+            // Avoid tracking individual streamed tokens in the timeline.
+            !message.isStreaming && message.attachmentCount == 0 &&
+                message.content.utf8.count + message.reasoningContent.utf8.count <= 512 &&
+                !message.content.contains(where: \.isNewline)
+        }
+    }
+
+    /// Prepend a bounded batch without pulling in replies that arrived during the drag.
+    func extendingOpeningPage(_ entries: ArraySlice<ChatMessage>) -> ArraySlice<ChatMessage> {
+        let limit = min(Self.pageSize, entries.count + Self.openingBatchSize)
+        return activeMessages[..<entries.endIndex].suffix(limit)
+    }
+
+    func windowedEntries(_ page: Page = .latest, openingLimit: Int = Self.openingPageSize) -> ArraySlice<ChatMessage> {
         let size: Int
-        if case .readingOpeningPage = page { size = Self.openingPageSize } else { size = Self.pageSize }
+        if case .readingOpeningPage = page {
+            size = min(Self.pageSize, max(Self.openingPageSize, openingLimit))
+        } else {
+            size = Self.pageSize
+        }
         guard activeMessages.count > size else { return activeMessages[...] }
         let latest = activeMessages.count - size
         let start: Int

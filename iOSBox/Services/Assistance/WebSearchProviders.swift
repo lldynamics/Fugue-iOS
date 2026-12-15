@@ -447,10 +447,10 @@ enum WebSearchClient {
             if let nested = json[key] as? [String: Any],
                let msg = (nested["error"] as? String) ?? (nested["message"] as? String) {
                 let cleaned = msg.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !cleaned.isEmpty { return String(cleaned.prefix(200)) }
+                if !cleaned.isEmpty { return EndpointRedactor.redactSecrets(in: String(cleaned.prefix(200))) }
             } else if let value = json[key] as? String {
                 let cleaned = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !cleaned.isEmpty { return String(cleaned.prefix(200)) }
+                if !cleaned.isEmpty { return EndpointRedactor.redactSecrets(in: String(cleaned.prefix(200))) }
             }
         }
         return nil

@@ -28,7 +28,7 @@ struct BookReaderHeaderBar: View {
         HStack {
             if let openShelf {
                 Button(action: openShelf) { Label("书架", systemImage: "book") }
-                    .frame(minHeight: 44)
+                    .frame(minHeight: DS.TouchTarget.minimum)
                     .hoverEffect(.highlight)
                     .accessibilityIdentifier("reading.bookshelf")
             } else if let onOpenCompanion {
@@ -40,12 +40,12 @@ struct BookReaderHeaderBar: View {
                         Label("伴读对话", systemImage: "bubble.left.and.bubble.right")
                             .font(.caption.weight(.semibold))
                             .padding(.horizontal, DS.Spacing.sm)
-                            .padding(.vertical, 6)
+                            .padding(.vertical, DS.Spacing.xs)
                             .background(DS.Surface.neutralChipFill, in: Capsule())
                     }
                     .buttonStyle(.plain)
                     .hoverEffect(.highlight)
-                    .frame(minHeight: 44)
+                    .frame(minHeight: DS.TouchTarget.minimum)
                     .accessibilityIdentifier("readerWindow.openCompanion")
                 }
             } else {
@@ -66,18 +66,18 @@ struct BookReaderHeaderBar: View {
                     )
                     .font(.caption.weight(.semibold))
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
+                    .padding(.vertical, DS.Spacing.xs)
                     .background(DS.Surface.neutralChipFill, in: Capsule())
                 }
                 .buttonStyle(.plain)
-                .frame(minHeight: 44)
+                .frame(minHeight: DS.TouchTarget.minimum)
                 .accessibilityIdentifier("reading.togglePDFMode")
             }
             if let readingLayoutControl { readingLayoutControl }
             if let onPopOutToWindow, widthClass == .regular, UIApplication.shared.supportsMultipleScenes {
                 Button(action: onPopOutToWindow) {
                     Image(systemName: "uiwindow.split.2x1")
-                        .frame(minWidth: 44, minHeight: 48)
+                        .frame(minWidth: DS.TouchTarget.minimum, minHeight: 48)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -89,7 +89,7 @@ struct BookReaderHeaderBar: View {
                 showTypographyPopover = true
             } label: {
                 Image(systemName: "paragraphsign")
-                    .frame(minWidth: 44, minHeight: 48)
+                    .frame(minWidth: DS.TouchTarget.minimum, minHeight: 48)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -118,7 +118,7 @@ struct BookReaderHeaderBar: View {
                         showChaptersPopover = true
                     } label: {
                         Label("章节", systemImage: "list.bullet")
-                            .frame(minHeight: 44)
+                            .frame(minHeight: DS.TouchTarget.minimum)
                             .contentShape(Rectangle())
                     }
                     .hoverEffect(.highlight)
@@ -143,15 +143,15 @@ struct BookReaderHeaderBar: View {
                 }
             }
         }
-        .font(.subheadline.weight(.medium)).padding(.horizontal, 20).frame(minHeight: 48)
+        .font(.subheadline.weight(.medium)).padding(.horizontal, DS.Spacing.xl).frame(minHeight: 48)
 
         if let currentChapterTitle {
             Text(verbatim: "\(bookTitle) · \(currentChapterTitle)")
                 .font(.footnote.weight(.medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DS.Surface.inkSecondary)
                 .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 20).padding(.bottom, 8)
+                .padding(.horizontal, DS.Spacing.xl).padding(.bottom, DS.Spacing.sm)
                 .accessibilityIdentifier("reading.location")
                 .accessibilityValue(currentParagraph.map { Text("第 \($0 + 1) 段") } ?? Text(verbatim: ""))
         }
@@ -180,14 +180,14 @@ struct BookReaderTypographyPopover: View {
                 if clampedDelta != 0 {
                     Text(String(format: "%+.0f pt", clampedDelta))
                         .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DS.Surface.inkSecondary)
                 }
             }
 
             VStack(alignment: .leading, spacing: DS.Spacing.xs) {
                 Text("字号")
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DS.Surface.inkSecondary)
 
                 HStack(spacing: DS.Spacing.xs) {
                     typographyControlButton(disabled: clampedDelta <= -4) {
@@ -218,11 +218,11 @@ struct BookReaderTypographyPopover: View {
                 HStack {
                     Text("行距")
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DS.Surface.inkSecondary)
                     Spacer()
                     Text(verbatim: "\(Int(clampedSpacing)) pt")
                         .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DS.Surface.inkSecondary)
                 }
                 Slider(value: $readerLineSpacing, in: 4...16, step: 2)
                     .accessibilityLabel("行距")
@@ -256,6 +256,7 @@ struct BookReaderTypographyPopover: View {
 }
 
 struct BookReaderChaptersPopover: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let chapters: [BookChapterMeta]
     let currentIdx: Int
     @Binding var chapterSearchQuery: String
@@ -274,24 +275,29 @@ struct BookReaderChaptersPopover: View {
             HStack(spacing: DS.Spacing.xs) {
                 Image(systemName: "magnifyingglass")
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
-                TextField("搜索章节", text: $chapterSearchQuery)
+                    .foregroundStyle(DS.Surface.inkSecondary)
+                    .accessibilityHidden(true)
+                TextField("搜索章节", text: $chapterSearchQuery,
+                          prompt: Text("搜索章节").foregroundColor(DS.Surface.inputHint))
                     .font(.subheadline)
                     .textFieldStyle(.plain)
+                    .autocorrectionDisabled()
                 if !chapterSearchQuery.isEmpty {
                     Button {
                         chapterSearchQuery = ""
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(DS.Surface.inkSecondary)
+                            .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("清除搜索")
                 }
             }
             .padding(.horizontal, DS.Spacing.md)
-            .padding(.vertical, 9)
+            .frame(minHeight: DS.TouchTarget.minimum)
             .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
             .padding(DS.Spacing.md)
 
@@ -313,21 +319,22 @@ struct BookReaderChaptersPopover: View {
                                     HStack(spacing: DS.Spacing.sm) {
                                         Text(verbatim: "\(idx + 1).")
                                             .font(.caption.monospacedDigit())
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(DS.Surface.inkSecondary)
                                             .frame(minWidth: 26, alignment: .trailing)
 
                                         Text(verbatim: chapters[idx].title)
                                             .font(.subheadline.weight(isCurrent ? .semibold : .regular))
                                             .foregroundStyle(.primary)
-                                            .lineLimit(2)
+                                            .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                                             .multilineTextAlignment(.leading)
 
-                                        Spacer(minLength: 4)
+                                        Spacer(minLength: DS.Spacing.xxs)
 
                                         if isCurrent {
                                             Image(systemName: "checkmark")
                                                 .font(.caption.weight(.bold))
                                                 .foregroundStyle(Color.accentColor)
+                                                .accessibilityHidden(true)
                                         }
                                     }
                                     .padding(.horizontal, DS.Spacing.md)
@@ -341,6 +348,7 @@ struct BookReaderChaptersPopover: View {
                                 }
                                 .buttonStyle(.plain)
                                 .hoverEffect(.highlight)
+                                .accessibilityAddTraits(isCurrent ? .isSelected : [])
                                 .id(idx)
                             }
                         }
@@ -374,7 +382,7 @@ struct BookReaderOCRProgressCard: View {
                 .tint(AppPreferences.shared.accentTheme.tintColor)
             Text("后台渐进 OCR：\(job.completedPages)/\(job.totalPages) 页，识别完成后本页正文会自动出现。")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DS.Surface.inkSecondary)
         }
         .padding(DS.Spacing.md)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -388,25 +396,36 @@ struct BookReaderOCRProgressCard: View {
 
 struct ReadingCitationButton: View {
     let citation: ReadingCitation
+    var status: String? = nil
     let open: (ReadingCitation) -> Void
 
     var body: some View {
         Button { open(citation) } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "doc.text")
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: "\(citation.documentTitle) · \(citation.chapter) [\(citation.number)]").lineLimit(2)
-                    Text(verbatim: citation.excerpt).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+            HStack(spacing: DS.Spacing.xs) {
+                Image(systemName: "doc.text").accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
+                    Text(verbatim: citation.excerpt)
+                        .font(.subheadline)
+                        .foregroundStyle(Color.primary)
+                        .lineLimit(2)
+                    Text(verbatim: [status, "\(citation.documentTitle) · \(citation.chapter) [\(citation.number)]"]
+                        .compactMap { $0 }.joined(separator: " · "))
+                        .font(.footnote.weight(.medium))
+                        .lineLimit(2)
                 }
-                Spacer(minLength: 4)
-                Image(systemName: "chevron.forward").font(.caption2)
+                .multilineTextAlignment(.leading)
+                Spacer(minLength: DS.Spacing.xxs)
+                Image(systemName: "chevron.forward").font(.caption2).accessibilityHidden(true)
             }
             .font(.subheadline.weight(.medium))
             .foregroundStyle(DS.AccentTheme.amber.readableText)
-            .padding(.horizontal, 12).padding(.vertical, 6).frame(minHeight: 44)
-            .background(DS.AccentTheme.amber.softFill, in: RoundedRectangle(cornerRadius: 10))
+            .padding(.horizontal, DS.Spacing.md)
+            .padding(.vertical, DS.Spacing.xs)
+            .frame(minHeight: DS.TouchTarget.minimum)
+            .background(DS.AccentTheme.amber.softFill, in: RoundedRectangle(cornerRadius: DS.Radius.sm))
         }
         .buttonStyle(.plain)
+        .accessibilityHint("查看出处")
         .accessibilityIdentifier("reading.citation.\(citation.number)")
     }
 }

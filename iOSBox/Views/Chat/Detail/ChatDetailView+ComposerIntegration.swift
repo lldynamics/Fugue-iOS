@@ -34,7 +34,7 @@ extension ChatDetailView {
 
     func knowledgeMenu(compact: Bool = false) -> some View {
         BoundKnowledgeMenu(ids: conversation.assistanceSettings.knowledgeVolumeIDs,
-                           omitted: $requestOptions.omitKnowledge, compact: compact,
+                           omitted: $draft.requestOptions.omitKnowledge, compact: compact,
                            canManage: !session.isGenerating,
                            onManage: conversation.activeBookFriend == nil ? { presentSheet(.knowledge) } : nil)
     }
@@ -45,11 +45,12 @@ extension ChatDetailView {
             draft: draft,
             providers: providers,
             isGenerating: session.isGenerating,
-            requestOptions: $requestOptions,
+            requestOptions: $draft.requestOptions,
             onOpenModelPicker: beginModelSetup,
             onOpenGroupSetup: { presentSheet(.groupSetup) },
             onOpenOptions: { presentSheet(.options) },
             onManageKnowledge: { presentSheet(.knowledge) },
+            onOpenQuoteOrigin: openQuoteOrigin,
             onOpenLiveCall: conversation.isGroupMode ? nil : {
                 inputFocused = false
                 presentSheet(.liveCall)
@@ -62,7 +63,9 @@ extension ChatDetailView {
             inputFocus: $inputFocused,
             phoneEntry: $pendingPhoneEntry,
             onInsertContextDivider: {
-                chat.mutations.insertContextDivider(in: conversation, context: modelContext)
+                if !chat.mutations.insertContextDivider(in: conversation, context: modelContext) {
+                    presentHistoryError(String(localized: "更改未保存，请重试。"))
+                }
             },
             onSend: { handleSend() },
             onStop: { chat.stop(for: conversation.id) }
@@ -138,13 +141,17 @@ extension ChatDetailView {
                         .padding(.top, DS.Spacing.xxs)
                     }
                 }
-                .frame(maxWidth: 820)
-                .padding(.horizontal, geometry.size.width >= 600 ? 36 : 16)
-                .padding(.vertical, 20)
+                .frame(maxWidth: hasDraft ? 720 : 820)
+                .padding(.horizontal, hasDraft || geometry.size.width < 600 ? DS.Spacing.lg : 36)
+                .padding(.vertical, hasDraft ? DS.Spacing.sm : 20)
                 .frame(maxWidth: .infinity)
                 .frame(minHeight: geometry.size.height, alignment: hasDraft || geometry.size.width < 600 ? .top : .center)
             }
             .scrollDismissesKeyboard(.interactively)
+        }
+        .safeAreaInset(edge: .top) {
+            // Leave space for the model and send controls above the landscape keyboard.
+            if !inputFocused, let landingHeader { landingHeader }
         }
     }
 
@@ -410,6 +417,19 @@ extension ChatDetailView {
                 _ = sheetHandoff.handleDismiss()
             }
             saveDraft()
+        }
+        .confirmationDialog("重新生成回答？", isPresented: Binding(
+            get: { pendingSearchRetry != nil }, set: { if !$0 { pendingSearchRetry = nil } }
+        ), titleVisibility: .visible) {
+            if let pending = pendingSearchRetry {
+                Button("仅重新生成") {
+                    pendingSearchRetry = nil
+                    retry(pending.message, override: pending.target, acknowledgedSearch: true)
+                }
+            }
+            Button("取消", role: .cancel) { pendingSearchRetry = nil }
+        } message: {
+            Text("不会重复上次手动搜索或网页读取，也不会带上那次检索结果。需要最新来源时，请取消并在输入框重新发起搜索。现有工具和模型联网仍按请求授权处理。")
         }
         .confirmationDialog("清空整个对话？", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("清空全部分支", role: .destructive) { Task { await clearAllMessages() } }

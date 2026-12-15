@@ -250,16 +250,16 @@ final class ChatEnhancementsTests: XCTestCase {
         let activeBranch2 = ConversationTree.activeMessages(in: conv)
         XCTAssertEqual(activeBranch2.map(\.content), ["Q1-edited", "Reply#3 to Q1-edited"])
 
-        let siblings = ConversationTree.branchSiblings(of: activeBranch2[0], in: conv)
+        let siblings = ConversationTree.branchSiblings(of: try XCTUnwrap(activeBranch2.first), in: conv)
         XCTAssertEqual(siblings.map(\.content), ["Q1", "Q1-edited"])
 
         // Switch back to Q1 branch -> full Q1 -> A1 -> Q2 -> A2 returns
-        ConversationTree.switchBranch(to: siblings[0], in: conv)
+        ConversationTree.switchBranch(to: try XCTUnwrap(siblings.first), in: conv)
         let restoredBranch1 = ConversationTree.activeMessages(in: conv)
         XCTAssertEqual(restoredBranch1.map(\.content), ["Q1", "Reply#1 to Q1", "Q2", "Reply#2 to Q2"])
 
         // Regenerate A2 -> stores revision and allows switching cleanly
-        let a2 = restoredBranch1[3]
+        let a2 = try XCTUnwrap(restoredBranch1.dropFirst(3).first, "Expected the second reply on the original branch")
         engine.turns.regenerate(assistantMessage: a2, in: conv, providers: [p], context: context)
         try await wait(engine, conv)
         XCTAssertEqual(a2.content, "Reply#4 to Q2")
@@ -272,7 +272,7 @@ final class ChatEnhancementsTests: XCTestCase {
         XCTAssertNil(a2.assistanceMetadata.activeRevisionIndex)
 
         // Fork up to A1
-        let forked = engine.mutations.forkConversation(upTo: restoredBranch1[1], in: conv, context: context)
+        let forked = try engine.mutations.forkConversation(upTo: restoredBranch1[1], in: conv, context: context)
         XCTAssertEqual(forked.sortedMessages.map(\.content), ["Q1", "Reply#1 to Q1"])
     }
 
@@ -674,5 +674,233 @@ final class ChatEnhancementsTests: XCTestCase {
         let contents = try XCTUnwrap(geminiBody["contents"] as? [[String: Any]])
         let modelParts = try XCTUnwrap(contents[1]["parts"] as? [[String: Any]])
         XCTAssertNotNil(modelParts.first?["inlineData"], "assistant generated image must be replayed in Gemini multi-turn context")
+    }
+}
+
+extension ChatEnhancementsTests {
+    private func truncatedReplyFixture() async throws -> (ChatRuntime, Conversation, ProviderConfig, ChatMessage, EnhancementCapture) {
+        let provider = makeProvider()
+        let conversation = Conversation(primaryTarget: provider.makeTarget(for: provider.models[0]))
+        context.insert(conversation)
+        let log = EnhancementCapture()
+        let engine = ChatRuntime { request in
+            log.append(request)
+            let isContinuation = request.messages.last?.content.contains("Continue writing directly") == true
+            let index = log.requests.count
+            return AsyncThrowingStream { c in
+                c.yield(.contentDelta(isContinuation ? "+续写" : "版本\(index)"))
+                c.yield(.finished(.length))
+                c.yield(.done)
+                c.finish()
+            }
+        }
+        XCTAssertEqual(engine.turns.sendUserMessage(text: "请写一段", attachments: [], in: conversation,
+                       providers: [provider], context: context), .sent)
+        try await wait(engine, conversation)
+        let reply = try XCTUnwrap(conversation.sortedMessages.last)
+        XCTAssertEqual(reply.content, "版本1")
+        return (engine, conversation, provider, reply, log)
+    }
+
+    func testFailedMetadataSavePreservesUnrelatedEditAndDoesNotCreateBranch() async throws {
+        let (_, chat, _, reply, _) = try await truncatedReplyFixture()
+        chat.title = "未保存的标题"
+        let mutator = ConversationMutator(persistMetadataEdit: { _ in throw CocoaError(.fileWriteOutOfSpace) })
+        XCTAssertFalse(mutator.toggleBookmark(for: reply, context: context))
+        XCTAssertFalse(reply.isBookmarked)
+        XCTAssertFalse(reply.assistanceMetadata.isBookmarked)
+        XCTAssertFalse(mutator.toggleContextExclusion(for: reply, context: context))
+        XCTAssertFalse(reply.assistanceMetadata.isExcludedFromContext)
+        XCTAssertFalse(mutator.insertContextDivider(in: chat, context: context))
+        XCTAssertEqual(chat.sortedMessages.count, 2)
+        XCTAssertThrowsError(try mutator.forkConversation(upTo: reply, in: chat, context: context))
+        let reader = ModelContext(context.container)
+        XCTAssertEqual(try reader.fetch(FetchDescriptor<Conversation>()).map(\.title), ["未保存的标题"])
+    }
+
+    func testQuoteUsesCharacterBoundariesAndNativeSourcesDoNotRequireManualSearch() {
+        let text = String(repeating: "👩🏽‍💻", count: ChatQuote.limit)
+        XCTAssertEqual(ChatQuote.excerpt(text + "甲"), text)
+        var meta = AssistanceMetadata()
+        meta.search = SearchEvidence(query: "native", searchedAt: Date(), sources: [], tavilyQueries: [])
+        XCTAssertFalse(meta.requiresManualSearchRetryNotice)
+    }
+
+    func testContinueHistoricalRevision() async throws {
+        let (engine, chat, p, reply, _) = try await truncatedReplyFixture()
+        engine.turns.regenerate(assistantMessage: reply, in: chat, providers: [p], context: context)
+        try await wait(engine, chat)
+        XCTAssertEqual(reply.content, "版本2")
+        engine.mutations.selectRevision(index: 0, for: reply, context: context)
+        XCTAssertEqual(reply.content, "版本1")
+        XCTAssertEqual(reply.finishReasonValue, .length)
+        engine.turns.continueGeneration(assistantMessage: reply, in: chat, providers: [p], context: context)
+        try await wait(engine, chat)
+        XCTAssertEqual(reply.content, "版本1+续写")
+        engine.mutations.selectRevision(index: 1, for: reply, context: context)
+        XCTAssertEqual(reply.content, "版本2")
+        engine.mutations.selectRevision(index: 0, for: reply, context: context)
+        let versions = reply.assistanceMetadata.revisions.map(\.content) + [reply.content]
+        XCTAssertTrue(versions.contains("版本1+续写"), "Switching versions should not discard completed continuation")
+    }
+
+    func testEmptyContinuationKeepsSelectedRevisionAndFinishReason() async throws {
+        let (engine, chat, p, reply, _) = try await truncatedReplyFixture()
+        engine.turns.regenerate(assistantMessage: reply, in: chat, providers: [p], context: context)
+        try await wait(engine, chat)
+        engine.mutations.selectRevision(index: 0, for: reply, context: context)
+        let empty = ChatRuntime { _ in
+            AsyncThrowingStream { stream in
+                stream.finish(throwing: LLMError.httpError(500, "No output"))
+            }
+        }
+        empty.turns.continueGeneration(assistantMessage: reply, in: chat, providers: [p], context: context)
+        try await wait(empty, chat)
+        XCTAssertEqual(reply.content, "版本1")
+        XCTAssertEqual(reply.finishReasonValue, .length)
+        XCTAssertEqual(reply.assistanceMetadata.activeRevisionIndex, 0)
+        XCTAssertEqual(reply.assistanceMetadata.revisions.map(\.content), ["版本1", "版本2"])
+    }
+
+    func testWebSourceSurvivesRevision() async throws {
+        let (engine, chat, p, reply, _) = try await truncatedReplyFixture()
+        reply.assistanceMetadata.requestedSearchQuery = "test-source"
+        reply.assistanceMetadata.search = SearchEvidence(query: "test-source", searchedAt: Date(),
+             sources: [SearchSource(id: 1, title: "测试资料", url: try XCTUnwrap(URL(string: "https://example.org/1")), snippet: "片段")])
+        try context.save()
+        XCTAssertTrue(reply.assistanceMetadata.requiresManualSearchRetryNotice)
+        engine.turns.regenerate(assistantMessage: reply, in: chat, providers: [p], context: context)
+        try await wait(engine, chat)
+        XCTAssertEqual(reply.content, "版本2")
+        XCTAssertNil(reply.assistanceMetadata.search)
+        engine.mutations.selectRevision(index: 0, for: reply, context: context)
+        XCTAssertEqual(reply.content, "版本1")
+        XCTAssertEqual(reply.assistanceMetadata.search?.sources.first?.title, "测试资料")
+        engine.turns.continueGeneration(assistantMessage: reply, in: chat, providers: [p], context: context)
+        try await wait(engine, chat)
+        let reader = ModelContext(container)
+        let reopened = try XCTUnwrap(reader.fetch(FetchDescriptor<Conversation>()).first)
+        let archive = BackupArchive(formatVersion: BackupArchive.currentFormatVersion, exportedAt: Date(), appVersion: "",
+            providers: [], presets: [], conversations: [BackupService.snapshot(reopened, forExport: true)])
+        let decoded = try BackupService.decode(BackupService.encode(archive))
+        let db = try ModelContainer(for: Schema(versionedSchema: CurrentSchema.self),
+                                    configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        try BackupService.apply(decoded, to: db.mainContext)
+        try BackupService.apply(decoded, to: db.mainContext)
+        let restoredChat = try XCTUnwrap(db.mainContext.fetch(FetchDescriptor<Conversation>()).first)
+        let restored = try XCTUnwrap(restoredChat.sortedMessages.last)
+        XCTAssertEqual(restored.content, "版本1+续写")
+        XCTAssertEqual(restored.assistanceMetadata.search?.query, "test-source")
+        XCTAssertEqual(restored.assistanceMetadata.requestedSearchQuery, "test-source")
+        XCTAssertEqual(restored.assistanceMetadata.revisions.map(\.content), ["版本1", "版本2"])
+        XCTAssertEqual(restored.assistanceMetadata.revisions.first?.search?.query, "test-source")
+        XCTAssertNil(restored.assistanceMetadata.revisions.last?.search)
+        XCTAssertTrue(reply.assistanceMetadata.requiresManualSearchRetryNotice)
+    }
+
+    func testContinueExcludedReply() async throws {
+        let (engine, chat, p, reply, log) = try await truncatedReplyFixture()
+        engine.mutations.toggleContextExclusion(for: reply, context: context)
+        XCTAssertTrue(reply.assistanceMetadata.isExcludedFromContext)
+        engine.turns.continueGeneration(assistantMessage: reply, in: chat, providers: [p], context: context)
+        try await wait(engine, chat)
+        XCTAssertEqual(reply.content, "版本1")
+        XCTAssertEqual(log.requests.count, 1, "An excluded answer cannot be continued without asking to restore it first")
+    }
+
+    func testCrossWindowQuoteLength() async throws {
+        let (engine, chat, p, reply, log) = try await truncatedReplyFixture()
+        let text = String(repeating: "甲", count: 1370) + "【最后一句】"
+        let store = ChatDraftStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        let draft = store.state(for: chat.id)
+        draft.load()
+        defer { try? store.remove(chat.id) }
+        let source = QuoteOrigin.message(conversationID: chat.id, messageID: reply.id)
+        CrossWindowDragPayload.quotedReply(text: text, speaker: nil, origin: source).apply(to: draft)
+        let quote = try XCTUnwrap(draft.quotedText)
+        let options = ComposerRequestOptions().forSend(in: chat, quote: quote, quoteOrigin: draft.quoteOrigin)
+        XCTAssertEqual(engine.turns.sendUserMessage(text: "解释最后一句", attachments: [], in: chat, providers: [p], context: context, options: options), .sent)
+        try await wait(engine, chat)
+        let sent = try XCTUnwrap(chat.sortedMessages.last(where: { $0.role == .user })?.assistanceMetadata.quotedExcerpt)
+        XCTAssertEqual(chat.sortedMessages.last(where: { $0.role == .user })?.assistanceMetadata.quoteOrigin, source)
+        XCTAssertEqual(quote, sent)
+        XCTAssertTrue(log.requests.last?.messages.last?.content.contains("【最后一句】") == true)
+    }
+}
+
+
+extension ChatEnhancementsTests {
+    func testMissingChapter() async throws {
+        let p = makeProvider()
+        let chat = Conversation(primaryTarget: p.makeTarget(for: p.models[0]))
+        context.insert(chat)
+        let book = BookVolume(id: UUID(), title: "尚未恢复的书",
+            chapterManifest: [.init(index: 0, title: "第一章", byteSize: 12, utf16Length: 4,
+                                    blobDigest: String(repeating: "0", count: 64), previewSnippet: "示例正文")])
+        context.insert(book)
+        let readable = try BookLibrary.store(PreparedBook(BookManuscript(title: "可读书籍",
+            chapters: [BookChapter(title: "序言", text: "第一章的示例正文")])), in: context)
+        chat.assistanceSettings.knowledgeVolumeIDs = [readable.id, book.id]
+        try context.save()
+        let query = "请根据第一章的示例正文回答"
+        do {
+            _ = try await KnowledgeRuntime.retrieve(volumeIDs: [book.id], in: context, query: query)
+            XCTFail("The fixture must model an unreadable chapter")
+        } catch {
+            XCTAssertTrue(error is BookImportError)
+        }
+        let log = EnhancementCapture()
+        let engine = ChatRuntime { request in
+            log.append(request)
+            return AsyncThrowingStream { c in
+                c.yield(.contentDelta("模型已接到提问"))
+                c.yield(.done)
+                c.finish()
+            }
+        }
+        let store = ChatDraftStore(directory: try TestStoreDirectory.make())
+        let draft = store.state(for: chat.id)
+        draft.load()
+        draft.text = query
+        chat.assistanceSettings.usePersonalMemory = true
+        draft.requestOptions = ComposerRequestOptions(historySelection: .question, omitMemory: true, temporaryTarget: chat.primaryTarget)
+        let sent = draft.requestOptions.forSend(in: chat, quote: nil)
+        let outcome = engine.turns.sendUserMessage(text: query, attachments: [], in: chat, providers: [p], context: context,
+            options: sent, onKnowledgeFailure: draft.knowledgeFailureRecovery(in: chat, sending: sent))
+        draft.requestOptions.finishSend(outcome, draftUnchanged: true)
+        draft.text = ""
+        try await wait(engine, chat)
+        let reply = try XCTUnwrap(chat.sortedMessages.last)
+        XCTAssertTrue(log.requests.isEmpty)
+        XCTAssertTrue(reply.errorMessage?.contains(book.title) == true)
+        XCTAssertFalse(reply.errorMessage?.contains(readable.title) == true)
+        XCTAssertFalse(reply.isStreaming)
+        XCTAssertEqual(chat.sortedMessages.first?.content, query)
+        XCTAssertEqual(try store.load(chat.id).text, query)
+        let recover = draft.knowledgeFailureRecovery()
+        draft.text = "正在编辑另一条提问"
+        recover()
+        XCTAssertEqual(draft.text, "正在编辑另一条提问")
+        let restored = try store.load(chat.id)
+        var retry = try XCTUnwrap(restored.scope?.options)
+        XCTAssertTrue(retry.omitMemory)
+        XCTAssertEqual(retry.temporaryTarget, chat.primaryTarget)
+        XCTAssertEqual(retry.historySelection, .question)
+        XCTAssertEqual(retry.retryReplyID, reply.id)
+        retry.omitKnowledge = true
+        let retryPlan = retry.forSend(in: chat, quote: nil)
+        XCTAssertNil(retryPlan.automaticAIPlan)
+        XCTAssertFalse(retryPlan.searchDestinationWasReviewed)
+        _ = engine.turns.sendUserMessage(text: query, attachments: [], in: chat, providers: [p], context: context,
+                                         options: retryPlan)
+        try await wait(engine, chat)
+        XCTAssertEqual(log.requests.count, 1)
+        XCTAssertEqual(chat.sortedMessages.last?.content, "模型已接到提问")
+        XCTAssertEqual(log.requests.first?.messages.map(\.content), [query])
+        let active = ConversationTree.activeMessages(in: chat)
+        XCTAssertEqual(active.filter { $0.role == .user }.map(\.content), [query])
+        XCTAssertTrue(active.last?.assistanceMetadata.omittedMemory == true)
+        XCTAssertTrue(active.last?.assistanceMetadata.omittedKnowledge == true)
+        XCTAssertTrue(chat.messages.contains { $0.id == reply.id })
     }
 }

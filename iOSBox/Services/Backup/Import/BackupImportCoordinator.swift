@@ -94,6 +94,7 @@ enum BackupImportCoordinator {
         let saved = BackupExportBuilder.snapshot(conversation)
         do {
             MessagePresenceChange.recordDeletion(saved.messages.map(\.id), in: conversation)
+            conversation.assistanceSettings.stageSummaries = nil
             for message in conversation.messages { context.delete(message) }
             conversation.messages.removeAll()
             conversation.activeLeafMessageID = nil

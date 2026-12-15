@@ -196,7 +196,8 @@ extension ReadingWorkflowTests {
         try draft.addReadingCitation(citation)
         try draft.addReadingCitation(citation)
         let saved = try store.load(id)
-        XCTAssertEqual(saved.quotedText, "已有引用")
-        XCTAssertEqual(saved.text, "已有问题\n\n《书》 · 第一章\n原文")
+        XCTAssertEqual(saved.quotedMaterials?.map(\.text), ["已有引用", citation.quotedText])
+        XCTAssertEqual(saved.quotedMaterials?.last?.origin, .book(citation))
+        XCTAssertEqual(saved.text, "已有问题")
     }
 }

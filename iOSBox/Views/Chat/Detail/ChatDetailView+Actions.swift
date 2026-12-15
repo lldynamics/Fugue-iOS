@@ -3,6 +3,30 @@ import SwiftUI
 import UIKit
 
 extension ChatDetailView {
+    func openQuoteOrigin(_ origin: QuoteOrigin) {
+        switch origin {
+        case .book(let citation):
+            let id = citation.volumeID
+            guard (try? modelContext.fetch(FetchDescriptor<BookVolume>(predicate: #Predicate { $0.id == id })).first) != nil else {
+                presentHistoryError(String(localized: "原始资料不在这台设备", table: "SavedLibrary"))
+                return
+            }
+            openCitation(citation)
+        case .message(let chatID, let messageID):
+            guard let source = try? modelContext.fetch(FetchDescriptor<Conversation>(predicate: #Predicate { $0.id == chatID })).first,
+                  !source.isDeleted, source.messages.contains(where: { $0.id == messageID }) else {
+                presentHistoryError(String(localized: "原始资料不在这台设备", table: "SavedLibrary"))
+                return
+            }
+            guard let workspaceNavigation else {
+                presentHistoryError(String(localized: "请在主窗口打开这条资料的出处。"))
+                return
+            }
+            saveDraft()
+            workspaceNavigation.openConversation(id: chatID, messageID: messageID)
+        }
+    }
+
     func presentHistoryError(_ message: String) {
         infoAlert = ChatAlertItem(title: String(localized: "无法更新对话记录"), message: message)
     }
@@ -105,7 +129,7 @@ extension ChatDetailView {
         do { try AttachmentProcessor.validate(draft.attachments) }
         catch { draft.attachmentError = error.localizedDescription; return }
 
-        var options = requestOptions.forSend(in: conversation, quote: draft.quotedText)
+        var options = requestOptions.forSend(in: conversation, quote: draft.quotedText, quoteOrigin: draft.quoteOrigin, materials: draft.quotedMaterials)
         options.pickedMentions = draft.pickedMentions
         let manualQuery = options.searchQuery?.trimmingCharacters(in: .whitespacesAndNewlines)
         let readsPage = manualQuery.flatMap(TavilySearchClient.explicitPageURL) != nil
@@ -155,12 +179,12 @@ extension ChatDetailView {
             guard !options.omitMemory, conversation.assistanceSettings.usePersonalMemory else { return [] }
             let scope = conversation.assistanceSettings.scopedMemoryIDs
             guard let memories = try? PersonalMemory.entries(in: modelContext, allowedIDs: scope) else { return [] }
-            let selected = Set(PersonalMemory.suggested(memories, allowedIDs: scope, topic: text).map(\.id))
+            let selected = options.selectedMemoryIDs ?? Set(PersonalMemory.suggested(memories, allowedIDs: scope, topic: text).map(\.id))
             return memories.map { .init(id: $0.id, content: $0.content, included: selected.contains($0.id)) }
         }
         let memorySnapshot = reviewMemories()
         let isCurrent = {
-            var latestOptions = requestOptions.forSend(in: conversation, quote: draft.quotedText)
+            var latestOptions = requestOptions.forSend(in: conversation, quote: draft.quotedText, quoteOrigin: draft.quoteOrigin, materials: draft.quotedMaterials)
             latestOptions.pickedMentions = draft.pickedMentions
             guard requestOptionsSnapshot == latestOptions,
                   text == draft.text, attachments == draft.attachments,
@@ -191,7 +215,7 @@ extension ChatDetailView {
                 return
             }
             var approved = options
-            approved.selectedMemoryIDs = selected
+            approved.selectedMemoryIDs = selected ?? options.selectedMemoryIDs
             approved.automaticAIPlan = automaticPlan
             approved.approvedSearchDestination = searchDestination
             approved.searchDestinationWasReviewed = usesSearch
@@ -262,7 +286,9 @@ extension ChatDetailView {
                         TokenEstimator.estimateUpcomingInput(
                             conversation: conversation, providers: providers, draftText: text, attachments: attachments,
                             quotedText: quote, target: target, omitMemory: options.omitMemory,
-                            omitKnowledge: options.omitKnowledge, selectedMemoryIDs: selected
+                            omitKnowledge: options.omitKnowledge, selectedMemoryIDs: selected,
+                            quotedMaterials: options.quotedMaterials, historySelection: options.historySelection,
+                            retryReplyID: options.retryReplyID
                         )
                     }
                     let inputs = zip(targets, estimates).enumerated().map { index, pair in
@@ -366,7 +392,11 @@ extension ChatDetailView {
         }
     }
 
-    func retry(_ message: ChatMessage, override: ResolvedModelTarget? = nil) {
+    func retry(_ message: ChatMessage, override: ResolvedModelTarget? = nil, acknowledgedSearch: Bool = false) {
+        if message.assistanceMetadata.requiresManualSearchRetryNotice && !acknowledgedSearch {
+            pendingSearchRetry = (message, override)
+            return
+        }
         let requested = override ?? SendTargetPlanner.replyTarget(message, in: conversation, providers: providers)
         guard let requested, let target = AssistancePolicy.resolve(requested, providers: providers) else {
             sendBlockedReason = .noAvailableModel
@@ -381,6 +411,10 @@ extension ChatDetailView {
     }
 
     func continueReply(_ message: ChatMessage) {
+        guard !message.assistanceMetadata.isExcludedFromContext else {
+            presentHistoryError(String(localized: "请先将这条回复恢复到上下文，再续写。"))
+            return
+        }
         guard let target = SendTargetPlanner.replyTarget(message, in: conversation, providers: providers) else {
             sendBlockedReason = .noAvailableModel
             return
@@ -497,7 +531,7 @@ extension ChatDetailView {
                     options: options
                 )
                 let sameDraft = draft.text == textSnapshot && draft.attachments == attachmentsSnapshot
-                    && draft.quotedText == options.quotedExcerpt && draft.pickedMentions == options.pickedMentions
+                    && draft.quotedText == options.quotedExcerpt && draft.quoteOrigin == options.quoteOrigin && draft.quotedMaterials == options.quotedMaterials && draft.pickedMentions == options.pickedMentions
                 handleSendOutcome(outcome, clearDraft: sameDraft)
             }
             return
@@ -509,7 +543,8 @@ extension ChatDetailView {
             in: conversation,
             providers: providers,
             context: modelContext,
-            options: options
+            options: options,
+            onKnowledgeFailure: draft.knowledgeFailureRecovery(in: conversation, sending: options)
         )
         handleSendOutcome(outcome, clearDraft: true)
     }

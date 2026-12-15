@@ -22,6 +22,7 @@ struct MessageRowView: View {
         let version: ClaimCheckRecord.Version
     }
     @State var workshop: WorkshopLaunch?
+    @State var practiceMaterial: LearningMaterial?
     @State var showsMeetingReminders = false
     @State var checkingClaim: ClaimLaunch?
     @State var copiedToastText: String?
@@ -37,12 +38,12 @@ struct MessageRowView: View {
     @State var inlineSelection = ReplyTextSelection()
     @State var showReplyDetails = false
     @State var editDraftText = ""
-    @State var speech = SpeechService.shared
     @State var preferences = AppPreferences.shared
     @Environment(AppEnvironment.self) var injectedAppEnvironment: AppEnvironment?
     @Environment(\.colorScheme) var colorScheme
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
     @Environment(\.dynamicTypeSize) var dynamicTypeSize
+    @Environment(\.replyTextReserve) var replyTextReserve
     @ScaledMetric(relativeTo: .body) var baseBodySize: CGFloat = 17
 
     var body: some View {

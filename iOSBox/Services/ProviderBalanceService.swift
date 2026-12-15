@@ -448,10 +448,10 @@ enum ProviderBalanceService {
     private static func extractErrorMessage(from data: Data) -> String {
         if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             if let err = obj["error"] as? [String: Any], let msg = err["message"] as? String {
-                return String(msg.prefix(120))
+                return EndpointRedactor.redactSecrets(in: String(msg.prefix(120)))
             }
             if let msg = obj["message"] as? String {
-                return String(msg.prefix(120))
+                return EndpointRedactor.redactSecrets(in: String(msg.prefix(120)))
             }
         }
         return ""

@@ -83,7 +83,8 @@ struct PadFriendsWorkspaceView: View {
     }
 
     private var filteredGroups: [Conversation] {
-        FriendsDirectoryFilter.groups(conversations, matching: trimmedQuery)
+        guard preferences.showsGroupChat else { return [] }
+        return FriendsDirectoryFilter.groups(conversations, matching: trimmedQuery)
     }
 
     var body: some View {
@@ -395,6 +396,7 @@ struct PadFriendsWorkspaceView: View {
                 }
             }
         }
+        .accessibilityIdentifier("friends.chatList")
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
     }

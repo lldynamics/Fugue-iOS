@@ -99,6 +99,13 @@ enum DS {
 
         static let neutralChipFill = Color(.tertiarySystemFill)
 
+        /// Empty input hints stay lighter than secondary labels while remaining legible.
+        static let inputHint = Color(uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.62, green: 0.63, blue: 0.67, alpha: 1)
+                : UIColor(red: 0.40, green: 0.38, blue: 0.35, alpha: 1)
+        })
+
         /// High-contrast warm ink secondary foreground (WCAG AAA on Xuan-Paper & Night-Ink).
         static let inkSecondary = Color(uiColor: UIColor { traits in
             traits.userInterfaceStyle == .dark
@@ -187,7 +194,7 @@ enum DS {
             case .teal:
                 return adaptive(light: (0.059, 0.463, 0.431), dark: (0.075, 0.514, 0.478))
             case .amber:
-                return adaptive(light: (0.706, 0.325, 0.075), dark: (0.761, 0.365, 0.114))
+                return adaptive(light: (0.706, 0.325, 0.075), dark: (0.738, 0.342, 0.106))
             }
         }
 
@@ -195,7 +202,7 @@ enum DS {
             .white
         }
 
-        /// High-contrast foreground for text and icons placed directly on system/paper surfaces.
+        /// Text and icons on paper, night ink, or the matching softFill over these surfaces.
         var readableText: Color {
             switch self {
             case .vermilion:
@@ -207,9 +214,9 @@ enum DS {
             case .indigo:
                 return adaptive(light: (0.263, 0.220, 0.792), dark: (0.647, 0.631, 0.992))
             case .teal:
-                return adaptive(light: (0.059, 0.427, 0.400), dark: (0.337, 0.847, 0.796))
+                return adaptive(light: (0.058, 0.414, 0.387), dark: (0.337, 0.847, 0.796))
             case .amber:
-                return adaptive(light: (0.647, 0.294, 0.063), dark: (0.961, 0.635, 0.376))
+                return adaptive(light: (0.608, 0.276, 0.059), dark: (0.961, 0.635, 0.376))
             }
         }
 

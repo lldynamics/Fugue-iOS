@@ -3,6 +3,28 @@ import XCTest
 @testable import iOSBox
 
 final class DuoLayoutTests: XCTestCase {
+    func testAutomaticReadingSplitBalancesNarrowWindowsAndPreservesWideBookSpace() {
+        for (width, expectedChat) in [(574.0, 280.0), (820, 403), (1080, 533), (1180, 540), (1376, 599.28)] {
+            let fraction = ReadingSplitGeometry.bookFraction(width: width, isPad: true, saved: nil)
+            let layout = ReadingSplitGeometry.resolve(
+                bounds: CGRect(x: 0, y: 0, width: width, height: 720),
+                fraction: fraction, showBook: true, showChat: true
+            )
+            XCTAssertEqual(layout.second.width, expectedChat, accuracy: 0.01)
+            XCTAssertGreaterThanOrEqual(layout.first.width, layout.second.width)
+            XCTAssertEqual(layout.second.minX - layout.first.maxX, 14, accuracy: 0.01)
+        }
+    }
+
+    func testManualReadingSplitWinsEvenWhenItMatchesTheOldDefault() {
+        for width: CGFloat in [820, 1080, 1376] {
+            for saved in [0.36, 0.5, 0.56, 0.72] {
+                XCTAssertEqual(ReadingSplitGeometry.bookFraction(width: width, isPad: true, saved: saved), saved)
+            }
+            XCTAssertEqual(ReadingSplitGeometry.bookFraction(width: width, isPad: false, saved: nil), 0.56)
+        }
+    }
+
     func testFlatHorizontalArrangementReservesDividerChannelWithoutOverlap() {
         let bounds = CGRect(x: 0, y: 0, width: 951, height: 669)
         let primary = CGRect(x: 0, y: 0, width: 532, height: 669)
@@ -22,6 +44,7 @@ final class DuoLayoutTests: XCTestCase {
         XCTAssertEqual(resolved.second.minX, 539, accuracy: 0.1)
         XCTAssertEqual(resolved.second.width, 412, accuracy: 0.1)
         XCTAssertEqual(resolved.second.minX - resolved.first.maxX, 14, accuracy: 0.1)
+        XCTAssertFalse(resolved.stacked)
         XCTAssertEqual(resolved.separator, .interactiveHorizontal(x: 532))
     }
 
@@ -61,7 +84,14 @@ final class DuoLayoutTests: XCTestCase {
 
         XCTAssertEqual(resolved.first, primary)
         XCTAssertEqual(resolved.second, secondary)
+        XCTAssertTrue(resolved.stacked)
         XCTAssertEqual(resolved.separator, .staticVertical(y: 475))
+    }
+
+    func testShortStackedWorkspaceLeavesRoomForConversation() {
+        XCTAssertEqual(ReadingSplitGeometry.preferredBookFraction(height: 960), 0.5)
+        XCTAssertEqual(ReadingSplitGeometry.preferredBookFraction(height: 600), 260.0 / 600, accuracy: 0.001)
+        XCTAssertEqual(ReadingSplitGeometry.preferredBookFraction(height: 420), 0.36)
     }
 
     func testStaleNarrowHorizontalFramesFallBackToBalancedColumns() {

@@ -99,22 +99,29 @@ enum BackupEntityMergers {
         var edits = local.backupState.organizationEdits ?? .init()
         let base = local.backupState.lastImportedOrganization
         let newer = incoming.updatedAt > local.updatedAt
-        func accept(_ remoteTime: TimeInterval?, _ localTime: TimeInterval?, unchanged: Bool) -> Bool {
-            if let remoteTime { return remoteTime > (localTime ?? -.infinity) && (localTime != nil || base == nil || unchanged) }
-            return localTime == nil && newer && unchanged
-        }
         var changed = false
-        func mergeField<V: Equatable>(_ valuePath: ReferenceWritableKeyPath<Conversation, V>, _ incomingValue: V,
-                                      _ editPath: WritableKeyPath<ConversationOrganizationEdits, TimeInterval?>, unchanged: Bool) {
-            let remoteTime = remote[keyPath: editPath]
-            guard accept(remoteTime, edits[keyPath: editPath], unchanged: unchanged) else { return }
-            changed = changed || local[keyPath: valuePath] != incomingValue || edits[keyPath: editPath] != remoteTime
-            local[keyPath: valuePath] = incomingValue
-            edits[keyPath: editPath] = remoteTime
+        // Equal edit times must pick the same value regardless of which device imports first.
+        func mergeField<V: Equatable>(_ field: ReferenceWritableKeyPath<Conversation, V>, _ value: V,
+                                      _ key: WritableKeyPath<ConversationOrganizationEdits, TimeInterval?>,
+                                      unchanged: @autoclosure () -> Bool, winsTie: @autoclosure () -> Bool) {
+            let remoteTime = remote[keyPath: key], localTime = edits[keyPath: key]
+            if let remoteTime {
+                if let localTime {
+                    guard remoteTime > localTime || (remoteTime == localTime && winsTie()) else { return }
+                } else if base != nil && !unchanged() { return }
+            } else if localTime != nil || !newer || !unchanged() { return }
+            guard local[keyPath: field] != value || localTime != remoteTime else { return }
+            local[keyPath: field] = value
+            edits[keyPath: key] = remoteTime
+            changed = true
         }
-        mergeField(\.title, incoming.title, \.title, unchanged: base.map { $0.title == local.title } ?? (local.messages.isEmpty || Conversation.isDefaultTitle(local.title)))
-        mergeField(\.isPinned, incoming.isPinned, \.pin, unchanged: base.map { $0.isPinned == local.isPinned } ?? local.messages.isEmpty)
-        mergeField(\.folderTag, incoming.folderTag, \.tag, unchanged: base.map { $0.folderTag == local.folderTag } ?? local.messages.isEmpty)
+        mergeField(\.title, incoming.title, \.title,
+                   unchanged: base.map { $0.title == local.title } ?? (local.messages.isEmpty || Conversation.isDefaultTitle(local.title)),
+                   winsTie: incoming.title > local.title)
+        mergeField(\.isPinned, incoming.isPinned, \.pin, unchanged: base.map { $0.isPinned == local.isPinned } ?? local.messages.isEmpty,
+                   winsTie: incoming.isPinned)
+        mergeField(\.folderTag, incoming.folderTag, \.tag, unchanged: base.map { $0.folderTag == local.folderTag } ?? local.messages.isEmpty,
+                   winsTie: incoming.folderTag == nil || (local.folderTag != nil && (incoming.folderTag ?? "") > (local.folderTag ?? "")))
         if edits != .init(), edits != local.backupState.organizationEdits { local.backupState.organizationEdits = edits }
         if newer { local.backupState.lastImportedOrganization = incoming.organization }
         return changed
@@ -122,13 +129,15 @@ enum BackupEntityMergers {
 
     static func sanitizedRestoredMetadata(_ source: AssistanceMetadata) -> AssistanceMetadata {
         var metadata = source
-        metadata.requestedSearchQuery = nil
+        // Keep the original query with completed evidence, never revive a pending request.
+        if metadata.search == nil { metadata.requestedSearchQuery = nil }
         var reactingMembers = Set<UUID>()
         metadata.groupReactions = source.groupReactions.prefix(2).filter { reactingMembers.insert($0.memberID).inserted }
         metadata.knowledgeEvidence = sanitized(source.knowledgeEvidence)
         metadata.bookReply = sanitized(source.bookReply)
         metadata.revisions = source.revisions.map { item in
             var revision = item
+            if revision.search == nil { revision.requestedSearchQuery = nil }
             revision.knowledgeEvidence = sanitized(item.knowledgeEvidence)
             revision.bookReply = sanitized(item.bookReply)
             revision.attachments = item.attachments.map(\.withBoundedImagePayload)
@@ -197,6 +206,8 @@ enum BackupEntityMergers {
             personaExcerpts: remoteMeta.personaExcerpts,
             privateSpeaker: remoteMeta.privateSpeaker,
             knowledgeEvidence: remoteMeta.knowledgeEvidence,
+            search: remoteMeta.search,
+            requestedSearchQuery: remoteMeta.requestedSearchQuery,
             claimChecks: remoteMeta.claimChecks,
             createdAt: incoming.createdAt
         )
@@ -276,7 +287,8 @@ enum BackupEntityMergers {
         conversation.backupState.legacyImportID = c.legacyImportID
         conversation.backupState.messageChanges = c.messageChanges
         conversation.backupState.lastImportedOrganization = c.organization
-        conversation.backupState.lastImportedSettings = .init(digest: try c.configurationDigest(), exportedAt: exportedAt)
+        conversation.backupState.lastImportedSettings = .init(digest: try BackupExportBuilder.snapshot(conversation, includeMessages: false).configurationDigest(),
+                                                                  exportedAt: exportedAt, portableDigest: true)
         conversation.activeLeafMessageID = c.activeLeafMessageID
         conversation.folderTag = c.folderTag
         conversation.createdAt = c.createdAt

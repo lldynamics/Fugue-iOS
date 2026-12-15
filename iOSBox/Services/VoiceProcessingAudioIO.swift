@@ -65,6 +65,7 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
     // 24 kHz mono Int16 playback. Grow once per audible underrun, decay after a clean reply.
     private static let bytesPerMillisecond = 48
     private static let maximumReserve = 640 * bytesPerMillisecond
+    private let immediatePlayback: Bool
     private let minimumReserve: Int
     private let output: OSAllocatedUnfairLock<Playback>
     private let captured = Atomic(0)
@@ -72,13 +73,16 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
     private let captureWrite = Atomic(0)
     private let captureBuffer = PCMByteBuffer(capacity: 96_000)
     private let playbackBuffer = PCMByteBuffer(capacity: maxQueuedBytes)
+    private let lifecycleLock = NSLock()
+    private let activeUnit = Atomic<UInt>(0)
+    private let running = Atomic<Bool>(false)
     private var captureDrain: DispatchSourceTimer?
     private let stream = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(32))
     private var unit: AudioUnit?
     private let sampleCapacity = 8192
     private static let maxQueuedBytes = 24_000 * 2 * 180
     private let input: UnsafeMutablePointer<Int16>
-    private(set) var isRunning = false
+    var isRunning: Bool { running.load(ordering: .acquiring) }
     var microphone: AsyncStream<Data> { stream.stream }
     var capturedFrames: Int { captured.load(ordering: .relaxed) }
     var renderedFrames: Int64 { output.withLock { $0.rendered } }
@@ -86,20 +90,27 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
     var gapCount: Int { output.withLock { $0.gaps } }
     var firstOutputTime: UInt64? { output.withLock { $0.firstOutputTime } }
     var speakerRecentlyRendered: Bool {
-        let last = output.withLock { $0.lastOutputTime }
+        let last = output.withLock { state in
+            immediatePlayback && state.queued > 0 ? DispatchTime.now().uptimeNanoseconds : state.lastOutputTime
+        }
         return last != 0 && DispatchTime.now().uptimeNanoseconds - last < 280_000_000
     }
 
     private let captureMuted: VoiceCaptureMute
-    init(coaching: Bool = false, captureMuted: VoiceCaptureMute = VoiceCaptureMute()) {
+    init(coaching: Bool = false, captureMuted: VoiceCaptureMute = VoiceCaptureMute(), immediatePlayback: Bool = false) {
         self.captureMuted = captureMuted
-        minimumReserve = (coaching ? 160 : 240) * Self.bytesPerMillisecond
+        self.immediatePlayback = immediatePlayback
+        minimumReserve = immediatePlayback ? 2 : (coaching ? 160 : 240) * Self.bytesPerMillisecond
         output = OSAllocatedUnfairLock(initialState: Playback(reserveBytes: minimumReserve))
         input = .allocate(capacity: sampleCapacity)
     }
     deinit { stop(); input.deallocate() }
 
     func start() throws {
+        try lifecycleLock.withLock { try startLocked() }
+    }
+
+    private func startLocked() throws {
         guard unit == nil else { return }
         var description = AudioComponentDescription(componentType: kAudioUnitType_Output,
             componentSubType: kAudioUnitSubType_VoiceProcessingIO, componentManufacturer: kAudioUnitManufacturer_Apple,
@@ -141,9 +152,10 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
             drain.setEventHandler { [weak self] in self?.drainCapture() }
             captureDrain = drain
             drain.resume()
+            activeUnit.store(UInt(bitPattern: unit), ordering: .releasing)
             try check(AudioOutputUnitStart(unit))
-            isRunning = true
-        } catch { stop(); throw error }
+            running.store(true, ordering: .releasing)
+        } catch { stopLocked(); throw error }
     }
 
     private func set<T>(_ unit: AudioUnit, _ property: AudioUnitPropertyID, _ scope: AudioUnitScope,
@@ -159,7 +171,9 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
 
     private func capture(_ flags: UnsafeMutablePointer<AudioUnitRenderActionFlags>, time: UnsafePointer<AudioTimeStamp>,
                          bus: UInt32, frames: UInt32) -> OSStatus {
-        guard let unit, frames > 0, frames <= sampleCapacity else { return kAudioUnitErr_TooManyFramesToProcess }
+        let bits = activeUnit.load(ordering: .acquiring)
+        guard bits != 0, let unit = AudioUnit(bitPattern: bits) else { return noErr }
+        guard frames > 0, frames <= sampleCapacity else { return kAudioUnitErr_TooManyFramesToProcess }
         var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: 1,
             mDataByteSize: frames * 2, mData: UnsafeMutableRawPointer(input)))
         let status = AudioUnitRender(unit, flags, time, bus, frames, &list)
@@ -231,7 +245,7 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
             }
             if written < count || (state.complete && state.queued == 0) {
                 state.playing = false
-                if !state.complete && state.hasRendered {
+                if !immediatePlayback && !state.complete && state.hasRendered {
                     state.gapFrames = (count - written) / 2
                     state.reserveBytes = min(Self.maximumReserve, state.reserveBytes + 80 * Self.bytesPerMillisecond)
                 }
@@ -258,13 +272,20 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
     }
 
     func stop() {
+        lifecycleLock.withLock { stopLocked() }
+    }
+
+    private func stopLocked() {
         if let unit {
             AudioOutputUnitStop(unit)
+            activeUnit.store(0, ordering: .releasing)
             AudioUnitUninitialize(unit)
             AudioComponentInstanceDispose(unit)
             self.unit = nil
+        } else {
+            activeUnit.store(0, ordering: .releasing)
         }
-        isRunning = false
+        running.store(false, ordering: .releasing)
         captureDrain?.cancel()
         captureDrain = nil
         stream.continuation.finish()

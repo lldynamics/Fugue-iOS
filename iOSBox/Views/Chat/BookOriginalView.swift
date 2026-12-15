@@ -79,6 +79,8 @@ struct BookOriginalView: View {
     @State private var chapterSearchQuery = ""
     @State private var noteDraft: ReadingNoteDraft?
     @State private var selectionDraft: ReadingNoteDraft?
+    @State private var readingFocus: DeepReadingFocus?
+    @State private var practiceMaterial: LearningMaterial?
     @State private var loadedManifest: Data?
     @State private var chapters: [BookChapterMeta] = []
     @State private var page: BookReadingPage?
@@ -175,14 +177,13 @@ struct BookOriginalView: View {
                     }
             } else if let page, chapters.indices.contains(page.chapterIndex) {
                 let followUpParagraph = showsInlineFollowUp ? page.paragraphs.last(where: { $0.highlight != nil })?.id : nil
+                let pinnedCitation = !showsInlineFollowUp && page.located ? request?.citation : nil
                 let chapterNotes = annotations.filter { $0.chapterIndex == page.chapterIndex }
                 let metrics = readerLayoutMetrics
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 16) {
-                            Text(verbatim: chapters[page.chapterIndex].title)
-                                .font(.system(metrics.usesCompactChapterTitle ? .title : .largeTitle, design: .serif).weight(.bold))
-                                .accessibilityAddTraits(.isHeader)
+                            chapterHeading(at: page.chapterIndex, compact: metrics.usesCompactChapterTitle)
                                 .id("reading.chapterStart")
                             if request?.citation != nil, !page.located {
                                 Text("无法在当前阅读范围内定位这段引文。").font(.footnote).foregroundStyle(.secondary)
@@ -234,11 +235,18 @@ struct BookOriginalView: View {
                         restoring = false
                     }
                 }
-                if !showsInlineFollowUp, page.located, let citation = request?.citation {
+                if let citation = pinnedCitation {
+                    Divider()
+                        .padding(.top, DS.Spacing.sm)
+                        .accessibilityHidden(true)
                     Button { quote(citation) } label: {
-                        Label("就这段提问", systemImage: "text.quote").frame(minHeight: 44)
+                        Label("就这段提问", systemImage: "text.quote")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
-                    .padding(.horizontal, 24)
+                    .padding(.horizontal, metrics.horizontalPadding)
+                    .padding(.bottom, DS.Spacing.xs)
                     .accessibilityIdentifier("reading.quote")
                 }
             } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
@@ -267,8 +275,10 @@ struct BookOriginalView: View {
             }
         }
         .sheet(item: $noteDraft) { ReadingNoteEditor(draft: $0) }
+        .sheet(item: $readingFocus) { DeepReadingEditor(focus: $0, throughChapter: throughChapter) }
+        .sheet(item: $practiceMaterial) { LearningMaterialSheet(material: $0) }
         .sheet(item: $selectionDraft) { draft in
-            ReadingPassageSelection(source: draft.citation, onQuote: { selectedCitation in
+            ReadingPassageSelection(source: draft.citation, throughChapter: throughChapter, onQuote: { selectedCitation in
                 selectionDraft = nil
                 quote(selectedCitation)
             })
@@ -304,6 +314,25 @@ struct BookOriginalView: View {
         }
     }
 
+    private func chapterHeading(at chapter: Int, compact: Bool) -> some View {
+        let title = Text(verbatim: chapters[chapter].title)
+            .font(.system(compact ? .title : .largeTitle, design: .serif).weight(.bold))
+            .accessibilityAddTraits(.isHeader)
+        let action = Button {
+            guard let book = books.first, chapters.indices.contains(chapter) else { return }
+            readingFocus = DeepReadingFocus(volumeID: book.id, title: book.title, chapter: chapter, section: chapters[chapter].title)
+        } label: {
+            Label("本章导读", systemImage: "book.pages")
+                .font(.subheadline.weight(.medium))
+                .frame(minHeight: DS.TouchTarget.minimum)
+        }
+        .accessibilityIdentifier("reading.guide")
+        return ViewThatFits(in: .horizontal) {
+            HStack { title.fixedSize(); Spacer(); action.fixedSize() }
+            VStack(alignment: .leading) { title; action }
+        }
+    }
+
     private func paragraphText(_ paragraph: BookReadingPage.Paragraph, chapter: Int, chapterNotes: [ReadingAnnotation]) -> some View {
         let effectiveSize = max(15, readerLayoutMetrics.baseReadingSize + CGFloat(clampedFontDelta))
         return Text(formatted(paragraph, chapterNotes: chapterNotes))
@@ -316,6 +345,11 @@ struct BookOriginalView: View {
                     Button("引用这段") { quote(citation) }
                     Button("摘录与批注") { noteDraft = ReadingNoteDraft(citation: citation) }
                     Button("选择文本") { selectionDraft = ReadingNoteDraft(citation: citation) }
+                    Button("深度阅读") { readingFocus = DeepReadingFocus(selection: citation) }
+                    Button("用这段练习") {
+                        practiceMaterial = LearningMaterial(text: citation.excerpt, sourceTitle: citation.quoteHeading,
+                                                            origin: .book(citation))
+                    }
                 }
             }
             .onDrag {

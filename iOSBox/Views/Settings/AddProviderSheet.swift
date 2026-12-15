@@ -33,7 +33,7 @@ struct AddProviderSheet: View {
             Form {
                 if let saveError { Text(saveError).foregroundStyle(DS.StatusText.error) }
                 ProviderSetupPicker(draft: $draft)
-                if draft.serviceID == ProviderTemplate.openAIResponses.id {
+                if draft.serviceID == ProviderTemplate.openAIResponses.id, ChatGPTPlan.isEnabled {
                     ChatGPTConnectionSection { provider, _ in dismiss(); onCreated(provider) }
                 }
                 if draft.serviceID == "custom_openai" || draft.serviceID == "ollama" {

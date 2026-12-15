@@ -44,25 +44,28 @@ struct PadBookshelfControlBar: View {
     }
 
     var body: some View {
+        let heading = Text("我的书架（\(count)）")
+            .font(.headline)
+            .accessibilityAddTraits(.isHeader)
         ViewThatFits(in: .horizontal) {
             HStack(spacing: DS.Spacing.md) {
-                Text("我的书架（\(count)）")
-                    .font(.headline)
-                    .foregroundStyle(.primary)
-                    .fixedSize()
+                heading.fixedSize()
                 filterPills
                 Spacer(minLength: DS.Spacing.sm)
                 sortAndLayoutControls
             }
             VStack(alignment: .leading, spacing: DS.Spacing.sm) {
                 HStack {
-                    Text("我的书架（\(count)）")
-                        .font(.headline)
-                        .foregroundStyle(.primary)
+                    heading
                     Spacer()
                     sortAndLayoutControls
                 }
                 filterPills
+            }
+            VStack(alignment: .leading, spacing: DS.Spacing.sm) {
+                heading
+                sortAndLayoutControls
+                ScrollView(.horizontal) { filterPills }
             }
         }
     }
@@ -80,9 +83,12 @@ struct PadBookshelfControlBar: View {
                         .padding(.horizontal, DS.Spacing.md)
                         .frame(minHeight: 32)
                         .background(selected ? theme.softFill : DS.Surface.subtle, in: Capsule())
+                        .frame(minHeight: DS.TouchTarget.minimum)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .hoverEffect(.highlight)
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
     }
@@ -108,9 +114,12 @@ struct PadBookshelfControlBar: View {
                 .padding(.horizontal, DS.Spacing.sm)
                 .frame(minHeight: 34)
                 .background(DS.Surface.subtle, in: Capsule())
+                .frame(minHeight: DS.TouchTarget.minimum)
+                .contentShape(Rectangle())
             }
             .hoverEffect(.highlight)
             .accessibilityLabel("排序方式")
+            .accessibilityValue(Text(verbatim: sortOption.title))
 
             Button {
                 DS.Motion.withAccessibleAnimation(.snappy(duration: 0.2)) {
@@ -120,8 +129,10 @@ struct PadBookshelfControlBar: View {
                 Image(systemName: useListLayout ? "square.grid.2x2" : "list.bullet")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(DS.Surface.inkSecondary)
-                    .frame(width: 34, height: 34)
+                    .frame(minWidth: 34, minHeight: 34)
                     .background(DS.Surface.subtle, in: Circle())
+                    .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .hoverEffect(.highlight)
@@ -131,6 +142,7 @@ struct PadBookshelfControlBar: View {
 }
 
 struct PadContinueReadingBanner: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let session: BookshelfReadingSession
     let theme: DS.AccentTheme
     let onOpenSession: (UUID, Bool) -> Void
@@ -175,19 +187,19 @@ struct PadContinueReadingBanner: View {
                 Text(verbatim: session.book.title)
                     .font(.system(.title3, design: .serif).weight(.bold))
                     .foregroundStyle(.primary)
-                    .lineLimit(2)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
 
                 if let chapterTitle = session.chapterTitle, !chapterTitle.isEmpty {
                     Text("上次读到 \(chapterTitle)")
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .foregroundStyle(DS.Surface.inkSecondary)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                 }
 
                 if let position {
                     Text("第 \(position.number) 节")
                         .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DS.Surface.inkSecondary)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -215,6 +227,17 @@ struct PadContinueReadingBanner: View {
 struct PadBookshelfEmptyState: View {
     let onPickBookFile: () -> Void
 
+    @ViewBuilder
+    private var importActions: some View {
+        Button(action: onPickBookFile) {
+            Label("从文件导入书籍", systemImage: "book.badge.plus")
+        }
+        .buttonStyle(.borderedProminent)
+
+        LocalReadingSampleButton()
+            .buttonStyle(.bordered)
+    }
+
     var body: some View {
         VStack(spacing: DS.Spacing.lg) {
             ContentUnavailableView {
@@ -222,14 +245,9 @@ struct PadBookshelfEmptyState: View {
             } description: {
                 Text("支持 EPUB、TXT、Markdown 和 PDF（含扫描版离线文字识别）。可直接把文件拖到这里，或先体验本地示例书摘。")
             } actions: {
-                HStack(spacing: DS.Spacing.md) {
-                    Button(action: onPickBookFile) {
-                        Label("从文件导入书籍", systemImage: "book.badge.plus")
-                    }
-                    .buttonStyle(.borderedProminent)
-
-                    LocalReadingSampleButton()
-                        .buttonStyle(.bordered)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: DS.Spacing.md) { importActions }
+                    VStack(spacing: DS.Spacing.md) { importActions }
                 }
             }
         }

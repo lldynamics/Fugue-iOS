@@ -24,20 +24,25 @@ struct MathBlockCard: View {
     var body: some View {
         Group {
             if let rendered = resolvedRendered {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    Image(uiImage: rendered.image)
-                        .padding(.vertical, 6)
-                        .padding(.horizontal, 2)
-                }
-                .contextMenu {
-                    Button {
-                        UIPasteboard.general.string = tex
-                    } label: {
-                        Label("复制 LaTeX 源码", systemImage: "doc.on.doc")
+                HStack(spacing: 0) {
+                    MarkdownHorizontalScroll(centerWhenShort: true) {
+                        Image(uiImage: rendered.image)
+                            .accessibilityLabel(String(localized: "公式：\(tex)"))
+                            .accessibilityIdentifier("markdown.formula.rendered")
+                            .padding(.vertical, 10)
+                            .padding(.horizontal, 12)
                     }
+                    .contextMenu {
+                        Button {
+                            UIPasteboard.general.string = tex
+                        } label: {
+                            Label("复制 LaTeX 源码", systemImage: "doc.on.doc")
+                        }
+                    }
+                    MarkdownCopyButton(text: self.tex, idleTitle: String(localized: "复制公式"), iconOnly: true)
+                        .padding(.trailing, 4)
                 }
-                .accessibilityElement()
-                .accessibilityLabel(String(localized: "公式：\(tex)"))
+                .markdownCardStyle()
             } else {
                 sourceCard
             }
@@ -64,14 +69,14 @@ struct MathBlockCard: View {
         VStack(alignment: .leading, spacing: 0) {
             MarkdownCardHeader(title: String(localized: "公式 · LaTeX"), copyText: tex, copyTitle: String(localized: "复制公式"))
             Divider().opacity(0.4)
-            ScrollView(.horizontal, showsIndicators: false) {
+            MarkdownHorizontalScroll {
                 Text(verbatim: tex)
                     .font(.callout.monospaced())
                     .padding(12)
                     .textSelection(.enabled)
+                    .accessibilityLabel(String(localized: "公式：\(tex)"))
             }
         }
         .markdownCardStyle()
-        .accessibilityLabel(String(localized: "公式：\(tex)"))
     }
 }

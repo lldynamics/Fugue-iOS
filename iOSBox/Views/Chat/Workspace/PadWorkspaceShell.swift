@@ -217,11 +217,6 @@ extension ConversationListView {
                     PhoneLibraryView(
                         books: books,
                         onOpenBookshelf: { selectPadSpace(.bookshelf) },
-                        onOpenFriends: { selectPadSpace(.friends) },
-                        onResumeReading: { chat in
-                            SystemEntryRouter.shared.openOriginalForChatID = chat.id
-                            openConversation(chat)
-                        },
                         onOpenConversation: openConversation,
                         onOpenSavedMessage: openSearchRoute,
                         onOpenBookmarks: { showBookmarksHub = true },
@@ -278,39 +273,41 @@ extension ConversationListView {
             ChatDetailView(
                 conversation: chat,
                 isLandingDraft: true,
+                landingHeader: AnyView(landingShortcuts(for: chat)),
                 onOpenConversation: openConversation,
                 onToggleDrawer: toggleDrawer
             )
             .id(chat.id)
-            .safeAreaInset(edge: .top) {
-                let drafts = ChatDraftStore.shared
-                let visibleChats = conversations.filter { $0.id != chat.id }
-                let resume = ConversationHomeResume.resolve(
-                    from: visibleChats,
-                    excluding: studyEntry.conversation?.id,
-                    draftDates: drafts.draftDates
-                )
-                VStack(spacing: DS.Spacing.sm) {
-                    if let recent = resume.recentConversation {
-                        ConversationHomeResumeButton(
-                            conversation: recent, kind: .recent(hasDraft: resume.recentHasDraft),
-                            summary: drafts.previews[recent.id]?.summary, theme: theme
-                        ) { openConversation(recent) }
-                        .accessibilityIdentifier("workspace.resumeLastChat")
-                    }
-                    if let draft = resume.standaloneDraft {
-                        ConversationHomeResumeButton(
-                            conversation: draft, kind: .draft, summary: drafts.previews[draft.id]?.summary, theme: theme
-                        ) { openConversation(draft) }
-                        .accessibilityIdentifier("workspace.resumeDraft")
-                    }
-                    studyEntry.homeEntryCard()
-                }
-                .padding(.horizontal, DS.Spacing.lg)
-                .frame(maxWidth: 720)
-            }
             .task { await ChatDraftStore.shared.loadInboxPreviews() }
         }
+    }
+
+    private func landingShortcuts(for chat: Conversation) -> some View {
+        let drafts = ChatDraftStore.shared
+        let visibleChats = conversations.filter { $0.id != chat.id }
+        let resume = ConversationHomeResume.resolve(
+            from: visibleChats,
+            excluding: studyEntry.conversation?.id,
+            draftDates: drafts.draftDates
+        )
+        return VStack(spacing: DS.Spacing.sm) {
+            if let recent = resume.recentConversation {
+                ConversationHomeResumeButton(
+                    conversation: recent, kind: .recent(hasDraft: resume.recentHasDraft),
+                    summary: drafts.previews[recent.id]?.summary, theme: theme
+                ) { openConversation(recent) }
+                .accessibilityIdentifier("workspace.resumeLastChat")
+            }
+            if let draft = resume.standaloneDraft {
+                ConversationHomeResumeButton(
+                    conversation: draft, kind: .draft, summary: drafts.previews[draft.id]?.summary, theme: theme
+                ) { openConversation(draft) }
+                .accessibilityIdentifier("workspace.resumeDraft")
+            }
+            studyEntry.homeEntryCard()
+        }
+        .padding(.horizontal, DS.Spacing.lg)
+        .frame(maxWidth: 720)
     }
 
     private func padSpaceSidebarRow(

@@ -110,10 +110,25 @@ struct ComposerSuggestionRequest: Equatable {
     }
 }
 
-struct ComposerSuggestionsView: View {
+/// Keep the tap target and the composer geometry fixed during a press.
+struct ComposerPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .overlay {
+                RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
+                    .fill(Color.primary.opacity(configuration.isPressed ? 0.09 : 0))
+                    .allowsHitTesting(false)
+                    .dsAnimation(.easeOut(duration: configuration.isPressed ? 0.07 : 0.16), value: configuration.isPressed)
+            }
+    }
+}
+
+struct ComposerSuggestionsView<Leading: View>: View {
+    @Environment(\.usesPhoneWorkspace) private var usesPhoneWorkspace
     let conversation: Conversation
     let draft: ChatDraftState
     var inputFocus: FocusState<Bool>.Binding
+    @ViewBuilder let leading: () -> Leading
     @State private var request: ComposerSuggestionRequest?
     @State private var suggestions: [ComposerSuggestion] = []
     @State private var task: Task<Void, Never>?
@@ -126,18 +141,39 @@ struct ComposerSuggestionsView: View {
     var body: some View {
         if isEmpty, conversation.messages.contains(where: { $0.role == .assistant }) {
             VStack(alignment: .leading, spacing: 3) {
-                Button {
-                    if request != nil { clear() } else { begin() }
-                } label: {
-                    Label(buttonTitle, systemImage: request == nil ? "text.bubble" : "xmark.circle")
+                HStack(spacing: DS.Spacing.sm) {
+                    leading()
+                    Button {
+                        if request != nil {
+                            DS.Motion.withAccessibleAnimation(.easeOut(duration: 0.16)) { clear() }
+                        } else {
+                            begin()
+                        }
+                    } label: {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: DS.Spacing.xs) {
+                                suggestionIcon
+                                Text(verbatim: buttonTitle)
+                            }
+                            .fixedSize()
+                            suggestionIcon
+                        }
                         .font(.footnote)
-                        .padding(.vertical, 8)
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("composer.suggestReply")
-
-                if task != nil {
-                    ProgressView().controlSize(.small).accessibilityIdentifier("composer.suggestionsLoading")
+                        .foregroundStyle(DS.Surface.inkSecondary)
+                        .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(ComposerPressStyle())
+                    .accessibilityLabel(Text(verbatim: buttonTitle))
+                    .accessibilityIdentifier("composer.suggestReply")
+                    if !usesPhoneWorkspace {
+                        Spacer(minLength: 0)
+                        Color.clear
+                            .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
+                            .anchorPreference(key: LatestButtonPlacement.self, value: .center) { .suggestions($0) }
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
                 }
                 ForEach(suggestions.indices, id: \.self) { index in
                     let suggestion = suggestions[index]
@@ -145,6 +181,7 @@ struct ComposerSuggestionsView: View {
                         guard let request, isCurrent(request) else { clear(); return }
                         clear()
                         draft.text = suggestion.text
+                        AppPreferences.shared.triggerSelectionHaptic()
                         inputFocus.wrappedValue = true
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
@@ -158,13 +195,27 @@ struct ComposerSuggestionsView: View {
                         .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 10))
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(ComposerPressStyle())
+                    .transition(.opacity)
                     .accessibilityIdentifier("composer.replySuggestion.\(index)")
                 }
             }
-            .padding(.horizontal, 14)
             .onDisappear(perform: clear)
+        } else {
+            leading()
         }
+    }
+
+    // Use the same icon slot while waiting so a fast reply doesn't move the input twice.
+    private var suggestionIcon: some View {
+        Image(systemName: request == nil ? "text.bubble" : "xmark.circle")
+            .frame(minWidth: 20, minHeight: 20)
+            .opacity(task == nil ? 1 : 0)
+            .overlay {
+                if task != nil {
+                    ProgressView().controlSize(.small).accessibilityIdentifier("composer.suggestionsLoading")
+                }
+            }
     }
 
     private var buttonTitle: String {
@@ -189,8 +240,10 @@ struct ComposerSuggestionsView: View {
             let result = try? await context.generate()
             guard !Task.isCancelled, request?.id == pending.id else { return }
             guard let result, isCurrent(pending) else { clear(); return }
-            suggestions = result
-            task = nil
+            DS.Motion.withAccessibleAnimation(.easeOut(duration: 0.16)) {
+                suggestions = result
+                task = nil
+            }
         }
     }
 

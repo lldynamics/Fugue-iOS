@@ -57,16 +57,41 @@ final class FriendMemoryFlowTests: XCTestCase {
         XCTAssertFalse(app.buttons["添加订阅"].exists)
         XCTAssertFalse(app.textFields["博客主页或 RSS / Atom 地址"].exists)
         add.tap()
-        app.buttons["博客文章"].tap()
-        XCTAssertTrue(app.buttons["查看可导入的文章"].waitForExistence(timeout: 5))
+        let raw = app.textViews["待导入文字"]
+        XCTAssertTrue(raw.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["文字"].isSelected)
+        XCTAssertTrue(app.buttons["聊天记录"].exists)
+        XCTAssertTrue(app.buttons["从文件选择"].exists)
+        XCTAssertFalse(app.buttons["博客文章"].exists)
+        XCTAssertFalse(app.buttons["添加订阅"].exists)
+        XCTAssertFalse(app.textFields["博客主页或 RSS / Atom 地址"].exists)
+        let preview = app.buttons["预览提取结果"]
+        XCTAssertFalse(preview.isEnabled)
+        let article = "Field notes from the river trail"
+        raw.tap()
+        raw.typeText(article)
+        XCTAssertTrue(preview.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        preview.tap()
+        let excerpt = app.textViews["参考片段"]
+        XCTAssertTrue(excerpt.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(excerpt.value as? String, article)
+        app.navigationBars["核对参考资料"].buttons["保存"].tap()
+        let saved = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", article)).firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 5), app.debugDescription)
     }
 
     func testArchivedRoundtableIsNotInFriendsDirectory() {
         let app = launchFriendsWorkspace(useFriendsTab: true)
         let add = app.navigationBars.buttons["friends.addMenu"]
         XCTAssertTrue(add.waitForExistence(timeout: 8), app.debugDescription)
-        let oldGroup = app.collectionViews.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "读书小组"))
-        XCTAssertEqual(oldGroup.count, 0)
+        // iPad keeps the chat history in a sibling column when the Friends workspace opens.
+        let directory = app.collectionViews["friends.chatList"]
+        XCTAssertTrue(directory.staticTexts["人物档案"].waitForExistence(timeout: 5), app.debugDescription)
+        let archived = NSPredicate(format: "label BEGINSWITH %@", "读书小组")
+        XCTAssertEqual(directory.descendants(matching: .any).matching(archived).count, 0, app.debugDescription)
+        let history = app.collectionViews["chat.history.list"]
+        let archivedInHistory = history.exists ? history.buttons.matching(archived).count : 0
+        XCTAssertEqual(app.collectionViews.buttons.matching(archived).count, archivedInHistory, app.debugDescription)
         XCTAssertFalse(app.collectionViews.staticTexts["圆桌群聊"].exists)
     }
 
@@ -133,6 +158,12 @@ final class FriendMemoryFlowTests: XCTestCase {
         let app = launchFriendsWorkspace()
 
         let openMemoryButton = app.buttons["林舟 的好友记忆"]
+        if UIDevice.current.userInterfaceIdiom == .pad && !openMemoryButton.exists {
+            // A narrow iPad workspace opens on the directory without a detail pane.
+            let persona = app.collectionViews["friends.chatList"].buttons["林舟"]
+            XCTAssertTrue(persona.waitForExistence(timeout: 5), app.debugDescription)
+            persona.tap()
+        }
         XCTAssertTrue(openMemoryButton.waitForExistence(timeout: 6), app.debugDescription)
         openMemoryButton.tap()
 
@@ -160,8 +191,12 @@ final class FriendMemoryFlowTests: XCTestCase {
 
         let summaryField = app.descendants(matching: .any).matching(identifier: "friendMemory.summaryInput").firstMatch
         XCTAssertTrue(summaryField.waitForExistence(timeout: 5), app.debugDescription)
+        let clearSummary = app.buttons["清空小结"]
+        XCTAssertTrue(clearSummary.exists)
+        XCTAssertFalse(clearSummary.isEnabled)
         summaryField.tap()
         summaryField.typeText("常交流田野观察手记")
+        XCTAssertTrue(clearSummary.wait(for: \.isEnabled, toEqual: true, timeout: 5))
         app.navigationBars["编辑关系小结"].buttons["保存"].tap()
 
         XCTAssertTrue(app.staticTexts["常交流田野观察手记"].waitForExistence(timeout: 5), app.debugDescription)
@@ -213,10 +248,9 @@ final class FriendMemoryFlowTests: XCTestCase {
 
         let bookFriendMemoryButton = app.buttons["旅人 的好友记忆"]
         if UIDevice.current.userInterfaceIdiom == .pad && !bookFriendMemoryButton.exists {
-            let bookFriendRow = app.buttons.containing(.staticText, identifier: "旅人").firstMatch
-            if bookFriendRow.waitForExistence(timeout: 5) {
-                bookFriendRow.tap()
-            }
+            let bookFriendRow = app.collectionViews["friends.chatList"].buttons.containing(.staticText, identifier: "旅人").firstMatch
+            XCTAssertTrue(bookFriendRow.waitForExistence(timeout: 5), app.debugDescription)
+            bookFriendRow.tap()
         }
         for _ in 0..<3 where !bookFriendMemoryButton.isHittable {
             app.swipeUp()

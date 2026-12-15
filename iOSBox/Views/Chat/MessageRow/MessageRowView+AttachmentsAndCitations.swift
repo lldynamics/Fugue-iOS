@@ -212,11 +212,28 @@ extension MessageRowView {
             RoundedRectangle(cornerRadius: 1.5)
                 .fill(theme.tintColor.opacity(0.75))
                 .frame(width: 2.5)
-            Text(quote)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(3)
-                .multilineTextAlignment(.leading)
+            VStack(alignment: .leading, spacing: DS.Spacing.xs) {
+                Text(verbatim: quote)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+                    .multilineTextAlignment(.leading)
+                if let parts = message.assistanceMetadata.quotedMaterials {
+                    DisclosureGroup("组合引用（\(parts.count)）") {
+                        ForEach(parts.indices, id: \.self) { index in
+                            VStack(alignment: .leading) {
+                                Text(verbatim: parts[index].text).font(.callout).textSelection(.enabled)
+                                if let source = parts[index].origin, let open = actions.onOpenQuoteOrigin {
+                                    Button("查看出处") { open(source) }.font(.caption)
+                                }
+                            }
+                        }
+                    }
+                } else if let origin = message.assistanceMetadata.quoteOrigin, let open = actions.onOpenQuoteOrigin {
+                    Button("查看出处") { open(origin) }
+                        .font(.caption).accessibilityIdentifier("message.quote.source")
+                }
+            }
         }
         .padding(.horizontal, DS.Spacing.sm)
         .padding(.vertical, DS.Spacing.xs)

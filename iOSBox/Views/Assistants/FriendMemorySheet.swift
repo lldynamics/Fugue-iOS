@@ -359,8 +359,10 @@ struct FriendMemorySheet: View {
                 Text("提示：存在一段后续阅读进度生成的关系小结当前已按防剧透范围隐藏；在此保存将更新为当前进度下的小结。")
             }
         } extra: {
-            if !editingSummaryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Section { Button("清空小结", role: .destructive) { editingSummaryText = "" } }
+            // Keep the form structure stable while the keyboard resizes the sheet on iPad.
+            Section {
+                Button("清空小结", role: .destructive) { editingSummaryText = "" }
+                    .disabled(editingSummaryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
     }

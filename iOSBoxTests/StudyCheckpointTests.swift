@@ -9,7 +9,7 @@ final class StudyCheckpointTests: XCTestCase {
                            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
     }
 
-    func testPracticeStaysInOneChatAndProtectsNewerEdits() throws {
+    func testEditingAnExistingGoalKeepsItsChatAndProtectsNewerEdits() throws {
         let database = try container()
         let context = database.mainContext
         let empty = StudyCheckpoint(goal: "  ")
@@ -19,7 +19,7 @@ final class StudyCheckpointTests: XCTestCase {
         let first = try XCTUnwrap(chat.assistanceSettings.studyCheckpoint)
         XCTAssertEqual(first.goal, "Compare options")
         XCTAssertTrue(first.exercise.contains(first.goal))
-        XCTAssertThrowsError(try first.start(in: context) { Conversation() })
+        XCTAssertThrowsError(try first.start(in: context) { Conversation() }, "Replaying an edited checkpoint must not create a clone")
         var change = first
         change.stickingPoint = "Count the best alternative"
         try change.save(to: chat, replacing: first, in: context)
@@ -38,7 +38,7 @@ final class StudyCheckpointTests: XCTestCase {
         message.conversation = chat
         context.insert(message)
         try context.save()
-        let fork = ChatRuntime().mutations.forkConversation(upTo: message, in: chat, context: context)
+        let fork = try ChatRuntime().mutations.forkConversation(upTo: message, in: chat, context: context)
         XCTAssertNotEqual(fork.id, chat.id)
         XCTAssertEqual(fork.modeRaw, "single")
         XCTAssertNil(fork.assistanceSettings.studyCheckpoint)

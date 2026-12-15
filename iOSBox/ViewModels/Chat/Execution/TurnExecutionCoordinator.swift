@@ -33,16 +33,23 @@ final class TurnExecutionCoordinator {
         providers: [ProviderConfig],
         context: ModelContext,
         kind: RequestKind = .answer,
-        options: GenerationOptions = GenerationOptions()
+        options: GenerationOptions = GenerationOptions(),
+        onKnowledgeFailure: (@MainActor () -> Void)? = nil
     ) -> SendOutcome {
-        sendUserMessageInternal(
+        let retry = options.retryReplyID.flatMap { id in
+            TurnRetry.question(in: ConversationTree.activeMessages(in: conversation), replyID: id)
+        }
+        return sendUserMessageInternal(
             text: text,
             attachments: attachments,
             in: conversation,
             providers: providers,
             context: context,
             kind: kind,
-            options: options
+            options: options,
+            editing: retry,
+            keepBranch: retry != nil,
+            onKnowledgeFailure: onKnowledgeFailure
         )
     }
 
@@ -78,6 +85,9 @@ final class TurnExecutionCoordinator {
             omitMemory: userMessage.assistanceMetadata.omittedMemory || nextAssistantMeta?.omittedMemory == true,
             omitKnowledge: userMessage.assistanceMetadata.omittedKnowledge || nextAssistantMeta?.omittedKnowledge == true,
             quotedExcerpt: userMessage.assistanceMetadata.quotedExcerpt,
+            quoteOrigin: userMessage.assistanceMetadata.quoteOrigin,
+            quotedMaterials: userMessage.assistanceMetadata.quotedMaterials,
+            historySelection: userMessage.assistanceMetadata.historySelection,
             authorizedGroupMentions: authorizedGroupMentions,
             automaticAIPlan: automaticAIPlan
         )
@@ -169,6 +179,7 @@ final class TurnExecutionCoordinator {
             enabled: groupPersona == nil && conversation.assistanceSettings.enableAgentTools
         )
 
+        let restoreReply = mutator.replyStartRollback(for: assistantMessage)
         assistantMessage.providerID = resolvedTarget.providerID
         assistantMessage.providerName = resolvedTarget.providerName
         assistantMessage.modelID = resolvedTarget.modelID
@@ -189,6 +200,7 @@ final class TurnExecutionCoordinator {
         var freshMeta = AssistanceMetadata()
         freshMeta.arenaDecisions = prevMeta.arenaDecisions
         freshMeta.selectedMemoryIDs = prevMeta.selectedMemoryIDs
+        freshMeta.historySelection = prevMeta.historySelection
         freshMeta.omittedMemory = prevMeta.omittedMemory
         freshMeta.omittedKnowledge = prevMeta.omittedKnowledge
         freshMeta.memoryCount = memoryInfo.count
@@ -213,7 +225,13 @@ final class TurnExecutionCoordinator {
             assistantMessage.assistanceMetadataData = nil
         }
 
-        try? context.save()
+        do {
+            try mutator.persistNewTurn(context)
+        } catch {
+            restoreReply()
+            assistantMessage.errorMessage = String(localized: "未能保存本次请求，尚未开始生成。原回复已保留，请稍后重试。")
+            return
+        }
 
         launchReplySlot(
             message: assistantMessage,
@@ -250,6 +268,7 @@ final class TurnExecutionCoordinator {
         guard !sessionStore.isGenerating(in: conversation.id), !mutator.hasUnsavedTurn(in: conversation.id),
               PersistenceController.canCommitUserData(in: context),
               !assistantMessage.isStreaming,
+              !assistantMessage.assistanceMetadata.isExcludedFromContext,
               !assistantMessage.content.isEmpty else {
             return
         }
@@ -286,7 +305,7 @@ final class TurnExecutionCoordinator {
                 limit: conversation.contextMessageLimit,
                 conversation: conversation
             )
-            guard !built.isEmpty else { return }
+            guard built.last?.role == .assistant else { return }
             built.append(LLMPromptMessage(
                 role: .user,
                 content: continuationCue,
@@ -305,19 +324,27 @@ final class TurnExecutionCoordinator {
             context: context
         )
 
+        let restoreReply = mutator.replyStartRollback(for: assistantMessage)
         assistantMessage.errorMessage = nil
-        if let personaExcerpts { assistantMessage.assistanceMetadata.appendPersonaExcerpts(personaExcerpts) }
-        if prevMeta.claimChecks?.isEmpty == false {
+        let original = ConversationMutator.snapshotRevision(of: assistantMessage)
+        if prevMeta.activeRevisionIndex != nil || prevMeta.claimChecks?.isEmpty == false || !prevMeta.revisions.isEmpty {
             var meta = assistantMessage.assistanceMetadata
-            if meta.activeRevisionIndex == nil { meta.revisions.append(ConversationMutator.snapshotRevision(of: assistantMessage)) }
+            if meta.activeRevisionIndex == nil { meta.revisions.append(original) }
             meta.activeRevisionIndex = nil
             meta.claimChecks = nil
             assistantMessage.assistanceMetadata = meta
         }
+        if let personaExcerpts { assistantMessage.assistanceMetadata.appendPersonaExcerpts(personaExcerpts) }
         if groupPersona?.isSimulatedPersona == true { assistantMessage.assistanceMetadata.isPersonaSimulation = true }
         assistantMessage.finishReason = nil
         assistantMessage.isStreaming = true
-        try? context.save()
+        do {
+            try mutator.persistNewTurn(context)
+        } catch {
+            restoreReply()
+            assistantMessage.errorMessage = String(localized: "未能保存本次请求，尚未开始生成。原回复已保留，请稍后重试。")
+            return
+        }
 
         launchReplySlot(
             message: assistantMessage,
@@ -333,6 +360,8 @@ final class TurnExecutionCoordinator {
             tools: [],
             kind: .continuation,
             appendToExisting: true,
+            continuationBase: original,
+            continuationSelection: prevMeta.activeRevisionIndex,
             requiresVision: false,
             historySnapshot: historySnapshot,
             conversation: conversation,
@@ -370,6 +399,8 @@ final class TurnExecutionCoordinator {
         tools: [LLMToolDefinition],
         kind: RequestKind,
         appendToExisting: Bool,
+        continuationBase: MessageRevision? = nil,
+        continuationSelection: Int? = nil,
         requiresVision: Bool,
         historySnapshot: [LLMPromptMessage],
         conversation: Conversation,
@@ -426,6 +457,8 @@ final class TurnExecutionCoordinator {
                 )
             }
         )
+        slot.continuationBase = continuationBase
+        slot.continuationSelection = continuationSelection
         slot.validateMemory = PromptAssembler.memoryValidator(conversation: conversation, omitMemory: omitMemory,
             selectedIDs: selectedMemoryIDs, topic: topic, expected: (baseSystemPrompt, memoryCount), context: context)
         slotRunner.launchStreamingTasks(
@@ -450,7 +483,8 @@ final class TurnExecutionCoordinator {
         kind: RequestKind,
         options: GenerationOptions,
         editing original: ChatMessage? = nil,
-        keepBranch: Bool = false
+        keepBranch: Bool = false,
+        onKnowledgeFailure: (@MainActor () -> Void)? = nil
     ) -> SendOutcome {
         if conversation.isGroupMode {
             return groups.sendGroupMessage(
@@ -543,6 +577,7 @@ final class TurnExecutionCoordinator {
         }
         var meta = AssistanceMetadata()
         meta.selectedMemoryIDs = options.selectedMemoryIDs
+        meta.historySelection = options.historySelection
         meta.omittedKnowledge = options.omitKnowledge
         meta.omittedMemory = options.omitMemory && conversation.hasPersonalMemoryOptions
         meta.memoryCount = memoryInfo.count
@@ -599,7 +634,8 @@ final class TurnExecutionCoordinator {
                 answerTargets: candidateChain, providers: providers, plan: options.automaticAIPlan),
             automaticAIPlan: options.automaticAIPlan,
             approvedSearchDestination: options.approvedSearchDestination,
-            searchDestinationWasReviewed: options.searchDestinationWasReviewed
+            searchDestinationWasReviewed: options.searchDestinationWasReviewed,
+            onKnowledgeFailure: onKnowledgeFailure
         )
         return .sent
     }

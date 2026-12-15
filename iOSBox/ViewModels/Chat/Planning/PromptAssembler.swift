@@ -71,15 +71,18 @@ enum PromptAssembler {
     }
 
     static func buildPromptHistory(
-        messages: [ChatMessage], limit: Int, conversation: Conversation? = nil, loadBinaryPayloads: Bool = true
+        messages: [ChatMessage], limit: Int, conversation: Conversation? = nil, loadBinaryPayloads: Bool = true,
+        draftCost: Int? = nil
     ) -> [LLMPromptMessage] {
         let dividerIndex = messages.lastIndex(where: { $0.assistanceMetadata.isContextDivider })
         let collapsed = eligiblePromptContext(messages, lastDividerIndex: dividerIndex)
+        let selection = collapsed.last(where: { $0.role == .user })?.assistanceMetadata.historySelection
+        let candidates = selection.map { $0.apply(to: collapsed[...]) } ?? collapsed
         let sliced = PromptHistoryWindow.messages(
-            collapsed, limit: limit, conversation: conversation,
-            dividerID: dividerIndex.map { messages[$0].id }
+            candidates, limit: limit, conversation: conversation,
+            dividerID: dividerIndex.map { messages[$0].id }, draftCost: draftCost,
+            allowRollingBatch: selection == nil
         )
-
         var attachmentWindow = PromptHistoryAttachments(contextLimit: limit, loadBinaryPayloads: loadBinaryPayloads)
         var history: [LLMPromptMessage] = []
         history.reserveCapacity(sliced.count)

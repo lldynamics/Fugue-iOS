@@ -4,10 +4,39 @@ import Observation
 import os
 import UIKit
 
+/// Persist restrictions and model choice, never prior consent or external tool activation.
+struct DraftTurnScope: Codable, Equatable {
+    let history: TurnHistorySelection?
+    let omitMemory: Bool
+    let omitKnowledge: Bool
+    let target: ResolvedModelTarget?
+    let retryReplyID: UUID?
+    let memoryIDs: [UUID]?
+
+    init?(_ options: ComposerRequestOptions) {
+        guard options.historySelection != nil || options.omitMemory || options.omitKnowledge ||
+            options.temporaryTarget != nil || options.retryReplyID != nil || options.retryMemoryIDs != nil else { return nil }
+        history = options.historySelection
+        omitMemory = options.omitMemory
+        omitKnowledge = options.omitKnowledge
+        target = options.temporaryTarget
+        retryReplyID = options.retryReplyID
+        memoryIDs = options.retryMemoryIDs
+    }
+
+    var options: ComposerRequestOptions {
+        .init(retryReplyID: retryReplyID, retryMemoryIDs: memoryIDs, historySelection: history,
+              omitMemory: omitMemory, omitKnowledge: omitKnowledge, temporaryTarget: target)
+    }
+}
+
 struct ChatDraft: Codable, Equatable {
+    var scope: DraftTurnScope?
     var text = ""
     var attachments: [MessageAttachment] = []
     var quotedText: String?
+    var quoteOrigin: QuoteOrigin?
+    var quotedMaterials: [ChatMaterial]?
     var pickedMentions: [PickedGroupMention] = []
 
     var isEmpty: Bool { text.isEmpty && attachments.isEmpty && quotedText == nil && pickedMentions.isEmpty }
@@ -21,10 +50,14 @@ struct ChatDraft: Codable, Equatable {
     }
 
     init(text: String = "", attachments: [MessageAttachment] = [], quotedText: String? = nil,
-         pickedMentions: [PickedGroupMention] = []) {
+         quoteOrigin: QuoteOrigin? = nil, quotedMaterials: [ChatMaterial]? = nil, pickedMentions: [PickedGroupMention] = [],
+         scope: DraftTurnScope? = nil) {
+        self.scope = scope
         self.text = text
         self.attachments = attachments
         self.quotedText = quotedText
+        self.quoteOrigin = quotedText == nil ? nil : quoteOrigin
+        self.quotedMaterials = ChatMaterial.validated(quotedMaterials, text: quotedText)
         self.pickedMentions = pickedMentions
     }
 
@@ -33,6 +66,9 @@ struct ChatDraft: Codable, Equatable {
         text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
         attachments = try c.decodeIfPresent([MessageAttachment].self, forKey: .attachments) ?? []
         quotedText = try c.decodeIfPresent(String.self, forKey: .quotedText)
+        quoteOrigin = quotedText == nil ? nil : try c.decodeIfPresent(QuoteOrigin.self, forKey: .quoteOrigin)
+        quotedMaterials = ChatMaterial.validated(try c.decodeIfPresent([ChatMaterial].self, forKey: .quotedMaterials), text: quotedText)
+        scope = try c.decodeIfPresent(DraftTurnScope.self, forKey: .scope)
         pickedMentions = try c.decodeIfPresent([PickedGroupMention].self, forKey: .pickedMentions) ?? []
     }
 }
@@ -279,10 +315,26 @@ final class ChatDraftStore {
         return true
     }
 
+    private func updateDraftDate(for id: UUID, isEmpty: Bool) {
+        if isEmpty {
+            if draftDates[id] != nil { draftDates[id] = nil }
+            return
+        }
+        let now = Date()
+        let existing = draftDates[id]
+        let latestOther = draftDates.lazy.filter { $0.key != id }.map(\.value).max()
+        let needsBump = existing == nil
+            || now.timeIntervalSince(existing!) >= 60
+            || (latestOther != nil && existing! <= latestOther!)
+        if needsBump {
+            draftDates[id] = now
+        }
+    }
+
     func save(_ draft: ChatDraft, for id: UUID) throws {
         let preview = ChatDraftPreview(text: draft.text, attachmentCount: draft.attachments.count, quotedText: draft.quotedText)
         if previews[id] != preview { previews[id] = preview }
-        draftDates[id] = preview == .empty ? nil : Date()
+        updateDraftDate(for: id, isEmpty: preview == .empty)
         _ = nextGeneration(for: id)
         let dir = directory
         let url = fileURL(id)
@@ -304,7 +356,7 @@ final class ChatDraftStore {
     func saveAsync(_ draft: ChatDraft, for id: UUID) async throws -> ChatDraft? {
         let preview = ChatDraftPreview(text: draft.text, attachmentCount: draft.attachments.count, quotedText: draft.quotedText)
         if previews[id] != preview { previews[id] = preview }
-        draftDates[id] = preview == .empty ? nil : Date()
+        updateDraftDate(for: id, isEmpty: preview == .empty)
         unsaved[id] = draft
         let generation = nextGeneration(for: id)
         let dir = directory
@@ -385,12 +437,36 @@ final class ChatDraftStore {
 /// Shared by every presentation and in-flight attachment task for one conversation.
 @Observable @MainActor
 final class ChatDraftState {
+    // Header and send controls only depend on the empty/nonempty transition.
+    private(set) var hasText = false
+    var requestOptions = ComposerRequestOptions() {
+        didSet {
+            if isLoaded, DraftTurnScope(oldValue) != DraftTurnScope(requestOptions) { scheduleAutosave() }
+        }
+    }
     var text = "" {
-        didSet { pickedMentions = PickedGroupMention.updating(pickedMentions, from: oldValue, to: text) }
+        didSet {
+            let meaningful = text.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
+            if meaningful != hasText { hasText = meaningful }
+            if !pickedMentions.isEmpty {
+                pickedMentions = PickedGroupMention.updating(pickedMentions, from: oldValue, to: text)
+            }
+        }
     }
     private(set) var pickedMentions: [PickedGroupMention] = []
     var attachments: [MessageAttachment] = []
-    var quotedText: String?
+    var quotedText: String? {
+        didSet { quoteOrigin = nil; quotedMaterials = nil }
+    }
+    var quoteOrigin: QuoteOrigin?
+    var quotedMaterials: [ChatMaterial]?
+    func setQuote(_ text: String) {
+        let excerpt = ChatQuote.excerpt(text)
+        quotedText = excerpt
+        if excerpt != text.trimmingCharacters(in: .whitespacesAndNewlines) {
+            attachmentError = String(localized: "引用已截取前 1600 个字符。完整内容请查看原消息。")
+        }
+    }
     var processingAttachments = 0
     var attachmentError: String?
     var persistenceError: String?
@@ -418,12 +494,15 @@ final class ChatDraftState {
 
     var canSend: Bool {
         isLoaded && !isDeleted && processingAttachments == 0
-            && (!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
+            && (hasText || !attachments.isEmpty)
     }
 
     var hasContent: Bool {
-        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty || quotedText?.isEmpty == false
+        hasText || !attachments.isEmpty || quotedText?.isEmpty == false
     }
+
+    // The navigation title should not observe keystrokes in the editor.
+    var hasSavedContent: Bool { lastSavedDraft?.isEmpty == false }
 
     var isSaved: Bool {
         isLoaded && !isDeleted && persistenceError == nil && currentDraft == lastSavedDraft
@@ -437,7 +516,32 @@ final class ChatDraftState {
 
     fileprivate var currentDraft: ChatDraft? {
         guard isLoaded, !isDeleted else { return nil }
-        return ChatDraft(text: text, attachments: attachments, quotedText: quotedText, pickedMentions: pickedMentions)
+        return ChatDraft(text: text, attachments: attachments, quotedText: quotedText, quoteOrigin: quoteOrigin, quotedMaterials: quotedMaterials, pickedMentions: pickedMentions,
+                         scope: hasContent ? DraftTurnScope(requestOptions) : nil)
+    }
+
+    func knowledgeFailureRecovery(in conversation: Conversation? = nil, sending options: GenerationOptions? = nil) -> @MainActor () -> Void {
+        let submitted = currentDraft
+        let preferences = requestOptions
+        return { [self] in
+            // A second window can be composing another question by the time retrieval fails.
+            guard let submitted, !submitted.isEmpty, currentDraft?.isEmpty == true,
+                  processingAttachments == 0, requestOptions == ComposerRequestOptions() else { return }
+            var restored = preferences
+            if let conversation, let reply = ConversationTree.activeMessages(in: conversation).last,
+               reply.role == .assistant, reply.isStreaming, reply.content.isEmpty {
+                restored.retryReplyID = reply.id
+            }
+            if let selected = options?.selectedMemoryIDs { restored.retryMemoryIDs = selected.sorted() }
+            requestOptions = restored
+            text = submitted.text
+            attachments = submitted.attachments
+            quotedText = submitted.quotedText
+            quoteOrigin = submitted.quoteOrigin
+            quotedMaterials = submitted.quotedMaterials
+            pickedMentions = submitted.pickedMentions
+            save()
+        }
     }
 
     fileprivate func reloadRestoredDraft() {
@@ -451,11 +555,14 @@ final class ChatDraftState {
         do {
             let draft = try store.load(id)
             lastSavedDraft = draft
+            requestOptions = draft.scope?.options ?? ComposerRequestOptions()
             text = draft.text
             pickedMentions = draft.pickedMentions
             savedText = draft.text
             attachments = draft.attachments
             quotedText = draft.quotedText
+            quoteOrigin = draft.quoteOrigin
+            quotedMaterials = draft.quotedMaterials
             isLoaded = true
             persistenceError = nil
         } catch {
@@ -469,6 +576,7 @@ final class ChatDraftState {
         do {
             try store.quarantineAndReset(id)
             lastSavedDraft = ChatDraft()
+            requestOptions = ComposerRequestOptions()
             text = ""
             pickedMentions = []
             savedText = ""
@@ -485,7 +593,7 @@ final class ChatDraftState {
         autosaveTask?.cancel()
         autosaveTask = nil
         guard isLoaded, !isDeleted else { return }
-        let snapshot = ChatDraft(text: text, attachments: attachments, quotedText: quotedText, pickedMentions: pickedMentions)
+        guard let snapshot = currentDraft else { return }
         guard snapshot != lastSavedDraft || persistenceError != nil || store.hasPendingWrite(for: id) else { return }
         do {
             try store.save(snapshot, for: id)
@@ -512,7 +620,7 @@ final class ChatDraftState {
 
     func saveAsync() async {
         guard isLoaded, !isDeleted else { return }
-        let snapshot = ChatDraft(text: text, attachments: attachments, quotedText: quotedText, pickedMentions: pickedMentions)
+        guard let snapshot = currentDraft else { return }
         guard snapshot != lastSavedDraft || persistenceError != nil || store.hasPendingWrite(for: id) else { return }
         do {
             guard let persisted = try await store.saveAsync(snapshot, for: id), !isDeleted else { return }
@@ -535,16 +643,7 @@ final class ChatDraftState {
             throw CocoaError(.fileReadUnknown)
         }
         let quote = String(citation.quotedText.prefix(1200))
-        if let existing = quotedText, !existing.isEmpty, existing != quote {
-            if text != quote && !text.hasSuffix("\n\n" + quote) {
-                text += (text.isEmpty ? "" : "\n\n") + quote
-            }
-        } else {
-            quotedText = quote
-        }
-        save()
-        if let persistenceError { throw NSError(domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError,
-                                                userInfo: [NSLocalizedDescriptionKey: persistenceError]) }
+        try appendMaterial(.init(text: quote, origin: .book(citation)))
     }
 
     func insertGroupMention(_ token: String, memberID: UUID? = nil) {
@@ -591,5 +690,13 @@ final class ChatDraftState {
         text = ""
         attachments = []
         quotedText = nil
+    }
+}
+
+enum ChatQuote {
+    static let limit = 1600
+
+    static func excerpt(_ text: String) -> String {
+        String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(limit)).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

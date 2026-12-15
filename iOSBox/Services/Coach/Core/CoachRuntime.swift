@@ -28,6 +28,9 @@ final class CoachRuntime {
     private(set) var loadFailure: Error?
     var unreadableFileURL: URL? { loadFailure == nil ? nil : fileURL }
 
+    @ObservationIgnored private let historyStorage = CoachHistoryStorage()
+    @ObservationIgnored private var pendingCheckpoint: DispatchWorkItem?
+    @ObservationIgnored private var checkpointGeneration = 0
     @ObservationIgnored private let fileURL: URL?
     @ObservationIgnored private let cloudSync: CloudSyncRuntime
     @ObservationIgnored internal var didAbsorbLegacySessions = false
@@ -121,6 +124,7 @@ final class CoachRuntime {
     }
 
     func reload() {
+        flushVoiceCheckpoint()
         guard let fileURL else { return }
         withoutAutosave {
             do {
@@ -152,15 +156,13 @@ final class CoachRuntime {
         try? persist(snapshotState)
     }
 
-    private func persist(_ state: CoachPersistedState) throws {
+    private func persist(_ state: CoachPersistedState,
+                         editedSession: (previous: [CoachPracticeSession], id: UUID)? = nil) throws {
         if let loadFailure { throw loadFailure }
         do {
             guard let fileURL else { return }
-            try FileManager.default.createDirectory(
-                at: fileURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            try CoachHistoryWriter.writeHistory(state, to: fileURL)
+            flushVoiceCheckpoint()
+            try historyStorage.save(state, to: fileURL, edit: editedSession)
             storageError = nil
             if fileURL == Self.defaultFileURL() {
                 cloudSync.markLocalDataChanged()
@@ -169,6 +171,41 @@ final class CoachRuntime {
             storageError = error.localizedDescription
             throw error
         }
+    }
+
+    /// Streaming callbacks only enqueue immutable state. A later snapshot includes
+    /// the earlier transcript, so queued writes that haven't started can be dropped.
+    func checkpointVoiceLines(_ lines: [LiveVoiceLine], sessionID: UUID, dailyLesson: Bool) {
+        guard loadFailure == nil else { return }
+        var edit: CoachHistoryStorage.SessionEdit?
+        if dailyLesson {
+            guard activeLesson?.id == sessionID,
+                  lessons.syncRealtimeLines(lines, memoryStore: memoryStore) else { return }
+        } else {
+            let previous = freeSessions.freePracticeSessions
+            guard freeSessions.syncRealtimeLines(sessionID: sessionID, lines: lines) else { return }
+            edit = (previous, sessionID)
+        }
+        guard let fileURL else { return }
+        pendingCheckpoint?.cancel()
+        checkpointGeneration &+= 1
+        let generation = checkpointGeneration
+        pendingCheckpoint = historyStorage.checkpoint(snapshotState, to: fileURL, edit: edit) { [weak self] error in
+            guard let self, generation == self.checkpointGeneration else { return }
+            self.finishCheckpoint(error)
+        }
+    }
+
+    private func finishCheckpoint(_ error: String?) {
+        pendingCheckpoint = nil
+        storageError = error
+        if error == nil, fileURL == Self.defaultFileURL() { cloudSync.markLocalDataChanged() }
+    }
+
+    func flushVoiceCheckpoint() {
+        guard pendingCheckpoint != nil else { return }
+        checkpointGeneration &+= 1
+        finishCheckpoint(historyStorage.flush())
     }
 
     func resetAfterExport(of original: Data) throws {
@@ -386,7 +423,8 @@ final class CoachRuntime {
         ending: Bool = false,
         now: Date = Date()
     ) {
-        saveIfChanged(freeSessions.syncRealtimeLines(
+        let previous = freeSessions.freePracticeSessions
+        if freeSessions.syncRealtimeLines(
             sessionID: sessionID,
             lines: lines,
             addedCallSeconds: addedCallSeconds,
@@ -394,7 +432,9 @@ final class CoachRuntime {
             tapToTalk: tapToTalk,
             ending: ending,
             now: now
-        ))
+        ) {
+            try? persist(snapshotState, editedSession: (previous, sessionID))
+        }
     }
 
     func ensureOpeningGreetingForFreeSession(sessionID: UUID, greeting: String, now: Date = Date()) {
@@ -460,6 +500,40 @@ final class CoachRuntime {
     }
 
     // MARK: - Cross-Provider Language-Scoped SRS Review Pool
+
+    /// Import only the reviewed sentence. A new roleplay targets this card even if older cards are due.
+    /// Commit both records at once so a storage failure cannot leave a phantom lesson or reset a rating.
+    @discardableResult
+    func practiceEnglishMaterial(_ sentence: String, scene: String? = nil, now: Date = .now) throws -> CoachPracticeSession? {
+        let text = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.count <= Self.materialLimit else { throw CocoaError(.coderInvalidValue) }
+        var state = snapshotState
+        let cards = CoachReviewCardStore()
+        cards.install(from: state)
+        let card = CoachReviewCard(expression: text, quote: "", note: "", updatedAt: now)
+        cards.upsert(card, scheduleImmediately: true, now: now)
+        state.reviewCards = cards.reviewCards
+        state.removedReviewCards = cards.removedReviewCards
+        var session: CoachPracticeSession?
+        if let scene {
+            let cleanScene = scene.trimmingCharacters(in: .whitespacesAndNewlines)
+            let practice = PracticeProfile(language: "en", level: profile.level, scene: cleanScene)
+            guard !cleanScene.isEmpty, cleanScene == practice.trimmedScene,
+                  let target = cards.reviewCards.first(where: { $0.dedupeKey == card.dedupeKey }) else {
+                throw CocoaError(.coderInvalidValue)
+            }
+            let sessions = CoachFreeSessionStore()
+            sessions.install(from: state)
+            session = sessions.createSession(profile: practice, mode: .turnBased, dueCards: [target],
+                initialTutorGreeting: CoachTutorPrompts.defaultOpeningGreeting(for: practice), now: now)
+            state.freePracticeSessions = sessions.freePracticeSessions
+        }
+        try commit(state)
+        return session
+    }
+
+    // Realtime practice accepts the first 200 characters of each target expression.
+    static let materialLimit = 200
 
     func dueReviewCards(forLanguage language: String? = nil, limit: Int = 2, now: Date = .now) -> [CoachReviewCard] {
         reviewCardsStore.dueCards(forLanguage: language, limit: limit, now: now)

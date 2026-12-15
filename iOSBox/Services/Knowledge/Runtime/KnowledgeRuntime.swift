@@ -132,6 +132,7 @@ actor KnowledgeRuntime {
         chapterLimits: [UUID: Int] = [:],
         semantic: Bool = false,
         embeddingTarget: ResolvedEmbeddingTarget? = nil,
+        requireAllVolumes: Bool = false,
         reloadMissing: @Sendable ([UUID]) async -> [KnowledgeDocumentSnapshot]
     ) async throws -> KnowledgeEvidence {
         let firstPass = try await retrieveCheckingCache(
@@ -140,12 +141,16 @@ actor KnowledgeRuntime {
             maxPassages: maxPassages,
             chapterLimits: chapterLimits,
             semantic: semantic,
-            embeddingTarget: embeddingTarget
+            embeddingTarget: embeddingTarget,
+            requireAllVolumes: requireAllVolumes
         )
         guard !firstPass.missingVolumeIDs.isEmpty else {
             return firstPass.evidence
         }
         let reloadedList = await reloadMissing(firstPass.missingVolumeIDs)
+        if requireAllVolumes && Set(reloadedList.map(\.id)) != Set(firstPass.missingVolumeIDs) {
+            throw BookImportError.unavailable
+        }
         guard !reloadedList.isEmpty else {
             return firstPass.evidence
         }
@@ -154,14 +159,17 @@ actor KnowledgeRuntime {
         let mergedSnapshots = initialSnapshots.map { doc in
             missedSet.contains(doc.id) ? (reloadedByID[doc.id] ?? doc) : doc
         }
-        return try await retrieve(
+        let retry = try await retrieveCheckingCache(
             from: mergedSnapshots,
             query: query,
             maxPassages: maxPassages,
             chapterLimits: chapterLimits,
             semantic: semantic,
-            embeddingTarget: embeddingTarget
+            embeddingTarget: embeddingTarget,
+            requireAllVolumes: requireAllVolumes
         )
+        if requireAllVolumes && !retry.missingVolumeIDs.isEmpty { throw BookImportError.unavailable }
+        return retry.evidence
     }
 
     /// Returns both the retrieved evidence and any volume IDs whose chunks were evicted between
@@ -172,7 +180,8 @@ actor KnowledgeRuntime {
         maxPassages: Int = 5,
         chapterLimits: [UUID: Int] = [:],
         semantic: Bool = false,
-        embeddingTarget: ResolvedEmbeddingTarget? = nil
+        embeddingTarget: ResolvedEmbeddingTarget? = nil,
+        requireAllVolumes: Bool = false
     ) async throws -> (evidence: KnowledgeEvidence, missingVolumeIDs: [UUID]) {
         try Task.checkCancellation()
         let cleanQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -181,7 +190,7 @@ actor KnowledgeRuntime {
         }
 
         // 1. Hydrate/chunk all requested volumes and persist into SQLite FTS5.
-        let hydrated = try await resolveChunks(for: documents, chapterLimits: chapterLimits)
+        let hydrated = try await resolveChunks(for: documents, chapterLimits: chapterLimits, requireAllVolumes: requireAllVolumes)
         guard !hydrated.allChunks.isEmpty else {
             return (KnowledgeEvidence(query: cleanQuery, passages: []), hydrated.missingIDs)
         }
@@ -211,11 +220,21 @@ actor KnowledgeRuntime {
         // 3. Channel A: Persisted SQLite FTS5 BM25 lexical retrieval (strict AND + relaxed OR fallback).
         let lexicalIDs = await fetchLexicalCandidateIDs(
             activeVolumeIDs: hydrated.activeVolumeIDs,
+            allChunks: allChunks,
             searchText: searchText,
             chapterLimits: chapterLimits,
             maxPassages: maxPassages
         )
-        let chunkByID = Dictionary(allChunks.map { ($0.chunkID, $0) }, uniquingKeysWith: { first, _ in first })
+        // Only lexical hits can receive a positive score without a semantic channel.
+        // Keep their manuscript order for the ranker's tie breaking.
+        let candidates: [KnowledgeChunk]
+        if semantic {
+            candidates = allChunks
+        } else {
+            let hitIDs = Set(lexicalIDs)
+            candidates = hitIDs.isEmpty ? [] : allChunks.filter { hitIDs.contains($0.chunkID) }
+        }
+        let chunkByID = Dictionary(candidates.lazy.map { ($0.chunkID, $0) }, uniquingKeysWith: { first, _ in first })
         var scoresByID = KnowledgeRanker.scoreLexical(
             lexicalIDs: lexicalIDs,
             chunkByID: chunkByID,
@@ -244,7 +263,7 @@ actor KnowledgeRuntime {
         }
 
         let chosen = KnowledgeRanker.selectDiversePassages(
-            chunks: allChunks,
+            chunks: candidates,
             scoresByID: scoresByID,
             maxPassages: maxPassages,
             docBonus: 0.0045,
@@ -277,6 +296,11 @@ actor KnowledgeRuntime {
 
     // MARK: - Internal Hydration & Lexical Helpers
 
+    struct DocumentReadFailure: Error {
+        let title: String
+        let reason: String
+    }
+
     private struct ResolvedChunks {
         var allChunks: [KnowledgeChunk] = []
         var missingIDs: [UUID] = []
@@ -285,7 +309,8 @@ actor KnowledgeRuntime {
 
     private func resolveChunks(
         for documents: [KnowledgeDocumentSnapshot],
-        chapterLimits: [UUID: Int]
+        chapterLimits: [UUID: Int],
+        requireAllVolumes: Bool
     ) async throws -> ResolvedChunks {
         var resolved = ResolvedChunks()
         var seenDocIDs = Set<UUID>()
@@ -295,30 +320,35 @@ actor KnowledgeRuntime {
             let chunks: [KnowledgeChunk]
             let startEpoch = cache.captureEpoch(for: doc.id)
 
-            if let cached = cache.chunks(for: doc.id) {
-                chunks = cached
-            } else if doc.manuscript == nil, doc.manifest == nil {
-                if let manifest = cache.manifest(for: doc.id),
-                   cache.isVolumeEpochCurrent(startEpoch, for: doc.id),
-                   let storedMeta = try? await storage.fetchRAGChunkMetadata(volumeIDs: [doc.id]),
-                   !storedMeta.isEmpty {
-                    let loadedChapters = try BookReadingPage.chapters(from: manifest, through: nil, in: casStore)
-                    let restored = KnowledgeChunker.restoreChunks(from: storedMeta, chapters: loadedChapters)
-                    if !restored.isEmpty {
-                        cache.store(restored, for: doc.id, ifCurrent: startEpoch)
-                        chunks = restored
+            do {
+                if requireAllVolumes, doc.manifest?.isEmpty == true { throw BookImportError.invalidBook }
+                if let cached = cache.chunks(for: doc.id) {
+                    chunks = cached
+                } else if doc.manuscript == nil, doc.manifest == nil {
+                    if let manifest = cache.manifest(for: doc.id),
+                       cache.isVolumeEpochCurrent(startEpoch, for: doc.id),
+                       let storedMeta = try? await storage.fetchRAGChunkMetadata(volumeIDs: [doc.id]),
+                       !storedMeta.isEmpty {
+                        let restored = try restoreIndexedChunks(storedMeta, manifest: manifest)
+                        if !restored.isEmpty {
+                            cache.store(restored, for: doc.id, ifCurrent: startEpoch)
+                            chunks = restored
+                        } else {
+                            resolved.missingIDs.append(doc.id)
+                            continue
+                        }
                     } else {
                         resolved.missingIDs.append(doc.id)
                         continue
                     }
                 } else {
-                    resolved.missingIDs.append(doc.id)
-                    continue
+                    let built = try await ensurePersistedChunks(for: doc, epoch: startEpoch)
+                    cache.store(built, for: doc.id, ifCurrent: startEpoch)
+                    chunks = built
                 }
-            } else {
-                let built = try await ensurePersistedChunks(for: doc)
-                cache.store(built, for: doc.id, ifCurrent: startEpoch)
-                chunks = built
+            } catch {
+                guard requireAllVolumes, !Task.isCancelled else { throw error }
+                throw DocumentReadFailure(title: doc.title, reason: error.localizedDescription)
             }
 
             resolved.activeVolumeIDs.append(doc.id)
@@ -334,62 +364,115 @@ actor KnowledgeRuntime {
 
     private func fetchLexicalCandidateIDs(
         activeVolumeIDs: [UUID],
+        allChunks: [KnowledgeChunk],
         searchText: String,
         chapterLimits: [UUID: Int],
         maxPassages: Int
     ) async -> [String] {
-        let strictLexical = (try? await storage.searchRAGLexical(
-            volumeIDs: activeVolumeIDs,
-            query: searchText,
-            chapterLimits: chapterLimits,
-            useOR: false,
-            limit: 60
-        )) ?? []
-
-        var lexicalIDs = strictLexical.map(\.chunkID)
-        var seenLexical = Set(lexicalIDs)
-
-        if lexicalIDs.count < 15 || lexicalIDs.count / 3 < maxPassages {
-            let relaxedLexical = (try? await storage.searchRAGLexical(
+        do {
+            let strictLexical = try await storage.searchRAGLexical(
                 volumeIDs: activeVolumeIDs,
                 query: searchText,
                 chapterLimits: chapterLimits,
-                useOR: true,
+                useOR: false,
                 limit: 60
-            )) ?? []
-            for item in relaxedLexical where seenLexical.insert(item.chunkID).inserted {
-                lexicalIDs.append(item.chunkID)
+            )
+            var lexicalIDs = strictLexical.map(\.chunkID)
+            var seenLexical = Set(lexicalIDs)
+
+            if lexicalIDs.count < 15 || lexicalIDs.count / 3 < maxPassages {
+                let relaxedLexical = try await storage.searchRAGLexical(
+                    volumeIDs: activeVolumeIDs,
+                    query: searchText,
+                    chapterLimits: chapterLimits,
+                    useOR: true,
+                    limit: 60
+                )
+                for item in relaxedLexical where seenLexical.insert(item.chunkID).inserted {
+                    lexicalIDs.append(item.chunkID)
+                }
             }
+            return lexicalIDs
+        } catch {
+            FugueLog.persistence.error("RAG SQLite lexical query failed; falling back to in-memory lexical matching (code \((error as NSError).code))")
+            return Self.inMemoryLexicalCandidateIDs(allChunks: allChunks, searchText: searchText, limit: 60)
         }
-        return lexicalIDs
     }
 
-    private func loadChapters(for doc: KnowledgeDocumentSnapshot) throws -> [BookChapter] {
+    private static func inMemoryLexicalCandidateIDs(
+        allChunks: [KnowledgeChunk],
+        searchText: String,
+        limit: Int
+    ) -> [String] {
+        let terms = Array(PersonaMaterials.terms(in: searchText).prefix(24))
+        guard !terms.isEmpty else { return [] }
+        var strict: [(chunkID: String, score: Int, order: Int)] = []
+        var relaxed: [(chunkID: String, score: Int, order: Int)] = []
+        for (order, chunk) in allChunks.enumerated() {
+            let body = chunk.text
+            let heading = chunk.sectionTitle
+            var matched = 0
+            var score = 0
+            for term in terms {
+                let inBody = body.localizedStandardContains(term)
+                let inHeading = heading.localizedStandardContains(term)
+                if inBody || inHeading {
+                    matched += 1
+                    score += (inBody ? 2 : 0) + (inHeading ? 1 : 0)
+                }
+            }
+            guard matched > 0 else { continue }
+            if matched == terms.count {
+                strict.append((chunk.chunkID, score, order))
+            } else {
+                relaxed.append((chunk.chunkID, score, order))
+            }
+        }
+        strict.sort { $0.score == $1.score ? $0.order < $1.order : $0.score > $1.score }
+        relaxed.sort { $0.score == $1.score ? $0.order < $1.order : $0.score > $1.score }
+        return Array((strict + relaxed).prefix(limit).map(\.chunkID))
+    }
+
+    private func loadChapters(for doc: KnowledgeDocumentSnapshot, epoch: KnowledgeChunkCache.EpochToken) throws -> [BookChapter] {
         if let manifest = doc.manifest, !manifest.isEmpty {
             let chapters = try BookReadingPage.chapters(from: manifest, through: nil, in: casStore)
-            cache.setManifest(manifest, for: doc.id)
+            cache.setManifest(manifest, for: doc.id, ifCurrent: epoch)
             return chapters
         }
         if let manuscript = doc.manuscript, !manuscript.isEmpty {
             let decoded = (try? JSONDecoder().decode([BookChapter].self, from: manuscript)) ?? []
             if !decoded.isEmpty, let manifest = try? BookChapterCASHelper.shardChapters(decoded, into: casStore) {
-                cache.setManifest(manifest, for: doc.id)
+                cache.setManifest(manifest, for: doc.id, ifCurrent: epoch)
             }
             return decoded
         }
         return []
     }
 
-    private func ensurePersistedChunks(for doc: KnowledgeDocumentSnapshot) async throws -> [KnowledgeChunk] {
-        let contentHash = KnowledgeChunker.contentHash(for: doc)
-        let chapters = try loadChapters(for: doc)
-        if (try? await storage.isRAGVolumeUpToDate(volumeID: doc.id, contentHash: contentHash)) == true {
-            let stored = (try? await storage.fetchRAGChunkMetadata(volumeIDs: [doc.id])) ?? []
-            if !stored.isEmpty {
-                return KnowledgeChunker.restoreChunks(from: stored, chapters: chapters)
+    private func restoreIndexedChunks(_ metadata: [RAGLexicalCandidate], manifest: [BookChapterMeta]) throws -> [KnowledgeChunk] {
+        guard !manifest.isEmpty else { throw BookImportError.invalidBook }
+        return try KnowledgeChunker.restoreChunks(from: metadata, chapterCount: manifest.count) { index in
+            guard let text = casStore.loadText(forDigest: manifest[index].blobDigest) else {
+                throw BookImportError.invalidBook
             }
+            return text
+        }
+    }
+
+    private func ensurePersistedChunks(for doc: KnowledgeDocumentSnapshot, epoch: KnowledgeChunkCache.EpochToken) async throws -> [KnowledgeChunk] {
+        let contentHash = KnowledgeChunker.contentHash(for: doc)
+        if (try? await storage.isRAGVolumeUpToDate(volumeID: doc.id, contentHash: contentHash)) == true,
+           let stored = try? await storage.fetchRAGChunkMetadata(volumeIDs: [doc.id]), !stored.isEmpty {
+            if let manifest = doc.manifest, !manifest.isEmpty {
+                let chunks = try restoreIndexedChunks(stored, manifest: manifest)
+                cache.setManifest(manifest, for: doc.id, ifCurrent: epoch)
+                return chunks
+            }
+            let chapters = try loadChapters(for: doc, epoch: epoch)
+            return KnowledgeChunker.restoreChunks(from: stored, chapterCount: chapters.count) { chapters[$0].text }
         }
 
+        let chapters = try loadChapters(for: doc, epoch: epoch)
         let built = KnowledgeChunker.buildChunks(volumeID: doc.id, documentTitle: doc.title, chapters: chapters)
         let toStore = KnowledgeChunker.toStoredChunks(built)
         try? await storage.storeRAGVolume(

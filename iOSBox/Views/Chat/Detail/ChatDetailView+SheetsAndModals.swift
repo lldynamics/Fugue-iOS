@@ -57,36 +57,23 @@ extension ChatDetailView {
         case .options:
             ComposerOptionsSheet(
                 conversation: conversation,
-                options: $requestOptions,
+                options: $draft.requestOptions,
                 targets: availableTargets,
                 onOpenSettings: { presentSheet(.settings) }
             )
             .presentationDetents([.large])
 
         case .inspector:
-            ChatContextInspectorSheet(
-                conversation: conversation,
-                providers: providers,
-                omitKnowledgeOnce: $requestOptions.omitKnowledge,
-                onOpenModelPicker: {
-                    beginModelSetup()
-                },
-                onOpenKnowledgePicker: {
-                    presentSheet(.knowledge)
-                },
-                onOpenFullSettings: {
-                    presentSheet(.settings)
-                },
-                onOpenCitation: { citation in
-                    openCitation(citation)
-                }
-            )
-            .presentationDetents(adaptiveSheetDetents)
+            contextInspector(modal: true)
+                .presentationDetents(adaptiveSheetDetents)
 
         case .model:
             ModelPickerSheet(
                 directory: modelDirectory,
-                conversation: conversation, draftText: draft.text, draftAttachments: draft.attachments
+                conversation: conversation,
+                draft: ChatDraft(text: draft.text, attachments: draft.attachments, quotedText: draft.quotedText,
+                                 quoteOrigin: draft.quoteOrigin, quotedMaterials: draft.quotedMaterials),
+                requestOptions: requestOptions
             ) { target in
                 try useModel(target, exitGroup: true)
             }
@@ -148,9 +135,18 @@ extension ChatDetailView {
         case .questionDirectory:
             QuestionDirectorySheet(conversation: conversation) { messageID in pendingScrollMessageID = messageID }
 
+        case .stageSummary(let markedID, let selection):
+            ConversationStageSheet(conversation: conversation, markedID: markedID, selection: selection, onJump: { id in
+                dismissActiveSheet { pendingScrollMessageID = id }
+            }, onOpen: { draft in
+                dismissActiveSheet { openBookConversation(draft) }
+            })
+            .id(conversation.id)
+            .presentationSizing(.page)
+
         case .search:
             ConversationSearchSheet(
-                conversation: conversation, messages: activeMessages,
+                conversation: conversation, timeline: timelineSnapshot,
                 anchor: isPinnedToBottom ? nil : timelineReadingPosition.messageID
             ) { messageID in
                 pendingScrollMessageID = messageID

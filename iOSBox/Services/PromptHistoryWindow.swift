@@ -13,10 +13,10 @@ enum PromptHistoryWindow {
     }
 
     static func messages(_ eligible: [ChatMessage], limit: Int, conversation: Conversation? = nil,
-                         dividerID: UUID? = nil) -> ArraySlice<ChatMessage> {
+                         dividerID: UUID? = nil, draftCost: Int? = nil, allowRollingBatch: Bool = true) -> ArraySlice<ChatMessage> {
         let preferences = AppPreferences.shared
         var start = limit > 0 ? max(0, eligible.count - limit) : 0
-        if start > 0, preferences.autoRollingSummaryEnabled, preferences.batchRollingSummaries,
+        if allowRollingBatch, start > 0, preferences.autoRollingSummaryEnabled, preferences.batchRollingSummaries,
            let conversation, !conversation.isGroupMode {
             let dropped = Array(eligible[..<start])
             let summary = RollingContextSummaryStore.shared.summary(for: conversation.id)
@@ -33,8 +33,12 @@ enum PromptHistoryWindow {
         guard remaining > 0, !window.isEmpty else { return window }
         let anchorIndex = window.lastIndex(where: { $0.role == .user }) ?? window.index(before: window.endIndex)
         let api = conversation?.primaryTarget?.protocolType ?? .openAICompatible
-        for message in window[anchorIndex...] {
-            remaining -= estimatedMessageTokens(message, api: api)
+        for index in window[anchorIndex...].indices {
+            if index == anchorIndex, let draftCost {
+                remaining -= draftCost
+            } else {
+                remaining -= estimatedMessageTokens(window[index], api: api)
+            }
         }
         var first = anchorIndex
         guard remaining > 0 else { return window[first...] }

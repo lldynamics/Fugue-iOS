@@ -98,12 +98,14 @@ final class WorkspaceUpgradeTests: XCTestCase {
         defaults.set(true, forKey: "com.iosbox.hasSeededPresets.v1")
         fresh.moduleGroupChatEnabled = true
         let next = AppPreferences(defaults: defaults)
-        XCTAssertTrue(next.showsGroupChat)
+        XCTAssertTrue(next.moduleGroupChatEnabled)
+        XCTAssertFalse(next.showsGroupChat)
         XCTAssertFalse(next.showsEnglishCoach)
         defaults.removePersistentDomain(forName: domain)
         defaults.set(true, forKey: "com.iosbox.hasSeededPresets.v1")
         let upgraded = AppPreferences(defaults: defaults)
-        XCTAssertTrue(upgraded.showsGroupChat)
+        XCTAssertTrue(upgraded.moduleGroupChatEnabled)
+        XCTAssertFalse(upgraded.showsGroupChat)
         XCTAssertTrue(upgraded.showsEnglishCoach)
     }
 }

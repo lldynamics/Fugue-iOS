@@ -47,16 +47,8 @@ private struct PadBookshelfContent: View {
     @State private var bookshelfWidth: CGFloat = 0
     @State private var filterOption: PadBookshelfFilterOption = .all
     @State private var searchText = ""
-    @State private var pickingBookFile = false
-    @State private var importingBook = false
     @State private var isDropTargeted = false
-    @State private var startingLibraryDiscussion = false
-    @State private var showingReadingNotes = false
-    @State private var showBookFriends = false
-    @State private var preselectedBookID: UUID?
-    @State private var bookToRemove: BookVolume?
-    @State private var bookError: String?
-    @State private var createdLibraryChatID: UUID?
+    @State private var shelf = BookshelfPresentation()
     @State private var preferences = AppPreferences.shared
     @State private var ocrQueue = BackgroundPDFOCRQueue.shared
 
@@ -117,10 +109,10 @@ private struct PadBookshelfContent: View {
             onOpenDetachedReader: { book, chapter in openDetachedReaderWindow(for: book, savedChapter: chapter) },
             onNewDiscussion: { startKnowledgeChat(with: $0, newDiscussion: true) },
             onCreateBookFriend: { book in
-                preselectedBookID = book.id
-                showBookFriends = true
+                shelf.preselectedBookID = book.id
+                shelf.showBookFriends = true
             },
-            onRemoveBook: { bookToRemove = $0 }
+            onRemoveBook: { shelf.bookToRemove = $0 }
         )
     }
 
@@ -139,7 +131,7 @@ private struct PadBookshelfContent: View {
                 BookshelfOCRJobsSection(queue: ocrQueue, theme: theme)
 
                 if books.isEmpty {
-                    PadBookshelfEmptyState { pickingBookFile = true }
+                    PadBookshelfEmptyState { shelf.pickingBookFile = true }
                 } else {
                     VStack(alignment: .leading, spacing: DS.Spacing.md) {
                         PadBookshelfControlBar(
@@ -233,49 +225,33 @@ private struct PadBookshelfContent: View {
                     .accessibilityIdentifier("bookshelf.semanticSearch")
 
                     Button {
-                        startingLibraryDiscussion = true
+                        shelf.startingLibraryDiscussion = true
                     } label: {
                         bookshelfToolbarLabel("用一组资料新建对话", symbol: "books.vertical")
                     }
                 }
 
                 Button {
-                    showingReadingNotes = true
+                    shelf.showingReadingNotes = true
                 } label: {
                     bookshelfToolbarLabel("阅读笔记", symbol: "book.pages")
                 }
 
                 Button {
-                    pickingBookFile = true
+                    shelf.pickingBookFile = true
                 } label: {
-                    if importingBook {
+                    if shelf.importingBook {
                         ProgressView().controlSize(.small)
                     } else {
                         bookshelfToolbarLabel("从文件导入书籍", symbol: "plus")
                     }
                 }
-                .disabled(importingBook)
+                .disabled(shelf.importingBook)
             }
         }
-        .bookshelfSharedModals(
-            showingReadingNotes: $showingReadingNotes,
-            startingLibraryDiscussion: $startingLibraryDiscussion,
-            pickingBookFile: $pickingBookFile,
-            bookToRemove: $bookToRemove,
-            bookError: $bookError,
-            providers: providers,
-            preferences: preferences,
-            modelContext: modelContext,
-            onCreatedChat: { createdLibraryChatID = $0.id },
-            onDismissCreatedChat: routeCreatedLibraryChatIfNeeded,
-            onImportBookURL: importBookToShelf
-        )
-        .sheet(isPresented: $showBookFriends, onDismiss: routeCreatedLibraryChatIfNeeded) {
-            BookFriendSetupSheet(initialBookID: preselectedBookID) { chat in
-                createdLibraryChatID = chat.id
-                showBookFriends = false
-            }
-        }
+        .modifier(BookshelfSharedModalsModifier(shelf: shelf, providers: providers) { chat in
+            openConversationInCurrentWindow(chat.id)
+        })
     }
 
     private func openConversationInCurrentWindow(_ id: UUID, openOriginal: Bool = false) {
@@ -301,47 +277,17 @@ private struct PadBookshelfContent: View {
         )
     }
 
-    private func routeCreatedLibraryChatIfNeeded() {
-        guard let id = createdLibraryChatID else { return }
-        createdLibraryChatID = nil
-        openConversationInCurrentWindow(id)
-    }
-
     private func startKnowledgeChat(with book: BookVolume, newDiscussion: Bool = false) {
-        do {
-            let chat = try BookshelfReadingMetrics.startKnowledgeChat(
-                with: book,
-                newDiscussion: newDiscussion,
-                providers: providers,
-                preferences: preferences,
-                in: modelContext
-            )
-            openConversationInCurrentWindow(chat.id, openOriginal: !newDiscussion)
-        } catch {
-            bookError = error.localizedDescription
-        }
-    }
-
-    private func importBookToShelf(_ url: URL) {
-        guard !importingBook else { return }
-        importingBook = true
-        Task { @MainActor in
-            defer { importingBook = false }
-            do {
-                preselectedBookID = try await BookImporter.importToShelf(url, in: modelContext).id
-            } catch {
-                bookError = error.localizedDescription
-            }
-        }
+        shelf.start(book, newDiscussion: newDiscussion, providers: providers, in: modelContext, navigation: workspaceNavigation)
     }
 
     private func importDroppedBooks(_ providers: [NSItemProvider]) -> Bool {
-        guard !importingBook, !providers.isEmpty else { return false }
+        guard !shelf.importingBook, !providers.isEmpty else { return false }
         guard providers.count <= BookImporter.maximumDroppedBooks else {
-            bookError = String(localized: "请分批拖入图书，每批最多 \(BookImporter.maximumDroppedBooks) 本。")
+            shelf.bookError = String(localized: "请分批拖入图书，每批最多 \(BookImporter.maximumDroppedBooks) 本。")
             return true
         }
-        importingBook = true
+        shelf.importingBook = true
         let (files, continuation) = AsyncStream<(String?, Result<URL, any Error>)>.makeStream()
         let pending = DispatchGroup()
         let budget = BookImporter.DropBudget()
@@ -356,14 +302,14 @@ private struct PadBookshelfContent: View {
         pending.notify(queue: .main) { continuation.finish() }
 
         Task { @MainActor in
-            defer { importingBook = false }
+            defer { shelf.importingBook = false }
             var failures = [String]()
             for await (name, result) in files {
                 switch result {
                 case .success(let url):
                     defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
                     do {
-                        preselectedBookID = try await BookImporter.importToShelf(url, in: modelContext).id
+                        shelf.preselectedBookID = try await BookImporter.importToShelf(url, in: modelContext).id
                     } catch {
                         failures.append("\(url.lastPathComponent)\n\(error.localizedDescription)")
                     }
@@ -371,7 +317,7 @@ private struct PadBookshelfContent: View {
                     failures.append([name, error.localizedDescription].compactMap { $0 }.joined(separator: "\n"))
                 }
             }
-            if !failures.isEmpty { bookError = failures.joined(separator: "\n\n") }
+            if !failures.isEmpty { shelf.bookError = failures.joined(separator: "\n\n") }
         }
         return true
     }

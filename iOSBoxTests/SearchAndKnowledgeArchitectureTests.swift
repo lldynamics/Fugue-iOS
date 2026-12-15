@@ -180,6 +180,64 @@ struct SearchAndKnowledgeArchitectureTests {
         #expect(result.passages.first?.excerpt == "beta")
     }
 
+    @Test("Chapter validation and warm queries return the same indexed passages")
+    func coldAndWarmChapterRetrieval() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cas = CASBlobStore(rootDirectory: directory)
+        let runtime = KnowledgeRuntime(casStore: cas)
+        let chapters = (0..<100).map { index in
+            BookChapter(title: "Chapter \(index)", text: "\(index) " + String(repeating: "alpha nebula ", count: 80))
+        }
+        let manifest = try BookChapterCASHelper.shardChapters(chapters, into: cas)
+        let doc = KnowledgeDocumentSnapshot(id: UUID(), title: "Benchmark", manuscript: nil, manifest: manifest)
+        _ = try await runtime.retrieve(from: [doc], query: "nebula")
+        await runtime.evictAllCachedChunks()
+        let start = ContinuousClock.now
+        let cold = try await runtime.retrieve(from: [doc], query: "nebula")
+        let indexed = start.duration(to: .now)
+        let warmStart = ContinuousClock.now
+        let warm = try await runtime.retrieve(from: [doc], query: "nebula")
+        let cached = warmStart.duration(to: .now)
+        #expect(cold == warm)
+        #expect(!warm.passages.isEmpty)
+        print("Knowledge 100 chapters indexedWithValidation=\(indexed) cached=\(cached)")
+        await runtime.invalidate(volumeID: doc.id)
+    }
+
+    @Test("Indexed lexical evidence keeps its source order and validates unreadable nonmatching chapters")
+    func indexedLexicalRestore() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cas = CASBlobStore(rootDirectory: dir)
+        let runtime = KnowledgeRuntime(casStore: cas)
+        let ids = [UUID(), UUID()]
+        let snapshots = try ids.map { id in
+            let chapters = [
+                BookChapter(title: "A", text: "🚀 alpha nebula — e\u{301}"),
+                BookChapter(title: "B", text: "alpha nebula"),
+                BookChapter(title: "C", text: "unused")
+            ]
+            let manifest = try BookChapterCASHelper.shardChapters(chapters, into: cas)
+            return KnowledgeDocumentSnapshot(id: id, title: "Book", manuscript: nil, manifest: manifest)
+        }
+        let limits = [ids[0]: 0]
+        let initial = try await runtime.retrieve(from: snapshots, query: "alpha nebula", chapterLimits: limits)
+        #expect(initial.passages.count == 3)
+        await runtime.evictAllCachedChunks()
+        let restored = try await runtime.retrieve(from: snapshots, query: "alpha nebula", chapterLimits: limits)
+        #expect(initial == restored)
+
+        await runtime.evictAllCachedChunks()
+        // The last chapter is neither a candidate nor within the first book's reading range.
+        let invalid = try #require(snapshots[0].manifest?.last)
+        try Data([0xff]).write(to: cas.fileURL(forDigest: invalid.blobDigest))
+        await #expect(throws: BookImportError.self) {
+            _ = try await runtime.retrieve(from: snapshots, query: "alpha nebula", chapterLimits: limits)
+        }
+        #expect(!runtime.isCached(ids[0]))
+    }
+
     @Test("KnowledgeRuntime.retrieveWithCacheRetry recovers cleanly from mid-flight eviction and AppEnvironment wires SearchRuntime")
     func retrieveWithCacheRetryAndAppEnvironmentWiring() async throws {
         let dir = FileManager.default.temporaryDirectory
@@ -218,5 +276,28 @@ struct SearchAndKnowledgeArchitectureTests {
         }
         #expect(reloadCalls.withLock { $0 } == 1)
         #expect(evidence.passages.first?.excerpt.contains("12 秒") == true)
+    }
+
+    @Test("KnowledgeRuntime falls back to in-memory lexical matching when SQLite RAG search fails")
+    func knowledgeRuntimeFallsBackToInMemoryLexicalOnSQLiteError() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("knowledge-sqlite-fallback-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let cas = CASBlobStore(rootDirectory: dir.appendingPathComponent("cas"))
+        // Point SQLiteSearchDatabase at an existing directory so SQLite cannot open the database file.
+        let blockedDB = dir.appendingPathComponent("blocked-db", isDirectory: true)
+        try FileManager.default.createDirectory(at: blockedDB, withIntermediateDirectories: true)
+        let brokenIndex = SearchIndexRuntime(databaseURL: blockedDB)
+        let knowledgeRuntime = KnowledgeRuntime(storage: brokenIndex, casStore: cas)
+
+        let bookID = UUID()
+        let chapters = [BookChapter(title: "容灾设计", text: "本地向量库不可用时自动降级到内存词法检索，保证引用不中断。")]
+        let manifest = try BookChapterCASHelper.shardChapters(chapters, into: cas)
+        let doc = KnowledgeDocumentSnapshot(id: bookID, title: "架构手册", manuscript: nil, manifest: manifest)
+
+        let evidence = try await knowledgeRuntime.retrieve(from: [doc], query: "内存词法检索", semantic: false)
+        #expect(evidence.passages.first?.excerpt.contains("内存词法检索") == true)
     }
 }

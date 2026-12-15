@@ -6,6 +6,12 @@ enum TokenEstimator {
     struct Estimate {
         let inputTokens: Int
         let cost: InputCost?
+        var history = 0
+        var memory = 0
+        var question = 0
+        var references = 0
+        var attachments = 0
+        var instructions: Int { max(0, inputTokens - history - memory - question - references - attachments) }
         var estimatedCostText: String? { cost.map { RequestLedger.costText($0.amount, currency: $0.currency) } }
     }
 
@@ -20,7 +26,10 @@ enum TokenEstimator {
         let hasMedia: Bool
         let hasBody: Bool
         let api: APIProtocolType
+        @MainActor var retryReplyID: UUID?
+        @MainActor var draftCost: Int?
         @MainActor var tokens = 0
+        @MainActor var selection: TurnHistorySelection?
         let validity = ObservedCacheValidity()
 
         init(hasMedia: Bool, hasBody: Bool, api: APIProtocolType) {
@@ -30,7 +39,14 @@ enum TokenEstimator {
         }
     }
 
-    @MainActor private static let histories = NSMapTable<Conversation, HistoryEstimate>(
+    // The composer, context preview and model picker can observe different estimates
+    // for the same chat at once. Evicting one while rendering another would notify
+    // the first view again via ObservedCacheValidity.deinit.
+    @MainActor private final class HistoryVariants {
+        var recent: [HistoryEstimate] = []
+    }
+
+    @MainActor private static let histories = NSMapTable<Conversation, HistoryVariants>(
         keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory
     )
 
@@ -56,11 +72,28 @@ enum TokenEstimator {
     }
 
     @MainActor
-    private static func historyTokens(in conversation: Conversation, hasMedia: Bool, hasBody: Bool, api: APIProtocolType) -> Int {
-        if let cached = histories.object(forKey: conversation), cached.hasMedia == hasMedia,
-           cached.hasBody == hasBody, cached.api == api, cached.validity.isValid { return cached.tokens }
+    private static func historyTokens(in conversation: Conversation, hasMedia: Bool, hasBody: Bool, api: APIProtocolType, selection: TurnHistorySelection?, draftCost: Int?, retryReplyID: UUID?) -> Int {
+        let variants: HistoryVariants
+        if let existing = histories.object(forKey: conversation) {
+            variants = existing
+        } else {
+            variants = HistoryVariants()
+            histories.setObject(variants, forKey: conversation)
+        }
+        if let index = variants.recent.firstIndex(where: {
+            $0.hasMedia == hasMedia && $0.hasBody == hasBody && $0.api == api && $0.selection == selection && $0.draftCost == draftCost && $0.retryReplyID == retryReplyID
+        }) {
+            let cached = variants.recent.remove(at: index)
+            if cached.validity.isValid {
+                variants.recent.append(cached)
+                return cached.tokens
+            }
+        }
 
         let entry = HistoryEstimate(hasMedia: hasMedia, hasBody: hasBody, api: api)
+        entry.selection = selection
+        entry.draftCost = draftCost
+        entry.retryReplyID = retryReplyID
         entry.tokens = entry.validity.tracking {
             // Reserve the draft's position in both the context limit and the media window.
             // Its actual text and attachments can then change without decoding historical blobs.
@@ -68,20 +101,23 @@ enum TokenEstimator {
             let sampleMedia = hasMedia ? [MessageAttachment(kind: .image, fileName: "", mimeType: "image/png",
                                                             dataBase64: "", extractedText: nil, byteSize: 0)] : []
             let draft = ChatMessage(role: .user, content: sampleText, attachments: sampleMedia)
-            let messages = ConversationTree.activeMessages(in: conversation) + [draft]
+            if let selection { draft.assistanceMetadata.historySelection = selection }
+            let messages = TurnRetry.prior(in: conversation, replyID: retryReplyID) + [draft]
             let history: [LLMPromptMessage]
             if conversation.isGroupMode, let member = conversation.activeGroupMembers.first {
                 history = GroupPromptBuilder.buildPromptHistory(messages: messages, for: member,
                                                                          limit: conversation.contextMessageLimit,
-                                                                         loadBinaryPayloads: false)
+                                                                         loadBinaryPayloads: false, draftCost: draftCost)
             } else {
                 history = PromptAssembler.buildPromptHistory(messages: messages, limit: conversation.contextMessageLimit,
-                                                             conversation: conversation, loadBinaryPayloads: false)
+                                                             conversation: conversation, loadBinaryPayloads: false, draftCost: draftCost)
             }
             return history.reduce(0) { $0 + estimateTokens(for: $1.content, attachments: $1.attachments, api: api, role: $1.role) + 4 }
                 - estimateTokens(for: sampleText, attachments: sampleMedia, api: api)
         }
-        histories.setObject(entry, forKey: conversation)
+        // Bound the number of manual message selections retained per live conversation.
+        if variants.recent.count >= 12 { variants.recent.removeFirst() }
+        variants.recent.append(entry)
         _ = entry.validity.isValid // Register the initial SwiftUI render for invalidations too.
         return entry.tokens
     }
@@ -153,12 +189,17 @@ enum TokenEstimator {
         target: ResolvedModelTarget?,
         omitMemory: Bool = false,
         omitKnowledge: Bool = false,
-        selectedMemoryIDs: Set<UUID>? = nil
+        selectedMemoryIDs: Set<UUID>? = nil,
+        quotedMaterials: [ChatMaterial]? = nil,
+        historySelection: TurnHistorySelection? = nil,
+        retryReplyID: UUID? = nil
     ) -> Estimate {
         let effectiveTarget = target ?? (conversation.isGroupMode ? conversation.activeGroupMembers.first?.target : nil)
             ?? conversation.primaryTarget
         let api = effectiveTarget?.protocolType ?? .openAICompatible
-        let renderedSystem = PromptTemplateEngine.renderChatSystemPrompt(conversation.systemPrompt, target: effectiveTarget)
+        let system = conversation.assistanceSettings.studyCheckpoint?.tutoringPrompt(base: conversation.systemPrompt) ?? conversation.systemPrompt
+        let renderedSystem = PromptTemplateEngine.renderChatSystemPrompt(system, target: effectiveTarget)
+        var memoryTokens = 0
         var tokens = estimateTokens(for: renderedSystem)
         if let friend = conversation.activeBookFriend {
             tokens += estimateTokens(for: friend.systemInstruction)
@@ -181,11 +222,11 @@ enum TokenEstimator {
            let friendMem = FriendMemoryStore.shared.promptBlock(for: .bookFriend(bf)) {
             tokens += estimateTokens(for: friendMem.text)
         }
-        if AppPreferences.shared.autoRollingSummaryEnabled,
+        if historySelection == nil, AppPreferences.shared.autoRollingSummaryEnabled,
            conversation.contextMessageLimit > 0,
            !conversation.isGroupMode,
            let summary = RollingContextSummaryStore.shared.summary(for: conversation.id) {
-            let active = ConversationTree.activeMessages(in: conversation)
+            let active = TurnRetry.prior(in: conversation, replyID: retryReplyID)
             let dividerID = active.last(where: { $0.assistanceMetadata.isContextDivider })?.id
             let dropped = RollingContextSummaryStore.droppedMessages(
                 from: PromptAssembler.eligiblePromptContext(active),
@@ -200,7 +241,8 @@ enum TokenEstimator {
            let ctx = conversation.modelContext,
            let mem = try? PersonalMemory.prompt(in: ctx, allowedIDs: allowedIDs, topic: draftText),
            mem.count > 0 {
-            tokens += estimateTokens(for: mem.text)
+            memoryTokens = estimateTokens(for: mem.text)
+            tokens += memoryTokens
         }
         if !conversation.isGroupMode && conversation.assistanceSettings.enableAgentTools {
             let hasTavilyKey = hasTavilySearchKey()
@@ -211,13 +253,26 @@ enum TokenEstimator {
         }
         let quote = quotedText?.trimmingCharacters(in: .whitespacesAndNewlines)
         let body = PromptAssembler.promptContent(draftText.trimmingCharacters(in: .whitespacesAndNewlines),
-                                            quotedExcerpt: quote.map { String($0.prefix(1200)) },
+                                            quotedExcerpt: quote.map { ChatMaterial.excerpt($0, items: quotedMaterials) },
                                             separator: conversation.isGroupMode ? "\n" : "\n\n")
-        tokens += historyTokens(in: conversation, hasMedia: attachments.contains(where: \.hasBinaryPayload),
-                                hasBody: !body.isEmpty, api: api)
-        tokens += estimateTokens(for: body, attachments: attachments, api: api)
-
-        return pricedEstimate(tokens: tokens, target: effectiveTarget, providers: providers)
+        // Match PromptHistoryWindow's anchor charge without reading any binary payloads.
+        // An unlimited window keeps the same cached history across all keystrokes.
+        let budget = AppPreferences.shared.historyTextBudget
+        let windowAPI = conversation.isGroupMode ? .openAICompatible : conversation.primaryTarget?.protocolType ?? .openAICompatible
+        let charge = budget > 0 ? min(budget, estimateTokens(for: body, attachments: attachments,
+                                                            api: windowAPI, estimateStoredDocumentText: true) + 4) : nil
+        let history = historyTokens(in: conversation, hasMedia: attachments.contains(where: \.hasBinaryPayload),
+                                    hasBody: !body.isEmpty, api: api, selection: historySelection, draftCost: charge, retryReplyID: retryReplyID)
+        let payload = estimateTokens(for: body, attachments: attachments, api: api)
+        tokens += history + payload
+        var estimate = pricedEstimate(tokens: tokens, target: effectiveTarget, providers: providers)
+        estimate.history = history
+        estimate.memory = memoryTokens
+        estimate.question = estimateTokens(for: draftText.trimmingCharacters(in: .whitespacesAndNewlines))
+        let textTokens = estimateTokens(for: body)
+        estimate.references = max(0, textTokens - estimate.question)
+        estimate.attachments = max(0, payload - textTokens)
+        return estimate
     }
 
     static func pricedEstimate(tokens: Int, target effectiveTarget: ResolvedModelTarget?, providers: [ProviderConfig]) -> Estimate {
@@ -225,9 +280,12 @@ enum TokenEstimator {
         if let effectiveTarget,
            let provider = providers.first(where: { $0.id == effectiveTarget.providerID }),
            let spec = provider.models.first(where: { $0.id == effectiveTarget.modelID }),
-           let price = RequestRecord.validPrice(spec.inputPricePerMillion),
+           spec.priceSource != .variableRoute,
+           let basePrice = RequestRecord.validPrice(spec.inputPricePerMillion),
            let currency = spec.priceCurrency,
            RequestRecord.currencies.contains(currency) {
+            let price = spec.priceSource == .openAIShortContext && tokens > 272_000
+                ? RequestRecord.validPrice(spec.longContextInputPricePerMillion) ?? basePrice : basePrice
             let cost = Double(tokens) * price / 1_000_000.0
             inputCost = InputCost(amount: cost, currency: currency)
         }

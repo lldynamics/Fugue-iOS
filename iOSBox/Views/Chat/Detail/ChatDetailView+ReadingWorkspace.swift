@@ -27,6 +27,14 @@ extension ChatDetailView {
                     focusOnShowingReadingChat = false
                     inputFocused = true
                 }
+            } onStacked: {
+                // ArrangementView can replace the initial side-by-side estimate with
+                // stacked panes. The lazy list may retain an empty bottom viewport.
+                guard isPinnedToBottom, !isUserScrolling, timelinePage == .latest,
+                      pendingScrollMessageID == nil, !inputFocused,
+                      session.snapshot(for: conversation, hiddenCallIDs: []).activeMessages.count >
+                        ConversationTimelineSnapshot.pageSize else { return }
+                latestRequest &+= 1
             }
             GeometryReader { geometry in
                 // A closing split sidebar proposes its old width once before the detail fills the window.
@@ -39,13 +47,17 @@ extension ChatDetailView {
                 let book = readingBookColumn(volumeID)
                 let chatColumn = readingChatColumn(wide: wide, width: readingWidth, timeline: chatPane)
 
-                ReadingWorkspaceLayout(fraction: readingSplitFraction,
+                let bookFraction = ReadingSplitGeometry.bookFraction(
+                    width: readingWidth, isPad: UIDevice.current.userInterfaceIdiom == .pad,
+                    saved: readingSplitFraction
+                )
+                ReadingWorkspaceLayout(fraction: bookFraction,
                                        showBook: showBook, showChat: showChat) {
                     book
                 } chat: {
                     chatColumn
                 } divider: {
-                    readingSplitDivider(totalWidth: readingWidth)
+                    readingSplitDivider(totalWidth: readingWidth, bookFraction: bookFraction)
                 }
                 .frame(width: readingWidth, alignment: .leading)
                 .onChange(of: SystemEntryRouter.shared.openOriginalForChatID, initial: true) { _, id in
@@ -98,7 +110,7 @@ extension ChatDetailView {
                     modelPickerButton()
                 }
                 if !conversation.assistanceSettings.knowledgeVolumeIDs.isEmpty {
-                    knowledgeMenu(compact: conversation.activeBookFriend != nil && !wide)
+                    knowledgeMenu(compact: dynamicTypeSize.isAccessibilitySize || (conversation.activeBookFriend != nil && !wide))
                 }
                 Spacer(minLength: 0)
                 if wide && readingSplitLayout == .chatOnly {
@@ -109,14 +121,14 @@ extension ChatDetailView {
                         readingRequest = nil
                         presentSheet(.originalBook)
                     } label: {
-                        Label(dynamicTypeSize.isAccessibilitySize ? String(localized: "原文") : String(localized: "查看原文"),
+                        Label(dynamicTypeSize.isAccessibilitySize ? String(localized: "原文") : String(localized: "打开书籍"),
                               systemImage: "book")
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(.primary)
                             .fixedSize(horizontal: true, vertical: false)
                             .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
                     }
-                    .accessibilityLabel("查看原文")
+                    .accessibilityLabel("打开书籍")
                     .tint(.primary)
                     .accessibilityIdentifier("reading.open")
                 }
@@ -144,44 +156,16 @@ extension ChatDetailView {
         }
     }
 
-    @ViewBuilder
     func readingLayoutPicker(compact: Bool, iconOnly: Bool = false) -> some View {
-        let choices = Picker("阅读布局", selection: $readingSplitLayout) {
-            ForEach(ReadingSplitLayout.allCases) { mode in
-                Text(mode.label).tag(mode)
-            }
-        }
-        if compact {
-            Menu {
-                choices
-            } label: {
-                HStack(spacing: 4) {
-                    if iconOnly {
-                        Image(systemName: "rectangle.split.2x1")
-                    } else {
-                        Text(readingSplitLayout.label)
-                        Image(systemName: "chevron.down").font(.caption)
-                    }
-                }
-                .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
-            }
-            .layoutPriority(1)
-            .accessibilityLabel(Text("阅读布局"))
-            .accessibilityValue(Text(readingSplitLayout.label))
-            .accessibilityIdentifier("reading.layoutMode")
-        } else {
-            choices.pickerStyle(.segmented)
-                .frame(maxWidth: 250)
-                .accessibilityIdentifier("reading.layoutMode")
-        }
+        ReadingLayoutPicker(readingSplitLayout: $readingSplitLayout, compact: compact, iconOnly: iconOnly)
     }
 
-    func readingSplitDivider(totalWidth: CGFloat) -> some View {
+    private func readingSplitDivider(totalWidth: CGFloat, bookFraction: Double) -> some View {
         splitDivider(
             totalWidth: totalWidth,
-            fraction: $readingSplitFraction,
+            fraction: Binding(get: { bookFraction }, set: { readingSplitFraction = $0 }),
             dragStart: $readingDragStartFraction,
-            defaultFraction: 0.56,
+            reset: { readingSplitFraction = nil },
             range: 0.36...0.72,
             directionSign: 1,
             accessibilityLabel: "调节原文与对话分栏宽度"
@@ -193,7 +177,7 @@ extension ChatDetailView {
             totalWidth: availableWidth,
             fraction: $artifactSplitFraction,
             dragStart: $artifactDragStartFraction,
-            defaultFraction: 0.46,
+            reset: { artifactSplitFraction = 0.46 },
             range: 0.30...0.62,
             directionSign: -1,
             accessibilityLabel: "调节画布预览分栏宽度"
@@ -204,7 +188,7 @@ extension ChatDetailView {
         totalWidth: CGFloat,
         fraction: Binding<Double>,
         dragStart: Binding<CGFloat?>,
-        defaultFraction: Double,
+        reset: @escaping () -> Void,
         range: ClosedRange<Double>,
         directionSign: CGFloat,
         accessibilityLabel: LocalizedStringKey
@@ -215,7 +199,7 @@ extension ChatDetailView {
                 .fill(DS.Surface.strongBorder)
                 .frame(width: 4, height: 36)
         }
-        .frame(width: 14)
+        .frame(width: ReadingSplitGeometry.dividerWidth)
         .contentShape(Rectangle())
         .hoverEffect(.highlight)
         #if os(macOS)
@@ -224,11 +208,12 @@ extension ChatDetailView {
         .onTapGesture(count: 2) {
             preferences.triggerLightHaptic()
             DS.Motion.withAccessibleAnimation(.snappy(duration: 0.22)) {
-                fraction.wrappedValue = defaultFraction
+                reset()
             }
         }
         .gesture(
-            DragGesture(minimumDistance: 2)
+            // The handle moves during the gesture. Measure from a fixed coordinate space.
+            DragGesture(minimumDistance: 2, coordinateSpace: .global)
                 .onChanged { value in
                     let start = dragStart.wrappedValue ?? CGFloat(fraction.wrappedValue)
                     if dragStart.wrappedValue == nil { dragStart.wrappedValue = start }
@@ -423,8 +408,13 @@ extension ChatDetailView {
                                         presentHistoryError(error.localizedDescription)
                                     }
                                 }) { citation in
+            let previousQuote = draft.quotedText
+            let previousText = draft.text
             do { try draft.addReadingCitation(citation) }
             catch { presentHistoryError(error.localizedDescription); return }
+            if draft.quotedText != previousQuote || draft.text != previousText {
+                preferences.triggerSelectionHaptic()
+            }
             if showsShelfReader {
                 pendingReaderCoverDismissAction = focusReadingComposer
                 showsShelfReader = false
@@ -456,11 +446,17 @@ extension ChatDetailView {
 }
 
 private struct ReadingChatPane<Timeline: View>: View {
+    @Environment(\.readingPanesStacked) private var stacked
     @ViewBuilder let timeline: () -> Timeline
     let onAppear: () -> Void
+    let onStacked: () -> Void
 
     var body: some View {
-        timeline().onAppear(perform: onAppear)
+        timeline()
+            .onAppear(perform: onAppear)
+            .onChange(of: stacked) { _, new in
+                if new == true { onStacked() }
+            }
     }
 }
 
@@ -549,6 +545,44 @@ struct ReadingNavigationActions: UIViewRepresentable {
         if controls.semanticContentAttribute != direction {
             controls.semanticContentAttribute = direction
             controls.setNeedsLayout()
+        }
+    }
+}
+
+private struct ReadingLayoutPicker: View {
+    @Environment(\.readingPanesStacked) private var stacked
+    @Binding var readingSplitLayout: ChatDetailView.ReadingSplitLayout
+    let compact: Bool
+    let iconOnly: Bool
+
+    var body: some View {
+        let choices = Picker("阅读布局", selection: $readingSplitLayout) {
+            ForEach(ChatDetailView.ReadingSplitLayout.allCases) { mode in
+                Text(mode.label(stacked: stacked)).tag(mode)
+            }
+        }
+        if compact {
+            Menu {
+                choices
+            } label: {
+                HStack(spacing: 4) {
+                    if iconOnly {
+                        Image(systemName: stacked == true ? "rectangle.split.1x2" : "rectangle.split.2x1")
+                    } else {
+                        Text(readingSplitLayout.label(stacked: stacked))
+                        Image(systemName: "chevron.down").font(.caption)
+                    }
+                }
+                .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+            }
+            .layoutPriority(1)
+            .accessibilityLabel(Text("阅读布局"))
+            .accessibilityValue(Text(readingSplitLayout.label(stacked: stacked)))
+            .accessibilityIdentifier("reading.layoutMode")
+        } else {
+            choices.pickerStyle(.segmented)
+                .frame(maxWidth: 250)
+                .accessibilityIdentifier("reading.layoutMode")
         }
     }
 }

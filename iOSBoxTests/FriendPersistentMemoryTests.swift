@@ -68,7 +68,7 @@ struct FriendPersistentMemoryTests {
         #expect(roundTrip.messages.count == 3)
         #expect(try JSONDecoder().decode(AssistanceSettings.self, from: Data("{}".utf8)).linkedFriendName == nil)
 
-        let fork = ConversationMutator(sessionStore: .init()).forkConversation(upTo: active, in: conversation, context: context)
+        let fork = try ConversationMutator(sessionStore: .init()).forkConversation(upTo: active, in: conversation, context: context)
         #expect(fork.id != id)
         #expect(fork.linkedFriendName == nil)
         conversation.setLinkedFriendName(nil)

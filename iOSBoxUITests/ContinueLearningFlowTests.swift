@@ -23,32 +23,37 @@ final class ContinueLearningFlowTests: XCTestCase {
         tapCurrentGoal(in: app)
         XCTAssertTrue(generate.waitForExistence(timeout: 5))
         XCTAssertFalse(generate.isEnabled)
-        field("study.goal").tap()
-        field("study.goal").typeText("Explain opportunity cost")
-        question.tap()
+        let goal = field("study.goal")
+        goal.tap()
+        goal.typeText("Explain opportunity cost")
+        XCTAssertEqual(goal.value as? String, "Explain opportunity cost")
+        focusQuestion(question, in: app)
         question.typeText(original)
-        generate.tap()
-        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        XCTAssertEqual(question.value as? String, original)
+        XCTAssertEqual(goal.value as? String, "Explain opportunity cost")
+        tapFormButton(generate, in: app)
+        XCTAssertTrue(preview.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertEqual(preview.label, suggestion)
         XCTAssertEqual(question.value as? String, original)
-        save.tap()
+        tapFormButton(save, in: app)
         XCTAssertTrue(exercise.waitForExistence(timeout: 6))
         XCTAssertEqual(exercise.label, original)
 
         app.buttons["study.edit"].tap()
         field("study.stickingPoint").tap()
         field("study.stickingPoint").typeText("Counting alternatives")
-        generate.tap()
+        XCTAssertEqual(field("study.stickingPoint").value as? String, "Counting alternatives")
+        tapFormButton(generate, in: app)
         let use = app.buttons["study.useSuggestion"]
-        XCTAssertTrue(use.waitForExistence(timeout: 5))
+        XCTAssertTrue(use.waitForExistence(timeout: 5), app.debugDescription)
         use.tap()
         XCTAssertEqual(question.value as? String, suggestion)
-        question.tap()
+        focusQuestion(question, in: app)
         question.typeText("42")
         let edited = try XCTUnwrap(question.value as? String)
         XCTAssertTrue(edited.contains("42"))
         XCTAssertEqual(edited.replacingOccurrences(of: "42", with: ""), suggestion)
-        save.tap()
+        tapFormButton(save, in: app)
         XCTAssertTrue(exercise.waitForExistence(timeout: 5))
         XCTAssertEqual(exercise.label, edited)
         app.terminate()
@@ -107,7 +112,7 @@ final class ContinueLearningFlowTests: XCTestCase {
         let question = "What is the next best alternative?"
         field("study.goal").tap()
         field("study.goal").typeText(goal)
-        save.tap()
+        tapFormButton(save, in: app)
         let exercise = app.staticTexts["study.exercise"]
         XCTAssertTrue(exercise.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(exercise.label.contains(goal))
@@ -118,9 +123,9 @@ final class ContinueLearningFlowTests: XCTestCase {
         edit.tap()
         app.buttons["study.useAttempt"].tap()
         XCTAssertEqual(field("study.stickingPoint").value as? String, attempt)
-        field("study.nextQuestion").tap()
+        focusQuestion(field("study.nextQuestion"), in: app)
         field("study.nextQuestion").typeText(question)
-        save.tap()
+        tapFormButton(save, in: app)
         XCTAssertTrue(exercise.waitForExistence(timeout: 5))
         XCTAssertEqual(exercise.label, question)
         app.terminate()
@@ -161,7 +166,7 @@ final class ContinueLearningFlowTests: XCTestCase {
         goal.tap()
         goal.typeText("Recall the next circuit inspection step")
         let question = app.descendants(matching: .any)["study.nextQuestion"].firstMatch
-        question.tap()
+        focusQuestion(question, in: app)
         question.typeText("What should the crew verify first?")
         app.buttons["study.save"].tap()
         let exercise = app.staticTexts["study.exercise"].firstMatch
@@ -177,6 +182,53 @@ final class ContinueLearningFlowTests: XCTestCase {
         tapCurrentGoal(in: app)
         XCTAssertTrue(exercise.waitForExistence(timeout: 6))
         XCTAssertEqual(exercise.label, "What should the crew verify first?")
+    }
+
+    private func tapFormButton(_ button: XCUIElement, in app: XCUIApplication) {
+        // In landscape on iPad mini the software keyboard covers the question row.
+        // End editing before acting on the sheet, including with an attached keyboard.
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            let keyboard = app.keyboards.firstMatch
+            if keyboard.waitForExistence(timeout: 2) {
+                let finish = app.buttons["study.finishEditing"]
+                let hide = keyboard.buttons.matching(NSPredicate(
+                    format: "label IN %@", ["隐藏键盘", "Hide Keyboard", "Dismiss Keyboard"]
+                )).firstMatch
+                if finish.isHittable { finish.tap() }
+                else if hide.isHittable { hide.tap() }
+                XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5), app.debugDescription)
+            }
+            // A hardware keyboard's accessory bar may cover a row without exposing
+            // a software keyboard. Scroll only the editor, not the conversation behind it.
+            let form = app.collectionViews.containing(.textField, identifier: "study.goal").firstMatch
+            if !button.isHittable && form.exists { form.swipeUp() }
+        }
+        // The sheet moves with the keyboard. Submit only once at the settled position.
+        var lastFrame: CGRect?
+        let settled = NSPredicate { _, _ in
+            guard button.isHittable, button.isEnabled else { lastFrame = nil; return false }
+            let frame = button.frame
+            defer { lastFrame = frame }
+            return !frame.isEmpty && frame == lastFrame
+        }
+        let ready = XCTNSPredicateExpectation(predicate: settled, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 8), .completed, app.debugDescription)
+        button.tap()
+    }
+
+    private func focusQuestion(_ question: XCUIElement, in app: XCUIApplication) {
+        question.tap()
+        guard UIDevice.current.userInterfaceIdiom == .pad else { return }
+        // An iPad sheet can leave keyboard focus on the previous field after the tap.
+        // XCTest retries typing, not focusing. Only retry the tap, before sending any text.
+        let focused = app.textFields.matching(NSPredicate(
+            format: "identifier == %@ AND hasKeyboardFocus == YES", "study.nextQuestion"
+        )).firstMatch
+        if !focused.waitForExistence(timeout: 2) {
+            XCTAssertTrue(question.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
+            question.tap()
+            XCTAssertTrue(focused.waitForExistence(timeout: 5), app.debugDescription)
+        }
     }
 
     private func tapCurrentGoal(in app: XCUIApplication) {

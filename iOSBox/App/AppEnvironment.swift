@@ -18,7 +18,8 @@ final class AppEnvironment {
     let embeddingConfig: KnowledgeEmbeddingConfig
     let llm: LLMTransportRuntime
     let sync: CloudSyncRuntime
-    let coach: CoachRuntime
+    private let injectedCoach: CoachRuntime?
+    var coach: CoachRuntime { injectedCoach ?? .shared }
     let coachSpeech: CoachSpeechRuntime
     let draftStore: ChatDraftStore
     let sessionStore: ConversationSessionStore
@@ -42,7 +43,7 @@ final class AppEnvironment {
         embeddingConfig: KnowledgeEmbeddingConfig = .shared,
         llm: LLMTransportRuntime = .shared,
         sync: CloudSyncRuntime = .shared,
-        coach: CoachRuntime = .shared,
+        coach: CoachRuntime? = nil,
         coachSpeech: CoachSpeechRuntime = .shared,
         draftStore: ChatDraftStore = .shared,
         sessionStore: ConversationSessionStore = .shared,
@@ -63,7 +64,7 @@ final class AppEnvironment {
         self.embeddingConfig = embeddingConfig
         self.llm = llm
         self.sync = sync
-        self.coach = coach
+        self.injectedCoach = coach
         self.coachSpeech = coachSpeech
         self.draftStore = draftStore
         let resolvedSessions = chat?.sessions ?? sessionStore

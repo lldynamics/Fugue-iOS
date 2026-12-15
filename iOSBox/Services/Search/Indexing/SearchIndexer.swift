@@ -106,7 +106,7 @@ actor SearchIndexer {
         do {
             if batch.fullRebuild || needsRepair {
                 try await driver.fullSync(into: index, includeConversations: true, includeBooks: true,
-                                          force: true, readyKey: Self.bootstrapStateKey)
+                                          force: needsRepair, readyKey: Self.bootstrapStateKey)
                 needsRepair = false
                 return
             }

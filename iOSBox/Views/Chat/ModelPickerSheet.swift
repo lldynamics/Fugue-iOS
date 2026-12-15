@@ -45,14 +45,15 @@ struct ModelPickerSheet: View {
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
     let directory: ChatModelDirectory
     @Bindable var conversation: Conversation
-    var draftText = ""
-    var draftAttachments: [MessageAttachment] = []
+    var draft = ChatDraft()
+    var requestOptions = ComposerRequestOptions()
     let selectSingle: (ResolvedModelTarget) throws -> Void
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     @Environment(\.usesPhoneWorkspace) private var usesPhoneWorkspace
 
     @State private var showingSetup = false
+    @State private var showsPricingHelp = false
     @State private var verified: ResolvedModelTarget?
     @State private var selectionError: String?
     @State private var searchText: String = ""
@@ -68,6 +69,11 @@ struct ModelPickerSheet: View {
     private func recentEntries(from allEntries: [ModelEntry], excluding favoriteIDs: Set<String>) -> [ModelEntry] {
         let map = Dictionary(uniqueKeysWithValues: allEntries.map { ($0.target.id, $0) })
         return preferences.recentModelIDs.compactMap { id in favoriteIDs.contains(id) ? nil : map[id] }.prefix(5).map { $0 }
+    }
+
+    private var recommendations: some View {
+        ModelRecommendation(providers: configuredProviders, conversation: conversation, draft: draft,
+                            requestOptions: requestOptions, choose: choose)
     }
 
     var body: some View {
@@ -90,7 +96,7 @@ struct ModelPickerSheet: View {
                     .background(usesPhoneWorkspace ? DS.Surface.canvas : DS.Surface.grouped)
                 } else {
                     List {
-                        if !isSearching { ModelRecommendation(providers: configuredProviders, conversation: conversation, draft: draftText, attachments: draftAttachments, choose: choose) }
+                        if !isSearching { recommendations }
                         if isSearching && configuredProviders.allSatisfy({ filterModels($0.models.filter { $0.catalogStatus != .unlisted }, query: normalizedQuery).isEmpty }) {
                             Section {
                                 ContentUnavailableView {
@@ -112,14 +118,13 @@ struct ModelPickerSheet: View {
                             quickAccessSection("最近使用", systemImage: "clock.arrow.circlepath", entries: recents)
                         }
 
-                        let lastProviderID = configuredProviders.last?.id
                         ForEach(configuredProviders) { provider in
                             let filteredModels = filterModels(provider.enabledModels, query: normalizedQuery)
                             let discoverable = filterModels(provider.models.filter { !$0.isEnabled && $0.catalogStatus != .unlisted }, query: normalizedQuery)
                             if !filteredModels.isEmpty || !discoverable.isEmpty || !isSearching {
                                 Section {
                                     if filteredModels.isEmpty && discoverable.isEmpty {
-                                        Text("暂无可选模型，请刷新列表。").foregroundStyle(.secondary)
+                                        Text("暂无可选模型，请刷新列表。").foregroundStyle(DS.Surface.inkSecondary)
                                     }
                                     ForEach(filteredModels) { spec in
                                         let target = provider.makeTarget(for: spec)
@@ -135,11 +140,11 @@ struct ModelPickerSheet: View {
                                         }
                                     }
                                 } header: {
-                                    HStack(spacing: 6) {
+                                    HStack(spacing: DS.Spacing.xs) {
                                         Circle()
                                             .fill(Color(hex: provider.accentHex))
                                             .frame(width: 8, height: 8)
-                                        Text(provider.name)
+                                        Text(provider.name).foregroundStyle(DS.Surface.inkSecondary)
                                         Spacer()
                                         if directory.catalogs[provider.id]?.isLoading == true {
                                             ProgressView().controlSize(.small)
@@ -155,26 +160,26 @@ struct ModelPickerSheet: View {
                                         }
                                     }
                                 } footer: {
-                                    VStack(alignment: .leading, spacing: 2) {
+                                    VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
                                         if directory.catalogs[provider.id]?.isLoading == true {
                                             Text("正在刷新模型列表…")
                                         } else if directory.catalogs[provider.id]?.error != nil {
                                             Text("刷新失败，显示已保存的模型。")
                                         } else if directory.catalogs[provider.id]?.models != nil {
                                             Text("已刷新，显示已启用的模型。")
-                                        } else {
-                                            Text("显示已保存的模型。")
                                         }
                                         let unpricedCount = filteredModels.filter { !ModelPricingDisplay.hasPriceLabel($0) }.count
                                         if unpricedCount > 0 {
-                                            Text("\(unpricedCount) 个模型单价未完整设置，费用不会计入用量统计。")
-                                        }
-                                        if provider.id == lastProviderID && !isSearching {
-                                            Text("模型能力可能根据名称推测，长按模型可修改单价或能力标记。")
+                                            Text("\(unpricedCount) 个模型单价未完整设置，费用暂不计入统计。")
                                         }
                                     }
+                                    .foregroundStyle(DS.Surface.inkSecondary)
                                 }
+                                .listRowBackground(DS.Surface.card)
                             }
+                        }
+                        if !isSearching {
+                            pricingHelp.listRowBackground(DS.Surface.card)
                         }
                     }
                     .scrollContentBackground(.hidden)
@@ -214,6 +219,33 @@ struct ModelPickerSheet: View {
         }
     }
 
+    private var pricingHelp: some View {
+        Section {
+            Button {
+                showsPricingHelp.toggle()
+            } label: {
+                HStack {
+                    Text("模型能力与计费")
+                    Spacer()
+                    Image(systemName: showsPricingHelp ? "chevron.up" : "chevron.down")
+                        .font(.caption)
+                }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(preferences.accentTheme.readableText)
+                .frame(minHeight: DS.TouchTarget.minimum)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("modelPicker.pricingHelp")
+            if showsPricingHelp {
+                Text("模型能力可能根据名称推测。点按模型旁的详情按钮可核对能力标记、设置单价。费用统计仅供参考。")
+                    .font(.footnote)
+                    .foregroundStyle(DS.Surface.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
     private var configureButton: some View {
         Button { showingSetup = true } label: { Label("连接模型", systemImage: "plus.circle") }
             .accessibilityIdentifier("modelPicker.configure")
@@ -225,13 +257,25 @@ struct ModelPickerSheet: View {
                 modelRow(target: entry.target, spec: entry.spec, provider: entry.provider, showProviderSubtitle: true)
             }
         } header: {
-            Label(title, systemImage: systemImage)
+            Label(title, systemImage: systemImage).foregroundStyle(DS.Surface.inkSecondary)
         }
+        .listRowBackground(DS.Surface.card)
     }
 
-    private func capabilityTag(_ title: LocalizedStringKey, foreground: Color, fill: Color) -> some View {
-        Text(title).font(.caption2.weight(.semibold)).foregroundStyle(foreground)
-            .padding(.horizontal, 5).padding(.vertical, 1.5).background(fill, in: Capsule())
+    private func capabilityTag(_ title: LocalizedStringKey) -> some View {
+        Text(title)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(DS.Surface.inkSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, DS.Spacing.xs)
+            .padding(.vertical, 2)
+            .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.xs))
+    }
+
+    @ViewBuilder
+    private func localTags(reasoning: Bool, vision: Bool) -> some View {
+        if reasoning { capabilityTag("思考（本地标记）") }
+        if vision { capabilityTag("识图（本地标记）") }
     }
 
     private func finishSetup() {
@@ -266,23 +310,26 @@ struct ModelPickerSheet: View {
         let isSearching = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let isSelected = conversation.primaryTarget?.id == target.id && !conversation.isGroupMode
 
-        HStack(spacing: 10) {
+        HStack(spacing: DS.Spacing.xxs) {
             Button {
                 guard let target = validTargets([target]).first else { reloadProviders(); return }
                 choose(target)
             } label: {
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: DS.Spacing.sm) {
+                    VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
                         Text(target.modelDisplayName)
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(.primary)
-                        if target.supportsReasoning || (target.supportsVision && media[.imageInput] == nil) {
-                            HStack(spacing: 6) {
-                                if target.supportsReasoning {
-                                    capabilityTag("思考", foreground: DS.Surface.inkSecondary, fill: DS.Surface.neutralChipFill)
+                            .font(.body.weight(isSelected ? .bold : .medium))
+                            .foregroundStyle(isSelected ? preferences.accentTheme.readableText : Color.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        let localVision = target.supportsVision && media[.imageInput] == nil
+                        if target.supportsReasoning || localVision {
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: DS.Spacing.xs) {
+                                    localTags(reasoning: target.supportsReasoning, vision: localVision)
                                 }
-                                if target.supportsVision && media[.imageInput] == nil {
-                                    capabilityTag("识图（本地标记）", foreground: DS.Surface.inkSecondary, fill: DS.Surface.neutralChipFill)
+                                .fixedSize(horizontal: true, vertical: false)
+                                VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
+                                    localTags(reasoning: target.supportsReasoning, vision: localVision)
                                 }
                             }
                         }
@@ -292,18 +339,18 @@ struct ModelPickerSheet: View {
                         if showProviderSubtitle {
                             Text(verbatim: isSearching ? "\(provider.name) · \(target.modelID)" : provider.name)
                                 .font(.caption2)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(DS.Surface.inkSecondary)
                                 .lineLimit(1)
                         } else if isSearching && target.modelID != target.modelDisplayName {
                             Text(target.modelID)
                                 .font(.caption2.monospaced())
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(DS.Surface.inkSecondary)
                         }
                         // Missing prices are summarized once in the section footer instead of on every row.
                         if ModelPricingDisplay.hasPriceLabel(spec) {
                             Text(ModelPricingDisplay.label(for: spec))
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(DS.Surface.inkSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -313,24 +360,40 @@ struct ModelPickerSheet: View {
                     if isSelected {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.title3)
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(preferences.accentTheme.readableText)
+                            .accessibilityHidden(true)
                     }
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("modelPicker.select.\(target.modelID)")
             .accessibilityAddTraits(isSelected ? .isSelected : [])
+
+            Button {
+                inspectorEntry = InspectedEntry(provider: provider, modelID: spec.id)
+            } label: {
+                Image(systemName: "info.circle")
+                    .foregroundStyle(preferences.accentTheme.readableText)
+                    .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("模型详情与测速")
+            .accessibilityValue(Text(verbatim: target.modelDisplayName))
+            .accessibilityIdentifier("modelPicker.info.\(target.modelID)")
 
             Button {
                 toggleFavorite(provider: provider, modelID: spec.id)
             } label: {
                 Image(systemName: spec.isStarred ? "star.fill" : "star")
                     .font(.subheadline)
-                    .foregroundStyle(spec.isStarred ? .yellow : .secondary.opacity(0.5))
+                    .foregroundStyle(spec.isStarred ? preferences.accentTheme.readableText : DS.Surface.inkSecondary)
                     .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("modelPicker.favorite.\(target.modelID)")
             .accessibilityLabel(spec.isStarred
                 ? Text("取消置顶 \(provider.name) 的 \(target.modelDisplayName)")
                 : Text("置顶 \(provider.name) 的 \(target.modelDisplayName)"))
@@ -372,7 +435,7 @@ struct ModelPickerSheet: View {
                 HStack {
                     VStack(alignment: .leading) {
                         Text(verbatim: spec.displayName)
-                        if spec.displayName != spec.id { Text(verbatim: spec.id).font(.caption).foregroundStyle(.secondary) }
+                        if spec.displayName != spec.id { Text(verbatim: spec.id).font(.caption).foregroundStyle(DS.Surface.inkSecondary) }
                     }
                     Spacer()
                     Text("启用并使用").font(.caption)

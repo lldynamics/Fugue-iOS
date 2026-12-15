@@ -74,20 +74,34 @@ final class AppLockController {
     @ObservationIgnored private var didCancelCurrentLock = false
     @ObservationIgnored private var suppressNextInactiveShield = false
     @ObservationIgnored private var suppressResetTask: Task<Void, Never>?
+    @ObservationIgnored private var cachedBiometry: (kind: BiometryKind, evaluatedAt: ContinuousClock.Instant)?
 
     var biometryKind: BiometryKind {
+        let now = ContinuousClock.now
+        if let cached = cachedBiometry, now - cached.evaluatedAt < .seconds(30) {
+            return cached.kind
+        }
+        return refreshBiometryKind(at: now)
+    }
+
+    @discardableResult
+    func refreshBiometryKind(at now: ContinuousClock.Instant = .now) -> BiometryKind {
         let context = LAContext()
         var error: NSError?
-        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) else {
-            return .passcodeOnly
+        let kind: BiometryKind
+        if context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) {
+            switch context.biometryType {
+            case .faceID: kind = .faceID
+            case .touchID: kind = .touchID
+            case .opticID: kind = .opticID
+            case .none: kind = .passcodeOnly
+            @unknown default: kind = .passcodeOnly
+            }
+        } else {
+            kind = .passcodeOnly
         }
-        switch context.biometryType {
-        case .faceID: return .faceID
-        case .touchID: return .touchID
-        case .opticID: return .opticID
-        case .none: return .passcodeOnly
-        @unknown default: return .passcodeOnly
-        }
+        cachedBiometry = (kind, now)
+        return kind
     }
 
     static func canAuthenticateDeviceOwner() -> Bool {
@@ -160,6 +174,7 @@ final class AppLockController {
 
     func handleLaunch(preferences suppliedPreferences: AppPreferences? = nil) {
         let preferences = suppliedPreferences ?? .shared
+        cachedBiometry = nil
         Self.syncSharedAppLockState(preferences.appLockEnabled)
         SystemEntryLocation.setAuthorizationDeadline(nil)
         guard preferences.appLockEnabled else {
@@ -213,6 +228,7 @@ final class AppLockController {
             }
 
         case .active:
+            cachedBiometry = nil
             lockDeadlineTask?.cancel()
             lockDeadlineTask = nil
             if preferences.appLockEnabled {

@@ -13,8 +13,7 @@ final class PadWorkspaceLayoutTests: XCTestCase {
     }
 
     private func launch(_ arguments: [String] = []) {
-        app.launchArguments = ["-ui-test-workspaces", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
-                               "-iosbox.pad.workspaceExpanded", "YES"] + arguments
+        app.launchArguments = ["-ui-test-workspaces", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"] + arguments
         app.launch()
     }
 
@@ -34,6 +33,7 @@ final class PadWorkspaceLayoutTests: XCTestCase {
         let title = "帮我把这份走访笔记整理成三个要点。"
         let matches = NSPredicate(format: "label CONTAINS %@", title)
         XCTAssertTrue(input.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.navigationBars["继续草稿"].waitForExistence(timeout: 5))
         app.buttons["workspace.commandPalette"].tap()
         let query = app.textFields["commandPalette.search"]
         query.tap()
@@ -83,6 +83,64 @@ final class PadWorkspaceLayoutTests: XCTestCase {
         XCTAssertTrue(input.isHittable)
         XCTAssertGreaterThan(input.frame.width, 220)
         XCTAssertFalse(app.descendants(matching: .any)["chat.inspectorPanel"].exists)
+    }
+
+    func testReadingDividerBalancesChatAndResetsAfterDragging() {
+        launch(["-ui-test-source-layout"])
+        openChat("山路手记")
+        let timeline = app.scrollViews["chat.timeline"]
+        let divider = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label == %@", "调节原文与对话分栏宽度")
+        ).firstMatch
+        XCTAssertTrue(timeline.waitForExistence(timeout: 8))
+        XCTAssertTrue(divider.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        // The reader scroll view can extend underneath the sidebar. Count only visible book space.
+        let reader = app.scrollViews["reading.text"]
+        XCTAssertTrue(reader.waitForExistence(timeout: 8))
+        let history = app.collectionViews["chat.history.list"]
+        let leftEdge = history.exists ? max(history.frame.maxX, reader.frame.minX) : reader.frame.minX
+        let bookWidth = reader.frame.maxX - leftEdge
+        let available = bookWidth + timeline.frame.width
+        let original = timeline.frame.width
+        XCTAssertGreaterThanOrEqual(bookWidth, 280)
+        XCTAssertEqual(reader.frame.maxX, divider.frame.minX, accuracy: 1)
+        XCTAssertEqual(timeline.frame.minX, divider.frame.maxX, accuracy: 1)
+        XCTAssertGreaterThanOrEqual(original, min(available / 2, 540) - 1,
+                                    "Book width \(bookWidth), divider \(divider.frame), chat \(timeline.frame)")
+        XCTAssertLessThanOrEqual(original, available / 2 + 1)
+
+        let handle = divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        handle.press(forDuration: 0.15, thenDragTo: handle.withOffset(CGVector(dx: 65, dy: 0)))
+        let adjusted = timeline.frame.width
+        XCTAssertEqual(original - adjusted, 65, accuracy: 3)
+        XCUIDevice.shared.orientation = .portrait
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(divider.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertEqual(timeline.frame.width, adjusted, accuracy: 2)
+        divider.doubleTap()
+        XCTAssertEqual(timeline.frame.width, original, accuracy: 2)
+        print("Reading split book=\(bookWidth), chat=\(original), dragged=\(adjusted), reset=\(timeline.frame.width)")
+    }
+
+    func testReadingLayoutDescribesVisiblePanesAfterRotation() {
+        launch(["-ui-test-source-layout"])
+        openChat("山路手记")
+        let layout = app.buttons["reading.layoutMode"]
+        let timeline = app.scrollViews["chat.timeline"]
+        for orientation in [UIDeviceOrientation.landscapeLeft, .portrait] {
+            XCUIDevice.shared.orientation = orientation
+            XCTAssertTrue(layout.wait(for: \.isHittable, toEqual: true, timeout: 8))
+            XCTAssertTrue(timeline.waitForExistence(timeout: 6))
+            // Compare against the actual regions, not an assumption about device orientation.
+            let stacked = timeline.frame.contains(CGPoint(x: layout.frame.midX, y: timeline.frame.midY))
+            XCTAssertEqual(layout.value as? String, stacked ? "上下分屏" : "左右分屏")
+            if orientation == .portrait {
+                let shot = XCTAttachment(screenshot: app.screenshot())
+                shot.name = "Portrait reading split"
+                shot.lifetime = .keepAlways
+                add(shot)
+            }
+        }
     }
 
     func testReadingCodePreviewUsesCurrentWidthAfterRotation() {
@@ -202,9 +260,10 @@ final class PadWorkspaceLayoutTests: XCTestCase {
             app.debugDescription
         )
         let clearSearch = panel.buttons["清除搜索"]
-        if clearSearch.waitForExistence(timeout: 3) {
-            clearSearch.tap()
-        }
+        XCTAssertTrue(clearSearch.waitForExistence(timeout: 3))
+        XCTAssertGreaterThanOrEqual(clearSearch.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(clearSearch.frame.height, 44)
+        clearSearch.tap()
         XCTAssertTrue(panel.staticTexts["第 1 问"].waitForExistence(timeout: 5), app.debugDescription)
 
         // Settings tab: inline system prompt + custom temperature toggle
@@ -288,8 +347,10 @@ final class PadWorkspaceLayoutTests: XCTestCase {
         // Filter pills: "阅读中" shows empty state when no book has saved reading progress; "显示全部" restores
         let inProgressFilter = app.buttons["阅读中"]
         XCTAssertTrue(inProgressFilter.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertGreaterThanOrEqual(inProgressFilter.frame.height, 44)
         inProgressFilter.tap()
         XCTAssertTrue(app.staticTexts["当前筛选下暂无书籍"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(inProgressFilter.isSelected)
         let showAll = app.buttons["显示全部"]
         XCTAssertTrue(showAll.waitForExistence(timeout: 5), app.debugDescription)
         showAll.tap()
@@ -302,10 +363,17 @@ final class PadWorkspaceLayoutTests: XCTestCase {
         let byTitle = app.buttons["按书名"]
         XCTAssertTrue(byTitle.waitForExistence(timeout: 5), app.debugDescription)
         byTitle.tap()
+        XCTAssertEqual(sortMenu.value as? String, "按书名")
+        XCTAssertGreaterThanOrEqual(sortMenu.frame.height, 44)
+        let shelf = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shelf.name = "Sorted bookshelf"
+        shelf.lifetime = .keepAlways
+        add(shelf)
 
         // Toggle grid -> list -> grid
         let toList = app.buttons["切换为列表视图"]
         XCTAssertTrue(toList.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertGreaterThanOrEqual(toList.frame.height, 44)
         toList.tap()
         let toGrid = app.buttons["切换为网格视图"]
         XCTAssertTrue(toGrid.waitForExistence(timeout: 5), app.debugDescription)
@@ -313,6 +381,35 @@ final class PadWorkspaceLayoutTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["走访笔记"].exists)
         toGrid.tap()
         XCTAssertTrue(app.buttons["切换为列表视图"].waitForExistence(timeout: 5), app.debugDescription)
+    }
+
+    func testBookshelfControlsAtLargeType() {
+        launch(["-ui-test-source-layout", "-iosbox.pref.simpleDailyMode", "NO",
+                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"])
+        let shelfSpace = app.buttons["pad.space.bookshelf"]
+        if !shelfSpace.isHittable { app.expandPadWorkspacesIfNeeded() }
+        shelfSpace.tap()
+        XCTAssertTrue(app.navigationBars["书架"].waitForExistence(timeout: 6))
+        let grid = app.buttons["切换为网格视图"]
+        if grid.isHittable { grid.tap() }
+        let filter = app.buttons["未开始"]
+        let sort = app.buttons["排序方式"]
+        let layout = app.buttons["切换为列表视图"]
+        XCTAssertTrue(filter.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        XCTAssertTrue(sort.isHittable && layout.isHittable)
+        XCTAssertFalse(filter.frame.intersects(sort.frame))
+        XCTAssertFalse(sort.frame.intersects(layout.frame))
+        filter.tap()
+        XCTAssertTrue(filter.isSelected)
+        let read = app.buttons["开始阅读《山路手记》"]
+        XCTAssertTrue(read.waitForExistence(timeout: 5))
+        if !read.isHittable { app.swipeUp() }
+        XCTAssertTrue(read.isHittable)
+        XCTAssertGreaterThanOrEqual(read.frame.height, 44)
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "Large type bookshelf"
+        shot.lifetime = .keepAlways
+        add(shot)
     }
 
     func testCommandPaletteSearchesQuickActionsFriendsAndSettings() {
@@ -368,6 +465,8 @@ final class PadWorkspaceLayoutTests: XCTestCase {
 
         let closePopover = app.buttons["收起工具面板"]
         XCTAssertTrue(closePopover.isHittable, app.debugDescription)
+        XCTAssertGreaterThanOrEqual(closePopover.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(closePopover.frame.height, 44)
         closePopover.tap()
         XCTAssertTrue(app.staticTexts["添加内容"].waitForNonExistence(timeout: 5))
 

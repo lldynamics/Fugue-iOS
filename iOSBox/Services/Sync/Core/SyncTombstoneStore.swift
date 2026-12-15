@@ -173,32 +173,46 @@ final class SyncTombstoneStore: @unchecked Sendable {
         try lock.withLock { try readableMapLocked(now: now) }
     }
 
-    /// Profiles have no per-record modification timestamp. Keep explicit local restores
-    /// newer than an old remote tombstone, even when the same snapshot is seen again.
+    /// Keep explicit local restores newer than an old remote tombstone across all entity kinds,
+    /// even when the restored item retains an older modification timestamp from backup.
     func readableRestorations() throws -> [SyncTombstoneKey: Date] {
         try lock.withLock { try readRestorationsLocked() }
     }
 
     func recordRestorations(_ items: [(SyncEntityKind, UUID)], now: Date = Date()) throws {
-        let protected = items.filter { $0.0 == .preset || $0.0 == .personaProfile }
-        guard !protected.isEmpty else { return }
+        guard !items.isEmpty else { return }
         try lock.withLock {
             var restored = try readRestorationsLocked()
             let deleted = try readableMapLocked(now: now)
-            for (kind, id) in protected {
+            for (kind, id) in items {
                 let key = SyncTombstoneKey(kind: kind, id: id)
                 let afterDeletion = deleted[key]?.addingTimeInterval(0.001) ?? .distantPast
                 restored[key] = max(restored[key] ?? .distantPast, max(now, afterDeletion))
             }
-            let cutoff = now.addingTimeInterval(-Self.retentionInterval)
-            restored = restored.filter { $0.value >= cutoff }
-            guard restored.count <= Self.maximumEntries else { throw BackupError.fileTooLarge }
+            pruneRestorationsLocked(&restored, now: now)
             if let fileURL {
                 let file = fileURL.appendingPathExtension("restorations")
                 try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try Self.makeEncoder().encode(Self.sortedList(from: restored)).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             }
             inMemoryRestorations = restored
+        }
+    }
+
+    private func pruneRestorationsLocked(_ map: inout [SyncTombstoneKey: Date], now: Date) {
+        let cutoff = now.addingTimeInterval(-Self.retentionInterval)
+        map = map.filter { $0.key.kind.retainsDeletion(at: $0.value, cutoff: cutoff) }
+        if map.count > Self.maximumEntries {
+            let expiring = map.filter { !$0.key.kind.retainsDeletionIndefinitely }
+            let keepExpiring = max(0, Self.maximumEntries - (map.count - expiring.count))
+            for expired in Self.sortedList(from: expiring).dropFirst(keepExpiring) {
+                map.removeValue(forKey: expired.key)
+            }
+        }
+        if map.count > Self.maximumEntries {
+            for oldest in Self.sortedList(from: map).dropFirst(Self.maximumEntries) {
+                map.removeValue(forKey: oldest.key)
+            }
         }
     }
 

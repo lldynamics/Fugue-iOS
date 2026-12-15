@@ -5,7 +5,9 @@ final class OptionalModuleFlowTests: XCTestCase {
     func testFriendsCoachLinksIntoLearningHubWithoutRoundtableWhenDirectoryDisabled() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-ui-test-workspaces", "-ui-test-personas", "-iosbox.pref.moduleBookFriendsEnabled", "NO",
+        // Returning learners have already completed setup. Isolate their profile from prior launches.
+        app.launchArguments = ["-ui-test-workspaces", "-ui-test-personas", "-ui-test-learning-journal",
+                               "-ui-test-sample-lesson", "-iosbox.pref.moduleBookFriendsEnabled", "NO",
                                "-iosbox.pref.moduleEnglishCoachEnabled", "YES", "-iosbox.pref.moduleGroupChatEnabled", "YES",
                                "-iosbox.pref.simpleDailyMode", "NO", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
@@ -81,6 +83,9 @@ final class OptionalModuleFlowTests: XCTestCase {
         for _ in 0..<12 where !finish.isHittable { app.swipeUp() }
         XCTAssertTrue(finish.isHittable, app.debugDescription)
         finish.tap()
+        // Finishing the last lesson clears the home progress card, but must keep this sheet open.
+        let journal = app.buttons.matching(NSPredicate(format: "label == %@ AND selected == YES", "学习日志")).firstMatch
+        XCTAssertTrue(journal.waitForExistence(timeout: 5), app.debugDescription)
         let entry = app.staticTexts["本课见过 3 个表达。尚无跟读或实战对话记录。"]
         XCTAssertTrue(entry.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.staticTexts["跟读 0 句 · 独立用过 0 个表达"].exists)
@@ -125,7 +130,7 @@ final class OptionalModuleFlowTests: XCTestCase {
     func testEnableEnglishFromFriendsOpenStudyAndTurnItOffAgain() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-ui-test-workspaces", "-iosbox.pref.moduleEnglishCoachEnabled", "NO",
+        app.launchArguments = ["-ui-test-workspaces", "-ui-test-learning-journal", "-iosbox.pref.moduleEnglishCoachEnabled", "NO",
                                "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
         if UIDevice.current.userInterfaceIdiom == .pad { app.openWorkspaceDrawerIfNeeded() }
@@ -137,10 +142,19 @@ final class OptionalModuleFlowTests: XCTestCase {
         XCTAssertTrue(studyShortcut.waitForExistence(timeout: 5), app.debugDescription)
         studyShortcut.tap()
         let today = app.buttons.matching(NSPredicate(format: "label == %@ AND selected == YES", "今日英语")).firstMatch
+        // A fresh profile must finish setup before the lesson tabs become available.
+        // Take the offline sample path, never the model-backed lesson generator.
+        let startSample = app.buttons["保存偏好并开启首节体验课"]
+        XCTAssertTrue(startSample.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(today.exists)
+        for _ in 0..<4 where !startSample.isHittable { app.swipeUp() }
+        XCTAssertTrue(startSample.isHittable, app.debugDescription)
+        startSample.tap()
         XCTAssertTrue(today.waitForExistence(timeout: 5), app.debugDescription)
         app.navigationBars.buttons["完成"].firstMatch.tap()
+        XCTAssertTrue(today.waitForNonExistence(timeout: 5), app.debugDescription)
         app.setOptionalModule("optionalModules.english", enabled: false)
-        XCTAssertFalse(studyShortcut.exists)
+        XCTAssertTrue(studyShortcut.waitForNonExistence(timeout: 5), app.debugDescription)
         XCTAssertFalse(today.exists)
     }
 }

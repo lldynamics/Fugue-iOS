@@ -21,6 +21,21 @@ struct StreamSlot {
     var systemPromptOverride: String?
     var temperatureOverride: Double? = nil
     var appendToExisting: Bool = false
+    var continuationBase: MessageRevision?
+    var continuationSelection: Int?
+
+    @MainActor func restoreIfEmptyContinuation() {
+        guard let base = continuationBase, ChatExecutionUtilities.isAlive(message),
+              message.content == base.content, message.attachments == base.attachments else { return }
+        let error = message.errorMessage
+        var meta = message.assistanceMetadata
+        if meta.revisions.last?.id == base.id { meta.revisions.removeLast() }
+        meta.activeRevisionIndex = continuationSelection
+        message.applyRevision(base, metadata: &meta)
+        message.assistanceMetadata = meta
+        message.errorMessage = error
+    }
+
     var tools: [LLMToolDefinition] = []
     var groupSanitizer: GroupStreamSanitizer? = nil
     var bookTurn: BookTurn? = nil
@@ -84,7 +99,8 @@ final class SlotStreamRunner {
         personalMemory: PersonalMemoryExtraction? = nil,
         automaticAIPlan: AutomaticAIRecipientPlan? = nil,
         approvedSearchDestination: WebSearchDestination? = nil,
-        searchDestinationWasReviewed: Bool = false
+        searchDestinationWasReviewed: Bool = false,
+        onKnowledgeFailure: (@MainActor () -> Void)? = nil
     ) {
         let convID = conversation.id
         let searchDestination = searchDestinationWasReviewed ? approvedSearchDestination : (searchQuery == nil ? nil : WebSearchClient.manualDestination(query: searchQuery))
@@ -137,14 +153,37 @@ final class SlotStreamRunner {
                 totalTurns: slots.count
             )
 
-            await TurnEvidenceLoader.loadKnowledgeForSlots(
-                slots: slots,
-                history: &workingHistory,
-                conversation: conversation,
-                approvedIDs: approvedIDs,
-                limits: limits,
-                context: context
-            )
+            @MainActor func failBeforeGeneration(_ text: String, status: RequestStatus) {
+                guard self.sessionStore.activeGenerationToken(for: convID) == token else { return }
+                for slot in slots where ChatExecutionUtilities.isAlive(slot.message) {
+                    slot.restoreIfEmptyContinuation()
+                    slot.message.errorMessage = text
+                    slot.message.isStreaming = false
+                }
+                self.mutator.finishTurnLifecycle(
+                    conversation: conversation, context: context,
+                    replies: slots.map(\.message), appendedReply: appendedReply
+                )
+                self.sessionStore.finishGeneration(conversationID: convID, token: token,
+                    statuses: [status], liveActivity: self.liveActivity)
+            }
+
+            do {
+                try await TurnEvidenceLoader.loadKnowledgeForSlots(
+                    slots: slots, history: &workingHistory, conversation: conversation,
+                    approvedIDs: approvedIDs, limits: limits, context: context
+                )
+                try Task.checkCancellation()
+            } catch {
+                if ChatExecutionUtilities.isCancellation(error) {
+                    failBeforeGeneration(String(localized: "已停止生成"), status: .cancelled)
+                } else {
+                    guard self.sessionStore.activeGenerationToken(for: convID) == token else { return }
+                    onKnowledgeFailure?()
+                    failBeforeGeneration(error.localizedDescription, status: .failed)
+                }
+                return
+            }
 
             let usesKnowledge = !slots.contains { $0.message.assistanceMetadata.omittedKnowledge } && !approvedIDs.isEmpty
             let workingSlots = slots
@@ -177,21 +216,7 @@ final class SlotStreamRunner {
                         )
                     }
                 case .failed(let errorText, let status):
-                    for slot in slots where ChatExecutionUtilities.isAlive(slot.message) {
-                        slot.message.errorMessage = errorText
-                        slot.message.isStreaming = false
-                    }
-                    guard self.sessionStore.activeGenerationToken(for: convID) == token else { return }
-                    self.mutator.finishTurnLifecycle(
-                        conversation: conversation, context: context,
-                        replies: slots.map(\.message), appendedReply: appendedReply
-                    )
-                    self.sessionStore.finishGeneration(
-                        conversationID: convID,
-                        token: token,
-                        statuses: [status],
-                        liveActivity: self.liveActivity
-                    )
+                    failBeforeGeneration(errorText, status: status)
                     return
                 }
             }
@@ -233,6 +258,7 @@ final class SlotStreamRunner {
             }
 
             guard self.sessionStore.activeGenerationToken(for: convID) == token else { return }
+            for slot in slots { slot.restoreIfEmptyContinuation() }
             let saved = self.mutator.finishTurnLifecycle(
                 conversation: conversation, context: context,
                 replies: slots.map(\.message), appendedReply: appendedReply
@@ -256,7 +282,7 @@ final class SlotStreamRunner {
                     expectedUnchangedTitle: expectedTitle
                 )
             }
-            if ChatExecutionUtilities.isAlive(conversation) {
+            if ChatExecutionUtilities.isAlive(conversation), slots.allSatisfy({ $0.message.assistanceMetadata.historySelection == nil }) {
                 self.jobs.scheduleRollingSummaryIfNeeded(
                     for: conversation,
                     providers: providers,
@@ -399,7 +425,7 @@ final class SlotStreamRunner {
                 return friendMemoryStore.promptBlock(for: subject, preferEnglish: preferEnglish)?.text
             }()
             let rollingSummaryBlock: String? = {
-                guard AppPreferences.shared.autoRollingSummaryEnabled,
+                guard message.assistanceMetadata.historySelection == nil, AppPreferences.shared.autoRollingSummaryEnabled,
                       conversation.contextMessageLimit > 0,
                       !conversation.isGroupMode,
 

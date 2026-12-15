@@ -69,7 +69,7 @@ struct BookmarksHubSheet: View {
     @State private var selectedTag: String?
     @State private var copiedMessageID: UUID?
     @State private var exportShareItem: ExportSharePayload?
-    @State private var exportErrorMessage: String?
+    @State private var operationErrorMessage: String?
     @State private var preferences = AppPreferences.shared
 
     private var theme: DS.AccentTheme { preferences.accentTheme }
@@ -213,13 +213,13 @@ struct BookmarksHubSheet: View {
             .sheet(item: $exportShareItem) { item in
                 ReplyActivityShareSheet(items: [item.url])
             }
-            .alert("导出失败", isPresented: Binding(
-                get: { exportErrorMessage != nil },
-                set: { if !$0 { exportErrorMessage = nil } }
+            .alert("操作失败", isPresented: Binding(
+                get: { operationErrorMessage != nil },
+                set: { if !$0 { operationErrorMessage = nil } }
             )) {
-                Button("好", role: .cancel) { exportErrorMessage = nil }
+                Button("好", role: .cancel) { operationErrorMessage = nil }
             } message: {
-                Text(exportErrorMessage ?? "")
+                Text(operationErrorMessage ?? "")
             }
         }
     }
@@ -299,7 +299,10 @@ struct BookmarksHubSheet: View {
                 if let msg = message {
                     Button(role: .destructive) {
                         if msg.assistanceMetadata.isBookmarked {
-                            (injectedAppEnvironment ?? .shared).chat.mutations.toggleBookmark(for: msg, context: modelContext)
+                            guard (injectedAppEnvironment ?? .shared).chat.mutations.toggleBookmark(for: msg, context: modelContext) else {
+                                operationErrorMessage = String(localized: "更改未保存，请重试。")
+                                return
+                            }
                         }
                         onBookmarksChanged()
                     } label: {
@@ -318,7 +321,7 @@ struct BookmarksHubSheet: View {
 
     private func presentExport(_ buildURL: () throws -> URL) {
         do { exportShareItem = ExportSharePayload(url: try buildURL()) }
-        catch { exportErrorMessage = error.localizedDescription }
+        catch { operationErrorMessage = error.localizedDescription }
     }
 
     private func exportArchive(_ entries: [BookmarkedMessageEntry], filter: String? = nil, pdf: Bool) {

@@ -1,93 +1,76 @@
 import SwiftUI
 
-struct PhoneLibraryKnowledgeGridSection: View {
+struct PhoneLibrarySavedSection: View {
     let readingAnnotationsCount: Int
     let bookmarksCount: Int
-    let booksCount: Int
     let theme: DS.AccentTheme
+    let onOpenSaved: () -> Void
     let onOpenNotes: () -> Void
     let onOpenBookmarks: () -> Void
 
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
     var body: some View {
-        let columns = Array(
-            repeating: GridItem(.flexible(), spacing: DS.Spacing.sm),
-            count: dynamicTypeSize.isAccessibilitySize ? 1 : 2
-        )
-
-        VStack(alignment: .leading, spacing: DS.Spacing.sm) {
-            Text("知识沉淀")
-                .font(.headline)
-                .foregroundStyle(.primary)
-                .accessibilityAddTraits(.isHeader)
-
-            LazyVGrid(columns: columns, spacing: DS.Spacing.sm) {
-                statButtonTile(title: "阅读笔记", count: readingAnnotationsCount, symbol: "book.pages", id: "library.tile.notes",
-                               emptyHint: "阅读时选中段落即可保存", action: onOpenNotes)
-                statButtonTile(title: "跨会话收藏", count: bookmarksCount, symbol: "bookmark", id: "library.tile.bookmarks",
-                               emptyHint: "在回复的「更多」里收藏", action: onOpenBookmarks)
-                statLinkTile(title: "语义检索", count: booksCount, symbol: "sparkle.magnifyingglass", id: "library.tile.semantic") {
-                    SemanticShelfView()
+        VStack(spacing: DS.Spacing.xs) {
+            Button(action: onOpenSaved) {
+                HStack {
+                    VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
+                        Text("已保存资料", tableName: "SavedLibrary").font(.headline)
+                        Text("查找摘录、批注和收藏，回到出处或引用。", tableName: "SavedLibrary")
+                            .font(.footnote).foregroundStyle(DS.Surface.inkSecondary)
+                    }
+                    Spacer(minLength: 0)
+                    chevron
                 }
+                .frame(minHeight: DS.TouchTarget.minimum)
+                .padding(.bottom, DS.Spacing.xs)
+                .contentShape(Rectangle())
             }
+            .accessibilityIdentifier("library.saved.open")
+
+            Divider()
+            collectionRow(title: "阅读笔记", count: readingAnnotationsCount, symbol: "book.pages",
+                          emptyHint: "阅读时选中段落即可保存", action: onOpenNotes)
+                .accessibilityIdentifier("library.tile.notes")
+            Divider()
+            collectionRow(title: "对话收藏", count: bookmarksCount, symbol: "bookmark",
+                          emptyHint: "在回复的「更多」里收藏", action: onOpenBookmarks)
+                .accessibilityIdentifier("library.tile.bookmarks")
         }
+        .buttonStyle(.plain)
+        .dsCard(fill: DS.Surface.card)
     }
 
-    private func statButtonTile(title: LocalizedStringKey, count: Int, symbol: String, id: String,
-                                emptyHint: LocalizedStringKey? = nil, action: @escaping () -> Void) -> some View {
+    private var chevron: some View {
+        Image(systemName: "chevron.forward")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(DS.Surface.inkSecondary)
+            .accessibilityHidden(true)
+    }
+
+    private func collectionRow(title: LocalizedStringKey, count: Int, symbol: String,
+                               emptyHint: LocalizedStringKey, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            statTileContent(title: title, count: count, symbol: symbol, emptyHint: emptyHint)
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier(id)
-    }
-
-    private func statLinkTile<Destination: View>(
-        title: LocalizedStringKey,
-        count: Int,
-        symbol: String,
-        id: String,
-        emptyHint: LocalizedStringKey? = nil,
-        @ViewBuilder destination: () -> Destination
-    ) -> some View {
-        NavigationLink(destination: destination) {
-            statTileContent(title: title, count: count, symbol: symbol, emptyHint: emptyHint)
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier(id)
-    }
-
-    /// A zero count shows a one-line hint instead of a large "0", so empty tiles invite action.
-    private func statTileContent(title: LocalizedStringKey, count: Int, symbol: String, emptyHint: LocalizedStringKey? = nil) -> some View {
-        let showsHint = count == 0 && emptyHint != nil
-        return VStack(alignment: .leading, spacing: DS.Spacing.sm) {
-            HStack(alignment: .center) {
-                DSIconTile(systemImage: symbol, tint: theme.readableText, size: 32, cornerRadius: DS.Radius.xs)
-                Spacer()
-                if !showsHint {
-                    Text(verbatim: "\(count)")
-                        .font(.title3.monospacedDigit().weight(.bold))
-                        .foregroundStyle(.primary)
+            HStack(spacing: DS.Spacing.sm) {
+                Image(systemName: symbol)
+                    .foregroundStyle(theme.readableText)
+                    .frame(width: 24)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
+                    Text(title).font(.body)
+                    if count == 0 {
+                        Text(emptyHint).font(.footnote).foregroundStyle(DS.Surface.inkSecondary)
+                    }
                 }
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                if showsHint, let emptyHint {
-                    Text(emptyHint)
-                        .font(.caption)
+                Spacer(minLength: 0)
+                if count > 0 {
+                    Text("共 \(count) 条")
+                        .font(.subheadline.monospacedDigit())
                         .foregroundStyle(DS.Surface.inkSecondary)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
+                chevron
             }
+            .frame(minHeight: DS.TouchTarget.minimum)
+            .contentShape(Rectangle())
         }
-        .frame(maxWidth: .infinity, minHeight: 84, alignment: .leading)
-        .dsCard(cornerRadius: DS.Radius.lg, fill: DS.Surface.card, padding: DS.Spacing.md)
-        .contentShape(Rectangle())
     }
 }
 

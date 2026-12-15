@@ -40,7 +40,17 @@ final class MeetingReminderFlowTests: XCTestCase {
             XCUIDevice.shared.press(.home)
             app.open(try XCTUnwrap(URL(string: "iosbox://meeting/\(chat)/\(source)")))
         }
-        XCTAssertTrue(app.staticTexts["会议原话：小陈下周给客户发报价。"].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        let original = app.staticTexts["会议原话：小陈下周给客户发报价。"].firstMatch
+        XCTAssertTrue(original.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            let bar = app.navigationBars["会议待办测试"]
+            XCTAssertTrue(bar.exists)
+            XCTAssertGreaterThanOrEqual(original.frame.minY, bar.frame.maxY - 0.5)
+        }
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "Meeting source"
+        shot.lifetime = .keepAlways
+        add(shot)
     }
     private func openSourceInSystemReminders(_ title: String, app: XCUIApplication) throws {
         let reminders = XCUIApplication(bundleIdentifier: "com.apple.reminders")
@@ -59,11 +69,19 @@ final class MeetingReminderFlowTests: XCTestCase {
             let all = reminders.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@ OR label BEGINSWITH %@", "全部", "All")).firstMatch
             if all.exists { all.tap() }
         }
+        let link = row.links.matching(NSPredicate(format: "label BEGINSWITH[c] %@", "iosbox://meeting/")).firstMatch
+        // Repeated runs append independent reminders below the first screen of this simulator.
+        let list = reminders.collectionViews["RemindersList.ID.RemindersTable"]
+        for _ in 0..<6 {
+            if link.exists && link.isHittable { break }
+            guard list.exists else { break }
+            list.swipeUp()
+        }
         XCTAssertTrue(row.waitForExistence(timeout: 5), reminders.debugDescription)
         guard row.exists else { return }
-        let link = row.links.matching(NSPredicate(format: "label BEGINSWITH[c] %@", "iosbox://meeting/")).firstMatch
         XCTAssertTrue(link.waitForExistence(timeout: 4), reminders.debugDescription)
         guard link.exists else { return }
+        XCTAssertTrue(link.isHittable)
         link.tap()
         let confirm = springboard.buttons.matching(NSPredicate(format: "label IN %@", ["打开", "Open"])).firstMatch
         if confirm.waitForExistence(timeout: 2) { confirm.tap() }

@@ -43,7 +43,8 @@ import XCTest
         let allow = app.buttons["确认授权任务组"]
         XCTAssertTrue(allow.waitForExistence(timeout: 5), app.debugDescription)
         allow.tap()
-        let group = app.buttons[name]
+        // The row also announces its latest run. Locate it by the exact title inside it.
+        let group = app.buttons.containing(.staticText, identifier: name).firstMatch
         XCTAssertTrue(group.waitForExistence(timeout: 5), app.debugDescription)
         group.tap()
         app.buttons["暂停自动运行"].tap()

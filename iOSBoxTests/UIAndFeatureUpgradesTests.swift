@@ -230,16 +230,24 @@ final class UIAndFeatureUpgradesTests: XCTestCase {
         let book = try BookLibrary.store(progressive.prepared, in: db.mainContext)
         let queue = BackgroundPDFOCRQueue()
         try await queue.continueImport(progressive, book: book, context: db.mainContext)
-        let deadline = ContinuousClock.now + .seconds(30)
+        // The same background Vision path in DataLifecycleRegressionTests can take
+        // over 30 seconds under load. Check completion, not foreground OCR latency.
+        let deadline = ContinuousClock.now + .seconds(90)
         while queue.activeJobs[book.id]?.status == .running, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(25))
         }
-        XCTAssertEqual(queue.activeJobs[book.id]?.status, .completed)
+        let progress = queue.activeJobs[book.id]
+        await queue.cancelAndWait(bookID: book.id, in: db)
+        let completed = try XCTUnwrap(progress, "OCR job disappeared before its result was observed")
+        XCTAssertEqual(completed.status, .completed, "OCR processed \(completed.completedPages) of \(completed.totalPages) pages")
         let read = ModelContext(db)
         let enriched = try XCTUnwrap(BookLibrary.find(book.id, in: read)).loadChapters()
         XCTAssertEqual(enriched.count, 3)
         XCTAssertEqual(enriched[0].text, BackgroundPDFOCRQueue.pendingPageText)
-        XCTAssertTrue(enriched[1].text.lowercased().contains("compass") || enriched[1].text.lowercased().contains("helena"))
+        for page in enriched.dropFirst() {
+            let text = page.text.lowercased()
+            XCTAssertTrue(text.contains("compass") || text.contains("helena"), "Missing OCR text on \(page.title)")
+        }
 
         // Share Extension ReadingInput: custom ask & image-only modes
         let articleInput = ReadingInput(text: "Quarterly revenue grew 18% while cloud margins expanded.", title: "Q3 Report")
@@ -452,7 +460,11 @@ final class UIAndFeatureUpgradesTests: XCTestCase {
         let resolved = try await SkillPresetEntityQuery().entities(for: [retired.id])
         XCTAssertTrue(resolved.isEmpty)
         XCTAssertThrowsError(try ShortcutService.startSkill(skill: retired, rawInput: "orchid", modelID: resolvedModelID,
-            context: ctx, chat: mockEngine, consentDefaults: consentDefaults))
+            context: ctx, chat: mockEngine, consentDefaults: consentDefaults)) { error in
+            guard case SystemEntryError.retiredSkill = error else {
+                return XCTFail("A retired skill must explain migration, not reject valid input")
+            }
+        }
 
         // Spotlight indexing & deep-link identifier round-trip (opt-in enabled)
         SpotlightIndexService.shared.setEnabled(true)

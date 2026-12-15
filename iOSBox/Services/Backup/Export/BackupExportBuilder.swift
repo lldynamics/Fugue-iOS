@@ -383,6 +383,7 @@ enum BackupExportBuilder {
         try BackupArchiveValidator.checkContentSize(archive, limit: BackupArchiveValidator.maximumFileBytes)
         let data = try BackupArchiveValidator.makeEncoder().encode(archive)
         try BackupArchiveValidator.validateFileSize(data.count)
+        _ = try BackupArchiveValidator.makeDecoder().decode(BackupJSONImportShape.self, from: data)
         return data
     }
 

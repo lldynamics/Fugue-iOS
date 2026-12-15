@@ -27,9 +27,8 @@ struct BoundKnowledgeMenu: View {
                     if omitted { Image(systemName: "minus.circle") }
                     else { Text(ids.count, format: .number) }
                 } else {
-                    Text(verbatim: omitted ? String(localized: "本次已关闭知识库") : titles.first ?? "")
+                    Text(omitted ? String(localized: "本次已关闭知识库") : String(localized: "参考资料 · \(ids.count) 本"))
                         .lineLimit(1).truncationMode(.tail)
-                    if !omitted, titles.count > 1 { Text(verbatim: "+\(titles.count - 1)").fixedSize() }
                     Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
                 }
             }

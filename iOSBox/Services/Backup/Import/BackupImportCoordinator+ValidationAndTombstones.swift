@@ -13,18 +13,22 @@ extension BackupImportCoordinator {
         guard archive.conversations.allSatisfy({ $0.messages.count <= BackupArchiveValidator.maximumImportedMessagesPerConversation }) else {
             throw BackupError.conversationMessageLimit
         }
-        let incomingMessages = archive.conversations.flatMap(\.messages)
+        var owners = [UUID: UUID]()
         var remainingRevisionBudget = BackupArchiveValidator.maximumArchiveRevisions
-        for message in incomingMessages {
-            try BackupArchiveValidator.countRevisions(in: message, remaining: &remainingRevisionBudget)
-            guard MessageAttachment.encodedPayloadSize(message.attachments, in: importBlobStore) != nil else {
-                throw AttachmentError.limit
-            }
-            if let meta = message.assistanceMetadata {
-                guard meta.revisions.allSatisfy({ MessageAttachment.encodedPayloadSize($0.attachments, in: importBlobStore) != nil }),
-                      (meta.arenaDecisions ?? []).allSatisfy({ decision in
-                          decision.answers.allSatisfy { MessageAttachment.encodedPayloadSize($0.attachments, in: importBlobStore) != nil }
-                      }) else { throw AttachmentError.limit }
+        for conversation in archive.conversations {
+            for message in conversation.messages {
+                guard message.id != ConversationTree.virtualRootID,
+                      owners.updateValue(conversation.id, forKey: message.id) == nil else { throw BackupError.conflictingIDs }
+                try BackupArchiveValidator.countRevisions(in: message, remaining: &remainingRevisionBudget)
+                guard MessageAttachment.encodedPayloadSize(message.attachments, in: importBlobStore) != nil else {
+                    throw AttachmentError.limit
+                }
+                if let meta = message.assistanceMetadata {
+                    guard meta.revisions.allSatisfy({ MessageAttachment.encodedPayloadSize($0.attachments, in: importBlobStore) != nil }),
+                          (meta.arenaDecisions ?? []).allSatisfy({ decision in
+                              decision.answers.allSatisfy { MessageAttachment.encodedPayloadSize($0.attachments, in: importBlobStore) != nil }
+                          }) else { throw AttachmentError.limit }
+                }
             }
         }
         let incomingRequests = archive.requests ?? []
@@ -69,7 +73,6 @@ extension BackupImportCoordinator {
               unique(archive.presets.map(\.id)),
               unique(archive.conversations.map(\.id)),
               archive.conversations.allSatisfy({ unique($0.assistanceSettings?.groupMembers.map(\.id) ?? []) }),
-              unique(incomingMessages.map(\.id)),
               unique(incomingRequests.map(\.id)),
               unique(incomingMemories.map(\.id)),
               unique(incomingBooks.map(\.id)) else {
@@ -89,7 +92,14 @@ extension BackupImportCoordinator {
             for msg in existingConversations[conversation.id]?.messages ?? [] {
                 if let group = msg.comparisonGroupID { groupParents[group] = msg.parentMessageID ?? ConversationTree.virtualRootID }
             }
+            var parents = [UUID: UUID]()
             for incoming in conversation.messages {
+                if let parent = incoming.parentMessageID, parent != ConversationTree.virtualRootID {
+                    if let owner = owners[parent] ?? existingMessages[parent]?.conversation?.id, owner != conversation.id {
+                        throw BackupError.conflictingIDs
+                    }
+                    parents[incoming.id] = parent
+                }
                 if let group = incoming.comparisonGroupID {
                     let parent = incoming.parentMessageID ?? ConversationTree.virtualRootID
                     if let existing = groupParents[group], existing != parent { throw BackupError.conflictingIDs }
@@ -99,6 +109,21 @@ extension BackupImportCoordinator {
                     throw BackupError.conflictingIDs
                 }
             }
+            try validateParents(parents)
+        }
+    }
+
+    /// Tag each chain by its starting node. A revisit within that chain is a
+    /// cycle. A previously validated ancestor can be shared by many branches.
+    static func validateParents(_ parents: [UUID: UUID]) throws {
+        var visited = [UUID: UUID]()
+        for start in parents.keys where visited[start] == nil {
+            var cursor = start
+            while let parent = parents[cursor], visited[cursor] == nil {
+                visited[cursor] = start
+                cursor = parent
+            }
+            if visited[cursor] == start { throw BackupError.conflictingIDs }
         }
     }
 
@@ -117,8 +142,13 @@ extension BackupImportCoordinator {
         sidecars: inout BackupPostCommitSidecarUpdates,
         summary: inout ImportSummary
     ) throws {
+        let incomingBookDates = Dictionary(
+            (archive.books ?? []).map { ($0.id, $0.importedAt) },
+            uniquingKeysWith: { max($0, $1) }
+        )
         for localBook in try txContext.fetch(FetchDescriptor<BookVolume>()) {
-            if isBlockedByTombstone(.book, localBook.id, localBook.importedAt) {
+            let effectiveTimestamp = max(localBook.importedAt, incomingBookDates[localBook.id] ?? .distantPast)
+            if isBlockedByTombstone(.book, localBook.id, effectiveTimestamp) {
                 if let state = try ShelfReadingState.find(localBook.id, in: txContext) {
                     txContext.delete(state)
                 }
@@ -149,6 +179,7 @@ extension BackupImportCoordinator {
                 let credID = localProvider.credentialID
                 sidecars.deletedKeychainAccounts.append(credID.uuidString)
                 sidecars.deletedKeychainAccounts.append(KeychainService.extraKeysAccount(providerID: credID))
+                sidecars.deletedKeychainAccounts.append(ChatGPTPlanSession.account(credID))
                 for header in localProvider.customHeaders where header.isSecret {
                     sidecars.deletedKeychainAccounts.append(KeychainService.headerAccount(providerID: credID, headerID: header.id))
                 }

@@ -17,13 +17,18 @@ extension BackupImportCoordinator {
         sidecars: inout BackupPostCommitSidecarUpdates,
         summary: inout ImportSummary
     ) throws {
+        var addedMembers: [Conversation] = []
+        var affectedProjects = Set<UUID>()
         for var c in archive.conversations {
             c.thinkingBudgetTokens = min(max(0, c.thinkingBudgetTokens), 32768)
             var seenTargets = Set<String>()
             c.arenaTargets = Array(c.arenaTargets.filter { seenTargets.insert($0.id).inserted }.prefix(4))
             if isBlockedByTombstone(.conversation, c.id, c.updatedAt) { continue }
+            if let project = c.assistanceSettings?.project, project.isValid { affectedProjects.insert(project.id) }
             c.resolveLinkedPersonas(linkedProfiles)
             if var settings = c.assistanceSettings {
+                if let project = settings.project, !project.isValid { settings.project = nil }
+                settings.studyCheckpoint = settings.studyCheckpoint?.sanitized
                 let validCallSeconds = PracticeMeter.validSeconds(settings.voicePractice?.callSeconds)
                 settings.voicePractice?.callSeconds = validCallSeconds
                 settings.bookFriend = checkedProgress(settings.bookFriend)
@@ -38,6 +43,7 @@ extension BackupImportCoordinator {
             }
             let localChat = existingConversations[c.id]
             var changes = localChat?.backupState.messageChanges ?? [:]
+            var removedMessages = false
             if enforcingTombstones {
                 for (id, remote) in c.messageChanges ?? [:] where remote.supersedes(changes[id]) {
                     changes[id] = remote
@@ -45,7 +51,7 @@ extension BackupImportCoordinator {
                 c.messages.removeAll { changes[$0.id]?.deleted == true }
                 if let leaf = c.activeLeafMessageID, changes[leaf]?.deleted == true { c.activeLeafMessageID = nil }
                 if let localChat {
-                    pruneTombstonedLocalMessages(
+                    removedMessages = pruneTombstonedLocalMessages(
                         in: localChat,
                         incoming: c,
                         changes: changes,
@@ -65,6 +71,9 @@ extension BackupImportCoordinator {
                 MessagePresenceChange.record(restoredIDs, deleted: false, in: &changes)
             }
             c.messageChanges = changes.isEmpty ? nil : changes
+            if localChat == nil, let stages = c.assistanceSettings?.stageSummaries {
+                c.assistanceSettings?.stageSummaries = ConversationStage.merged(stages, nil, changes: changes)
+            }
             if let localChat, localChat.backupState.messageChanges != c.messageChanges {
                 localChat.backupState.messageChanges = c.messageChanges
             }
@@ -75,12 +84,13 @@ extension BackupImportCoordinator {
                 if !missing.isEmpty, missing.count > BackupArchiveValidator.maximumImportedMessagesPerConversation - local.messages.count {
                     throw BackupError.conversationMessageLimit
                 }
-                let updatedExisting = try mergeExistingConversation(
+                let merged = try mergeExistingConversation(
                     c, into: local, archiveExportedAt: archive.exportedAt, enforcingTombstones: enforcingTombstones,
                     recordsByID: recordsByID, existingMessages: existingMessages, sidecars: &sidecars
                 )
                 if missing.isEmpty {
-                    if updatedExisting { summary.restoredConversations += 1 } else { summary.skipped += 1 }
+                    if removedMessages || merged.messagesChanged { local.recomputeSummary() }
+                    if merged.updated { summary.restoredConversations += 1 } else { summary.skipped += 1 }
                     continue
                 }
                 conversation = local
@@ -97,13 +107,29 @@ extension BackupImportCoordinator {
                 }
                 conversation = try BackupEntityMergers.restoredConversation(c, exportedAt: archive.exportedAt)
                 txContext.insert(conversation)
+                if conversation.assistanceSettings.project != nil { addedMembers.append(conversation) }
                 localIDs = []
                 summary.conversations += 1
                 if !enforcingTombstones { sidecars.manuallyRestoredItems.append((.conversation, c.id)) }
             }
 
-            insertMissingMessages(missing, from: c, into: conversation, localIDs: localIDs, recordsByID: recordsByID,
+            try insertMissingMessages(missing, from: c, into: conversation, localIDs: localIDs, recordsByID: recordsByID,
                                   latestByMessage: latestByMessage, existingMessages: existingMessages, txContext: txContext, summary: &summary)
+        }
+        // Partial restores can update just one member. Persist the winning project
+        // document on every member without applying its defaults to existing chats.
+        if !affectedProjects.isEmpty {
+            let members = existingConversations.values.filter {
+                guard let project = $0.assistanceSettings.project else { return false }
+                return affectedProjects.contains(project.id)
+            } + addedMembers
+            for group in ChatProject.groups(in: members) {
+                for chat in group.members where chat.assistanceSettings.project != group.project {
+                    let prior = chat.assistanceSettings.project
+                    if chat.folderTag == prior?.name { chat.folderTag = group.project.name }
+                    chat.assistanceSettings.project = group.project
+                }
+            }
         }
     }
 
@@ -115,10 +141,11 @@ extension BackupImportCoordinator {
         txContext: ModelContext,
         sidecars: inout BackupPostCommitSidecarUpdates,
         summary: inout ImportSummary
-    ) {
+    ) -> Bool {
+        guard changes.values.contains(where: \.deleted) else { return false }
         let removed = localChat.messages.filter { changes[$0.id]?.deleted == true }
+        guard !removed.isEmpty else { return false }
         let removedIDs = Set(removed.map(\.id))
-        guard !removed.isEmpty else { return }
 
         let remoteParents = Dictionary(uniqueKeysWithValues: c.messages.map { ($0.id, $0.parentMessageID) })
         var removedParents = Dictionary(uniqueKeysWithValues: removed.map { ($0.id, $0.parentMessageID ?? ConversationTree.virtualRootID) })
@@ -150,6 +177,7 @@ extension BackupImportCoordinator {
         }
         sidecars.clearedHistoryIDs.append(localChat.id)
         summary.deleted += removed.count
+        return true
     }
 
     private static func mergeExistingConversation(
@@ -160,17 +188,22 @@ extension BackupImportCoordinator {
         recordsByID: [UUID: RequestRecord],
         existingMessages: [UUID: ChatMessage],
         sidecars: inout BackupPostCommitSidecarUpdates
-    ) throws -> Bool {
+    ) throws -> (updated: Bool, messagesChanged: Bool) {
         var c = incoming
         var updatedExisting = BackupEntityMergers.mergeOrganization(c, into: local)
-        let checkpoint = StudyCheckpoint.newest(local.assistanceSettings.studyCheckpoint, c.assistanceSettings?.studyCheckpoint)
+        let settings = local.assistanceSettings
+        var merged = settings
         let version = local.backupState.lastImportedSettings
         let localConfiguration = BackupExportBuilder.snapshot(local, includeMessages: false)
         c.preserveLocalRecipients(from: localConfiguration)
         let incomingDigest = try c.configurationDigest()
         let currentDigest = try localConfiguration.configurationDigest()
-        let acceptConfiguration = version.map {
-            archiveExportedAt >= $0.exportedAt && currentDigest == $0.digest
+        let acceptConfiguration = try version.map { baseline in
+            guard archiveExportedAt >= baseline.exportedAt else { return false }
+            if currentDigest == baseline.digest { return true }
+            guard baseline.portableDigest != true else { return false }
+            // Upgrade only a matching old baseline. Never overwrite an unverified local edit.
+            return try localConfiguration.configurationDigest(legacy: true) == baseline.digest
         } ?? (c.updatedAt > local.updatedAt)
         if acceptConfiguration && incomingDigest != currentDigest {
             local.assistantID = c.assistantID
@@ -183,18 +216,25 @@ extension BackupImportCoordinator {
             local.contextMessageLimit = c.contextMessageLimit
             local.enableThinking = c.enableThinking
             local.thinkingBudgetTokens = c.thinkingBudgetTokens
-            if let incomingSettings = c.assistanceSettings { local.assistanceSettings = incomingSettings }
+            merged = c.assistanceSettings ?? settings
             updatedExisting = true
         }
-        if local.assistanceSettings.studyCheckpoint != checkpoint {
-            local.assistanceSettings.studyCheckpoint = checkpoint
+        merged.project = ChatProject.merged(settings.project, c.assistanceSettings?.project)
+        merged.studyCheckpoint = StudyCheckpoint.newest(settings.studyCheckpoint, c.assistanceSettings?.studyCheckpoint)
+        merged.stageSummaries = ConversationStage.merged(settings.stageSummaries, c.assistanceSettings?.stageSummaries,
+                                                          changes: c.messageChanges ?? [:])
+        if merged != settings {
+            local.assistanceSettings = merged
             updatedExisting = true
         }
         if acceptConfiguration || currentDigest == incomingDigest,
            archiveExportedAt >= (version?.exportedAt ?? .distantPast) {
-            local.backupState.lastImportedSettings = .init(digest: incomingDigest, exportedAt: archiveExportedAt)
+            let applied = BackupExportBuilder.snapshot(local, includeMessages: false)
+            local.backupState.lastImportedSettings = .init(digest: try applied.configurationDigest(),
+                                                          exportedAt: archiveExportedAt, portableDigest: true)
         }
         if c.updatedAt > local.updatedAt { local.updatedAt = c.updatedAt; updatedExisting = true }
+        var messagesChanged = false
         for incomingMsg in c.messages {
             guard let localMsg = existingMessages[incomingMsg.id] else { continue }
             let incomingMeta = BackupEntityMergers.sanitizedRestoredMetadata(incomingMsg.assistanceMetadata ?? AssistanceMetadata())
@@ -207,7 +247,8 @@ extension BackupImportCoordinator {
                 metaMutated = true
             }
             if enforcingTombstones, let timestamp = incomingMeta.bookmarkUpdatedTimestamp,
-               timestamp > (localMeta.bookmarkUpdatedTimestamp ?? 0) {
+               timestamp > (localMeta.bookmarkUpdatedTimestamp ?? 0) ||
+                (timestamp == localMeta.bookmarkUpdatedTimestamp && !incomingMeta.isBookmarked && localMeta.isBookmarked) {
                 if !incomingMeta.isBookmarked { sidecars.removedBookmarks.append((c.id, localMsg.id)) }
                 localMeta.isBookmarked = incomingMeta.isBookmarked
                 localMeta.bookmarkUpdatedTimestamp = timestamp
@@ -239,10 +280,10 @@ extension BackupImportCoordinator {
             }
             if metaMutated {
                 localMsg.assistanceMetadata = localMeta
-                updatedExisting = true
+                messagesChanged = true
             }
         }
-        return updatedExisting
+        return (updatedExisting || messagesChanged, messagesChanged)
     }
 
     private static func insertMissingMessages(
@@ -255,7 +296,7 @@ extension BackupImportCoordinator {
         existingMessages: [UUID: ChatMessage],
         txContext: ModelContext,
         summary: inout ImportSummary
-    ) {
+    ) throws {
         let archiveIDs = Set(c.messages.map(\.id))
         let divergentTails = c.messages.last.map { !localIDs.contains($0.id) } == true
             && conversation.sortedMessages.last.map { !archiveIDs.contains($0.id) } == true
@@ -312,6 +353,10 @@ extension BackupImportCoordinator {
         if needsTree {
             let archiveOrder = c.messages.compactMap { restoredByID[$0.id] ?? existingMessages[$0.id] }
             _ = ConversationTree.linkHistory(archiveOrder, preserving: localIDs)
+            // Linear legacy links can complete a cycle only after merging.
+            var parents = [UUID: UUID]()
+            for message in conversation.messages { parents[message.id] = message.parentMessageID }
+            try validateParents(parents)
         }
         conversation.recomputeSummary()
     }

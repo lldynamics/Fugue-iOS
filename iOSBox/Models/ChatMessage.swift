@@ -85,6 +85,8 @@ final class ChatMessage {
     }
 
     func applyRevision(_ chosen: MessageRevision, metadata meta: inout AssistanceMetadata) {
+        meta.search = chosen.search
+        meta.requestedSearchQuery = chosen.requestedSearchQuery
         meta.claimChecks = chosen.claimChecks
         meta.isPersonaSimulation = chosen.isPersonaSimulation
         meta.privateSpeaker = chosen.privateSpeaker
@@ -157,7 +159,10 @@ final class ChatMessage {
             return decoded
         }
         set {
-            let encoded = try? JSONEncoder().encode(newValue)
+            guard let encoded = try? JSONEncoder().encode(newValue) else {
+                FugueLog.persistence.error("Failed to encode message metadata; preserving existing blob")
+                return
+            }
             assistanceMetadataData = encoded
             isBookmarked = newValue.isBookmarked
             isContextDivider = newValue.isContextDivider

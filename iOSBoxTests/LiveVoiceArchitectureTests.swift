@@ -196,6 +196,92 @@ final class LiveVoiceArchitectureTests: XCTestCase {
         XCTAssertTrue(condition())
     }
 
+    func testRealtimeModelAndProviderChangesDoNotInheritVoiceMemoryAuthorization() async throws {
+        let (original, cleanup) = makeOpenAIProvider()
+        defer { cleanup() }
+        let other = ProviderConfig(name: "Synthetic second service", protocolType: .gemini,
+                                   baseURL: "https://generativelanguage.googleapis.com")
+        context.insert(other)
+        XCTAssertTrue(KeychainService.shared.saveAPIKey("synthetic-second-service-only", for: other.credentialID))
+        defer { KeychainService.shared.deleteAPIKey(for: other.credentialID) }
+        let textTarget = original.makeTarget(for: ModelSpec(id: "text-fixture"))
+        let persona = GroupMember(name: "Synthetic friend", rolePrompt: "ROLE_PRIVACY_FIXTURE",
+                                  target: textTarget).portableProfile
+        let chat = Conversation(primaryTarget: textTarget)
+        chat.assistanceSettings.privatePersona = persona
+        chat.assistanceSettings.usePersonalMemory = true
+        let selected = PersonalMemory(content: "ALLOWED_PERSONAL_FIXTURE")
+        let unrelated = PersonalMemory(content: "UNRELATED_PERSONAL_FIXTURE")
+        for memory in [selected, unrelated] { context.insert(memory) }
+        chat.assistanceSettings.scopedMemoryIDs = [selected.id]
+        context.insert(chat)
+        let question = ChatMessage(role: .user, content: "SAME_CONVERSATION_FIXTURE")
+        context.insert(question)
+        question.conversation = chat
+        chat.messages = [question]
+        chat.activeLeafMessageID = question.id
+        try context.save()
+        let memories = FriendMemoryStore(fileURL: nil, notifySyncChanges: false)
+        _ = memories.addEntry("ALLOWED_FRIEND_FIXTURE", for: try XCTUnwrap(FriendMemorySubject.from(member: persona)))
+        let originalApproval = LiveVoicePolicy.microphoneApproval(provider: original, model: "gpt-realtime", coaching: false)
+
+        for (provider, model) in [(original, "gpt-realtime-next-fixture"), (other, "gemini-live-fixture")] {
+            let approval = LiveVoicePolicy.microphoneApproval(provider: provider, model: model, coaching: false)
+            XCTAssertNotEqual(approval.scope, originalApproval.scope)
+            XCTAssertFalse(AppCompliance.hasAcceptedAutomaticRecipients([approval.scope]))
+            let target = provider.makeTarget(for: ModelSpec(id: model))
+            func prepared(omit: Bool) -> ConversationVoiceContext {
+                ConversationVoiceContext(chat: chat, target: target, omitMemory: omit,
+                    selectedIDs: [selected.id, unrelated.id], context: context,
+                    includeFriendMemory: true, friendMemoryStore: memories)
+            }
+            let allowed = prepared(omit: false)
+            XCTAssertTrue(allowed.instructions.contains("ALLOWED_FRIEND_FIXTURE"))
+            XCTAssertTrue(allowed.instructions.contains("ALLOWED_PERSONAL_FIXTURE"))
+            XCTAssertFalse(allowed.instructions.contains("UNRELATED_PERSONAL_FIXTURE"))
+
+            // A local socket spy is the only transport; no HTTP or real microphone is used.
+            let blockedInput = AsyncStream<Data>.makeStream()
+            let blockedSocket = ArchSocketSpy()
+            var connections = 0
+            let blocked = LiveVoiceRuntime(pcmInput: blockedInput.stream, makeSocket: { _, _ in
+                connections += 1
+                return blockedSocket
+            })
+            await blocked.start(provider: provider, model: model, approval: approval, chatContext: allowed)
+            XCTAssertEqual(connections, 0, "Changing model or service requires its own approval")
+            XCTAssertTrue(blockedSocket.sentEvents.isEmpty)
+            blocked.stop()
+            blockedInput.continuation.finish()
+
+            // Simulate explicit acceptance for this exact recipient, then verify wire content.
+            AppCompliance.acceptAutomaticRecipients([approval.scope])
+            for omit in [false, true] {
+                let input = AsyncStream<Data>.makeStream()
+                let socket = ArchSocketSpy()
+                let voice = LiveVoiceRuntime(pcmInput: input.stream, makeSocket: { _, _ in socket })
+                let snapshot = prepared(omit: omit)
+                await voice.start(provider: provider, model: model, approval: approval, chatContext: snapshot)
+                if LiveVoicePolicy.isGemini(provider) { try socket.deliver(["setupComplete": [:] as [String: Any]]) }
+                else { try socket.deliver(["type": "session.updated"]) }
+                try await waitUntil {
+                    guard let data = try? JSONSerialization.data(withJSONObject: socket.sentEvents) else { return false }
+                    return String(decoding: data, as: UTF8.self).contains("SAME_CONVERSATION_FIXTURE")
+                }
+                let sent = String(decoding: try JSONSerialization.data(withJSONObject: socket.sentEvents), as: UTF8.self)
+                XCTAssertTrue(sent.contains("ROLE_PRIVACY_FIXTURE"))
+                XCTAssertEqual(sent.contains("ALLOWED_FRIEND_FIXTURE"), !omit)
+                XCTAssertEqual(sent.contains("ALLOWED_PERSONAL_FIXTURE"), !omit)
+                XCTAssertFalse(sent.contains("UNRELATED_PERSONAL_FIXTURE"))
+                XCTAssertTrue(snapshot.history.contains { $0.text == "SAME_CONVERSATION_FIXTURE" })
+                XCTAssertEqual(chat.activeLeafMessageID, question.id)
+                XCTAssertEqual(chat.primaryTarget?.id, textTarget.id)
+                voice.stop()
+                input.continuation.finish()
+            }
+        }
+    }
+
     func testRouteChangeKeepsHeardPrefixAndNewItemUsesFreshClock() {
         final class Output: LiveVoicePlaybackOutput {
             var rendered: AVAudioFramePosition = 0

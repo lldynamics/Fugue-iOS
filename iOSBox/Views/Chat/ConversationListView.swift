@@ -406,7 +406,6 @@ struct ConversationListView: View {
         .onChange(of: preferences.defaultTargetID) { refreshUntouchedLanding() }
         .onReceive(NotificationCenter.default.publisher(for: ModelContext.didSave, object: modelContext)) { _ in
             if usesPhoneWorkspace && landingDraft?.modelContext != nil { landingDraft = nil }
-            CloudSyncRuntime.shared.markLocalDataChanged()
             if chatRuntime.sessions.activeConversationIDs.isEmpty {
                 schedulePostSaveRefresh()
             }

@@ -7,6 +7,46 @@ import SwiftData
 
 @ModelActor
 private actor CASDigestScanner {
+    /// Decodes only the attachment-bearing metadata fields so an incompatible or damaged
+    /// unrelated extension field never blocks orphan collection, while still failing closed
+    /// if the JSON itself or attachment-bearing arrays cannot be parsed.
+    private struct MetadataAttachmentsProjection: Decodable {
+        struct RevisionAttachments: Decodable {
+            let attachments: [MessageAttachment]
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                attachments = try c.decodeIfPresent([MessageAttachment].self, forKey: .attachments) ?? []
+            }
+            private enum CodingKeys: String, CodingKey { case attachments }
+        }
+        struct DecisionAttachments: Decodable {
+            struct Answer: Decodable {
+                let attachments: [MessageAttachment]
+                init(from decoder: Decoder) throws {
+                    let c = try decoder.container(keyedBy: CodingKeys.self)
+                    attachments = try c.decodeIfPresent([MessageAttachment].self, forKey: .attachments) ?? []
+                }
+                private enum CodingKeys: String, CodingKey { case attachments }
+            }
+            let answers: [Answer]
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                answers = try c.decodeIfPresent([Answer].self, forKey: .answers) ?? []
+            }
+            private enum CodingKeys: String, CodingKey { case answers }
+        }
+        let revisions: [RevisionAttachments]
+        let arenaDecisions: [DecisionAttachments]
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            revisions = try c.decodeIfPresent([RevisionAttachments].self, forKey: .revisions) ?? []
+            arenaDecisions = try c.decodeIfPresent([DecisionAttachments].self, forKey: .arenaDecisions) ?? []
+        }
+
+        private enum CodingKeys: String, CodingKey { case revisions, arenaDecisions }
+    }
+
     func collectReferencedDigests(in cas: CASBlobStore) throws -> Set<String> {
         var digests = Set<String>()
         guard PersistenceController.canCommitUserData(in: modelContext),
@@ -34,13 +74,13 @@ private actor CASDigestScanner {
                     digests.formUnion(attachment.referencedCASDigests())
                 }
                 if let data = msg.assistanceMetadataData, !data.isEmpty {
-                    let meta = try JSONDecoder().decode(AssistanceMetadata.self, from: data)
+                    let meta = try JSONDecoder().decode(MetadataAttachmentsProjection.self, from: data)
                     for rev in meta.revisions {
                         for att in rev.attachments {
                             digests.formUnion(att.referencedCASDigests())
                         }
                     }
-                    for dec in meta.arenaDecisions ?? [] {
+                    for dec in meta.arenaDecisions {
                         for ans in dec.answers {
                             for att in ans.attachments {
                                 digests.formUnion(att.referencedCASDigests())

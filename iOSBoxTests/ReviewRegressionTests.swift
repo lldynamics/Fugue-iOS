@@ -180,6 +180,16 @@ final class ReviewRegressionTests: XCTestCase {
         var closed = PinnedHTTPSReader.ResponseParser(url: url, types: ["text/plain"])
         XCTAssertNil(try closed.receive(Data("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nHello".utf8)))
         XCTAssertEqual(try closed.receive(Data(), end: true)?.0, Data("Hello".utf8))
+
+        var badDeflate = PinnedHTTPSReader.ResponseParser(url: url, types: ["text/plain"])
+        let badDeflatePayload = Data("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: deflate\r\nContent-Length: 4\r\n\r\n".utf8) + Data([0xFF, 0xFF, 0xFF, 0xFF])
+        XCTAssertThrowsError(try badDeflate.receive(badDeflatePayload))
+
+        // Valid raw deflate encoding of "Hello" (RFC 1951): f3 48 cd c9 c9 07 00
+        let validDeflate = Data([0xF3, 0x48, 0xCD, 0xC9, 0xC9, 0x07, 0x00])
+        var goodDeflate = PinnedHTTPSReader.ResponseParser(url: url, types: ["text/plain"])
+        let goodDeflatePayload = Data("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: deflate\r\nContent-Length: \(validDeflate.count)\r\n\r\n".utf8) + validDeflate
+        XCTAssertEqual(try goodDeflate.receive(goodDeflatePayload)?.0, Data("Hello".utf8))
     }
 
     func testReadingProgressIsBoundedAndKeepsItsSpoilerLimit() throws {

@@ -1,9 +1,217 @@
 import XCTest
 import SwiftData
+import UIKit
+import os
 @testable import iOSBox
 
 @MainActor
 final class ChatPerformanceRegressionTests: XCTestCase {
+    func testTimelineCallbacksStayCurrentAndRespectRevocation() {
+        let relay = TimelineActionRelay()
+        var calls: [String] = []
+        var actions = MessageRowActions()
+        actions.onQuote = { calls.append("first " + $0) }
+        actions.onToggleBookmark = { calls.append("first bookmark") }
+        let first = relay.bind(actions)
+        let availability = relay.availability
+        first.onQuote?("段落")
+        actions.onQuote = { calls.append("second " + $0) }
+        actions.onToggleBookmark = { calls.append("second bookmark") }
+        _ = relay.bind(actions)
+        XCTAssertEqual(relay.availability, availability)
+        first.onQuote?("更新")
+        first.onToggleBookmark?()
+        let disabled = relay.bind(MessageRowActions())
+        XCTAssertNotEqual(relay.availability, availability)
+        XCTAssertNil(disabled.onQuote)
+        XCTAssertNil(disabled.onToggleBookmark)
+        first.onQuote?("不可用")
+        first.onToggleBookmark?()
+        let enabled = relay.bind(actions)
+        enabled.onToggleBookmark?()
+        XCTAssertEqual(calls, ["first 段落", "second 更新", "second bookmark", "second bookmark"])
+    }
+
+    func testTimelineRowReusesOnlyUnchangedInputsAndRoutesCurrentActions() {
+        let relay = TimelineActionRelay()
+        let first = ChatMessage(role: .assistant, sortIndex: 1)
+        let second = ChatMessage(role: .assistant, sortIndex: 2)
+        let conversationID = UUID()
+        var actions = MessageRowActions()
+        var quotes: [String] = []
+        actions.onQuote = { quotes.append("old " + $0) }
+        var siblings = [first, second]
+        var targets: [ResolvedModelTarget] = []
+        var prompt = false
+        func input(_ message: ChatMessage, in id: UUID) -> TimelineActionRelay.Input {
+            relay.input(message: message, siblings: siblings, targets: targets, actions: actions,
+                        conversationID: id, showsPromptActions: prompt)
+        }
+
+        let original = input(first, in: conversationID)
+        for update in 1...15 {
+            actions.onQuote = { quotes.append("\(update) " + $0) }
+            XCTAssertTrue(input(first, in: conversationID) === original)
+        }
+        first.content = "new text"
+        XCTAssertEqual(original.message.content, first.content)
+        original.actions.onQuote?("text")
+        actions.onQuote = nil
+        let disabled = input(first, in: conversationID)
+        XCTAssertFalse(disabled === original)
+        XCTAssertNil(disabled.actions.onQuote)
+        original.actions.onQuote?("disabled")
+        XCTAssertEqual(quotes, ["15 text"])
+
+        actions.onToggleBookmark = {}
+        _ = relay.bind(actions)
+        let rebound = input(first, in: conversationID)
+        XCTAssertNotNil(rebound.actions.onToggleBookmark)
+        XCTAssertFalse(rebound === disabled)
+
+        siblings.reverse()
+        let reordered = input(first, in: conversationID)
+        XCTAssertFalse(reordered === rebound)
+        prompt = true
+        let editable = input(first, in: conversationID)
+        XCTAssertFalse(editable === reordered)
+        targets = [ResolvedModelTarget(providerID: UUID(), providerName: "Fixture", protocolType: .openAICompatible,
+                                       modelID: "sample", modelDisplayName: "Sample", accentHex: "#123456",
+                                       supportsVision: false, supportsReasoning: false)]
+        let withTarget = input(first, in: conversationID)
+        XCTAssertFalse(withTarget === editable)
+        let replacement = ChatMessage(role: .assistant, sortIndex: 1)
+        replacement.id = first.id
+        let replaced = input(replacement, in: conversationID)
+        XCTAssertFalse(replaced === withTarget)
+        XCTAssertTrue(replaced.message === replacement)
+        let next = input(second, in: conversationID)
+        XCTAssertFalse(next === replaced)
+        XCTAssertFalse(next === input(second, in: UUID()))
+    }
+
+    func testReplyMeasurementsTrackExactWidthAndRestyledText() {
+        final class CountingView: UITextView {
+            var requests = 0
+            override func sizeThatFits(_ size: CGSize) -> CGSize {
+                requests += 1
+                return super.sizeThatFits(size)
+            }
+        }
+        let text = String(repeating: "山路", count: 48)
+        let paragraph = SelectableReplyText(
+            AttributedString(text), size: 17, serif: false, lineSpacing: 4, weight: .regular, color: .label,
+            followUp: ReplySelectionContext(selection: ReplyTextSelection(), quote: { _ in })
+        )
+        let coordinator = paragraph.makeCoordinator()
+        let view = CountingView()
+        view.isScrollEnabled = false
+        coordinator.replaceText(NSAttributedString(string: text, attributes: [.font: UIFont.systemFont(ofSize: 17)]), in: view)
+        let initial = coordinator.measuredSize(of: view, width: 321)
+        let wide = coordinator.measuredSize(of: view, width: 492.5)
+        XCTAssertLessThan(wide.height, initial.height)
+        let count = view.requests
+        XCTAssertEqual(coordinator.measuredSize(of: view, width: 321), initial)
+        XCTAssertEqual(view.requests, count)
+        _ = coordinator.measuredSize(of: view, width: 321.5)
+        XCTAssertGreaterThan(view.requests, count)
+        coordinator.replaceText(NSAttributedString(string: text, attributes: [.font: UIFont.systemFont(ofSize: 26)]), in: view)
+        XCTAssertGreaterThan(coordinator.measuredSize(of: view, width: 321).height, initial.height)
+    }
+
+    func testReplyReserveOnlyHandsOutFreshBlankViews() async throws {
+        let reserve = ReplyTextReserve()
+        XCTAssertFalse(reserve.hasPrepared)
+        XCTAssertNil(reserve.take())
+        await reserve.prepare()
+        await reserve.prepare()
+        XCTAssertTrue(reserve.hasPrepared)
+        let views = try (0..<4).map { _ in try XCTUnwrap(reserve.take()) }
+        XCTAssertEqual(Set(views.map(ObjectIdentifier.init)).count, 4)
+        XCTAssertNil(reserve.take())
+        for view in views {
+            XCTAssertTrue(view.text.isEmpty)
+            XCTAssertNil(view.delegate)
+            XCTAssertFalse(view.isEditable)
+            XCTAssertTrue(view.isSelectable)
+            XCTAssertFalse(view.isScrollEnabled)
+        }
+        views[0].text = "旧段落"
+        let cancelled = Task { await reserve.prepare() }
+        cancelled.cancel()
+        await cancelled.value
+        XCTAssertNil(reserve.take())
+        await reserve.prepare()
+        let next = try XCTUnwrap(reserve.take())
+        XCTAssertTrue(next.text.isEmpty)
+        XCTAssertFalse(views.contains { $0 === next })
+    }
+
+    func testReplyDisplayTickCancelsAndFiresOnlyOnce() async throws {
+        var calls = 0
+        let cancelled = ReplyDisplayTick { XCTFail("A row that disappeared must not mount its actions") }
+        cancelled.cancel()
+        let tick = ReplyDisplayTick { calls += 1 }
+        defer { tick.cancel() }
+        for _ in 0..<60 where calls == 0 {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(calls, 1)
+    }
+
+    func testDraftPresenceOnlyInvalidatesOnContentTransitions() {
+        let draft = ChatDraftState(id: UUID(), store: ChatDraftStore(directory: URL.temporaryDirectory))
+        draft.load()
+        draft.text = "草稿"
+        let changed = OSAllocatedUnfairLock(initialState: false)
+        _ = withObservationTracking { draft.hasContent && draft.canSend } onChange: {
+            changed.withLock { $0 = true }
+        }
+        draft.text.append(String(repeating: "续写", count: 5_000))
+        XCTAssertFalse(changed.withLock { $0 })
+        draft.text = " \n\t\u{3000}"
+        XCTAssertTrue(changed.withLock { $0 })
+        for value in ["", " ", "\r\n", "\u{200B}", "\u{00A0}", " 👩🏽‍💻 ", "x\u{0301}"] {
+            draft.text = value
+            let expected = !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            XCTAssertEqual(draft.hasContent, expected)
+            XCTAssertEqual(draft.canSend, expected)
+        }
+        draft.text = ""
+        draft.quotedText = "出处"
+        XCTAssertTrue(draft.hasContent)
+        XCTAssertFalse(draft.canSend)
+    }
+
+    func testComposerBoundsUseGraphemeClustersAndRejectEmailMentions() {
+        let token = String(repeating: "👩🏽‍💻", count: 24)
+        let long = String(repeating: "长", count: 50_000)
+        XCTAssertTrue(ComposerBarView.estimatesImmediately(String(repeating: token, count: 4)))
+        XCTAssertFalse(ComposerBarView.estimatesImmediately(String(repeating: token, count: 4) + "字"))
+        XCTAssertEqual(ComposerBarView.mentionQuery(in: long + " @" + token), token)
+        XCTAssertEqual(ComposerBarView.mentionQuery(in: "@"), "")
+        XCTAssertNil(ComposerBarView.mentionQuery(in: "user@" + token))
+        XCTAssertNil(ComposerBarView.mentionQuery(in: "@" + token + "字"))
+        XCTAssertNil(ComposerBarView.mentionQuery(in: "@a b"))
+        XCTAssertNil(ComposerBarView.mentionQuery(in: long))
+    }
+
+    func testUnpersistedCaptionIDsKeepTimelineStorageUntilTheyMatch() {
+        let chat = Conversation()
+        let message = ChatMessage(role: .user, content: "问题")
+        chat.messages = [message]
+        let snapshot = ConversationTimelineSnapshot(for: chat)
+        let unknown = UUID()
+        let unchanged = snapshot.hiding([unknown])
+        snapshot.activeMessages.withUnsafeBufferPointer { original in
+            unchanged.activeMessages.withUnsafeBufferPointer { other in
+                XCTAssertEqual(original.baseAddress, other.baseAddress)
+            }
+        }
+        XCTAssertTrue(snapshot.hiding([unknown, message.id]).activeMessages.isEmpty)
+    }
+
     private func milliseconds(_ work: () -> Void) -> Double {
         let start = ProcessInfo.processInfo.systemUptime
         work()
@@ -119,6 +327,61 @@ final class ChatPerformanceRegressionTests: XCTestCase {
         let expanded = updated.windowedEntries(.endingAt(last))
         XCTAssertEqual(expanded.count, ConversationTimelineSnapshot.pageSize)
         XCTAssertEqual(expanded.suffix(opening.count).map(\.id), opening.map(\.id))
+    }
+
+    func testOpeningMeasurementIsBoundedAndStableAcrossFirstDrag() throws {
+        let chat = Conversation()
+        let table = String(repeating: "| 测点 | 记录 | 高度 | 距离 |\n", count: 60)
+        chat.messages = (0..<1002).map { index in
+            ChatMessage(role: index.isMultiple(of: 2) ? .user : .assistant,
+                        content: "山路记录",
+                        sortIndex: index)
+        }
+        let snapshot = ConversationTimelineSnapshot(for: chat)
+        let opening = snapshot.windowedEntries().suffix(ConversationTimelineSnapshot.openingPageSize)
+        let first = try XCTUnwrap(opening.first)
+        let reading = snapshot.windowedEntries(.readingOpeningPage(first.id))
+        XCTAssertTrue(ConversationTimelineSnapshot.hasCompactOpening(opening))
+        XCTAssertTrue(ConversationTimelineSnapshot.hasCompactOpening(reading))
+        XCTAssertFalse(ConversationTimelineSnapshot.hasCompactOpening(snapshot.extendingOpeningPage(reading)))
+        first.content = table
+        XCTAssertFalse(ConversationTimelineSnapshot.hasCompactOpening(reading))
+        first.content = "段落一\n段落二"
+        XCTAssertFalse(ConversationTimelineSnapshot.hasCompactOpening(reading))
+        first.content = "山路记录"
+        first.isStreaming = true
+        XCTAssertFalse(ConversationTimelineSnapshot.hasCompactOpening(reading))
+        first.isStreaming = false
+        first.attachmentCount = 1
+        XCTAssertFalse(ConversationTimelineSnapshot.hasCompactOpening(reading))
+        first.attachmentCount = 0
+        first.reasoningContent = String(repeating: "山", count: 4096)
+        XCTAssertFalse(ConversationTimelineSnapshot.hasCompactOpening(reading))
+    }
+
+    func testProgressiveOpeningKeepsEveryVisibleRowWhileNewRepliesArrive() throws {
+        let chat = Conversation()
+        chat.messages = (0..<1002).map { ChatMessage(role: .user, sortIndex: $0) }
+        var snapshot = ConversationTimelineSnapshot(for: chat)
+        var visible = snapshot.windowedEntries().suffix(ConversationTimelineSnapshot.openingPageSize)
+        XCTAssertEqual(visible.count, 24)
+        let last = try XCTUnwrap(visible.last?.id)
+
+        for expected in [42, 60] {
+            let before = visible.map(\.id)
+            let first = try XCTUnwrap(visible.first?.id)
+            chat.messages.append(ChatMessage(role: .assistant, sortIndex: chat.messages.count))
+            snapshot = ConversationTimelineSnapshot(for: chat)
+            let frozen = snapshot.windowedEntries(.readingOpeningPage(first), openingLimit: visible.count)
+            XCTAssertEqual(frozen.map(\.id), before)
+            visible = snapshot.extendingOpeningPage(frozen)
+            XCTAssertEqual(visible.count, expected)
+            XCTAssertEqual(visible.suffix(before.count).map(\.id), before)
+            XCTAssertEqual(visible.last?.id, last)
+        }
+        XCTAssertEqual(visible.map(\.id), snapshot.windowedEntries(.endingAt(last)).map(\.id))
+        XCTAssertEqual(snapshot.extendingOpeningPage(visible).map(\.id), visible.map(\.id))
+        XCTAssertEqual(snapshot.windowedEntries().last?.id, chat.messages.last?.id)
     }
 
     func testStreamingParagraphShapes() {

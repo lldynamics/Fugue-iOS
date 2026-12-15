@@ -381,13 +381,7 @@ final class CoachRoleplayController {
             let lang = self.activeLanguage
 
             self.voice.checkpoint = { [weak practiceStore] lines in
-                guard let store = practiceStore else { return }
-                if dailyLesson {
-                    guard store.activeLesson?.id == convID else { return }
-                    store.syncRealtimeLinesToActiveLesson(lines, ending: false)
-                } else {
-                    store.syncRealtimeLinesToFreeSession(sessionID: convID, lines: lines, ending: false)
-                }
+                practiceStore?.checkpointVoiceLines(lines, sessionID: convID, dailyLesson: dailyLesson)
             }
 
             self.startCallTask?.cancel()
@@ -409,6 +403,7 @@ final class CoachRoleplayController {
     }
 
     func flushVoiceLines(ending: Bool) {
+        defer { if ending { coach.flushVoiceCheckpoint() } }
         guard !voice.transcript.lines.isEmpty else { return }
         let elapsed = voice.state.elapsedCallSeconds
         if isDailyLesson {

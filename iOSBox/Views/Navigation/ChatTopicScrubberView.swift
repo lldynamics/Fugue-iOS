@@ -16,8 +16,12 @@ struct ChatTopicScrubberView: View {
             return String(text.prefix(160))
         }
 
+        static func isQuestion(_ message: ChatMessage) -> Bool {
+            message.role == .user && !message.isContextDivider && !message.assistanceMetadata.isContextDivider
+        }
+
         static func questions(in messages: [ChatMessage]) -> [Self] {
-            messages.filter { $0.role == .user && !$0.assistanceMetadata.isContextDivider }
+            messages.filter(isQuestion)
                 .enumerated().map { Self(message: $0.element, index: $0.offset) }
         }
     }
@@ -138,10 +142,12 @@ struct QuestionDirectorySheet: View {
     @State private var error: String?
 
     var body: some View {
-        let active = ChatTopicScrubberView.PromptMilestone.questions(in: ConversationTree.activeMessages(in: conversation))
-        let activeIDs = Set(active.map(\.id))
-        let others = ChatTopicScrubberView.PromptMilestone.questions(in: conversation.sortedMessages.filter { !activeIDs.contains($0.id) })
-        let siblings = ConversationTree.branchSiblingsMap(in: conversation)
+        let sessions = (injectedAppEnvironment ?? .shared).sessionStore
+        let timeline = sessions.session(for: conversation.id).snapshot(for: conversation, hiddenCallIDs: [])
+        let active = timeline.promptMilestones
+        let otherMessages = timeline.totalMessageCount > timeline.activeMessages.count
+            ? conversation.sortedMessages.filter { !timeline.contains($0) } : []
+        let others = ChatTopicScrubberView.PromptMilestone.questions(in: otherMessages)
         NavigationStack {
             List {
                 Section("当前分支") {
@@ -153,7 +159,7 @@ struct QuestionDirectorySheet: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("第 \(question.index + 1) 问").font(.caption).foregroundStyle(.secondary)
                                 Text(verbatim: question.preview)
-                                if let variants = siblings[question.id], variants.count > 1 {
+                                if let variants = timeline.branchSiblingsByID[question.id], variants.count > 1 {
                                     Label("\(variants.count) 个分支", systemImage: "arrow.triangle.branch")
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
@@ -165,7 +171,7 @@ struct QuestionDirectorySheet: View {
                     Section("其他分支") {
                         ForEach(others) { question in
                             Button { selectedOther = question } label: { Text(verbatim: question.preview) }
-                                .disabled((injectedAppEnvironment ?? .shared).sessionStore.isGenerating(in: conversation.id))
+                                .disabled(sessions.isGenerating(in: conversation.id))
                         }
                     }
                 }
@@ -175,7 +181,7 @@ struct QuestionDirectorySheet: View {
             .confirmationDialog("切换至这个问题所在的分支？", isPresented: Binding(get: { selectedOther != nil },
                                  set: { if !$0 { selectedOther = nil } }), presenting: selectedOther) { question in
                 Button("切换分支并定位") {
-                    guard !(injectedAppEnvironment ?? .shared).sessionStore.isGenerating(in: conversation.id),
+                    guard !sessions.isGenerating(in: conversation.id),
                           let message = conversation.messages.first(where: { $0.id == question.id }) else { return }
                     do {
                         try ConversationTree.saveBranchSwitch(to: message, in: conversation, context: context)

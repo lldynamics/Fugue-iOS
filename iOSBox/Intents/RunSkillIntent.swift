@@ -103,7 +103,7 @@ struct RunSkillIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
         let lock = try ShortcutService.lockAuthorization()
-        guard SkillPresetEntity.builtInWorkflowSkills.contains(where: { $0.id == skill.id }) else { throw SystemEntryError.invalidInput }
+        guard SkillPresetEntity.builtInWorkflowSkills.contains(where: { $0.id == skill.id }) else { throw SystemEntryError.retiredSkill }
         var processedImage: MessageAttachment?
         if let image {
             if let url = image.fileURL {

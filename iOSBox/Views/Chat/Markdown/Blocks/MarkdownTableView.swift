@@ -1,18 +1,39 @@
 import SwiftUI
 
+/// Share spare width equally across columns without shrinking a wide table.
+struct MarkdownTableColumns {
+    static let padding: CGFloat = 10
+    let widths: [CGFloat]
+    let minimumWidth: CGFloat
+
+    init(widths: [CGFloat], dividerWidth: CGFloat) {
+        self.widths = widths
+        minimumWidth = widths.reduce(0, +) + CGFloat(widths.count) * 2 * Self.padding
+            + CGFloat(max(0, widths.count - 1)) * dividerWidth
+    }
+
+    func width(of column: Int, in viewport: CGFloat) -> CGFloat {
+        widths[column] + max(0, viewport - minimumWidth) / CGFloat(widths.count)
+    }
+}
+
 struct MarkdownTableView: View {
     let table: MarkdownTable
     var cacheable: Bool = true
+    @ScaledMetric(relativeTo: .subheadline) private var cellSize: CGFloat = 15
+    @Environment(\.pixelLength) private var pixelLength
 
     var body: some View {
-        let widths = table.estimatedColumnWidths()
+        let widths = table.estimatedColumnWidths(pointSize: cellSize)
+        let columns = MarkdownTableColumns(widths: widths, dividerWidth: pixelLength)
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Image(systemName: "tablecells")
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DS.Surface.inkSecondary)
+                    .accessibilityHidden(true)
                 Spacer()
-                MarkdownCopyButton(text: table.toTSV(), idleTitle: String(localized: "复制表格"))
+                MarkdownCopyButton(text: self.table.toTSV(), idleTitle: String(localized: "复制表格"))
             }
             .padding(.leading, 10)
             .padding(.trailing, 4)
@@ -20,13 +41,13 @@ struct MarkdownTableView: View {
 
             Divider().opacity(0.5)
 
-            ScrollView(.horizontal, showsIndicators: true) {
+            MarkdownHorizontalScroll {
                 VStack(alignment: .leading, spacing: 0) {
-                    row(table.header, widths: widths, isHeader: true)
-                        .background(Color.primary.opacity(0.06))
-                    ForEach(Array(table.rows.enumerated()), id: \.offset) { index, cells in
+                    row(table.header, columns: columns, isHeader: true)
+                        .background(Color.primary.opacity(0.09))
+                    ForEach(table.rows.indices, id: \.self) { index in
                         Divider().opacity(0.5)
-                        row(cells, widths: widths, isHeader: false)
+                        row(table.rows[index], columns: columns, isHeader: false)
                             .background(index.isMultiple(of: 2) ? Color.clear : Color.primary.opacity(0.025))
                     }
                 }
@@ -35,22 +56,35 @@ struct MarkdownTableView: View {
         .markdownCardStyle()
     }
 
-    private func row(_ cells: [String], widths: [CGFloat], isHeader: Bool) -> some View {
+    private func row(_ cells: [String], columns: MarkdownTableColumns, isHeader: Bool) -> some View {
         HStack(alignment: .top, spacing: 0) {
-            ForEach(widths.indices, id: \.self) { column in
+            ForEach(columns.widths.indices, id: \.self) { column in
                 let text = column < cells.count ? cells[column] : ""
                 let alignment = table.alignment(of: column)
-                InlineMarkdownText(raw: text, cacheable: cacheable)
-                    .font(isHeader ? .subheadline.weight(.semibold) : .subheadline)
+                cellContent(text)
                     .multilineTextAlignment(alignment.textAlignment)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(width: widths[column], alignment: alignment.frameAlignment)
-                    .padding(.horizontal, 10)
+                    .containerRelativeFrame(.horizontal, alignment: alignment.frameAlignment) { viewport, _ in
+                        columns.width(of: column, in: viewport)
+                    }
+                    .padding(.horizontal, MarkdownTableColumns.padding)
                     .padding(.vertical, 7)
-                if column < widths.count - 1 {
+                    .accessibilityAddTraits(isHeader ? .isHeader : [])
+                if column < columns.widths.count - 1 {
                     Divider().opacity(0.5)
                 }
             }
+        }
+        .font(isHeader ? .subheadline.bold() : .subheadline.monospacedDigit())
+        // Measure the tallest cell before letting the vertical dividers fill the row.
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private func cellContent(_ text: String) -> some View {
+        if MarkdownTable.isPlainCell(text) {
+            Text(verbatim: text)
+        } else {
+            InlineMarkdownText(raw: text, cacheable: cacheable)
         }
     }
 }

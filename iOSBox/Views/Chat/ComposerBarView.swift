@@ -18,6 +18,7 @@ struct ComposerBarView: View {
     var onOpenGroupSetup: (() -> Void)? = nil
     let onOpenOptions: () -> Void
     let onManageKnowledge: () -> Void
+    var onOpenQuoteOrigin: ((QuoteOrigin) -> Void)? = nil
     var onOpenLiveCall: (() -> Void)? = nil
     var onOpenAudioTranscription: (() -> Void)? = nil
     var externalDocumentScanTrigger: Int = 0
@@ -44,6 +45,7 @@ struct ComposerBarView: View {
     @State var showDocumentScanner = false
     @State var showFileImporter = false
     @State var attachmentReview: DraftAttachmentReview?
+    @State var composerTool: ComposerTool?
     @State var searchQueryAutoSync = false
     @State var speech = SpeechService.shared
     @State var preferences = AppPreferences.shared
@@ -55,12 +57,26 @@ struct ComposerBarView: View {
         widthClass == .regular
     }
 
+    var offersReplySuggestions: Bool {
+        !writingFirst && !conversation.isGroupMode && !isGenerating
+    }
+
+    var inlineSuggestions: Bool {
+        usesPhoneSingleComposer && !hasActiveStatusChips && !typeSize.isAccessibilitySize
+    }
+
     private var constrainsColumnWidth: Bool {
         widthClass == .regular && !writingFirst
     }
 
     var body: some View {
         VStack(spacing: DS.Spacing.sm) {
+            if offersReplySuggestions && !inlineSuggestions {
+                ComposerSuggestionsView(conversation: conversation, draft: draft, inputFocus: inputFocus) { EmptyView() }
+                    .id(conversation.id)
+                    .padding(.horizontal, DS.Spacing.md)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             if showSlashPopover {
                 SlashCommandPopover(
                     query: draft.text,
@@ -86,7 +102,7 @@ struct ComposerBarView: View {
             // Slim status strip: appears only when capabilities are active, group @ is needed, or draft estimate exists
             // The phone single composer renders these chips inside its own header row.
             if !usesPhoneSingleComposer,
-               (isCapabilityDrawerOpen || (!writingFirst && (conversation.readingVolumeID == nil || hasDraftContent))) && (hasActiveStatusChips || hasDraftContent) {
+               hasDraftContent || (hasActiveStatusChips && (isCapabilityDrawerOpen || (!writingFirst && conversation.readingVolumeID == nil))) {
                 activeStatusStrip
             }
 
@@ -263,7 +279,7 @@ struct ComposerBarView: View {
             }
         }
         .task(id: draft.text) {
-            if draft.text.count <= 96 {
+            if Self.estimatesImmediately(draft.text) {
                 debouncedEstimateText = draft.text
                 return
             }
@@ -374,6 +390,7 @@ struct ComposerBarView: View {
                 draft.attachmentError = error.localizedDescription
             }
         }
+        .sheet(item: $composerTool, content: composerToolSheet)
         .sheet(item: $attachmentReview) { review in
             DraftAttachmentReviewSheet(review: review) { format, text, coverage in
                 guard draft.isLoaded, !draft.isDeleted else { throw DraftAttachmentReview.ReviewError.changed }

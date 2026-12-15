@@ -21,17 +21,22 @@ struct ReadingNoteDraft: Identifiable {
 
 struct ReadingPassageSelection: View {
     let source: ReadingCitation
+    var throughChapter: Int?
     var onQuote: ((ReadingCitation) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var offlineText: String?
     @State private var selectedRange: NSRange?
     @State private var note: ReadingNoteDraft?
+    @State private var focus: DeepReadingFocus?
+    @State private var practiceMaterial: LearningMaterial?
 
     var body: some View {
         if let offlineText {
             NavigationStack { ModelWorkshop(mode: .local, input: offlineText) }
         } else if let note {
             ReadingNoteEditor(draft: note)
+        } else if let focus {
+            DeepReadingEditor(focus: focus, throughChapter: throughChapter)
         } else {
             let selectedCitation = source.selecting(selectedRange)
             NavigationStack {
@@ -41,6 +46,24 @@ struct ReadingPassageSelection: View {
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+                        ToolbarItem(placement: .primaryAction) {
+                            Menu {
+                                Button("深度阅读") {
+                                    if let selectedCitation { focus = DeepReadingFocus(selection: selectedCitation) }
+                                }
+                                Button("用这段练习") {
+                                    if let selectedCitation {
+                                        practiceMaterial = LearningMaterial(text: selectedCitation.excerpt,
+                                                                            sourceTitle: selectedCitation.quoteHeading,
+                                                                            origin: .book(selectedCitation))
+                                    }
+                                }
+                            } label: {
+                                Label("精读选文", systemImage: "book.pages")
+                            }
+                            .disabled(selectedCitation == nil)
+                            .accessibilityIdentifier("reading.selectionMenu")
+                        }
                         if let onQuote {
                             ToolbarItem(placement: .bottomBar) {
                                 Button("引用并提问") {
@@ -63,6 +86,7 @@ struct ReadingPassageSelection: View {
                         }
                     }
             }
+            .sheet(item: $practiceMaterial) { LearningMaterialSheet(material: $0) }
         }
     }
 }

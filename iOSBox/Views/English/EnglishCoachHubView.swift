@@ -34,6 +34,7 @@ struct EnglishCoachHubView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
 
     @State private var store = CoachRuntime.shared
@@ -458,6 +459,22 @@ struct EnglishCoachHubView: View {
 
     // MARK: - First-Launch Onboarding & Profile Form
 
+    private var profileOptionsLayout: AnyLayout {
+        dynamicTypeSize.isAccessibilitySize || differentiateWithoutColor
+            ? AnyLayout(VStackLayout(spacing: DS.Spacing.xs))
+            : AnyLayout(HStackLayout(spacing: DS.Spacing.xs))
+    }
+
+    @ViewBuilder
+    private func profileChoiceLabel(_ text: Text, selected: Bool) -> some View {
+        HStack(spacing: DS.Spacing.xs) {
+            if selected && differentiateWithoutColor {
+                Image(systemName: "checkmark").accessibilityHidden(true)
+            }
+            text
+        }
+    }
+
     private var onboardingScrollContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: DS.Spacing.lg) {
@@ -509,7 +526,7 @@ struct EnglishCoachHubView: View {
                     .buttonStyle(.plain)
                     .hoverEffect(.highlight)
 
-                    HStack(spacing: DS.Spacing.sm) {
+                    profileOptionsLayout {
                         if resolvedModelTuple != nil {
                             Button {
                                 preferences.triggerSelectionHaptic()
@@ -565,6 +582,7 @@ struct EnglishCoachHubView: View {
                 .overlay(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous).strokeBorder(border, lineWidth: 1))
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     @ViewBuilder
@@ -581,6 +599,7 @@ struct EnglishCoachHubView: View {
                     HStack(alignment: .top, spacing: DS.Spacing.sm) {
                         Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                             .foregroundStyle(selected ? theme.readableText : DS.Surface.inkSecondary)
+                            .accessibilityHidden(true)
                             .padding(.top, 2)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(level.title)
@@ -611,7 +630,8 @@ struct EnglishCoachHubView: View {
                         Image(systemName: goal.icon)
                             .font(.subheadline)
                             .foregroundStyle(selected ? theme.readableText : DS.Surface.inkSecondary)
-                            .frame(width: 24)
+                            .frame(minWidth: 24)
+                            .accessibilityHidden(true)
                         Text(goal.title)
                             .font(.subheadline.weight(selected ? .semibold : .regular))
                             .foregroundStyle(.primary)
@@ -620,6 +640,7 @@ struct EnglishCoachHubView: View {
                             Image(systemName: "checkmark")
                                 .font(.caption.weight(.bold))
                                 .foregroundStyle(theme.readableText)
+                                .accessibilityHidden(true)
                         }
                     }
                     .padding(.horizontal, DS.Spacing.md)
@@ -631,26 +652,26 @@ struct EnglishCoachHubView: View {
             Text("3. 标准口音与每日预算")
                 .font(.subheadline.weight(.bold))
 
-            HStack(spacing: DS.Spacing.xs) {
+            profileOptionsLayout {
                 ForEach(EnglishAccentPreference.allCases) { accent in
                     let selected = draft.wrappedValue.accent == accent
                     selectableOptionButton(selected: selected, solidFill: true) {
                         draft.wrappedValue.accent = accent
                     } label: {
-                        Text(accent.title)
+                        profileChoiceLabel(Text(accent.title), selected: selected)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(selected ? theme.solidForeground : .primary)
                     }
                 }
             }
 
-            HStack(spacing: DS.Spacing.xs) {
+            profileOptionsLayout {
                 ForEach([10, 15, 25], id: \.self) { mins in
                     let selected = draft.wrappedValue.dailyMinutes == mins
                     selectableOptionButton(selected: selected) {
                         draft.wrappedValue.dailyMinutes = mins
                     } label: {
-                        Text("\(mins) 分钟 / 天")
+                        profileChoiceLabel(Text("\(mins) 分钟 / 天"), selected: selected)
                             .font(.caption.monospacedDigit().weight(.semibold))
                             .foregroundStyle(selected ? theme.readableText : .primary)
                     }

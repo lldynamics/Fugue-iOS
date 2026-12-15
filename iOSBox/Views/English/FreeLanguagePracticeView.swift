@@ -31,6 +31,12 @@ struct FreeLanguagePracticeView: View {
 
     private var theme: DS.AccentTheme { preferences.accentTheme }
     private var hasRealtimeProvider: Bool { providers.contains(where: LiveVoicePolicy.supports) }
+    private var practiceRowLayout: AnyLayout {
+        dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: DS.Spacing.xs))
+            : AnyLayout(HStackLayout(spacing: DS.Spacing.sm))
+    }
+
     private var usesTwoColumnDesk: Bool {
         horizontalSizeClass == .regular
             && containerWidth >= 760
@@ -101,12 +107,12 @@ struct FreeLanguagePracticeView: View {
                     Text("\(paused.profile.languageName) · \(paused.displayTitle)（已开口 \(paused.learnerTurnCount) 轮）")
                         .font(.caption)
                         .foregroundStyle(DS.Surface.inkSecondary)
-                        .lineLimit(1)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                 }
                 Spacer()
             }
 
-            HStack(spacing: DS.Spacing.sm) {
+            practiceRowLayout {
                 Button {
                     onLaunchSession(paused.id, hasRealtimeProvider ? paused.lastMode : .turnBased)
                 } label: {
@@ -164,21 +170,25 @@ struct FreeLanguagePracticeView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                HStack {
+                practiceRowLayout {
                     Text("情景设定")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(DS.Surface.inkSecondary)
-                    Spacer()
-                    Menu("常用场景模板") {
+                    if !dynamicTypeSize.isAccessibilitySize { Spacer() }
+                    Menu {
                         ForEach(PracticeProfile.scenes, id: \.self) { preset in
                             Button(preset) {
                                 profile.scene = preset
                                 isTypingScene = false
                             }
                         }
+                    } label: {
+                        Text("常用场景模板")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(theme.readableText)
+                            .frame(minHeight: DS.TouchTarget.minimum)
+                            .contentShape(Rectangle())
                     }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(theme.readableText)
                 }
 
                 TextField("想练什么场景？（如：在东京居酒屋点单、向房东报修空调…）", text: $profile.scene, axis: .vertical)
@@ -241,13 +251,14 @@ struct FreeLanguagePracticeView: View {
     }
 
     private func settingRow<Control: View>(_ title: LocalizedStringKey, @ViewBuilder control: () -> Control) -> some View {
-        HStack {
+        practiceRowLayout {
             Text(title)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(DS.Surface.inkSecondary)
-            Spacer()
+            if !dynamicTypeSize.isAccessibilitySize { Spacer() }
             control()
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func segmentedSettingRow<Selection: Hashable, Content: View>(
@@ -255,9 +266,13 @@ struct FreeLanguagePracticeView: View {
         maxWidth: CGFloat = 200, @ViewBuilder content: () -> Content
     ) -> some View {
         settingRow(title) {
-            Picker(pickerTitle, selection: selection, content: content)
-                .pickerStyle(.segmented)
-                .frame(maxWidth: maxWidth)
+            let picker = Picker(pickerTitle, selection: selection, content: content)
+            if dynamicTypeSize.isAccessibilitySize {
+                picker.pickerStyle(.menu)
+            } else {
+                picker.pickerStyle(.segmented)
+                    .frame(maxWidth: maxWidth)
+            }
         }
     }
 
@@ -267,15 +282,16 @@ struct FreeLanguagePracticeView: View {
                 .font(.caption.weight(.bold))
                 .foregroundStyle(theme.readableText)
             ForEach(due) { card in
-                HStack {
+                practiceRowLayout {
                     Text(card.expression)
                         .font(.system(.subheadline, design: .serif, weight: .semibold))
-                    Spacer()
+                    if !dynamicTypeSize.isAccessibilitySize { Spacer() }
                     Text(card.note)
                         .font(.caption2)
                         .foregroundStyle(DS.Surface.inkSecondary)
-                        .lineLimit(1)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(8)
                 .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
             }
@@ -293,28 +309,32 @@ struct FreeLanguagePracticeView: View {
                 Button {
                     onLaunchSession(session.id, session.lastMode)
                 } label: {
-                    HStack(spacing: DS.Spacing.sm) {
+                    practiceRowLayout {
                         VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) {
+                            practiceRowLayout {
                                 DSBadge(text: session.profile.languageName, style: .neutral)
                                 Text(session.displayTitle)
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.primary)
-                                    .lineLimit(1)
+                                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                             }
                             Text("开口 \(session.learnerTurnCount) 轮 · \(session.createdAt.formatted(date: .abbreviated, time: .shortened))")
                                 .font(.caption2)
                                 .foregroundStyle(DS.Surface.inkSecondary)
                         }
-                        Spacer()
+                        if !dynamicTypeSize.isAccessibilitySize { Spacer() }
                         DSBadge(
                             text: session.isResumable ? String(localized: "进行中") : String(localized: "已完成"),
                             style: session.isResumable ? .accent(theme) : .neutral
                         )
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(DS.Surface.inkSecondary)
+                        if !dynamicTypeSize.isAccessibilitySize {
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(DS.Surface.inkSecondary)
+                                .accessibilityHidden(true)
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(DS.Spacing.md)
                     .background(DS.Surface.card, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous).strokeBorder(DS.Surface.hairline, lineWidth: 1))

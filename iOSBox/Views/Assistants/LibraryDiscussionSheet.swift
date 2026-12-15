@@ -17,6 +17,7 @@ enum LibraryDiscussion {
         context.insert(chat)
         do { try context.save() }
         catch { context.delete(chat); throw error }
+        CloudSyncRuntime.shared.markWorkspaceChanged(in: context)
         return chat
     }
 }
@@ -41,8 +42,22 @@ struct LibraryDiscussionSheet: View {
     }
 
     var body: some View {
+        let duplicateTitles = Set(Dictionary(grouping: books, by: \.title).compactMap { $0.value.count > 1 ? $0.key : nil })
         NavigationStack {
             Form {
+                if ids.count == 2 {
+                    let pair = books.filter { ids.contains($0.id) }.sorted { $0.importedAt < $1.importedAt }
+                    if pair.count == 2 {
+                        Section {
+                            NavigationLink {
+                                DocumentComparisonView(first: pair[0], second: pair[1], onCreate: onCreate)
+                            } label: {
+                                Label("对照两个版本", systemImage: "doc.on.doc")
+                            }
+                            .accessibilityIdentifier("library.compareDocuments")
+                        }
+                    }
+                }
                 if !previousSets.isEmpty {
                     Section("复用最近的书目") {
                         ForEach(previousSets) { chat in
@@ -52,13 +67,19 @@ struct LibraryDiscussionSheet: View {
                         }
                     }
                 }
-                Section("参考资料（最多 12 本）") {
+                Section {
                     ForEach(books) { book in
                         Button {
                             if !ids.insert(book.id).inserted { ids.remove(book.id) }
                         } label: {
                             HStack {
-                                Text(verbatim: book.title)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(verbatim: book.title)
+                                    if duplicateTitles.contains(book.title) {
+                                        Text(verbatim: book.importedAt.formatted(date: .abbreviated, time: .standard))
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
                                 Spacer()
                                 Image(systemName: ids.contains(book.id) ? "checkmark.circle.fill" : "circle")
                                     .accessibilityHidden(true)
@@ -68,6 +89,10 @@ struct LibraryDiscussionSheet: View {
                         .accessibilityAddTraits(ids.contains(book.id) ? .isSelected : [])
                         .disabled(!ids.contains(book.id) && ids.count >= 12)
                     }
+                } header: {
+                    Text("参考资料（最多 12 本）")
+                } footer: {
+                    if ids.count != 2 { Text("选中两份资料可在本机对照正文变化。") }
                 }
                 if let error { Text(error).foregroundStyle(DS.StatusText.error) }
             }

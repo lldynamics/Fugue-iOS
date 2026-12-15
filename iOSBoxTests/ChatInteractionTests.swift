@@ -33,7 +33,7 @@ final class ChatInteractionTests: XCTestCase {
         let view = ChatDetailView(conversation: chat)
 
         for reply in [selected, alternate] {
-            let actions = view.messageActions(for: reply)
+            let actions = view.messageActions(for: reply, isGenerating: false)
             XCTAssertNotNil(actions.onOpenCitation)
             XCTAssertNotNil(actions.onQuote)
             XCTAssertNotNil(actions.onToggleBookmark)
@@ -49,7 +49,10 @@ final class ChatInteractionTests: XCTestCase {
         }
 
         let ordinary = ChatMessage(role: .assistant, content: "Ordinary reply")
-        XCTAssertNotNil(view.messageActions(for: ordinary).onRegenerate)
+        let actions = view.messageActions(for: ordinary, isGenerating: false)
+        XCTAssertNotNil(actions.onRegenerate)
+        XCTAssertNotNil(actions.onMarkStageConclusion)
+        XCTAssertNil(view.messageActions(for: ordinary, isGenerating: true).onMarkStageConclusion)
         XCTAssertEqual(PromptAssembler.eligiblePromptContext([selected, alternate]).map(\.id), [selected.id])
     }
 

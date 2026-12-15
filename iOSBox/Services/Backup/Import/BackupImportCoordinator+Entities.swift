@@ -62,7 +62,19 @@ extension BackupImportCoordinator {
             }
             let bookIDToInsert: UUID?
             if let local = try BookLibrary.find(book.id, in: txContext) {
-                if prepared.id != local.id, prepared.chapterManifest != local.chapterManifest,
+                sidecars.deletedBookIDs.removeAll { $0 == local.id }
+                sidecars.deletedSyncEntities.remove(.init(kind: .book, id: local.id))
+                if prepared.id == local.id, book.importedAt > local.importedAt {
+                    local.title = book.title
+                    local.chapterManifest = prepared.chapterManifest
+                    local.manuscriptByteCount = prepared.data.count
+                    local.importedAt = book.importedAt
+                    sidecars.restoredBookDigests.formUnion(prepared.chapterManifest.map(\.blobDigest))
+                    chapterCounts[local.id] = prepared.chapterTitles.count
+                    summary.books += 1
+                    recordManualRestore(.book, id: local.id, enforcingTombstones: enforcingTombstones, into: &sidecars)
+                    bookIDToInsert = nil
+                } else if prepared.id != local.id, prepared.chapterManifest != local.chapterManifest,
                    try BookLibrary.find(prepared.id, in: txContext) == nil {
                     bookIDToInsert = prepared.id
                 } else { bookIDToInsert = nil }
@@ -72,6 +84,9 @@ extension BackupImportCoordinator {
             if let insertID = bookIDToInsert {
                 txContext.insert(BookVolume(id: insertID, title: book.title, chapterManifest: prepared.chapterManifest,
                                             byteCount: prepared.data.count, importedAt: book.importedAt))
+                sidecars.deletedBookIDs.removeAll { $0 == insertID || $0 == book.id }
+                sidecars.deletedSyncEntities.remove(.init(kind: .book, id: insertID))
+                sidecars.deletedSyncEntities.remove(.init(kind: .book, id: book.id))
                 sidecars.restoredBookDigests.formUnion(prepared.chapterManifest.map(\.blobDigest))
                 chapterCounts[insertID] = prepared.chapterTitles.count
                 summary.books += 1

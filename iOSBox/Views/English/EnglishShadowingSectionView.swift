@@ -6,7 +6,7 @@ struct EnglishShadowingSectionView: View {
     let accent: EnglishAccentPreference
     let coachingDrillID: UUID?
     let onEvaluateDrill: (UUID, ShadowingEvaluationSummary) -> Void
-    let onRequestAICoach: (EnglishShadowingDrill) -> Void
+    let onRequestAICoach: ((EnglishShadowingDrill) -> Void)?
 
     @State private var speechCoach = CoachSpeechRuntime.shared
     @State private var preferences = AppPreferences.shared
@@ -233,7 +233,7 @@ struct EnglishShadowingSectionView: View {
                 }
                 .disabled(isFinalizingRecording)
 
-                if drill.lastSpokenTranscript != nil {
+                if drill.lastSpokenTranscript != nil, let onRequestAICoach {
                     drillActionChip(foreground: theme.readableText, fill: theme.softFill, horizontalPadding: 10) {
                         onRequestAICoach(drill)
                     } label: {

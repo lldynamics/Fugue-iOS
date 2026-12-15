@@ -3,10 +3,26 @@ import SwiftData
 
 struct ClaimCheckRecord: Codable, Equatable, Identifiable, Sendable {
     struct Statement: Codable, Equatable, Sendable {
+        enum Verdict: String, Sendable {
+            case supported
+            case contradicted
+            case insufficient
+
+            init(raw: String) {
+                switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+                case "supported", "原文支持": self = .supported
+                case "contradicted", "原文相悖": self = .contradicted
+                default: self = .insufficient
+                }
+            }
+        }
+
         let text: String
         let verdict: String
         let quote: String?
         let citation: ReadingCitation?
+
+        var resolvedVerdict: Verdict { Verdict(raw: verdict) }
     }
 
     var id = UUID()
@@ -55,5 +71,6 @@ struct ClaimCheckRecord: Codable, Equatable, Identifiable, Sendable {
             if let previousDate { message.conversation?.updatedAt = previousDate }
             throw error
         }
+        CloudSyncRuntime.shared.markWorkspaceChanged(in: context)
     }
 }

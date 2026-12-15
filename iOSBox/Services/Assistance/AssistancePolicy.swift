@@ -1,7 +1,35 @@
 import Foundation
 
+private struct LossyDecodableArray<Element: Decodable>: Decodable {
+    let elements: [Element]
+
+    private struct IgnoredElement: Decodable {}
+
+    init(from decoder: Decoder) throws {
+        var container = try decoder.unkeyedContainer()
+        var decoded: [Element] = []
+        while !container.isAtEnd {
+            if let value = try? container.decode(Element.self) {
+                decoded.append(value)
+            } else {
+                _ = try? container.decode(IgnoredElement.self)
+            }
+        }
+        elements = decoded
+    }
+}
+
+private extension KeyedDecodingContainer {
+    func decodeLossyArrayIfPresent<T: Decodable>(_ type: T.Type, forKey key: Key) -> [T]? {
+        guard contains(key), (try? decodeNil(forKey: key)) != true else { return nil }
+        return (try? decode(LossyDecodableArray<T>.self, forKey: key))?.elements
+    }
+}
+
 struct AssistanceSettings: Codable, Equatable {
+    var stageSummaries: [ConversationStage]?
     var studyCheckpoint: StudyCheckpoint?
+    var project: ChatProject?
     var voicePractice: PracticeLesson?
     var scopedMemoryIDs: Set<UUID>?
     var linkedFriendName: String?
@@ -63,35 +91,38 @@ struct AssistanceSettings: Codable, Equatable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        studyCheckpoint = try c.decodeIfPresent(StudyCheckpoint.self, forKey: .studyCheckpoint)
-        voicePractice = try? c.decode(PracticeLesson.self, forKey: .voicePractice)
-        scopedMemoryIDs = try c.decodeIfPresent(Set<UUID>.self, forKey: .scopedMemoryIDs)
-        linkedFriendName = LinkedConversationFriend.normalizedName(try? c.decode(String.self, forKey: .linkedFriendName))
-        usePersonalMemory = try c.decodeIfPresent(Bool.self, forKey: .usePersonalMemory) ?? false
-        automaticRouting = try c.decodeIfPresent(Bool.self, forKey: .automaticRouting) ?? false
-        imageTarget = try c.decodeIfPresent(ResolvedModelTarget.self, forKey: .imageTarget)
-        codeTarget = try c.decodeIfPresent(ResolvedModelTarget.self, forKey: .codeTarget)
-        fallbackEnabled = try c.decodeIfPresent(Bool.self, forKey: .fallbackEnabled) ?? false
-        fallbackTargets = try c.decodeIfPresent([ResolvedModelTarget].self, forKey: .fallbackTargets) ?? []
-        fallbackOnExtendedErrors = try c.decodeIfPresent(Bool.self, forKey: .fallbackOnExtendedErrors) ?? false
-        enablePromptCaching = try c.decodeIfPresent(Bool.self, forKey: .enablePromptCaching) ?? true
-        enableAgentTools = try c.decodeIfPresent(Bool.self, forKey: .enableAgentTools) ?? false
-        enableNativeGrounding = try c.decodeIfPresent(Bool.self, forKey: .enableNativeGrounding) ?? false
-        autoGenerateTitle = try c.decodeIfPresent(Bool.self, forKey: .autoGenerateTitle) ?? false
-        knowledgeVolumeIDs = try c.decodeIfPresent([UUID].self, forKey: .knowledgeVolumeIDs) ?? []
-        isGroupMode = try c.decodeIfPresent(Bool.self, forKey: .isGroupMode) ?? false
-        bookFriend = try c.decodeIfPresent(BookFriend.self, forKey: .bookFriend)
-        privatePersona = try c.decodeIfPresent(GroupMember.self, forKey: .privatePersona)
-        companionBookID = try c.decodeIfPresent(UUID.self, forKey: .companionBookID)
-        groupMembers = try c.decodeIfPresent([GroupMember].self, forKey: .groupMembers) ?? []
-        groupSpeakingMode = try c.decodeIfPresent(GroupSpeakingMode.self, forKey: .groupSpeakingMode) ?? .smartRelay
-        groupSpeechStyle = try c.decodeIfPresent(GroupSpeechStyle.self, forKey: .groupSpeechStyle) ?? .naturalShort
-        groupMaxRelayTurns = min(max(try c.decodeIfPresent(Int.self, forKey: .groupMaxRelayTurns) ?? 3, 1), 10)
-        groupSplitShortBubbles = try c.decodeIfPresent(Bool.self, forKey: .groupSplitShortBubbles) ?? true
+        stageSummaries = c.decodeLossyArrayIfPresent(ConversationStage.self, forKey: .stageSummaries)
+        studyCheckpoint = try? c.decodeIfPresent(StudyCheckpoint.self, forKey: .studyCheckpoint)
+        project = try? c.decodeIfPresent(ChatProject.self, forKey: .project)
+        voicePractice = try? c.decodeIfPresent(PracticeLesson.self, forKey: .voicePractice)
+        scopedMemoryIDs = try? c.decodeIfPresent(Set<UUID>.self, forKey: .scopedMemoryIDs)
+        linkedFriendName = LinkedConversationFriend.normalizedName(try? c.decodeIfPresent(String.self, forKey: .linkedFriendName))
+        usePersonalMemory = (try? c.decodeIfPresent(Bool.self, forKey: .usePersonalMemory)) ?? false
+        automaticRouting = (try? c.decodeIfPresent(Bool.self, forKey: .automaticRouting)) ?? false
+        imageTarget = try? c.decodeIfPresent(ResolvedModelTarget.self, forKey: .imageTarget)
+        codeTarget = try? c.decodeIfPresent(ResolvedModelTarget.self, forKey: .codeTarget)
+        fallbackEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .fallbackEnabled)) ?? false
+        fallbackTargets = c.decodeLossyArrayIfPresent(ResolvedModelTarget.self, forKey: .fallbackTargets) ?? []
+        fallbackOnExtendedErrors = (try? c.decodeIfPresent(Bool.self, forKey: .fallbackOnExtendedErrors)) ?? false
+        enablePromptCaching = (try? c.decodeIfPresent(Bool.self, forKey: .enablePromptCaching)) ?? true
+        enableAgentTools = (try? c.decodeIfPresent(Bool.self, forKey: .enableAgentTools)) ?? false
+        enableNativeGrounding = (try? c.decodeIfPresent(Bool.self, forKey: .enableNativeGrounding)) ?? false
+        autoGenerateTitle = (try? c.decodeIfPresent(Bool.self, forKey: .autoGenerateTitle)) ?? false
+        knowledgeVolumeIDs = c.decodeLossyArrayIfPresent(UUID.self, forKey: .knowledgeVolumeIDs) ?? []
+        isGroupMode = (try? c.decodeIfPresent(Bool.self, forKey: .isGroupMode)) ?? false
+        bookFriend = try? c.decodeIfPresent(BookFriend.self, forKey: .bookFriend)
+        privatePersona = try? c.decodeIfPresent(GroupMember.self, forKey: .privatePersona)
+        companionBookID = try? c.decodeIfPresent(UUID.self, forKey: .companionBookID)
+        groupMembers = c.decodeLossyArrayIfPresent(GroupMember.self, forKey: .groupMembers) ?? []
+        groupSpeakingMode = (try? c.decodeIfPresent(GroupSpeakingMode.self, forKey: .groupSpeakingMode)) ?? .smartRelay
+        groupSpeechStyle = (try? c.decodeIfPresent(GroupSpeechStyle.self, forKey: .groupSpeechStyle)) ?? .naturalShort
+        groupMaxRelayTurns = min(max((try? c.decodeIfPresent(Int.self, forKey: .groupMaxRelayTurns)) ?? 3, 1), 10)
+        groupSplitShortBubbles = (try? c.decodeIfPresent(Bool.self, forKey: .groupSplitShortBubbles)) ?? true
     }
 }
 
 struct GenerationOptions: Equatable, Sendable {
+    var retryReplyID: UUID?
     var selectedMemoryIDs: Set<UUID>?
     var omitMemory = false
     var omitKnowledge = false
@@ -99,6 +130,9 @@ struct GenerationOptions: Equatable, Sendable {
     var approvedSearchDestination: WebSearchDestination?
     var searchDestinationWasReviewed = false
     var quotedExcerpt: String?
+    var quoteOrigin: QuoteOrigin?
+    var quotedMaterials: [ChatMaterial]?
+    var historySelection: TurnHistorySelection?
     var overrideTarget: ResolvedModelTarget?
     var pickedMentions: [PickedGroupMention] = []
     var authorizedGroupMentions: GroupMentionParseResult?
@@ -106,7 +140,10 @@ struct GenerationOptions: Equatable, Sendable {
     var approvedGroupConnections: [String: String]?
 }
 
-struct ComposerRequestOptions: Equatable {
+struct ComposerRequestOptions: Equatable, Sendable {
+    var retryReplyID: UUID?
+    var retryMemoryIDs: [UUID]?
+    var historySelection: TurnHistorySelection?
     var useSearch = false
     var readsProviderPage = false
     var searchQuery = ""
@@ -123,12 +160,17 @@ struct ComposerRequestOptions: Equatable {
     }
 
     @MainActor
-    func forSend(in chat: Conversation, quote: String?) -> GenerationOptions {
+    func forSend(in chat: Conversation, quote: String?, quoteOrigin: QuoteOrigin? = nil, materials: [ChatMaterial]? = nil) -> GenerationOptions {
         GenerationOptions(
+            retryReplyID: retryReplyID,
+            selectedMemoryIDs: retryMemoryIDs.map { Set($0) },
             omitMemory: omitMemory && chat.hasPersonalMemoryOptions,
             omitKnowledge: omitKnowledge && !chat.assistanceSettings.knowledgeVolumeIDs.isEmpty,
             searchQuery: useSearch ? searchQuery : nil,
             quotedExcerpt: quote,
+            quoteOrigin: quote == nil ? nil : quoteOrigin,
+            quotedMaterials: ChatMaterial.validated(materials, text: quote),
+            historySelection: chat.isGroupMode ? nil : historySelection,
             overrideTarget: chat.isGroupMode ? nil : temporaryTarget
         )
     }
@@ -157,6 +199,8 @@ struct MessageRevision: Codable, Equatable, Sendable, Identifiable {
     var personaExcerpts: [PersonaExcerpt]?
     var privateSpeaker: PersonaByline?
     var knowledgeEvidence: KnowledgeEvidence?
+    var search: SearchEvidence?
+    var requestedSearchQuery: String?
     var bookReply: BookReplyEvidence?
     var isPersonaSimulation = false
     var finishReason: String?
@@ -170,6 +214,10 @@ struct MessageRevision: Codable, Equatable, Sendable, Identifiable {
         (modelID.isEmpty || other.modelID.isEmpty || modelID == other.modelID) &&
         (privateSpeaker == nil || other.privateSpeaker == nil || privateSpeaker == other.privateSpeaker) &&
         (knowledgeEvidence == nil || other.knowledgeEvidence == nil || knowledgeEvidence == other.knowledgeEvidence) &&
+        // Backup dates are rounded to whole seconds. Compare source content rather
+        // than timestamps so an import cannot duplicate the same reply.
+        search?.query == other.search?.query && search?.sources == other.search?.sources &&
+        search?.tavilyQueries == other.search?.tavilyQueries && requestedSearchQuery == other.requestedSearchQuery &&
         bookReply == other.bookReply && personaExcerpts == other.personaExcerpts && isPersonaSimulation == other.isPersonaSimulation
     }
 
@@ -194,6 +242,8 @@ struct MessageRevision: Codable, Equatable, Sendable, Identifiable {
         personaExcerpts: [PersonaExcerpt]? = nil,
         privateSpeaker: PersonaByline? = nil,
         knowledgeEvidence: KnowledgeEvidence? = nil,
+        search: SearchEvidence? = nil,
+        requestedSearchQuery: String? = nil,
         claimChecks: [ClaimCheckRecord]? = nil, createdAt: Date
     ) {
         self.id = id
@@ -217,6 +267,8 @@ struct MessageRevision: Codable, Equatable, Sendable, Identifiable {
         self.personaExcerpts = personaExcerpts
         self.privateSpeaker = privateSpeaker
         self.knowledgeEvidence = knowledgeEvidence
+        self.search = search
+        self.requestedSearchQuery = requestedSearchQuery
         self.createdAt = createdAt
     }
 
@@ -239,6 +291,8 @@ struct MessageRevision: Codable, Equatable, Sendable, Identifiable {
         thinkingDurationMs = try c.decodeIfPresent(Int.self, forKey: .thinkingDurationMs)
         privateSpeaker = try c.decodeIfPresent(PersonaByline.self, forKey: .privateSpeaker)
         knowledgeEvidence = try c.decodeIfPresent(KnowledgeEvidence.self, forKey: .knowledgeEvidence)
+        search = try c.decodeIfPresent(SearchEvidence.self, forKey: .search)
+        requestedSearchQuery = try c.decodeIfPresent(String.self, forKey: .requestedSearchQuery)
         personaExcerpts = try c.decodeIfPresent([PersonaExcerpt].self, forKey: .personaExcerpts)
         bookReply = try c.decodeIfPresent(BookReplyEvidence.self, forKey: .bookReply)
         isPersonaSimulation = try c.decodeIfPresent(Bool.self, forKey: .isPersonaSimulation) ?? false
@@ -273,6 +327,9 @@ struct AssistanceMetadata: Codable {
     var isBookmarked = false
     var bookmarkUpdatedTimestamp: Double?
     var quotedExcerpt: String?
+    var quoteOrigin: QuoteOrigin?
+    var quotedMaterials: [ChatMaterial]?
+    var historySelection: TurnHistorySelection?
     var revisions: [MessageRevision] = []
     var activeRevisionIndex: Int?
     var proposedMemories: [String] = []
@@ -299,44 +356,47 @@ struct AssistanceMetadata: Codable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        practiceCard = try? c.decode(PracticeCard.self, forKey: .practiceCard)
-        claimChecks = try? c.decode([ClaimCheckRecord].self, forKey: .claimChecks)
-        arenaDecisions = try c.decodeIfPresent([ArenaDecision].self, forKey: .arenaDecisions)
-        selectedMemoryIDs = try c.decodeIfPresent(Set<UUID>.self, forKey: .selectedMemoryIDs)
-        memoryCount = try c.decodeIfPresent(Int.self, forKey: .memoryCount) ?? 0
-        omittedMemory = try c.decodeIfPresent(Bool.self, forKey: .omittedMemory) ?? false
-        isLiveVoiceTranscript = try c.decodeIfPresent(Bool.self, forKey: .isLiveVoiceTranscript)
-        omittedKnowledge = try c.decodeIfPresent(Bool.self, forKey: .omittedKnowledge) ?? false
-        requestedSearchQuery = try c.decodeIfPresent(String.self, forKey: .requestedSearchQuery)
-        search = try c.decodeIfPresent(SearchEvidence.self, forKey: .search)
-        routeNotice = try c.decodeIfPresent(String.self, forKey: .routeNotice)
-        fallbackNotices = try c.decodeIfPresent([String].self, forKey: .fallbackNotices) ?? []
-        isContextDivider = try c.decodeIfPresent(Bool.self, forKey: .isContextDivider) ?? false
-        isExcludedFromContext = try c.decodeIfPresent(Bool.self, forKey: .isExcludedFromContext) ?? false
-        isBookmarked = try c.decodeIfPresent(Bool.self, forKey: .isBookmarked) ?? false
-        bookmarkUpdatedTimestamp = try c.decodeIfPresent(Double.self, forKey: .bookmarkUpdatedTimestamp)
-        quotedExcerpt = try c.decodeIfPresent(String.self, forKey: .quotedExcerpt)
-        revisions = try c.decodeIfPresent([MessageRevision].self, forKey: .revisions) ?? []
-        activeRevisionIndex = try c.decodeIfPresent(Int.self, forKey: .activeRevisionIndex)
-        proposedMemories = try c.decodeIfPresent([String].self, forKey: .proposedMemories) ?? []
-        handledMemories = try c.decodeIfPresent([String].self, forKey: .handledMemories) ?? []
-        toolCalls = try c.decodeIfPresent([ToolCallRecord].self, forKey: .toolCalls) ?? []
-        groupMemberID = try c.decodeIfPresent(UUID.self, forKey: .groupMemberID)
-        groupMemberName = try c.decodeIfPresent(String.self, forKey: .groupMemberName)
-        groupMemberTitle = try c.decodeIfPresent(String.self, forKey: .groupMemberTitle)
-        groupMemberEmoji = try c.decodeIfPresent(String.self, forKey: .groupMemberEmoji)
-        privateSpeaker = try c.decodeIfPresent(PersonaByline.self, forKey: .privateSpeaker)
-        isPersonaSimulation = try c.decodeIfPresent(Bool.self, forKey: .isPersonaSimulation) ?? false
-        personaExcerpts = try c.decodeIfPresent([PersonaExcerpt].self, forKey: .personaExcerpts)
-        bookReply = try c.decodeIfPresent(BookReplyEvidence.self, forKey: .bookReply)
-        sourceNotice = try c.decodeIfPresent(GroupSourceNotice.self, forKey: .sourceNotice)
-        groupSpeechIntent = try c.decodeIfPresent(GroupSpeechIntent.self, forKey: .groupSpeechIntent)
-        groupReplyToMessageID = try c.decodeIfPresent(UUID.self, forKey: .groupReplyToMessageID)
-        groupReplyToSpeaker = try c.decodeIfPresent(String.self, forKey: .groupReplyToSpeaker)
-        groupReplyToExcerpt = try c.decodeIfPresent(String.self, forKey: .groupReplyToExcerpt)
-        groupReactions = try c.decodeIfPresent([GroupReaction].self, forKey: .groupReactions) ?? []
-        groupAskedHost = try c.decodeIfPresent(Bool.self, forKey: .groupAskedHost) ?? false
-        knowledgeEvidence = try c.decodeIfPresent(KnowledgeEvidence.self, forKey: .knowledgeEvidence)
+        practiceCard = try? c.decodeIfPresent(PracticeCard.self, forKey: .practiceCard)
+        claimChecks = c.decodeLossyArrayIfPresent(ClaimCheckRecord.self, forKey: .claimChecks)
+        arenaDecisions = c.decodeLossyArrayIfPresent(ArenaDecision.self, forKey: .arenaDecisions)
+        selectedMemoryIDs = try? c.decodeIfPresent(Set<UUID>.self, forKey: .selectedMemoryIDs)
+        memoryCount = (try? c.decodeIfPresent(Int.self, forKey: .memoryCount)) ?? 0
+        omittedMemory = (try? c.decodeIfPresent(Bool.self, forKey: .omittedMemory)) ?? false
+        isLiveVoiceTranscript = try? c.decodeIfPresent(Bool.self, forKey: .isLiveVoiceTranscript)
+        omittedKnowledge = (try? c.decodeIfPresent(Bool.self, forKey: .omittedKnowledge)) ?? false
+        requestedSearchQuery = try? c.decodeIfPresent(String.self, forKey: .requestedSearchQuery)
+        search = try? c.decodeIfPresent(SearchEvidence.self, forKey: .search)
+        routeNotice = try? c.decodeIfPresent(String.self, forKey: .routeNotice)
+        fallbackNotices = c.decodeLossyArrayIfPresent(String.self, forKey: .fallbackNotices) ?? []
+        isContextDivider = (try? c.decodeIfPresent(Bool.self, forKey: .isContextDivider)) ?? false
+        isExcludedFromContext = (try? c.decodeIfPresent(Bool.self, forKey: .isExcludedFromContext)) ?? false
+        isBookmarked = (try? c.decodeIfPresent(Bool.self, forKey: .isBookmarked)) ?? false
+        bookmarkUpdatedTimestamp = try? c.decodeIfPresent(Double.self, forKey: .bookmarkUpdatedTimestamp)
+        quotedExcerpt = try? c.decodeIfPresent(String.self, forKey: .quotedExcerpt)
+        quotedMaterials = ChatMaterial.validated(c.decodeLossyArrayIfPresent(ChatMaterial.self, forKey: .quotedMaterials), text: quotedExcerpt)
+        historySelection = try? c.decodeIfPresent(TurnHistorySelection.self, forKey: .historySelection)
+        quoteOrigin = quotedExcerpt == nil ? nil : (try? c.decodeIfPresent(QuoteOrigin.self, forKey: .quoteOrigin))
+        revisions = c.decodeLossyArrayIfPresent(MessageRevision.self, forKey: .revisions) ?? []
+        activeRevisionIndex = try? c.decodeIfPresent(Int.self, forKey: .activeRevisionIndex)
+        proposedMemories = c.decodeLossyArrayIfPresent(String.self, forKey: .proposedMemories) ?? []
+        handledMemories = c.decodeLossyArrayIfPresent(String.self, forKey: .handledMemories) ?? []
+        toolCalls = c.decodeLossyArrayIfPresent(ToolCallRecord.self, forKey: .toolCalls) ?? []
+        groupMemberID = try? c.decodeIfPresent(UUID.self, forKey: .groupMemberID)
+        groupMemberName = try? c.decodeIfPresent(String.self, forKey: .groupMemberName)
+        groupMemberTitle = try? c.decodeIfPresent(String.self, forKey: .groupMemberTitle)
+        groupMemberEmoji = try? c.decodeIfPresent(String.self, forKey: .groupMemberEmoji)
+        privateSpeaker = try? c.decodeIfPresent(PersonaByline.self, forKey: .privateSpeaker)
+        isPersonaSimulation = (try? c.decodeIfPresent(Bool.self, forKey: .isPersonaSimulation)) ?? false
+        personaExcerpts = c.decodeLossyArrayIfPresent(PersonaExcerpt.self, forKey: .personaExcerpts)
+        bookReply = try? c.decodeIfPresent(BookReplyEvidence.self, forKey: .bookReply)
+        sourceNotice = try? c.decodeIfPresent(GroupSourceNotice.self, forKey: .sourceNotice)
+        groupSpeechIntent = try? c.decodeIfPresent(GroupSpeechIntent.self, forKey: .groupSpeechIntent)
+        groupReplyToMessageID = try? c.decodeIfPresent(UUID.self, forKey: .groupReplyToMessageID)
+        groupReplyToSpeaker = try? c.decodeIfPresent(String.self, forKey: .groupReplyToSpeaker)
+        groupReplyToExcerpt = try? c.decodeIfPresent(String.self, forKey: .groupReplyToExcerpt)
+        groupReactions = c.decodeLossyArrayIfPresent(GroupReaction.self, forKey: .groupReactions) ?? []
+        groupAskedHost = (try? c.decodeIfPresent(Bool.self, forKey: .groupAskedHost)) ?? false
+        knowledgeEvidence = try? c.decodeIfPresent(KnowledgeEvidence.self, forKey: .knowledgeEvidence)
     }
 
     var groupSpeakerName: String? {
@@ -364,10 +424,15 @@ struct AssistanceMetadata: Codable {
         personaExcerpts = used.isEmpty ? nil : used
     }
 
+    var requiresManualSearchRetryNotice: Bool {
+        requestedSearchQuery?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ||
+            (search != nil && search?.tavilyQueries != [])
+    }
+
     var hasPersistedContent: Bool {
         claimChecks?.isEmpty == false || practiceCard != nil || arenaDecisions?.isEmpty == false || selectedMemoryIDs != nil || memoryCount > 0 || omittedMemory || isLiveVoiceTranscript == true || omittedKnowledge || requestedSearchQuery != nil || search != nil ||
         routeNotice != nil || !fallbackNotices.isEmpty || isContextDivider || isExcludedFromContext ||
-        isBookmarked || bookmarkUpdatedTimestamp != nil || quotedExcerpt != nil || !revisions.isEmpty || activeRevisionIndex != nil ||
+        historySelection != nil || isBookmarked || bookmarkUpdatedTimestamp != nil || quotedExcerpt != nil || quoteOrigin != nil || !revisions.isEmpty || activeRevisionIndex != nil ||
         !proposedMemories.isEmpty || !handledMemories.isEmpty || !toolCalls.isEmpty ||
         isPersonaSimulation || personaExcerpts?.isEmpty == false || bookReply != nil || sourceNotice != nil || groupMemberID != nil || groupMemberName != nil || groupMemberTitle != nil || groupMemberEmoji != nil || privateSpeaker != nil || groupReplyToMessageID != nil || groupReplyToSpeaker != nil || groupReplyToExcerpt != nil ||
         !groupReactions.isEmpty || groupAskedHost || groupSpeechIntent != nil || knowledgeEvidence != nil

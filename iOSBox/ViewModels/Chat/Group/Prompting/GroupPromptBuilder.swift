@@ -16,6 +16,7 @@ enum GroupPromptBuilder {
         trailingCueIfNeeded: String? = nil,
         preferEnglish: Bool = false,
         loadBinaryPayloads: Bool = true,
+        draftCost: Int? = nil,
         recordReferences: (([PersonaExcerpt]) -> Void)? = nil
     ) -> [LLMPromptMessage] {
         let afterDivider: ArraySlice<ChatMessage>
@@ -50,7 +51,7 @@ enum GroupPromptBuilder {
             }
         }
 
-        let sliced = PromptHistoryWindow.messages(filtered, limit: limit)
+        let sliced = PromptHistoryWindow.messages(filtered, limit: limit, draftCost: draftCost)
 
         var attachmentWindow = PromptHistoryAttachments(contextLimit: limit, loadBinaryPayloads: loadBinaryPayloads)
         var staged: [(isSelf: Bool, text: String, attachments: [MessageAttachment])] = []

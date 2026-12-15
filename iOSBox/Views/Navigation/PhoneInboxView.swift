@@ -86,6 +86,8 @@ struct PhoneInboxView<Preview: View>: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.calendar) private var calendar
     @State private var layout = PhoneInboxLayoutMetrics.resolve(containerSize: .zero)
+    @State private var showsDrafts = false
+    @State private var selectedDraftID: UUID?
     private let drafts = ChatDraftStore.shared
 
     var body: some View {
@@ -94,19 +96,19 @@ struct PhoneInboxView<Preview: View>: View {
             from: conversations, excluding: studyID, draftDates: drafts.draftDates
         )
         let featuredIDs = resume.featuredIDs
-        let otherChats = conversations.lazy.filter { !featuredIDs.contains($0.id) && $0.id != studyID && !$0.isDeleted }
+        let otherChats = conversations.lazy.filter { !featuredIDs.contains($0.id) && $0.modeRaw != "study" && !$0.isDeleted }
         // Fill the space above the compose bar instead of stopping at three rows.
         let recentLimit = layout.isCompactHeight ? 3 : (layout.usesTwoColumns ? 8 : 5)
         let activeRecent = Array(otherChats.filter { $0.messageCount > 0 }.prefix(recentLimit))
         let recent = activeRecent.isEmpty ? Array(otherChats.prefix(recentLimit)) : activeRecent
-        let sectionSpacing = layout.isCompactHeight ? DS.Spacing.lg : DS.Spacing.xxl
-        let rowPadding = (layout.isCompactHeight || layout.usesTwoColumns) ? DS.Spacing.md : DS.Spacing.lg
+        let sectionSpacing = layout.isCompactHeight ? DS.Spacing.sm : DS.Spacing.md
+        let rowPadding = layout.isCompactHeight ? DS.Spacing.sm : DS.Spacing.md
 
         VStack(spacing: 0) {
             if conversations.isEmpty {
                 VStack(spacing: 0) {
                     searchButton.padding(.horizontal, DS.Spacing.xl)
-                    studyEntry.homeEntryCard().padding(.horizontal, DS.Spacing.xl).padding(.top, DS.Spacing.sm)
+                    studyEntry.padding(.horizontal, DS.Spacing.xl).padding(.top, DS.Spacing.sm)
                     emptyState
                 }
                 .frame(maxWidth: 720)
@@ -196,7 +198,31 @@ struct PhoneInboxView<Preview: View>: View {
         .buttonStyle(.plain)
         .background(DS.Surface.canvas)
         .navigationTitle("对话")
-        .navigationBarTitleDisplayMode(.large)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if resume.needsDraftPicker {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showsDrafts = true
+                    } label: {
+                        HStack(spacing: DS.Spacing.xs) {
+                            Text("全部草稿")
+                            Text(resume.draftCount, format: .number).monospacedDigit()
+                        }
+                        .font(.subheadline.weight(.medium))
+                    }
+                    .accessibilityIdentifier("inbox.allDrafts")
+                }
+            }
+        }
+        .sheet(isPresented: $showsDrafts, onDismiss: {
+            defer { selectedDraftID = nil }
+            guard let id = selectedDraftID, drafts.draftDates[id] != nil,
+                  let chat = conversations.first(where: { $0.id == id && !$0.isDeleted }) else { return }
+            resumeDraft(chat)
+        }) {
+            draftPicker(resume.orderedDrafts)
+        }
         .task(id: scenePhase) {
             if scenePhase == .active { await drafts.loadInboxPreviews() }
         }
@@ -227,7 +253,47 @@ struct PhoneInboxView<Preview: View>: View {
         }
     }
 
-    /// Looks like the system search bar under a large title; opens the full history search.
+    private func draftPicker(_ chats: [Conversation]) -> some View {
+        NavigationStack {
+            List(chats) { chat in
+                Button {
+                    guard selectedDraftID == nil else { return }
+                    selectedDraftID = chat.id
+                    AppPreferences.shared.triggerSelectionHaptic()
+                    showsDrafts = false
+                } label: {
+                    VStack(alignment: .leading, spacing: DS.Spacing.xs) {
+                        Text(verbatim: chat.title).font(.headline).lineLimit(2)
+                        if let summary = drafts.previews[chat.id]?.summary {
+                            Text(verbatim: summary).font(.body).lineLimit(typeSize.isAccessibilitySize ? nil : 3)
+                        }
+                        if let date = drafts.draftDates[chat.id] {
+                            Text(date, format: .dateTime.month().day().hour().minute())
+                                .font(.caption)
+                                .foregroundStyle(DS.Surface.inkSecondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("inbox.draft.\(chat.id.uuidString)")
+                .listRowBackground(DS.Surface.card)
+            }
+            .scrollContentBackground(.hidden)
+            .background(DS.Surface.canvas)
+            .navigationTitle("全部草稿")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { showsDrafts = false }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    /// Opens the full history search.
     private var searchButton: some View {
         Button(action: search) {
             HStack(spacing: DS.Spacing.xs) {
@@ -260,8 +326,18 @@ struct PhoneInboxView<Preview: View>: View {
 
     private func entryCards(_ resume: ConversationHomeResume) -> some View {
         VStack(alignment: .leading, spacing: DS.Spacing.sm) {
-            resumeCards(resume)
-            studyEntry.homeEntryCard()
+            if let draft = resume.standaloneDraft {
+                ConversationHomeResumeButton(
+                    conversation: draft, kind: .draft, summary: drafts.previews[draft.id]?.summary, theme: theme
+                ) { resumeDraft(draft) }
+                .accessibilityIdentifier("inbox.resume")
+            }
+            // StudyHomeButton owns the learning sheet. Keep it mounted when completing
+            // a lesson changes the home card's priority while the journal is visible.
+            let hasProgress = studyEntry.hasProgress
+            if !hasProgress { resumeCards(resume) }
+            studyEntry.homeEntryCard(emphasized: hasProgress)
+            if hasProgress { resumeCards(resume) }
         }
     }
 
@@ -277,12 +353,6 @@ struct PhoneInboxView<Preview: View>: View {
             }
             .accessibilityIdentifier("inbox.resumeRecent")
         }
-        if let draft = resume.standaloneDraft {
-            ConversationHomeResumeButton(
-                conversation: draft, kind: .draft, summary: drafts.previews[draft.id]?.summary, theme: theme
-            ) { resumeDraft(draft) }
-            .accessibilityIdentifier("inbox.resume")
-        }
     }
 
     private func recentRow(_ chat: Conversation, verticalPadding: CGFloat) -> some View {
@@ -292,9 +362,14 @@ struct PhoneInboxView<Preview: View>: View {
                     ? AnyLayout(VStackLayout(alignment: .leading, spacing: DS.Spacing.xxs))
                     : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: DS.Spacing.sm))
                 layout {
-                    Text(verbatim: chat.title).font(.title3.weight(.semibold))
-                        .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: DS.Spacing.xs) {
+                        Text(verbatim: chat.title).font(.headline)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                        if chat.isGroupMode {
+                            DSBadge(text: "群聊", style: .accent(theme))
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     dateLabel(chat.updatedAt).font(.subheadline).foregroundStyle(DS.Surface.inkSecondary)
                         .fixedSize(horizontal: true, vertical: false)
                 }

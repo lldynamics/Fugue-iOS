@@ -110,15 +110,15 @@ final class MarkdownRenderingTests: XCTestCase {
 
     func testURLInsideStringIsNotHighlightedAsComment() {
         let highlighted = SyntaxHighlighter.highlight(code: #"let url = "https://example.com/path""#)
-        let usesCommentColor = highlighted.runs.contains { $0.foregroundColor == .secondary }
+        let usesCommentColor = highlighted.runs.contains { $0.foregroundColor == SyntaxHighlighter.commentColor }
         XCTAssertFalse(usesCommentColor)
     }
 
     func testHashCommentsAreHighlightedButHexColorsAreNot() {
         let python = SyntaxHighlighter.highlight(code: "x = 1  # 注释")
-        XCTAssertTrue(python.runs.contains { $0.foregroundColor == .secondary })
+        XCTAssertTrue(python.runs.contains { $0.foregroundColor == SyntaxHighlighter.commentColor })
 
         let css = SyntaxHighlighter.highlight(code: "color: #fff;")
-        XCTAssertFalse(css.runs.contains { $0.foregroundColor == .secondary })
+        XCTAssertFalse(css.runs.contains { $0.foregroundColor == SyntaxHighlighter.commentColor })
     }
 }

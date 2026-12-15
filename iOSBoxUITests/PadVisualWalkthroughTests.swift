@@ -49,7 +49,7 @@ final class PadVisualWalkthroughTests: XCTestCase {
         snap("01_landing_workspace_landscape")
         let widePad = app.windows.firstMatch.frame.width >= 1180
         if widePad {
-            XCTAssertTrue(app.navigationBars["新对话"].exists)
+            XCTAssertTrue(app.navigationBars["继续草稿"].waitForExistence(timeout: 5))
             XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "选择模型")).count, 1)
             XCTAssertTrue(app.buttons["study.home"].isHittable)
             let chatTab = app.buttons["pad.space.chat"]
@@ -142,7 +142,10 @@ final class PadVisualWalkthroughTests: XCTestCase {
 
         if widePad {
             app.openWorkspaceLibrary()
-            XCTAssertTrue(app.staticTexts["知识沉淀"].firstMatch.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["library.saved.open"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["library.tile.notes"].exists)
+            XCTAssertTrue(app.buttons["library.tile.bookmarks"].exists)
+            XCTAssertFalse(app.buttons["workspace.workshop.books"].exists)
             XCTAssertFalse(app.staticTexts["最近在读"].exists)
             XCTAssertFalse(app.staticTexts["我的书架"].exists)
             XCTAssertFalse(app.buttons["workspace.usage"].exists)

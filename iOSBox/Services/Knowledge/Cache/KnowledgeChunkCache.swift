@@ -82,7 +82,8 @@ final class KnowledgeChunkCache {
         volumeManifests[volumeID]
     }
 
-    func setManifest(_ manifest: [BookChapterMeta], for volumeID: UUID) {
+    func setManifest(_ manifest: [BookChapterMeta], for volumeID: UUID, ifCurrent epoch: EpochToken) {
+        guard isVolumeEpochCurrent(epoch, for: volumeID) else { return }
         volumeManifests[volumeID] = manifest
     }
 

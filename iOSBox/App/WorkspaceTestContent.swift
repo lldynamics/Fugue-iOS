@@ -6,6 +6,32 @@ import UIKit
 /// Content for the explicitly launched UI test scene.
 @MainActor
 enum WorkspaceTestContent {
+    static func mixedMarkdownReply(turn: Int) -> String {
+        let rows = (1...12).map { row in
+            "| 第\(turn)站 | 测点\(row) | \(turn + row) | \(row * 2) |"
+        }.joined(separator: "\n")
+        let code = (1...36).map { "let point\($0) = \(turn) + \($0)" }.joined(separator: "\n")
+        return """
+        第\(turn)轮回复：山路测量记录
+
+        ## 测点明细
+
+        | 站点 | 编号 | 高度 | 距离 |
+        | :--- | :---: | ---: | ---: |
+        \(rows)
+
+        根据测点数据计算**平均高度**，并用下面的代码复核。
+
+        $$\\bar{h} = \\frac{1}{12}\\sum_{i=1}^{12} h_i = \(turn + 6).5$$
+
+        ```swift
+        \(code)
+        ```
+
+        第\(turn)轮记录结束。
+        """
+    }
+
     // Most UI tests use a fresh store per launch. Relaunch tests share a unique scope across processes.
     static let persistentDirectory: URL? = {
         let process = ProcessInfo.processInfo
@@ -108,7 +134,16 @@ enum WorkspaceTestContent {
             context.insert(memory)
             draft.assistanceSettings.scopedMemoryIDs = [memory.id]
         }
-        try ChatDraftStore.shared.save(ChatDraft(text: "帮我把这份走访笔记整理成三个要点。"), for: draft.id)
+        var writingDraft = ChatDraft(text: "帮我把这份走访笔记整理成三个要点。")
+        if let name = ProcessInfo.processInfo.environment["UI_TEST_DRAFT_ATTACHMENT_NAME"] {
+            let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 240, height: 160)).pdfData { renderer in
+                renderer.beginPage()
+                NSString(string: "Field notes").draw(at: CGPoint(x: 16, y: 16), withAttributes: nil)
+            }
+            writingDraft.attachments = [.init(kind: .document, fileName: name, mimeType: "application/pdf",
+                                               dataBase64: pdf.base64EncodedString(), byteSize: pdf.count)]
+        }
+        try ChatDraftStore.shared.save(writingDraft, for: draft.id)
         if ProcessInfo.processInfo.arguments.contains("-ui-test-unpriced-usage") {
             let spec = ModelSpec(id: "notes-model")
             let provider = ProviderConfig(name: "本地测试", protocolType: .openAICompatible,
@@ -159,12 +194,58 @@ enum WorkspaceTestContent {
         context.insert(reading)
         let question = ChatMessage(role: .user, content: "作者怎样写出雨后的变化？")
         let answer = ChatMessage(role: .assistant, content: "他用倒伏的草写出昨夜的水势，也用重新晒起的茶写出生活的恢复。\n\n[山路手记 · 溪边的旧路]", sortIndex: 1)
+        if ProcessInfo.processInfo.arguments.contains("-ui-test-material-practice") {
+            answer.content = "I will keep you posted."
+        }
+        if ProcessInfo.processInfo.arguments.contains("-ui-test-code-only-citation") {
+            answer.content = "引用代码示例：\n\n```text\n[山路手记 · 溪边的旧路]\n```"
+        }
         if ProcessInfo.processInfo.arguments.contains("-ui-test-reading-code-preview") {
             answer.content += "\n\n```html\n<p>溪边的旧路</p>\n```"
+        }
+        if ProcessInfo.processInfo.arguments.contains("-ui-test-formula-appearance") {
+            question.content = "怎样计算十二个测点的平均高度？"
+            answer.content = #"""
+            先把各测点高度相加，再除以测点数。
+
+            $$\bar{h} = \frac{1}{12}\sum_{i=1}^{12}h_i = 505.5$$
+
+            展开求和项，可以逐个核对。
+
+            $$\bar{h} = \frac{500 + 501 + 502 + 503 + 504 + 505 + 506 + 507 + 508 + 509 + 510 + 511}{12} = \frac{6066}{12} = 505.5$$
+
+            > 所有测点使用同一单位，平均高度为 505.5 米。
+            """#
+        }
+        if ProcessInfo.processInfo.arguments.contains("-ui-test-code-appearance") {
+            question.content = "怎样用 Swift 统计沿途的降雨量？"
+            answer.content = """
+            ```swift
+            // 记录沿途三个测站的降雨量
+            let route = "溪边的旧路"
+            let rain = [12.5, 8.0, 6.5]
+
+            func total(_ mm: [Double]) -> Double {
+                return mm.reduce(0, +)
+            }
+
+            let amount = total(rain)
+            print(route, amount, "mm")
+            ```
+            """
         }
         answer.assistanceMetadata.knowledgeEvidence = KnowledgeEvidence(query: question.content, passages: [
             .init(id: 1, volumeID: book.id, documentTitle: book.title, sectionTitle: "溪边的旧路", excerpt: "路边的草倒向同一侧", chapterIndex: 1)
         ])
+        if ProcessInfo.processInfo.arguments.contains("-ui-test-reading-check"),
+           let source = answer.assistanceMetadata.knowledgeEvidence?.passages.first {
+            answer.assistanceMetadata.claimChecks = [
+                ClaimCheckRecord(checkedText: answer.content, model: "Offline fixture", statements: [
+                    .init(text: "草向同一方向倒伏", verdict: "原文支持", quote: "草倒向同一侧", citation: ReadingCitation(source)),
+                    .init(text: "茶叶的品种", verdict: "材料不足", quote: nil, citation: nil)
+                ])
+            ]
+        }
         for msg in [question, answer] { context.insert(msg); msg.conversation = reading }
 
         if ProcessInfo.processInfo.arguments.contains("-ui-test-saved-library") {
@@ -172,6 +253,14 @@ enum WorkspaceTestContent {
             saved.assistanceMetadata.isBookmarked = true
             context.insert(saved)
             saved.conversation = reading
+            if ProcessInfo.processInfo.arguments.contains("-ui-test-saved-attachments") {
+                let attachment = ChatMessage(role: .user, content: "", sortIndex: 3)
+                attachment.attachments = [.init(kind: .document, fileName: "ATTACHMENTQA17.pdf",
+                    mimeType: "application/pdf", byteSize: 100)]
+                attachment.assistanceMetadata.isBookmarked = true
+                context.insert(attachment)
+                attachment.conversation = reading
+            }
             context.insert(ReadingAnnotation(.init(id: UUID(), volumeID: book.id, bookTitle: book.title,
                 chapterTitle: "雨后", chapterIndex: 0, utf16Offset: 0,
                 excerpt: "摘录测试｜原文保留在书架。", note: "核验批注", updatedAt: .now)))
@@ -185,9 +274,11 @@ enum WorkspaceTestContent {
             }
         } else if ProcessInfo.processInfo.arguments.contains("-ui-test-long-timeline") {
             let rounds = ProcessInfo.processInfo.arguments.contains("-ui-test-large-timeline") ? 500 : 16
+            let mixed = ProcessInfo.processInfo.arguments.contains("-ui-test-mixed-markdown")
             for index in 1...rounds {
                 let prompt = ChatMessage(role: .user, content: "第\(index)次现场记录", sortIndex: 2 * index)
-                let reply = ChatMessage(role: .assistant, content: "第\(index)轮回复：已记录溪水与石阶的变化。", sortIndex: 2 * index + 1)
+                let content = mixed && index % 4 == 3 ? mixedMarkdownReply(turn: index) : "第\(index)轮回复：已记录溪水与石阶的变化。"
+                let reply = ChatMessage(role: .assistant, content: content, sortIndex: 2 * index + 1)
                 for message in [prompt, reply] { context.insert(message); message.conversation = reading }
             }
         }

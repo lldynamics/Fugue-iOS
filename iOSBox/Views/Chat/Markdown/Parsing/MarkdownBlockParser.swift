@@ -10,26 +10,46 @@ enum MarkdownBlockParser {
     private nonisolated(unsafe) static let parseCache: NSCache<NSString, CachedBlocksBox> = {
         let c = NSCache<NSString, CachedBlocksBox>()
         c.countLimit = 256
+        c.totalCostLimit = 12 * 1_024 * 1_024
         return c
     }()
 
     private static let streamingCache = MarkdownStreamingPrefixCache()
+    private static let openFenceCache = MarkdownOpenFenceCache()
     static let streamingIncrementalThreshold = 320
     static let defaultTableCellBudget = 2_048
 
     static func resetStreamingCache() {
         streamingCache.clear()
+        openFenceCache.clear()
     }
 
     static func parseCached(_ source: String) -> [MarkdownBlock] {
         guard !source.isEmpty else { return [] }
+        let sourceBytes = source.utf8.count
+        guard sourceBytes <= 1_024 * 1_024 else { return parse(source) }
         let key = source as NSString
         if let hit = parseCache.object(forKey: key) {
             return hit.blocks
         }
         let parsed = parse(source)
-        parseCache.setObject(CachedBlocksBox(parsed), forKey: key)
+        let cost = estimatedCacheCost(sourceBytes: sourceBytes, blockCount: parsed.count) + tablePreviewCost(parsed)
+        if cost <= 2 * 1_024 * 1_024 {
+            parseCache.setObject(CachedBlocksBox(parsed), forKey: key, cost: cost)
+        }
         return parsed
+    }
+
+    static func tablePreviewCost(_ blocks: [MarkdownBlock]) -> Int {
+        blocks.reduce(0) { cost, block in
+            guard case .tablePreview(let lines, let preview) = block else { return cost }
+            return cost + lines.count * MemoryLayout<String>.stride + preview.utf8.count
+        }
+    }
+
+    // Approximate the source key, parsed text and block slots without walking the tree on every hit.
+    static func estimatedCacheCost(sourceBytes: Int, blockCount: Int) -> Int {
+        sourceBytes * 2 + blockCount * MemoryLayout<MarkdownBlock>.stride
     }
 
     /// Incrementally parses a growing streaming Markdown string by caching closed prefix blocks
@@ -45,7 +65,7 @@ enum MarkdownBlockParser {
             // The cache matches the original UTF-8 bytes, and every checkpoint ends after a newline.
             let tailStart = source.utf8.index(source.utf8.startIndex, offsetBy: cached.committedPrefix.utf8.count)
             let tail = String(source[tailStart...])
-            let result = parseWithCheckpoint(tail, initialRemainingTableCells: cached.remainingTableCells)
+            let result = parseStreamingTail(tail, initialRemainingTableCells: cached.remainingTableCells)
             if let cpEnd = result.checkpointEndIndex, cpEnd > tail.startIndex {
                 let newPrefix = cached.committedPrefix + String(tail[..<cpEnd])
                 var mergedCommitted = cached.committedBlocks
@@ -65,7 +85,7 @@ enum MarkdownBlockParser {
             return combined
         }
 
-        let result = parseWithCheckpoint(source, initialRemainingTableCells: defaultTableCellBudget)
+        let result = parseStreamingTail(source, initialRemainingTableCells: defaultTableCellBudget)
         if let cpEnd = result.checkpointEndIndex, cpEnd > source.startIndex {
             streamingCache.store(MarkdownStreamingPrefixEntry(
                 committedPrefix: String(source[..<cpEnd]),
@@ -74,6 +94,20 @@ enum MarkdownBlockParser {
             ))
         }
         return result.blocks
+    }
+
+    private static func parseStreamingTail(_ source: String, initialRemainingTableCells: Int) -> CheckpointParseResult {
+        let literal: MarkdownBlock?
+        if let first = source.first, first.isLetter, !first.isNumber, !source.utf8.contains(10) {
+            literal = .paragraph(source)
+        } else {
+            literal = openFenceCache.block(for: source)
+        }
+        if let literal {
+            return CheckpointParseResult(blocks: [literal], checkpointEndIndex: nil,
+                                         checkpointBlockCount: 0, checkpointRemainingTableCells: initialRemainingTableCells)
+        }
+        return parseWithCheckpoint(source, initialRemainingTableCells: initialRemainingTableCells)
     }
 
     static func parse(_ source: String) -> [MarkdownBlock] {
@@ -127,6 +161,7 @@ enum MarkdownBlockParser {
         var remainingTableCells = initialRemainingTableCells
 
         var checkpointEndIndex: String.Index?
+        var mathLookaheadThrough = -1
         var checkpointBlockCount = 0
         var checkpointRemainingTableCells = initialRemainingTableCells
 
@@ -142,22 +177,26 @@ enum MarkdownBlockParser {
             paragraphBuffer.removeAll()
         }
 
-        func isLastBlockBlockquote() -> Bool {
-            if case .blockquote = blocks.last { return true }
-            return false
+        func isStableBoundary(after line: String) -> Bool {
+            // Entries are shared by different replies. The prefix itself must prove the block
+            // is closed; a lookahead line outside the key can change in the next reply.
+            if case .blockquote = blocks.last { return false }
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty { return true }
+            guard !line.contains("|") else { return false }
+            switch blocks.last {
+            case .table, .tablePreview: return false
+            case .codeBlock: return fenceMarker(trimmed) != nil
+            default: return true
+            }
         }
 
         while index < lines.count {
-            if index > 0 && paragraphBuffer.isEmpty && quoteBuffer.isEmpty && !blocks.isEmpty && !isLastBlockBlockquote() {
-                let prevLine = lines[index - 1]
-                let safeFromTableLookahead = (index + 1 < lines.count)
-                    || prevLine.trimmingCharacters(in: .whitespaces).isEmpty
-                    || !prevLine.contains("|")
-                if safeFromTableLookahead {
-                    checkpointEndIndex = lineEntries[index - 1].nextStart
-                    checkpointBlockCount = blocks.count
-                    checkpointRemainingTableCells = remainingTableCells
-                }
+            if index > 0, index > mathLookaheadThrough, paragraphBuffer.isEmpty, quoteBuffer.isEmpty,
+               !blocks.isEmpty, isStableBoundary(after: lines[index - 1]) {
+                checkpointEndIndex = lineEntries[index - 1].nextStart
+                checkpointBlockCount = blocks.count
+                checkpointRemainingTableCells = remainingTableCells
             }
 
             let line = lines[index]
@@ -184,6 +223,11 @@ enum MarkdownBlockParser {
                 blocks.append(.mathBlock(math.tex))
                 index = math.nextIndex
                 continue
+            }
+
+            // A later closing delimiter can reinterpret blocks following an unfinished opener.
+            if trimmed.hasPrefix("$$") || trimmed.hasPrefix("\\[") {
+                mathLookaheadThrough = index + MarkdownMathBlockParser.maximumBlockLines
             }
 
             if let table = MarkdownTableParser.parseTable(lines: lines, from: index, remainingCells: remainingTableCells) {

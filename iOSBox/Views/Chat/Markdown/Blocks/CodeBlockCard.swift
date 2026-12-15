@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 struct CodeBlockCard: View {
+    static let lineNumberColor = DS.Surface.inputHint
     let language: String
     let code: String
     var cacheable: Bool = true
@@ -18,34 +19,26 @@ struct CodeBlockCard: View {
     @State private var isExpanded = false
     @State private var showArtifactPreview = false
     @State private var showInlinePreview = false
-    @State private var hasTrailingOverflow = false
 
     private var openDockedArtifact: (@MainActor (DockedArtifactPayload) -> Void)? {
         guard let dockAction, dockAction.availability.fits else { return nil }
         return dockAction.open
     }
 
-    private var lines: [String] {
-        code.components(separatedBy: "\n")
-    }
-
-    private var isLongCode: Bool {
-        cacheable && lines.count > 30
-    }
-
-    private var displayCode: String {
-        if isLongCode && !isExpanded {
-            return lines.prefix(20).joined(separator: "\n")
-        }
-        return code
+    var copyButton: MarkdownCopyButton {
+        MarkdownCopyButton(text: self.code, idleTitle: String(localized: "复制代码"))
     }
 
     var body: some View {
+        let lines = cacheable || showLineNumbers ? CodeBlockLines(code) : nil
+        let isLongCode = cacheable && lines?.isLong == true
+        let collapsed = isLongCode && !isExpanded
+        let displayCode = collapsed ? (lines?.collapsedCode ?? code) : code
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 2) {
                 Text(language.isEmpty ? "code" : language.lowercased())
-                    .font(.caption.monospaced().weight(.medium))
-                    .foregroundStyle(.secondary)
+                    .font(.caption.monospaced().weight(.semibold))
+                    .foregroundStyle(DS.Surface.inkSecondary)
                     .lineLimit(1)
                     .draggable(code)
 
@@ -68,8 +61,8 @@ struct CodeBlockCard: View {
                             MarkdownChromeChip(
                                 icon: showInlinePreview ? "chevron.left.forwardslash.chevron.right" : "eye.fill",
                                 title: showInlinePreview ? String(localized: "源码") : String(localized: "内嵌预览"),
-                                foreground: Color.accentColor,
-                                fill: Color.accentColor.opacity(0.12)
+                                foreground: DS.Surface.inkSecondary,
+                                fill: DS.Surface.card
                             )
                         }
                         .buttonStyle(.plain)
@@ -99,14 +92,16 @@ struct CodeBlockCard: View {
                 } label: {
                     MarkdownChromeChip(
                         icon: showLineNumbers ? "list.number" : "number",
-                        foreground: showLineNumbers ? Color.accentColor : .secondary
+                        foreground: showLineNumbers ? DS.AccentTheme.graphite.solidForeground : DS.Surface.inkSecondary,
+                        fill: showLineNumbers ? DS.AccentTheme.graphite.solidFill : DS.Surface.card
                     )
                 }
                 .buttonStyle(.plain)
                 .hoverEffect(.highlight)
                 .accessibilityLabel("显示行号")
+                .accessibilityAddTraits(showLineNumbers ? .isSelected : [])
 
-                MarkdownCopyButton(text: code, idleTitle: String(localized: "复制代码"))
+                copyButton
             }
             .padding(.leading, 12)
             .padding(.trailing, 4)
@@ -147,44 +142,28 @@ struct CodeBlockCard: View {
             } else if showInlinePreview && !isDockedHere && ArtifactDocumentBuilder.isPreviewable(language: language) && cacheable {
                 LimitedInlineArtifactPreview(language: language, code: code)
             } else {
-                ScrollView(.horizontal, showsIndicators: true) {
+                MarkdownHorizontalScroll {
                     HStack(alignment: .top, spacing: 10) {
-                        if showLineNumbers {
-                            let visibleLines = isLongCode && !isExpanded ? Array(lines.prefix(20)) : lines
-                            Text((1...max(1, visibleLines.count)).map(String.init).joined(separator: "\n"))
-                                .font(.footnote.monospacedDigit())
-                                .foregroundStyle(.tertiary)
+                        if showLineNumbers, let lines {
+                            let visibleCount = collapsed ? CodeBlockLines.previewCount : lines.count
+                            Text((1...visibleCount).map(String.init).joined(separator: "\n"))
+                                .foregroundStyle(Self.lineNumberColor)
                                 .multilineTextAlignment(.trailing)
-                                .lineSpacing(3)
+                                .padding(.trailing, 8)
+                                .overlay(alignment: .trailing) {
+                                    DS.Surface.strongBorder.frame(width: 1).accessibilityHidden(true)
+                                }
                         }
 
                         Text(SyntaxHighlighter.highlight(code: displayCode, language: language, cacheable: cacheable))
-                            .font(.footnote.monospaced())
-                            .lineSpacing(3)
                             .textSelection(.enabled)
                     }
+                    .font(.footnote.monospaced())
+                    .lineSpacing(3)
                     .padding(12)
                 }
-                .onScrollGeometryChange(for: Bool.self) { geometry in
-                    geometry.contentSize.width - geometry.contentOffset.x - geometry.containerSize.width > 4
-                } action: { _, overflows in
-                    hasTrailingOverflow = overflows
-                }
-                .overlay(alignment: .trailing) {
-                    // Signals that long lines continue off-screen and can be scrolled horizontally.
-                    if hasTrailingOverflow {
-                        LinearGradient(
-                            colors: [DS.Surface.subtle.opacity(0), DS.Surface.subtle.opacity(0.92)],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                        .frame(width: 28)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                    }
-                }
 
-                if isLongCode {
+                if isLongCode, let lines {
                     Divider().opacity(0.4)
                     Button {
                         DS.Motion.withAccessibleAnimation(.easeInOut(duration: 0.2)) {
@@ -197,10 +176,11 @@ struct CodeBlockCard: View {
                                  ? String(localized: "收起代码（共 \(lines.count) 行）")
                                  : String(localized: "展开全部代码（共 \(lines.count) 行）"))
                         }
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(DS.AccentTheme.graphite.readableText)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 7)
+                        .frame(minHeight: DS.TouchTarget.minimum)
+                        .contentShape(Rectangle())
                         .background(Color.primary.opacity(0.03))
                     }
                     .buttonStyle(.plain)
@@ -218,5 +198,33 @@ struct CodeBlockCard: View {
         .sheet(isPresented: $showArtifactPreview) {
             ArtifactPreviewSheet(language: language, code: code)
         }
+    }
+}
+
+/// Count line breaks without allocating and joining every line of a collapsed fence.
+struct CodeBlockLines {
+    static let previewCount = 20
+    let count: Int
+    private let code: String
+    private let previewEnd: String.UTF8View.Index?
+
+    init(_ code: String) {
+        self.code = code
+        let bytes = code.utf8
+        var count = 1
+        var end: String.UTF8View.Index?
+        for index in bytes.indices where bytes[index] == 10 {
+            if count == Self.previewCount { end = index }
+            count += 1
+        }
+        self.count = count
+        self.previewEnd = end
+    }
+
+    var isLong: Bool { count > 30 }
+
+    var collapsedCode: String {
+        guard isLong, let previewEnd else { return code }
+        return String(decoding: code.utf8[..<previewEnd], as: UTF8.self)
     }
 }

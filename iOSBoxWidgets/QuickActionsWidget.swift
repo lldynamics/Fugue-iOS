@@ -573,7 +573,7 @@ private struct QuickLaunchWidgetEntryView: View {
                     .foregroundStyle(.cyan)
                 Group {
                     if showRecentTitles {
-                        Text("暂无近期会话，轻点开启新的推演或速记")
+                        Text("暂无近期会话，轻点开启新对话或速记")
                     } else {
                         Text("在设置中开启「在桌面小组件显示最近对话标题」后可在此速览近期会话")
                     }
@@ -590,7 +590,7 @@ private struct QuickLaunchWidgetEntryView: View {
                     Image(systemName: "square.and.pencil")
                         .font(.caption.weight(.semibold))
                         .widgetAccentable()
-                    Text("立即开始新推演")
+                    Text("立即开始新对话")
                         .font(.caption.weight(.semibold))
                 }
                 .foregroundStyle(.white)
@@ -609,10 +609,14 @@ private struct QuickLaunchWidgetEntryView: View {
         )
     }
 
-    private func relativeTimeText(for date: Date) -> String {
-        guard date > Date.distantPast.addingTimeInterval(86400) else { return "" }
+    private static let relativeDateFormatter: RelativeDateTimeFormatter = {
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .abbreviated
-        return formatter.localizedString(for: date, relativeTo: entry.date)
+        return formatter
+    }()
+
+    private func relativeTimeText(for date: Date) -> String {
+        guard date > Date.distantPast.addingTimeInterval(86400) else { return "" }
+        return Self.relativeDateFormatter.localizedString(for: date, relativeTo: entry.date)
     }
 }

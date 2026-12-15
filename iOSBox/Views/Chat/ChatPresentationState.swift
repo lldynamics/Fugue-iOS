@@ -14,6 +14,7 @@ enum ChatActiveSheet: Identifiable, Equatable {
     case bookInvitation
     case search
     case questionDirectory
+    case stageSummary(marking: UUID?, selection: String?)
     case modelSetup
     case liveCall
     case audioTranscription
@@ -34,6 +35,7 @@ enum ChatActiveSheet: Identifiable, Equatable {
         case .bookInvitation: return "bookInvitation"
         case .search: return "search"
         case .questionDirectory: return "questionDirectory"
+        case .stageSummary: return "stageSummary"
         case .modelSetup: return "modelSetup"
         case .liveCall: return "liveCall"
         case .audioTranscription: return "audioTranscription"
@@ -54,6 +56,7 @@ struct ChatAlertItem: Identifiable {
 /// Bundles optional message-level action callbacks to replace dozens of closure arguments on `MessageRowView`.
 @MainActor
 struct MessageRowActions {
+    var onOpenQuoteOrigin: (@MainActor (QuoteOrigin) -> Void)? = nil
     var onOpenCitation: (@MainActor (ReadingCitation) -> Void)? = nil
     var onSwitchBranch: (@MainActor (ChatMessage) -> Void)? = nil
     var onSelectRevision: (@MainActor (Int) -> Void)? = nil
@@ -64,6 +67,7 @@ struct MessageRowActions {
     var onEditAndResend: (@MainActor (String) -> Void)? = nil
     var onQuote: (@MainActor (String) -> Void)? = nil
     var onToggleBookmark: (@MainActor () -> Void)? = nil
+    var onMarkStageConclusion: (@MainActor (String?) -> Void)? = nil
     var onToggleExcludeFromContext: (@MainActor () -> Void)? = nil
     var onForkConversation: (@MainActor () -> Void)? = nil
     var onMentionMember: (@MainActor (UUID) -> Void)? = nil

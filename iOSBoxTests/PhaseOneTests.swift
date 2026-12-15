@@ -584,6 +584,40 @@ final class PhaseOneTests: XCTestCase {
         XCTAssertEqual(RequestLedger.median([1, 3, 5, 7]), 4)
     }
 
+    func testRegenerateManualSearchRequiresNoticeAndDoesNotRepeatSearch() async throws {
+        let p = provider(), c = conversation(provider: p)
+        let capture = RequestCapture()
+        var queries: [String] = []
+        let engine = ChatRuntime(search: { query in
+            await MainActor.run { queries.append(query) }
+            return SearchEvidence(query: query, searchedAt: .now,
+                sources: [.init(id: 1, title: "Fixture", url: URL(string: "https://example.invalid/fixture")!, snippet: "SOURCE_FIXTURE")],
+                credits: 0)
+        }, stream: { request in
+            capture.append(request)
+            return AsyncThrowingStream { stream in
+                stream.yield(.contentDelta("Synthetic reply"))
+                stream.yield(.done)
+                stream.finish()
+            }
+        })
+        XCTAssertEqual(engine.turns.sendUserMessage(text: "Synthetic question", attachments: [], in: c,
+            providers: [p], context: context, options: .init(omitMemory: true, searchQuery: "fixture query")), .sent)
+        try await waitForCompletion(engine, c)
+        let reply = try XCTUnwrap(c.sortedMessages.last(where: { $0.role == .assistant }))
+        XCTAssertTrue(reply.assistanceMetadata.requiresManualSearchRetryNotice)
+        engine.turns.regenerate(assistantMessage: reply, in: c, providers: [p], context: context)
+        try await waitForCompletion(engine, c)
+        XCTAssertEqual(queries, ["fixture query"])
+        XCTAssertEqual(capture.requests.count, 2)
+        XCTAssertFalse(capture.requests.last?.messages.contains(where: { $0.content.contains("SOURCE_FIXTURE") }) == true)
+        XCTAssertFalse(reply.assistanceMetadata.requiresManualSearchRetryNotice)
+        var failedSearch = AssistanceMetadata()
+        failedSearch.requestedSearchQuery = "https://example.invalid/page"
+        XCTAssertTrue(failedSearch.requiresManualSearchRetryNotice)
+        XCTAssertFalse(AssistanceMetadata().requiresManualSearchRetryNotice)
+    }
+
     func testEditUserMessageAndResendPreservesOmittedMemoryWithoutRepeatingSavedSearch() async throws {
         let p = provider(), c = conversation(provider: p)
         c.assistanceSettings.usePersonalMemory = true

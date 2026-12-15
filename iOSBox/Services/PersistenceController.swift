@@ -286,6 +286,7 @@ enum PersistenceController {
         let notice = String(localized: "本地数据库结构损坏无法读取，已为你创建新的数据库。\(location)")
         DataSeeder.resetSeedFlagsForRebuiltStore(in: defaults)
         resetSyncAfterStoreRebuild(in: defaults)
+        Task { try? await SearchIndexRuntime.shared.resetAll() }
         defaults.set(notice, forKey: pendingRebuildNoticeKey)
 
         do {

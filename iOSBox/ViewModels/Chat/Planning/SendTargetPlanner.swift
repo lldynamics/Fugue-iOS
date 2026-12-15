@@ -264,7 +264,7 @@ enum SendTargetPlanner {
                 usualProviders: Set(answerTargets.map(\.providerID))
             )
         }
-        if includePersonalMemory, !useOnDeviceUtilities, !omitMemory, AppPreferences.shared.automaticPersonalMemory {
+        if includePersonalMemory, conversation.assistanceSettings.project == nil, !useOnDeviceUtilities, !omitMemory, AppPreferences.shared.automaticPersonalMemory {
             add(personalMemoryTarget(answerTargets: answerTargets, providers: providers),
                 purpose: .personalMemory, usualProviders: answerProviders)
         }

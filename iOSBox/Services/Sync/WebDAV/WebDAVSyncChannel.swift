@@ -43,7 +43,16 @@ final class WebDAVSyncChannel {
 
     var localChangeGeneration: UInt64 { changeTracker.localGeneration }
     var syncedChangeGeneration: UInt64 { changeTracker.syncedGeneration }
-    var hasLocalChangesPending: Bool { changeTracker.hasPendingChanges }
+    var hasLocalChangesPending: Bool {
+        if changeTracker.hasPendingChanges { return true }
+        let workspaceChangeID: String
+        if defaults === UserDefaults.standard {
+            workspaceChangeID = AppPreferences.shared.webDAVWorkspaceChangeID
+        } else {
+            workspaceChangeID = defaults.string(forKey: "iosbox.pref.webDAVWorkspaceChangeID") ?? ""
+        }
+        return !workspaceChangeID.isEmpty
+    }
 
     init(
         defaults: UserDefaults = .standard,
@@ -404,6 +413,7 @@ final class WebDAVSyncChannel {
         preferences.webDAVLastRemoteModifiedAt = nil
         preferences.webDAVLastAutoSyncSummary = ""
         preferences.webDAVLastSyncAt = nil
+        preferences.webDAVWorkspaceChangeID = ""
     }
 
     private func pushWithSingleConflictRetry(

@@ -51,13 +51,25 @@ extension ProviderDetailView {
             Toggle("启用该服务商", isOn: Binding(
                 get: { provider.isEnabled },
                 set: { newValue in
+                    let previous = provider.isEnabled
                     provider.setEnabled(newValue)
                     if let pending = try? PendingProviderActivation.find(provider.id, in: modelContext) { modelContext.delete(pending) }
                     if !newValue {
-                        try? SystemIntegration.shared.setEnabled(false, provider: provider, context: modelContext)
-                        shareAccessEnabled = false
+                        do {
+                            try SystemIntegration.shared.setEnabled(false, provider: provider, context: modelContext)
+                            shareAccessEnabled = false
+                        } catch {
+                            saveError = error.localizedDescription
+                        }
                     }
-                    try? modelContext.save()
+                    do {
+                        try modelContext.save()
+                        saveError = nil
+                    } catch {
+                        provider.setEnabled(previous)
+                        saveError = error.localizedDescription
+                        FugueLog.persistence.error("Failed to save provider enable toggle (code \((error as NSError).code))")
+                    }
                 }
             ))
             .accessibilityIdentifier("provider.enabled")
@@ -197,16 +209,31 @@ extension ProviderDetailView {
                         .font(.subheadline)
                         .onChange(of: provider.notes) { _, _ in
                             provider.updatedAt = Date()
-                            try? modelContext.save()
+                            do {
+                                try modelContext.save()
+                                saveError = nil
+                            } catch {
+                                saveError = error.localizedDescription
+                                FugueLog.persistence.error("Failed to save provider notes (code \((error as NSError).code))")
+                            }
                         }
                 }
 
                 Picker("流式空闲超时", selection: Binding(
                     get: { idleTimeoutSelection },
                     set: { newTimeout in
+                        let previous = idleTimeoutSelection
                         idleTimeoutSelection = newTimeout
                         provider.idleTimeoutSeconds = newTimeout
-                        try? modelContext.save()
+                        do {
+                            try modelContext.save()
+                            saveError = nil
+                        } catch {
+                            idleTimeoutSelection = previous
+                            provider.idleTimeoutSeconds = previous
+                            saveError = error.localizedDescription
+                            FugueLog.persistence.error("Failed to save provider idle timeout (code \((error as NSError).code))")
+                        }
                     }
                 )) {
                     ForEach(ProviderConnectionSettingsStore.supportedTimeoutOptions, id: \.self) { secs in
@@ -263,11 +290,19 @@ extension ProviderDetailView {
                         Toggle("启用请求头 \(header.key)", isOn: Binding(
                             get: { header.isEnabled },
                             set: { val in
-                                var headers = provider.customHeaders
+                                let previous = provider.customHeaders
+                                var headers = previous
                                 if let idx = headers.firstIndex(where: { $0.id == header.id }) {
                                     headers[idx].isEnabled = val
                                     provider.customHeaders = headers
-                                    try? modelContext.save()
+                                    do {
+                                        try modelContext.save()
+                                        saveError = nil
+                                    } catch {
+                                        provider.customHeaders = previous
+                                        saveError = error.localizedDescription
+                                        FugueLog.persistence.error("Failed to save custom header toggle (code \((error as NSError).code))")
+                                    }
                                 }
                             }
                         ))
@@ -276,7 +311,13 @@ extension ProviderDetailView {
 
                         Button(role: .destructive) {
                             provider.removeCustomHeader(id: header.id)
-                            try? modelContext.save()
+                            do {
+                                try modelContext.save()
+                                saveError = nil
+                            } catch {
+                                saveError = error.localizedDescription
+                                FugueLog.persistence.error("Failed to save custom header removal (code \((error as NSError).code))")
+                            }
                         } label: {
                             Image(systemName: "minus.circle.fill")
                                 .foregroundStyle(DS.StatusText.error)

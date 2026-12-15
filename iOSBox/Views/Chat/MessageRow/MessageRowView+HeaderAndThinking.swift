@@ -27,15 +27,15 @@ extension MessageRowView {
         let attachments = message.attachments
         let totalRevisions = meta.activeRevisionIndex == nil ? (meta.revisions.count + 1) : meta.revisions.count
         let currentRevision = meta.activeRevisionIndex ?? (totalRevisions - 1)
-        let isSpeaking = speech.speakingMessageID == message.id
         let groupPersona = meta.groupSpeakerDisplayTitle
-        let speaker = meta.speakerByline(privateProfile: message.conversation?.assistanceSettings.privatePersona,
-                                         accentHex: message.accentHex)
-        let references = actions.onOpenCitation != nil
+        let speaker = message.assistanceMetadataData == nil ? nil : meta.speakerByline(
+            privateProfile: message.conversation?.assistanceSettings.privatePersona, accentHex: message.accentHex
+        )
+        let references = actions.onOpenCitation != nil && (meta.knowledgeEvidence != nil || meta.bookReply != nil)
             ? ReadingReferences(knowledge: meta.knowledgeEvidence, book: meta.bookReply, friend: message.conversation?.activeBookFriend,
                                 limits: message.conversation?.readingChapterLimits ?? [:])
             : ReadingReferences()
-        let claimSources: [ReadingCitation] = {
+        let claimSources = { () -> [ReadingCitation] in
             if !references.sources.isEmpty { return references.sources }
             guard message.isSynthesis, let group = message.comparisonGroupID, let conversation = message.conversation else { return [] }
             var sources: [ReadingCitation] = []
@@ -48,7 +48,7 @@ extension MessageRowView {
                 }
             }
             return sources
-        }()
+        }
         let bodyText = MarkdownContentView(text: currentContent, isStreaming: message.isStreaming,
                                            references: references, onOpenCitation: actions.onOpenCitation,
                                            replySelection: replySelectionContext)
@@ -58,7 +58,8 @@ extension MessageRowView {
                 .onDrag {
                     guard !currentContent.isEmpty else { return NSItemProvider() }
                     let speakerLabel = speaker?.label ?? (message.modelDisplayName.isEmpty ? nil : message.modelDisplayName)
-                    return CrossWindowDragPayload.quotedReply(text: currentContent, speaker: speakerLabel).makeItemProvider()
+                    return CrossWindowDragPayload.quotedReply(text: currentContent, speaker: speakerLabel,
+                        origin: message.conversation.map { .message(conversationID: $0.id, messageID: message.id) }).makeItemProvider()
                 }
             if speaker == nil, meta.isPersonaSimulation, meta.bookReply == nil {
                 Label("AI 模拟", systemImage: "person.crop.circle").font(.footnote)
@@ -126,19 +127,9 @@ extension MessageRowView {
                 .padding(.vertical, DS.Spacing.xxs)
             }
 
-            // When every retrieved passage is already linked inline, the list would only repeat the footnotes.
-            if let open = actions.onOpenCitation, !references.sources.isEmpty,
-               message.isStreaming || !references.citesAllSources(in: message.content) {
-                DisclosureGroup {
-                    ForEach(Array(references.sources.enumerated()), id: \.offset) { _, source in
-                        ReadingCitationButton(citation: source, open: open)
-                    }
-                } label: {
-                    Label("找到 \(references.sources.count) 段相关原文", systemImage: "books.vertical")
-                        .foregroundStyle(DS.Surface.inkSecondary)
-                }
-                .font(.subheadline)
-                .tint(DS.Surface.inkSecondary)
+            // Keep a reliable route to saved evidence even when markers render as code or ordinary links.
+            if let open = actions.onOpenCitation, !references.sources.isEmpty {
+                ReadingEvidenceSources(references: references, reply: message.isStreaming ? nil : currentContent, open: open)
             }
 
             if speaker != nil {
@@ -264,10 +255,19 @@ extension MessageRowView {
 
             if !message.isStreaming, !message.content.isEmpty,
                meta.claimChecks?.isEmpty == false || meta.revisions.contains(where: { $0.claimChecks?.isEmpty == false }) {
+                let latest = ReadingClaimReport.latest(meta.claimChecks,
+                    allowedBook: message.conversation?.activeBookFriend?.bookID,
+                    chapterLimits: message.conversation?.readingChapterLimits ?? [:])
                 Button {
                     checkingClaim = .init(text: message.content, version: .init(message))
                 } label: {
-                    Label(meta.claimChecks?.isEmpty == false ? "查看本版出处核对" : "本版出处待核对", systemImage: "text.badge.checkmark")
+                    if let latest {
+                        Label(latest.summary, systemImage: latest.needsReview ? "exclamationmark.triangle" : "text.badge.checkmark")
+                            .multilineTextAlignment(.leading)
+                            .foregroundStyle(latest.needsReview ? DS.StatusText.warning : DS.Surface.inkSecondary)
+                    } else {
+                        Label("本版出处待核对", systemImage: "text.badge.checkmark")
+                    }
                 }.font(.footnote).accessibilityIdentifier("reply.claimRecords")
             }
             if !message.isStreaming, MeetingActionItem.hasActionList(message.content) {
@@ -277,13 +277,17 @@ extension MessageRowView {
                 .accessibilityIdentifier("reply.meetingReminders")
             }
             if !message.isStreaming && (!message.content.isEmpty || !attachments.isEmpty || message.errorMessage != nil) {
-                assistantFooter(
-                    meta: meta,
-                    totalRevisions: totalRevisions,
-                    currentRevision: currentRevision,
-                    isSpeaking: isSpeaking,
-                    canCheckClaim: !message.content.isEmpty
-                )
+                let canStage = replyTextReserve?.hasPrepared == true && totalRevisions == 1 &&
+                    !dynamicTypeSize.isAccessibilitySize && !UIAccessibility.isVoiceOverRunning &&
+                    !UIAccessibility.isSwitchControlRunning
+                ReplyActionSlot(staged: canStage) {
+                    assistantFooter(
+                        meta: meta,
+                        totalRevisions: totalRevisions,
+                        currentRevision: currentRevision,
+                        canCheckClaim: !message.content.isEmpty
+                    )
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -303,8 +307,9 @@ extension MessageRowView {
         }
         .sheet(item: $workshop) { item in NavigationStack { ModelWorkshop(mode: .local, input: item.text) } }
         .sheet(isPresented: $showsMeetingReminders) { MeetingRemindersSheet(reply: message) }
+        .sheet(item: $practiceMaterial) { LearningMaterialSheet(material: $0) }
         .sheet(item: $checkingClaim) { item in
-            ClaimCheckSheet(message: message, version: item.version, sources: claimSources, open: actions.onOpenCitation, allowedBook: message.conversation?.activeBookFriend?.bookID, chapterLimits: message.conversation?.readingChapterLimits ?? [:], claim: item.text)
+            ClaimCheckSheet(message: message, version: item.version, sources: claimSources(), open: actions.onOpenCitation, allowedBook: message.conversation?.activeBookFriend?.bookID, chapterLimits: message.conversation?.readingChapterLimits ?? [:], claim: item.text)
         }
         .sheet(item: $exportShareItem) { payload in
             ReplyActivityShareSheet(items: [payload.url])
@@ -430,5 +435,66 @@ extension MessageRowView {
                 assistantHeaderTrailing(meta: meta)
             }
         }
+    }
+}
+
+/// Keep the fixed-height action strip out of the paragraph's first layout pass.
+/// Preserve the initial decision so warming the reserve never hides existing controls.
+private struct ReplyActionSlot<Content: View>: View {
+    private let staged: Bool
+    private let content: () -> Content
+    @State private var ready: Bool
+    @State private var pending: ReplyDisplayTick?
+
+    init(staged: Bool, @ViewBuilder content: @escaping () -> Content) {
+        self.staged = staged
+        self.content = content
+        _ready = State(initialValue: !staged)
+    }
+
+    var body: some View {
+        if ready || !staged {
+            content()
+        } else {
+            Color.clear
+                .frame(height: DS.TouchTarget.minimum + 2)
+                .accessibilityHidden(true)
+                .onAppear {
+                    guard pending == nil else { return }
+                    pending = ReplyDisplayTick {
+                        ready = true
+                        pending = nil
+                    }
+                }
+                .onDisappear {
+                    pending?.cancel()
+                    pending = nil
+                }
+        }
+    }
+}
+
+@MainActor
+final class ReplyDisplayTick {
+    private var link: CADisplayLink?
+    private var action: (() -> Void)?
+
+    init(_ action: @escaping () -> Void) {
+        self.action = action
+        let link = CADisplayLink(target: self, selector: #selector(fire))
+        self.link = link
+        link.add(to: .main, forMode: .common)
+    }
+
+    @objc private func fire() {
+        let action = action
+        cancel()
+        action?()
+    }
+
+    func cancel() {
+        link?.invalidate()
+        link = nil
+        action = nil
     }
 }

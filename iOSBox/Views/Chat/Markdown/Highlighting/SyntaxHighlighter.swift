@@ -30,10 +30,14 @@ enum SyntaxHighlighter {
         options: [.anchorsMatchLines]
     )
 
-    private static let stringForegroundColor = Color(uiColor: UIColor { traits in
+    // Cached runs must still resolve against the current paper or night surface.
+    static let commentColor = DS.AccentTheme.teal.readableText
+    private static let numberColor = DS.AccentTheme.cobalt.readableText
+    private static let stringColor = DS.AccentTheme.vermilion.readableText
+    private static let keywordColor = Color(uiColor: UIColor { traits in
         traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.94, green: 0.56, blue: 0.40, alpha: 1.0)
-            : UIColor(red: 0.72, green: 0.24, blue: 0.11, alpha: 1.0)
+            ? UIColor(red: 0.88, green: 0.68, blue: 1.00, alpha: 1)
+            : UIColor(red: 0.51, green: 0.19, blue: 0.49, alpha: 1)
     })
 
     private static let plainTextLanguages: Set<String> = [
@@ -106,10 +110,10 @@ enum SyntaxHighlighter {
             }
         }
 
-        applyColor(.blue, toSortedRanges: numberRanges, in: &result)
-        applyColor(.purple, toSortedRanges: keywordRanges, in: &result)
-        applyColor(stringForegroundColor, toSortedRanges: stringRanges, in: &result)
-        applyColor(.secondary, toSortedRanges: commentRanges, in: &result)
+        applyColor(numberColor, toSortedRanges: numberRanges, in: &result)
+        applyColor(keywordColor, toSortedRanges: keywordRanges, in: &result)
+        applyColor(stringColor, toSortedRanges: stringRanges, in: &result)
+        applyColor(commentColor, toSortedRanges: commentRanges, in: &result)
 
         if let cacheKey {
             cache.setObject(MarkdownAttributedStringBox(result), forKey: cacheKey)

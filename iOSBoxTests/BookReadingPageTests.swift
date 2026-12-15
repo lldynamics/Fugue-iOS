@@ -4,6 +4,34 @@ import XCTest
 final class BookReadingPageTests: XCTestCase {
     private let volume = UUID()
 
+    func testQuoteSummaryShowsOnlyTheDraftExcerptBeforeBookDetails() {
+        let citation = ReadingCitation(BookExcerpt(id: 1, chapter: "雨后", text: "草叶垂落。更多原文"),
+                                       in: volume, number: 1, documentTitle: "山路")
+        let quoted = "《山路》 · 雨后\n草叶垂落。"
+        let preview = ComposerQuoteSummary(quoted: quoted, origin: .book(citation))
+        XCTAssertEqual(preview.excerpt, "草叶垂落。")
+        XCTAssertEqual(preview.source, "《山路》 · 雨后")
+        XCTAssertEqual(preview.spokenText, "草叶垂落。\n《山路》 · 雨后")
+        XCTAssertEqual(citation.quotedText, quoted + "更多原文")
+
+        let annotated = ComposerQuoteSummary(quoted: "《山路 · 雨后》 草叶…\n\n批注：注意这里", origin: .book(citation))
+        XCTAssertEqual(annotated.excerpt, "草叶…\n\n批注：注意这里")
+        XCTAssertEqual(annotated.source, "《山路 · 雨后》")
+    }
+
+    func testQuoteSummaryKeepsUnknownAndMessageTextIntact() {
+        let citation = ReadingCitation(BookExcerpt(id: 1, chapter: "雨后", text: "原文"),
+                                       in: volume, number: 1, documentTitle: "山路")
+        let message = QuoteOrigin.message(conversationID: UUID(), messageID: UUID())
+        XCTAssertEqual(ComposerQuoteSummary(quoted: citation.quotedText, origin: message).excerpt, citation.quotedText)
+        XCTAssertEqual(ComposerQuoteSummary(quoted: citation.quotedText, origin: nil).spokenText, citation.quotedText)
+        for text in ["《另一本》 · 雨后\n正文", "《山路》 · 雨后\n ", "第一行\n第二行"] {
+            let preview = ComposerQuoteSummary(quoted: text, origin: .book(citation))
+            XCTAssertNil(preview.source)
+            XCTAssertEqual(preview.excerpt, text)
+        }
+    }
+
     func testOpeningOneChapterDoesNotNeedUnrelatedChapterBlobs() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -105,6 +133,29 @@ final class BookReadingPageTests: XCTestCase {
         let legacy = unique.linkingMarkers(in: AttributedString("据记载。[Document · 旧桥]"))
         XCTAssertEqual(legacy.runs.compactMap(\.link).first.flatMap(unique.source(for:))?.excerpt, "石桥。")
         XCTAssertTrue(KnowledgeEvidence(query: "", passages: [second]).promptText().contains(end))
+    }
+
+    func testSavedEvidenceRemainsOpenableWhenMarkersCannotBecomeInlineLinks() throws {
+        let passage = KnowledgePassage(id: 1, volumeID: volume, documentTitle: "Fixture",
+                                       sectionTitle: "Bridge", excerpt: "A stone bridge.",
+                                       chapterIndex: 0, utf16Offset: 0)
+        let references = ReadingReferences(knowledge: .init(query: "", passages: [passage]))
+        let marker = ReadingCitation(passage).marker
+        for raw in ["No marker.", "\(marker)", "\u{0060}\(marker)\u{0060}",
+                    "\u{0060}\u{0060}\u{0060}\n\(marker)\n\u{0060}\u{0060}\u{0060}",
+                    "[\(marker)](https://example.invalid)"] {
+            let rendered = references.linkingMarkers(in: try AttributedString(markdown: raw))
+            // The disclosure uses these saved citations, independently of the rendered text.
+            XCTAssertEqual(references.sources.count, 1)
+            let fallback = try XCTUnwrap(references.sources.first)
+            let page = try BookReadingPage.make(chapters: [
+                BookChapter(title: "Bridge", text: "A stone bridge.")
+            ], preferred: 0, citation: fallback)
+            XCTAssertTrue(page.located, raw)
+            if raw == "\u{0060}\(marker)\u{0060}" {
+                XCTAssertTrue(rendered.runs.compactMap(\.link).isEmpty)
+            }
+        }
     }
 
     func testReferenceLookupHonorsReadingBoundaryAndIgnoresAuthoredLinks() throws {

@@ -7,6 +7,18 @@ import UIKit
 @MainActor
 final class TimelineReadingPosition {
     var messageID: UUID?
+    var compactOpening = false
+}
+
+enum LatestButtonPlacement: PreferenceKey {
+    case timeline(Anchor<CGRect>)
+    case suggestions(Anchor<CGPoint>)
+
+    static var defaultValue: Self? { nil }
+
+    static func reduce(value: inout Self?, nextValue: () -> Self?) {
+        if let next = nextValue() { value = next }
+    }
 }
 
 extension ChatDetailView {
@@ -29,19 +41,26 @@ extension ChatDetailView {
         let callIDs = Set(voice?.transcript.lines.map(\.id) ?? [])
         let snapshot = session.snapshot(for: conversation, hiddenCallIDs: callIDs)
         let page = pendingScrollMessageID.map(ConversationTimelineSnapshot.Page.startingAt) ?? timelinePage
-        let pageItems = snapshot.windowedEntries(page)
-        let isOpeningTail = !expandedOpeningPage && !usesPhoneWorkspace && voice == nil &&
-            page == .latest && snapshot.activeMessages.count > ConversationTimelineSnapshot.pageSize
-        let items = isOpeningTail ? pageItems.suffix(ConversationTimelineSnapshot.openingPageSize) : pageItems
+        let pageItems = snapshot.windowedEntries(page, openingLimit: openingPageLimit)
+        let longTimeline = !usesPhoneWorkspace && voice == nil && snapshot.activeMessages.count > ConversationTimelineSnapshot.pageSize
+        let isOpeningTail = openingPageLimit < ConversationTimelineSnapshot.pageSize && longTimeline && page == .latest
+        let prepareReplies = longTimeline && UIDevice.current.userInterfaceIdiom == .pad
+        let items = isOpeningTail ? pageItems.suffix(openingPageLimit) : pageItems
+        // Keep the layout chosen on the first drag even if a stream finishes mid-gesture.
+        let measureTogether = prepareReplies && items.count <= ConversationTimelineSnapshot.openingPageSize &&
+            (isOpeningTail ? ConversationTimelineSnapshot.hasCompactOpening(items) : timelineReadingPosition.compactOpening)
+        let canPrepare = prepareReplies && !measureTogether && !isUserScrolling && !inputFocused && scenePhase == .active
         let hiddenEarlier = items.startIndex
         let hiddenLater = snapshot.activeMessages.endIndex - items.endIndex
+        let bottomMargin: CGFloat = usesPhoneWorkspace ? 10 : 24
+        let anchorMargin = prepareReplies && hiddenLater == 0 ? bottomMargin : 0
         let promptMilestones = snapshot.promptMilestones
 
         let rows = timelineRows(items, snapshot: snapshot)
         return ScrollViewReader { proxy in
             let timeline = ZStack(alignment: .bottomTrailing) {
                 ScrollView {
-                    LazyVStack(spacing: 18) {
+                    timelineStack(measureTogether: measureTogether) {
                         if hiddenEarlier > 0, let edge = items.first {
                             timelinePageButton(Text("加载更早的 \(hiddenEarlier) 条消息"), icon: "arrow.up", identifier: "chat.earlierPage") {
                                 turnTimelinePage(.endingAt(edge.id), edge: edge, anchor: .bottom, proxy: proxy)
@@ -49,8 +68,8 @@ extension ChatDetailView {
                             // At the bottom anchor, the top paging button is visible if the whole
                             // opening page fits. The lazy stack's initial height can be an underestimate.
                             .onScrollVisibilityChange(threshold: 1) { visible in
-                                if visible && isOpeningTail && !isUserScrolling {
-                                    expandedOpeningPage = true
+                                if visible && isOpeningTail && !isUserScrolling && isPinnedToBottom {
+                                    openingPageLimit = snapshot.extendingOpeningPage(items).count
                                 }
                             }
                         }
@@ -71,6 +90,7 @@ extension ChatDetailView {
                                 .padding(.top, 36)
                         } else {
                             rows
+                                .environment(\.replyTextReserve, prepareReplies ? replyTextReserve : nil)
                                 .disabled(voice != nil)
                         }
                         if hiddenLater > 0, let edge = items.last {
@@ -84,6 +104,8 @@ extension ChatDetailView {
                             }
                             Color.clear
                                 .frame(height: 4)
+                                // Include the reading margin in the destination of scrollTo.
+                                .padding(.bottom, anchorMargin)
                                 .id("BOTTOM_ANCHOR")
                         }
                     }
@@ -92,9 +114,12 @@ extension ChatDetailView {
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, DS.Spacing.lg)
                     .padding(.top, DS.Spacing.md)
-                    .padding(.bottom, usesPhoneWorkspace ? 10 : 24)
+                    .padding(.bottom, bottomMargin - anchorMargin)
                 }
-                .defaultScrollAnchor(.bottom, for: .initialOffset)
+                // An explicit return from a different page must discard its old offset.
+                .id(latestRequest)
+                // A linked page starts near its target. Avoid a full bottom-to-top jump as lazy rows settle.
+                .defaultScrollAnchor(pendingScrollMessageID == nil ? .bottom : .top, for: .initialOffset)
                 .defaultScrollAnchor(isPinnedToBottom ? .bottom : nil, for: .sizeChanges)
                 .defaultScrollAnchor(voice == nil ? .top : .bottom, for: .alignment)
                 .accessibilityIdentifier("chat.timeline")
@@ -116,6 +141,12 @@ extension ChatDetailView {
                           let anchor = snapshot.scrollAnchor(for: id) else { return }
                     proxy.scrollTo(anchor, anchor: .top)
                 }
+                .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { old, new in
+                    // Follow the last reply's actions when suggestions shrink the reading viewport.
+                    guard !usesPhoneWorkspace, voice == nil, new > 0, new < old,
+                          isPinnedToBottom, !isUserScrolling, pendingScrollMessageID == nil, hiddenLater == 0 else { return }
+                    proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom)
+                }
                 .onScrollGeometryChange(for: Bool.self) { geometry in
                     geometry.visibleRect.maxY >= geometry.contentSize.height - 4
                 } action: { _, nearBottom in
@@ -125,6 +156,7 @@ extension ChatDetailView {
                     if newPhase == .interacting {
                         if isPinnedToBottom || timelinePage == .latest, let id = items.first?.id {
                             // Keep the same rows under the finger, including if a reply arrives mid-drag.
+                            timelineReadingPosition.compactOpening = measureTogether
                             timelinePage = isOpeningTail ? .readingOpeningPage(id) : .startingAt(id)
                         }
                         isPinnedToBottom = false
@@ -132,8 +164,14 @@ extension ChatDetailView {
                         let geometry = context.geometry
                         isPinnedToBottom = hiddenLater == 0 && geometry.visibleRect.maxY >= geometry.contentSize.height - 4
                         if case .readingOpeningPage = timelinePage, !isPinnedToBottom,
-                           geometry.visibleRect.minY <= 44, let first = items.first, let last = items.last?.id {
-                            turnTimelinePage(.endingAt(last), edge: first, anchor: .top, proxy: proxy)
+                           pendingScrollMessageID == nil, hiddenEarlier > 0,
+                           geometry.visibleRect.minY <= 44, let first = items.first {
+                            let expanded = snapshot.extendingOpeningPage(items)
+                            if let start = expanded.first {
+                                let next: ConversationTimelineSnapshot.Page = expanded.count == ConversationTimelineSnapshot.pageSize
+                                    ? .startingAt(start.id) : .readingOpeningPage(start.id)
+                                turnTimelinePage(next, edge: first, anchor: .top, proxy: proxy, limit: expanded.count)
+                            }
                         }
                     }
                     isUserScrolling = newPhase == .tracking || newPhase == .interacting || newPhase == .decelerating
@@ -144,6 +182,11 @@ extension ChatDetailView {
                 .onChange(of: isPinnedToBottom) { _, pinned in
                     if pinned { timelinePage = .latest }
                 }
+                .onChange(of: openingPageLimit) { old, new in
+                    guard new > old, isPinnedToBottom, !isUserScrolling,
+                          pendingScrollMessageID == nil, timelinePage == .latest else { return }
+                    proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom)
+                }
                 .onChange(of: snapshot.totalMessageCount) { _, _ in
                     dismissUndoIfRestored()
                     guard isPinnedToBottom, !isUserScrolling, pendingScrollMessageID == nil else { return }
@@ -151,14 +194,32 @@ extension ChatDetailView {
                         proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom)
                     }
                 }
-                .onChange(of: hiddenLater > 0) { wasShowingHistory, isShowingHistory in
-                    if wasShowingHistory && !isShowingHistory && isPinnedToBottom {
+                .task(id: isPinnedToBottom && hiddenLater == 0 ? latestRequest : nil) {
+                    // A lazy stack revises its estimated height as rows become visible.
+                    // Stop correcting immediately on a drag or a jump to a source.
+                    for delay in [0, 80, 200] {
+                        try? await Task.sleep(for: .milliseconds(delay))
+                        guard !Task.isCancelled, isPinnedToBottom, !isUserScrolling,
+                              hiddenLater == 0, pendingScrollMessageID == nil,
+                              timelinePage == .latest, !items.isEmpty else { return }
                         proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom)
                     }
                 }
-                .task(id: pendingScrollMessageID) {
-                    guard let id = pendingScrollMessageID else { return }
-                    expandedOpeningPage = true
+                .task(id: canPrepare ? items.first?.id : nil) {
+                    guard canPrepare else { return }
+                    // Let the initial bottom anchor and any ongoing gesture settle.
+                    do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+                    await replyTextReserve.prepare()
+                    guard !Task.isCancelled else { return }
+                    let anchor = isPinnedToBottom ? nil : timelineReadingPosition.messageID
+                    let sources = MarkdownHistoryPreparation.sources(in: items, through: anchor)
+                    await MarkdownHistoryPreparation.prepare(sources, bodySize: replyBodySize * preferences.fontScale,
+                                                             colorScheme: colorScheme)
+                }
+                // External links can arrive before the foreground transition restores the scroll insets.
+                .task(id: scenePhase == .active ? pendingScrollMessageID : nil) {
+                    guard scenePhase == .active, let id = pendingScrollMessageID else { return }
+                    openingPageLimit = ConversationTimelineSnapshot.pageSize
                     guard let anchor = snapshot.scrollAnchor(for: id) else {
                         pendingScrollMessageID = nil
                         if timelinePage == .latest { isPinnedToBottom = true }
@@ -185,69 +246,76 @@ extension ChatDetailView {
                         }
                     )
                 }
-
-                if !isPinnedToBottom && !items.isEmpty {
-                    Button {
-                        pendingScrollMessageID = nil
-                        timelinePage = .latest
-                        timelineReadingPosition.messageID = nil
-                        isPinnedToBottom = true
-                        if hiddenLater == 0 {
-                            DS.Motion.withAccessibleAnimation(.easeOut(duration: 0.25)) {
-                                proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom)
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "arrow.down")
-                                .font(.caption.weight(.bold))
-                            if session.isGenerating {
-                                Text("最新输出")
-                                    .font(.caption.weight(.semibold))
-                            }
-                        }
-                        .foregroundStyle(.primary)
-                        .padding(.horizontal, DS.Spacing.md)
-                        .padding(.vertical, DS.Spacing.sm)
-                        .background(.regularMaterial, in: Capsule())
-                        .overlay(Capsule().strokeBorder(DS.Surface.hairline, lineWidth: 1))
-                        .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
-                    }
-                    .buttonStyle(.plain)
-                    .hoverEffect(.highlight)
-                    .accessibilityLabel("最新输出")
-                    .accessibilityIdentifier("chat.latest")
-                    .padding(.trailing, DS.Spacing.lg)
-                    .padding(.bottom, 14)
-                }
             }
-            if voice != nil {
+
+            // Keep a single return button and position it in the suggestion strip when available.
+            VStack(spacing: 0) {
                 timeline
-            } else if usesPhoneWorkspace && horizontalSizeClass != .regular {
-                VStack(spacing: 0) {
-                    timeline
+                    .anchorPreference(key: LatestButtonPlacement.self, value: .bounds) { .timeline($0) }
+                if voice == nil {
                     timelineFooter
                         .background(DS.Surface.canvas)
                         .overlay(alignment: .top) { Divider().accessibilityHidden(true) }
                 }
-            } else {
-                timeline.safeAreaInset(edge: .bottom, spacing: 0) {
-                    timelineFooter
-                        .background(alignment: .bottom) {
-                            LinearGradient(
-                                stops: [
-                                    .init(color: DS.Surface.canvas.opacity(0), location: 0),
-                                    .init(color: DS.Surface.canvas.opacity(0.88), location: 0.28),
-                                    .init(color: DS.Surface.canvas, location: 1)
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                            .allowsHitTesting(false)
+            }
+            .overlayPreferenceValue(LatestButtonPlacement.self) { placement in
+                if !isPinnedToBottom && !items.isEmpty, let placement {
+                    GeometryReader { proxy in
+                        switch placement {
+                        case .suggestions(let anchor):
+                            let center = proxy[anchor]
+                            latestButton.position(center)
+                        case .timeline(let anchor):
+                            latestButton
+                                .padding(.trailing, 30)
+                                .padding(.bottom, 14)
+                                .frame(width: proxy.size.width, height: proxy[anchor].height, alignment: .bottomTrailing)
                         }
+                    }
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func timelineStack<Content: View>(measureTogether: Bool, @ViewBuilder content: () -> Content) -> some View {
+        if measureTogether {
+            VStack(spacing: 18, content: content)
+        } else {
+            LazyVStack(spacing: 18, content: content)
+        }
+    }
+
+    private var latestButton: some View {
+        Button {
+            pendingScrollMessageID = nil
+            timelinePage = .latest
+            timelineReadingPosition.messageID = nil
+            openingPageLimit = ConversationTimelineSnapshot.openingPageSize
+            isPinnedToBottom = true
+            latestRequest &+= 1
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "arrow.down")
+                    .font(.caption.weight(.bold))
+                if session.isGenerating {
+                    Text("最新输出")
+                        .font(.caption.weight(.semibold))
+                }
+            }
+            .foregroundStyle(.primary)
+            .padding(.horizontal, DS.Spacing.md)
+            .padding(.vertical, DS.Spacing.sm)
+            .background(.regularMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(DS.Surface.hairline, lineWidth: 1))
+            .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+        .contentShape(Rectangle())
+        .accessibilityLabel("最新输出")
+        .accessibilityIdentifier("chat.latest")
     }
 
     private func timelinePageButton(_ title: Text, icon: String, identifier: String,
@@ -265,8 +333,9 @@ extension ChatDetailView {
     }
 
     private func turnTimelinePage(_ page: ConversationTimelineSnapshot.Page, edge: ChatMessage,
-                                  anchor: UnitPoint, proxy: ScrollViewProxy) {
-        expandedOpeningPage = true
+                                  anchor: UnitPoint, proxy: ScrollViewProxy,
+                                  limit: Int = ConversationTimelineSnapshot.pageSize) {
+        openingPageLimit = limit
         isPinnedToBottom = false
         timelinePage = page
         timelineReadingPosition.messageID = edge.id
@@ -281,26 +350,22 @@ extension ChatDetailView {
         let siblingsByID = snapshot.branchSiblingsByID
         let latestPromptID = snapshot.latestUserPromptID
         let targets = items.isEmpty ? [] : availableTargets
+        let generating = session.isGenerating
         return ForEach(items) { message in
             VStack(alignment: .leading, spacing: DS.Spacing.xs) {
-                if message.comparisonGroupID == nil {
-                    MessageRowView(
-                        message: message,
-                        branchSiblings: siblingsByID[message.id] ?? [message],
-                        availableRegenerationTargets: targets,
-                        actions: messageActions(for: message),
-                        conversationID: conversation.id,
-                        showsPromptActions: message.role != .user || message.id == latestPromptID
-                    )
-                } else {
-                    if message.role == .assistant {
-                        historicalComparisonBadge(selected: message.isSelectedInGroup)
-                    }
-                    MessageRowView(
-                        message: message,
-                        actions: messageActions(for: message),
-                        conversationID: conversation.id
-                    )
+                let comparison = message.comparisonGroupID != nil
+                if comparison && message.role == .assistant {
+                    historicalComparisonBadge(selected: message.isSelectedInGroup)
+                }
+                TimelineMessageRow(
+                    message: message,
+                    branchSiblings: comparison ? [] : siblingsByID[message.id] ?? [message],
+                    availableRegenerationTargets: comparison ? [] : targets,
+                    actions: messageActions(for: message, isGenerating: generating),
+                    conversationID: conversation.id,
+                    showsPromptActions: comparison || message.role != .user || message.id == latestPromptID
+                )
+                if comparison {
                     ForEach(message.assistanceMetadata.arenaDecisions?.filter { $0.isDeleted != true } ?? []) { decision in
                         if !decision.reason.isEmpty { Text(verbatim: decision.reason).textSelection(.enabled) }
                         if !decision.tags.isEmpty { Text(verbatim: decision.tags.joined(separator: " · ")).font(.caption) }
@@ -640,6 +705,132 @@ private struct VerticalToolbarAwareScrubberOverlay: View {
             )
             .frame(maxHeight: .infinity, alignment: .center)
             .padding(.trailing, adjacentToTrailingToolbar ? 10 : 2)
+        }
+    }
+}
+
+/// Keep new action closures outside the content that builds the Markdown tree.
+/// Each mounted row owns its callbacks and one immutable set of rendering inputs.
+private struct TimelineMessageRow: View {
+    let message: ChatMessage
+    var branchSiblings: [ChatMessage] = []
+    var availableRegenerationTargets: [ResolvedModelTarget] = []
+    let actions: MessageRowActions
+    let conversationID: UUID
+    var showsPromptActions = true
+    @State private var relay = TimelineActionRelay()
+
+    var body: some View {
+        Content(input: relay.input(
+            message: message,
+            siblings: branchSiblings,
+            targets: availableRegenerationTargets,
+            actions: actions,
+            conversationID: conversationID,
+            showsPromptActions: showsPromptActions
+        ))
+    }
+
+    private struct Content: View {
+        let input: TimelineActionRelay.Input
+
+        var body: some View {
+            MessageRowView(
+                message: input.message,
+                branchSiblings: input.siblings,
+                availableRegenerationTargets: input.targets,
+                actions: input.actions,
+                conversationID: input.conversationID,
+                showsPromptActions: input.showsPromptActions
+            )
+        }
+    }
+}
+
+@MainActor
+final class TimelineActionRelay {
+    final class Input {
+        let message: ChatMessage
+        let siblings: [ChatMessage]
+        let targets: [ResolvedModelTarget]
+        let actions: MessageRowActions
+        let conversationID: UUID
+        let showsPromptActions: Bool
+
+        init(message: ChatMessage, siblings: [ChatMessage], targets: [ResolvedModelTarget],
+             actions: MessageRowActions, conversationID: UUID, showsPromptActions: Bool) {
+            self.message = message
+            self.siblings = siblings
+            self.targets = targets
+            self.actions = actions
+            self.conversationID = conversationID
+            self.showsPromptActions = showsPromptActions
+        }
+    }
+
+    // Cache references, not rendered text. SwiftData changes still invalidate the
+    // message view directly, and a replacement model with the same ID must rebind.
+    private var lastInput: Input?
+
+    func input(message: ChatMessage, siblings: [ChatMessage], targets: [ResolvedModelTarget],
+               actions: MessageRowActions, conversationID: UUID, showsPromptActions: Bool) -> Input {
+        let handlers = bind(actions)
+        if let lastInput, lastInput.message === message,
+           lastInput.conversationID == conversationID, lastInput.showsPromptActions == showsPromptActions,
+           lastInput.siblings.elementsEqual(siblings, by: { $0 === $1 }), lastInput.targets == targets {
+            return lastInput
+        }
+        let input = Input(message: message, siblings: siblings, targets: targets,
+                          actions: handlers, conversationID: conversationID, showsPromptActions: showsPromptActions)
+        lastInput = input
+        return input
+    }
+
+    private var current = MessageRowActions()
+    private var forwarded = MessageRowActions()
+    private(set) var availability: UInt = 0
+
+    func bind(_ actions: MessageRowActions) -> MessageRowActions {
+        let previous = availability
+        current = actions
+        bind(\.onOpenQuoteOrigin)
+        bind(\.onOpenCitation)
+        bind(\.onSwitchBranch)
+        bind(\.onSelectRevision)
+        bind(\.onRegenerate)
+        bind(\.onRegenerateWithCurrentModel)
+        bind(\.onRegenerateWithOverride)
+        bind(\.onContinueGeneration)
+        bind(\.onEditAndResend)
+        bind(\.onQuote)
+        bind(\.onToggleBookmark)
+        bind(\.onMarkStageConclusion)
+        bind(\.onToggleExcludeFromContext)
+        bind(\.onForkConversation)
+        bind(\.onMentionMember)
+        bind(\.onDeleteMessage)
+        bind(\.onToggleSpeak)
+        if previous != availability { lastInput = nil }
+        return forwarded
+    }
+
+    private func bind(_ key: WritableKeyPath<MessageRowActions, (@MainActor () -> Void)?>) {
+        guard (current[keyPath: key] == nil) != (forwarded[keyPath: key] == nil) else { return }
+        availability &+= 1
+        if current[keyPath: key] == nil {
+            forwarded[keyPath: key] = nil
+        } else {
+            forwarded[keyPath: key] = { [weak self] in self?.current[keyPath: key]?() }
+        }
+    }
+
+    private func bind<Value>(_ key: WritableKeyPath<MessageRowActions, (@MainActor (Value) -> Void)?>) {
+        guard (current[keyPath: key] == nil) != (forwarded[keyPath: key] == nil) else { return }
+        availability &+= 1
+        if current[keyPath: key] == nil {
+            forwarded[keyPath: key] = nil
+        } else {
+            forwarded[keyPath: key] = { [weak self] value in self?.current[keyPath: key]?(value) }
         }
     }
 }

@@ -191,11 +191,17 @@ final class PhoneInboxFlowTests: XCTestCase {
         let newQuestion = app.buttons["inbox.newQuestion"]
         let input = app.descendants(matching: .any).matching(identifier: "chatComposer.input").firstMatch
         let original = "帮我把这份走访笔记整理成三个要点。"
+        let allDrafts = app.buttons["inbox.allDrafts"]
         XCTAssertTrue(resume.label.contains(original))
+        XCTAssertFalse(allDrafts.exists)
         XCTAssertTrue(recent.waitForExistence(timeout: 5))
         XCTAssertTrue(recent.label.contains("继续最近对话"), recent.label)
         XCTAssertFalse(recent.label.contains(original))
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "inbox.recent.")).count, 3)
+        let group = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "inbox.recent.", "读书小组"
+        )).firstMatch
+        XCTAssertTrue(group.label.contains("群聊"), group.label)
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "iPhone conversation inbox"
         shot.lifetime = .keepAlways
@@ -218,6 +224,16 @@ final class PhoneInboxFlowTests: XCTestCase {
         goBack(in: app)
         XCTAssertTrue(resume.waitForExistence(timeout: 5))
         XCTAssertTrue(resume.label.contains("An independent question"), resume.label)
+        XCTAssertTrue(allDrafts.waitForExistence(timeout: 5))
+        allDrafts.tap()
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "inbox.draft."))
+        XCTAssertTrue(rows.element(boundBy: 1).waitForExistence(timeout: 5))
+        XCTAssertTrue(rows.element(boundBy: 0).label.contains("An independent question"))
+        XCTAssertTrue(rows.element(boundBy: 1).label.contains(original))
+        rows.element(boundBy: 1).tap()
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        XCTAssertEqual(input.value as? String, original)
+        goBack(in: app)
         app.buttons["inbox.archive"].tap()
         let old = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", original)).firstMatch
         XCTAssertTrue(old.waitForExistence(timeout: 5))

@@ -20,19 +20,40 @@ struct StudyHomeButton: View {
         self.action = action
     }
 
+    private var englishProgress: String? {
+        guard AppPreferences.shared.showsEnglishCoach else { return nil }
+        let coach = CoachRuntime.shared
+        if let lesson = coach.activeLesson, !lesson.isCompleted { return lesson.title }
+        return coach.resumableFreeSession?.displayTitle
+    }
+
+    var hasProgress: Bool { conversation?.assistanceSettings.studyCheckpoint != nil || englishProgress != nil }
+
     var body: some View {
         Button { opensHub = true } label: {
             HStack(spacing: DS.Spacing.sm) {
                 Image(systemName: "book.pages").foregroundStyle(.tint).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("继续学习", tableName: "ContinueLearning").font(.headline)
-                    if let checkpoint = conversation?.assistanceSettings.studyCheckpoint {
+                    if hasProgress {
+                        Text("继续学习", tableName: "ContinueLearning").font(.headline)
+                    } else {
+                        Text("开始学习", tableName: "ContinueLearning").font(.subheadline.weight(.medium))
+                    }
+                    if let checkpoint = conversation?.assistanceSettings.studyCheckpoint, checkpoint.activity == .active {
                         Text(verbatim: checkpoint.goal).font(.subheadline).lineLimit(2)
                         if !checkpoint.stickingPoint.isEmpty {
                             Text("上次卡在「\(checkpoint.stickingPoint)」").font(.caption).foregroundStyle(.secondary).lineLimit(2)
                         }
+                        if checkpoint.dueCount() > 0 {
+                            Text("待复习 \(checkpoint.dueCount())").font(.caption).foregroundStyle(.tint)
+                        }
+                    } else if let englishProgress {
+                        Text(verbatim: englishProgress).font(.subheadline).lineLimit(2)
+                    } else if let checkpoint = conversation?.assistanceSettings.studyCheckpoint {
+                        Text(verbatim: checkpoint.activity.label + " · " + checkpoint.goal)
+                            .font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                     } else {
-                        Text("设定一个学习目标").font(.subheadline).foregroundStyle(.secondary)
+                        Text("设定一个学习目标").font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 Spacer(minLength: 0)
@@ -67,6 +88,9 @@ struct StudyHomeButton: View {
 }
 
 struct StudyCheckpointEditor: View {
+    private enum Field: Hashable { case goal, material, stickingPoint, nextQuestion }
+
+    @FocusState private var activeField: Field?
     @Environment(\.dismiss) private var dismiss
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
     @State private var entry: StudyCheckpoint
@@ -85,9 +109,9 @@ struct StudyCheckpointEditor: View {
         let input: StudyCheckpoint
     }
 
-    init(chat: Conversation, original: StudyCheckpoint?, lastAttempt: String? = nil,
+    init(chat: Conversation, original: StudyCheckpoint?, lastAttempt: String? = nil, initial: StudyCheckpoint? = nil,
          save: @escaping (StudyCheckpoint) throws -> Void) {
-        _entry = State(initialValue: original ?? StudyCheckpoint())
+        _entry = State(initialValue: original ?? initial ?? StudyCheckpoint())
         self.chat = chat
         self.original = original
         self.lastAttempt = lastAttempt
@@ -99,10 +123,24 @@ struct StudyCheckpointEditor: View {
             Form {
                 Section("学习目标") {
                     TextField("你想独立做到什么？", text: $entry.goal, axis: .vertical)
+                        .focused($activeField, equals: .goal)
                         .accessibilityIdentifier("study.goal")
+                }
+                if entry.material != nil {
+                    Section {
+                        TextField("练习材料", text: Binding(
+                            get: { entry.material ?? "" }, set: { entry.material = $0 }
+                        ), axis: .vertical)
+                        .lineLimit(2...5)
+                        .focused($activeField, equals: .material)
+                        .accessibilityIdentifier("study.material")
+                    } footer: {
+                        Text("出题和练习对话会用到这段材料。清空即可移除。")
+                    }
                 }
                 Section("上次卡住的地方") {
                     TextField("哪一步还需要提示？", text: $entry.stickingPoint, axis: .vertical)
+                        .focused($activeField, equals: .stickingPoint)
                         .accessibilityIdentifier("study.stickingPoint")
                     if let lastAttempt, !lastAttempt.isEmpty {
                         Button("用我刚才的回答填写", action: { entry.stickingPoint = lastAttempt })
@@ -111,6 +149,7 @@ struct StudyCheckpointEditor: View {
                 }
                 Section("下次练习（可选）") {
                     TextField("留一道下次想练的题", text: $entry.nextQuestion, axis: .vertical)
+                        .focused($activeField, equals: .nextQuestion)
                         .accessibilityIdentifier("study.nextQuestion")
                     if questionRequest != nil {
                         ProgressView("正在出题…")
@@ -136,6 +175,13 @@ struct StudyCheckpointEditor: View {
             .navigationTitle(original == nil ? String(localized: "接着学") : String(localized: "学习进度"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    if activeField != nil {
+                        Button("完成", systemImage: "keyboard.chevron.compact.down") { activeField = nil }
+                            .labelStyle(.iconOnly)
+                            .accessibilityIdentifier("study.finishEditing")
+                    }
+                }
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(original == nil ? String(localized: "开始练习") : String(localized: "保存")) {
@@ -159,6 +205,8 @@ struct StudyCheckpointEditor: View {
     }
 
     private func requestQuestion() {
+        // Free the space below the last field for the question preview or the setup hint.
+        activeField = nil
         guard let source = StudyQuestionGenerator.available(for: chat, providers: providers) else {
             error = String(localized: "请先在对话中选择可用模型，也可以自己填写练习题。")
             return
@@ -195,6 +243,7 @@ struct StudyCheckpointEditor: View {
 struct StudyPracticeHeader: View {
     @Environment(\.modelContext) private var context
     @State private var editing: StudyCheckpoint?
+    @State private var reviewing = false
     @ScaledMetric(relativeTo: .callout) private var questionHeight: CGFloat = 84
     let chat: Conversation
     let checkpoint: StudyCheckpoint
@@ -203,7 +252,18 @@ struct StudyPracticeHeader: View {
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
             HStack(spacing: DS.Spacing.sm) {
-                Text("本次练习").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Button { reviewing = true } label: {
+                    if checkpoint.activity != .active {
+                        Label("恢复学习", systemImage: "play.circle")
+                    } else if checkpoint.dueCount() > 0 {
+                        Label("待复习 \(checkpoint.dueCount())", systemImage: "clock")
+                    } else {
+                        Label("练习与复习", systemImage: "checklist")
+                    }
+                }
+                .font(.subheadline)
+                .frame(minHeight: DS.TouchTarget.minimum)
+                .accessibilityIdentifier("study.review")
                 Spacer()
                 Button { editing = checkpoint } label: {
                     Label("记录卡点", systemImage: "pencil").font(.subheadline)
@@ -224,10 +284,13 @@ struct StudyPracticeHeader: View {
                 try updated.save(to: chat, replacing: original, in: context)
             }
         }
+        .sheet(isPresented: $reviewing) {
+            StudyReviewSheet(chat: chat)
+        }
     }
 
     private var exerciseText: some View {
-        Text(verbatim: checkpoint.exercise)
+        Text(verbatim: checkpoint.activity == .active ? checkpoint.exercise : checkpoint.activity.label + " · " + checkpoint.goal)
             .font(.callout)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityIdentifier("study.exercise")

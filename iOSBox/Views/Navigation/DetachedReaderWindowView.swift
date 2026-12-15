@@ -11,9 +11,9 @@ struct DetachedReaderWindowView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Query private var books: [BookVolume]
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
-    @Query(sort: \Conversation.updatedAt, order: .reverse) private var conversations: [Conversation]
 
     @State private var sceneKey = UUID()
+    @State private var resolvedCompanionID: UUID?
     @State private var windowScene: UIWindowScene?
     @State private var readingRequest: ReadingRequest?
     @State private var readingPlace = BookReadingPlace()
@@ -33,12 +33,20 @@ struct DetachedReaderWindowView: View {
 
     private var book: BookVolume? { books.first }
 
-    private var companionChat: Conversation? {
-        if let sourceID = payload.sourceConversationID,
-           let direct = conversations.first(where: { $0.id == sourceID && !$0.isDeleted }) {
-            return direct
+    private func fetchCompanionConversation() -> Conversation? {
+        if let sourceID = payload.sourceConversationID {
+            var direct = FetchDescriptor<Conversation>(predicate: #Predicate { $0.id == sourceID })
+            direct.fetchLimit = 1
+            if let match = (try? modelContext.fetch(direct))?.first, !match.isDeleted {
+                return match
+            }
         }
-        return conversations.first { $0.isCompanion(for: payload.volumeID) }
+        let descriptor = FetchDescriptor<Conversation>(
+            predicate: #Predicate { !$0.isArenaMode },
+            sortBy: [SortDescriptor(\.updatedAt, order: .reverse)]
+        )
+        let candidates = (try? modelContext.fetch(descriptor)) ?? []
+        return candidates.first { !$0.isDeleted && $0.isCompanion(for: payload.volumeID) }
     }
 
     private var currentChapterTitle: String? {
@@ -56,7 +64,7 @@ struct DetachedReaderWindowView: View {
                         throughChapter: payload.throughChapter,
                         request: $readingRequest,
                         place: $readingPlace,
-                        companionID: companionChat?.id,
+                        companionID: resolvedCompanionID ?? payload.sourceConversationID,
                         showsInlineFollowUp: true,
                         openShelf: nil,
                         onPopOutToWindow: nil,
@@ -108,6 +116,7 @@ struct DetachedReaderWindowView: View {
                 }
             }
             syncSceneRegistration(markActive: true)
+            resolvedCompanionID = fetchCompanionConversation()?.id
             consumePendingCitationCommandIfNeeded()
         }
         .onChange(of: readingPlace.chapter) { _, _ in syncSceneRegistration(markActive: false) }
@@ -138,12 +147,15 @@ struct DetachedReaderWindowView: View {
     }
 
     private func ensureCompanionConversation() -> Conversation? {
-        if let existing = companionChat {
+        if let existing = fetchCompanionConversation() {
+            resolvedCompanionID = existing.id
             return existing
         }
         guard let book else { return nil }
         let target = preferences.initialTarget(from: ProviderConfig.readyTargets(in: providers))
-        return try? BookLibrary.companion(for: book, newDiscussion: false, target: target, in: modelContext)
+        let created = try? BookLibrary.companion(for: book, newDiscussion: false, target: target, in: modelContext)
+        resolvedCompanionID = created?.id
+        return created
     }
 
     private func handleQuoteFromDetachedReader(_ citation: ReadingCitation) {

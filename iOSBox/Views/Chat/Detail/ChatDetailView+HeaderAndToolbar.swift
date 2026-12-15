@@ -5,7 +5,13 @@ import UniformTypeIdentifiers
 
 extension ChatDetailView {
     var chatWithToolbar: some View {
-        let title = writingFirst ? String(localized: "新对话") : conversation.title
+        let title = if !writingFirst {
+            conversation.title
+        } else if !usesPhoneWorkspace && draft.hasSavedContent {
+            String(localized: "继续草稿")
+        } else {
+            String(localized: "新对话")
+        }
         let workspace = workspaceContent
                 .environment(
                     \.openDockedArtifact,
@@ -230,6 +236,13 @@ extension ChatDetailView {
             directory.accessibilityIdentifier = "chat.questionDirectory"
             history.append(directory)
         }
+        if !conversation.isGroupMode && !snapshot.activeMessages.isEmpty {
+            let summary = action(String(localized: "阶段总结"), "text.badge.checkmark", disabled: session.isGenerating) {
+                presentSheet(.stageSummary(marking: nil, selection: nil))
+            }
+            summary.accessibilityIdentifier = "chat.stageSummary"
+            history.append(summary)
+        }
         history.append(action(String(localized: "重命名对话"), "pencil") {
             renameDraft = conversation.title
             showRenameAlert = true
@@ -386,6 +399,15 @@ extension ChatDetailView {
                 }
                 .accessibilityIdentifier("chat.questionDirectory")
             }
+            if !conversation.isGroupMode && !snapshot.activeMessages.isEmpty {
+                Button {
+                    presentSheet(.stageSummary(marking: nil, selection: nil))
+                } label: {
+                    Label("阶段总结", systemImage: "text.badge.checkmark")
+                }
+                .disabled(session.isGenerating)
+                .accessibilityIdentifier("chat.stageSummary")
+            }
             Button {
                 renameDraft = conversation.title
                 showRenameAlert = true
@@ -475,27 +497,10 @@ extension ChatDetailView {
             Group {
                 switch padInspectorTab {
                 case .overview:
-                    ChatContextInspectorContent(
-                        conversation: conversation,
-                        providers: providers,
-                        omitKnowledgeOnce: $requestOptions.omitKnowledge,
-                        onOpenModelPicker: {
-                            beginModelSetup()
-                        },
-                        onOpenKnowledgePicker: {
-                            presentSheet(.knowledge)
-                        },
-                        onOpenFullSettings: {
-                            padInspectorTab = .settings
-                        },
-                        onOpenCitation: { citation in
-                            openCitation(citation)
-                        }
-                    )
+                    contextInspector(modal: false)
                 case .outline:
                     ChatInspectorOutlineContent(
-                        conversation: conversation,
-                        messages: activeMessages,
+                        timeline: timelineSnapshot,
                         onJumpToMessage: { messageID in
                             pendingScrollMessageID = messageID
                         },
@@ -643,5 +648,20 @@ private extension ToolbarContent {
         } else {
             self
         }
+    }
+}
+
+extension ChatDetailView {
+    func contextInspector(modal: Bool) -> some View {
+        ChatContextInspectorContent(
+            conversation: conversation, timeline: timelineSnapshot,
+            omitKnowledgeOnce: $draft.requestOptions.omitKnowledge, modal: modal,
+            onOpenModelPicker: { beginModelSetup() },
+            onOpenKnowledgePicker: { presentSheet(.knowledge) },
+            onOpenFullSettings: {
+                if modal { presentSheet(.settings) } else { padInspectorTab = .settings }
+            },
+            onOpenCitation: { openCitation($0) }
+        )
     }
 }

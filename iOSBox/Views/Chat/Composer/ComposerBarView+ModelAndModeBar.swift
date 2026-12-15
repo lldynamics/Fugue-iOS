@@ -86,19 +86,24 @@ extension ComposerBarView {
 
     var showSlashPopover: Bool {
         let t = draft.text
-        return t.hasPrefix("/") && !t.contains("\n") && t.count <= 24
+        return t.hasPrefix("/") && t.index(t.startIndex, offsetBy: 25, limitedBy: t.endIndex) == nil && !t.contains("\n")
+    }
+
+    static func estimatesImmediately(_ text: String) -> Bool {
+        text.index(text.startIndex, offsetBy: 97, limitedBy: text.endIndex) == nil
     }
 
     var activeMentionQuery: String? {
-        guard let atIndex = draft.text.lastIndex(of: "@") else { return nil }
-        let tail = draft.text[draft.text.index(after: atIndex)...]
-        guard tail.count <= 24,
-              !tail.contains(where: \.isWhitespace),
-              !tail.contains("@") else {
-            return nil
-        }
-        if atIndex > draft.text.startIndex {
-            let prev = draft.text[draft.text.index(before: atIndex)]
+        Self.mentionQuery(in: draft.text)
+    }
+
+    static func mentionQuery(in text: String) -> String? {
+        // Only the last @ followed by at most 24 characters can trigger the picker.
+        guard let atIndex = text.suffix(25).lastIndex(of: "@") else { return nil }
+        let tail = text[text.index(after: atIndex)...]
+        guard !tail.contains(where: \.isWhitespace) else { return nil }
+        if atIndex > text.startIndex {
+            let prev = text[text.index(before: atIndex)]
             // Avoid triggering inside email addresses like name@example.com
             if prev.isLetter || prev.isNumber { return nil }
         }
@@ -116,7 +121,7 @@ extension ComposerBarView {
     var mentionOnlyHint: String? {
         guard conversation.isGroupMode,
               conversation.assistanceSettings.groupSpeakingMode == .mentionOnly,
-              !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              draft.hasText,
               !draft.text.contains("@") else {
             return nil
         }
@@ -246,7 +251,7 @@ extension ComposerBarView {
                     if routingUnavailable {
                         passiveStatusChip("路由模型不可用", foreground: DS.StatusText.warning, fill: DS.StatusText.warning.opacity(0.12))
                     } else if let target = routedTarget, target.id != conversation.primaryTarget?.id {
-                        passiveStatusChip("本次模型：\(target.modelDisplayName)", foreground: .secondary, fill: DS.Surface.subtle)
+                        passiveStatusChip("本次模型：\(target.modelDisplayName)", foreground: DS.Surface.inkSecondary, fill: DS.Surface.subtle)
                     }
 
                     if webMode != .off && !isCapabilityDrawerOpen {
@@ -279,6 +284,8 @@ extension ComposerBarView {
                                     .overlay(Capsule().fill(theme.softFill))
                                     .overlay(Capsule().strokeBorder(theme.tintColor.opacity(0.28), lineWidth: 1))
                             }
+                            .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                            .contentShape(Rectangle())
                         }
                         .disabled(isGenerating)
                     }
@@ -327,15 +334,38 @@ extension ComposerBarView {
                             .padding(.horizontal, DS.Spacing.sm)
                             .padding(.vertical, 4)
                             .background(theme.softFill, in: Capsule())
+                            .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                            .contentShape(Rectangle())
                         }
                         .accessibilityLabel("点名群成员")
                     }
     }
 
     /// Estimated context use. Neutral until it is worth a warning, so the accent color never reads as an alert.
-    var tokenMeter: some View {
+    @ViewBuilder var tokenMeter: some View {
+        if draft.hasText && draft.quotedText == nil && !isGenerating && !conversation.isGroupMode &&
+            conversation.activeBookFriend == nil && conversation.assistanceSettings.privatePersona == nil {
+            RelatedMaterialHint(chat: conversation, text: debouncedEstimateText) { presentComposerTool(.materials) }
+                .id(conversation.id)
+        }
+        Button { presentComposerTool(.context) } label: {
+            HStack(spacing: 3) {
+                if requestOptions.historySelection != nil || requestOptions.omitMemory || requestOptions.omitKnowledge {
+                    Image(systemName: "line.3.horizontal.decrease.circle.fill")
+                }
+                tokenMeterLabel
+            }
+            .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("调整本次上下文")
+        .accessibilityIdentifier("chatComposer.context")
+    }
+
+    private var tokenMeterLabel: some View {
         let target = effectiveTarget
-        let textForEstimate = draft.text.count <= 96 ? draft.text : (debouncedEstimateText.isEmpty ? draft.text : debouncedEstimateText)
+        let textForEstimate = debouncedEstimateText.isEmpty || Self.estimatesImmediately(draft.text) ? draft.text : debouncedEstimateText
         let estimate = TokenEstimator.estimateUpcomingInput(
             conversation: conversation,
             providers: providers,
@@ -343,7 +373,9 @@ extension ComposerBarView {
             attachments: draft.attachments,
             quotedText: draft.quotedText,
             target: target,
-            omitMemory: skippingMemory, omitKnowledge: requestOptions.omitKnowledge
+            omitMemory: skippingMemory, omitKnowledge: requestOptions.omitKnowledge,
+            selectedMemoryIDs: requestOptions.retryMemoryIDs.map { Set($0) }, quotedMaterials: draft.quotedMaterials,
+            historySelection: requestOptions.historySelection, retryReplyID: requestOptions.retryReplyID
         )
         let windowLimit = ContextWindowCatalog.contextLimit(for: target?.modelID)
         let formattedWindow = ContextWindowCatalog.formattedWindow(windowLimit)
@@ -351,6 +383,7 @@ extension ComposerBarView {
         let levelColor: Color = fillRatio >= 0.85 ? DS.StatusText.error
             : (fillRatio >= 0.65 ? DS.StatusText.warning : DS.Surface.inkSecondary)
 
+        let cost = estimate.estimatedCostText
         return HStack(spacing: 5) {
             ZStack(alignment: .leading) {
                 Capsule()
@@ -362,18 +395,26 @@ extension ComposerBarView {
             }
             .accessibilityHidden(true)
 
-            HStack(spacing: 3) {
-                Text(verbatim: "~\(estimate.inputTokens) / \(formattedWindow)")
-                if let cost = estimate.estimatedCostText {
-                    Text("· \(cost)")
+            // Leave room for the model and active options in compact headers.
+            // The context sheet and VoiceOver always retain the complete estimate.
+            ViewThatFits(in: .horizontal) {
+                if let cost {
+                    HStack(spacing: 3) {
+                        Text(verbatim: "~\(estimate.inputTokens) / \(formattedWindow)")
+                        Text("· \(cost)")
+                    }
+                    .fixedSize()
                 }
+                Text(verbatim: "~\(estimate.inputTokens) / \(formattedWindow)").fixedSize()
+                Text(verbatim: "~\(estimate.inputTokens)").fixedSize()
+                Color.clear.frame(width: 0, height: 0)
             }
         }
         .font(.caption2.monospacedDigit())
-        .foregroundStyle(fillRatio >= 0.65 ? levelColor : Color.secondary)
-        .fixedSize()
+        .foregroundStyle(levelColor)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(String(localized: "上下文占用约 \(estimate.inputTokens) Token，窗口上限 \(formattedWindow)"))
+        .accessibilityValue(Text(verbatim: cost ?? ""))
     }
     // MARK: - Subcomponents & Menus
 

@@ -153,7 +153,7 @@ enum ShortcutService {
             lockController: suppliedLockController
         ) { target, _ in
             guard let skill = SkillPresetEntity.builtInWorkflowSkills.first(where: { $0.id == skill.id }) else {
-                throw SystemEntryError.invalidInput
+                throw SystemEntryError.retiredSkill
             }
             let trimmedInput = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedInput.isEmpty || image != nil else { throw SystemEntryError.invalidInput }

@@ -98,8 +98,8 @@ extension MessageRowView {
                 showEditSheet = true
             } label: {
                 Label("编辑重发", systemImage: "pencil")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .font(.footnote)
+                    .foregroundStyle(DS.Surface.inkSecondary)
                     .frame(minWidth: DS.TouchTarget.minimum + 2, minHeight: DS.TouchTarget.minimum + 2)
                     .contentShape(Rectangle())
             }
@@ -120,8 +120,8 @@ extension MessageRowView {
                 userDeleteMenuButton()
             } label: {
                 Image(systemName: "ellipsis")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .font(.footnote)
+                    .foregroundStyle(DS.Surface.inkSecondary)
                     .frame(width: DS.TouchTarget.minimum + 2, height: DS.TouchTarget.minimum + 2)
                     .contentShape(Rectangle())
             }
@@ -136,7 +136,6 @@ extension MessageRowView {
         meta: AssistanceMetadata,
         totalRevisions: Int,
         currentRevision: Int,
-        isSpeaking: Bool,
         canCheckClaim: Bool
     ) -> some View {
         let exportSpeaker = meta.groupSpeakerDisplayTitle
@@ -149,12 +148,17 @@ extension MessageRowView {
                         UIPasteboard.general.string = PlainTextFormatter.format(message.content)
                         triggerCopiedToast(String(localized: "已复制纯文本"))
                     } label: {
-                        replyActionLabel(copiedToastText == nil ? "复制" : "已复制",
-                                         icon: copiedToastText == nil ? "doc.on.doc" : "checkmark")
+                        Label(copiedToastText == nil ? "复制" : "已复制",
+                              systemImage: copiedToastText == nil ? "doc.on.doc" : "checkmark")
+                            .labelStyle(.iconOnly)
+                            .font(.footnote.weight(.medium))
+                            .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .hoverEffect(.highlight)
                     .accessibilityLabel("复制纯文本")
+                    .accessibilityValue(Text(verbatim: copiedToastText ?? ""))
                     .accessibilityIdentifier("reply.copy")
                 }
 
@@ -168,7 +172,8 @@ extension MessageRowView {
                     .onDrag {
                         let snippet = inlineSelection.text ?? message.content
                         let speaker = message.modelDisplayName.isEmpty ? nil : message.modelDisplayName
-                        return CrossWindowDragPayload.quotedReply(text: snippet, speaker: speaker).makeItemProvider()
+                        return CrossWindowDragPayload.quotedReply(text: snippet, speaker: speaker,
+                        origin: message.conversation.map { .message(conversationID: $0.id, messageID: message.id) }).makeItemProvider()
                     }
                     .accessibilityLabel("引用追问")
                     .accessibilityIdentifier("reply.followUp")
@@ -181,6 +186,17 @@ extension MessageRowView {
                         Button("逐条核对出处") { checkingClaim = .init(text: inlineSelection.text ?? message.content, version: .init(message)) }
                     }
                     if !message.content.isEmpty {
+                        if let mark = actions.onMarkStageConclusion {
+                            Button("标记为阶段结论") { mark(inlineSelection.text) }
+                                .accessibilityIdentifier("reply.stageConclusion")
+                        }
+                        Button("用这段练习") {
+                            let origin = message.conversation.map { QuoteOrigin.message(conversationID: $0.id, messageID: message.id) }
+                            practiceMaterial = LearningMaterial(text: inlineSelection.text ?? message.content,
+                                                                sourceTitle: message.conversation?.title ?? exportSpeaker,
+                                                                origin: origin)
+                        }
+                        .accessibilityIdentifier("reply.practiceMaterial")
                         Button("选择会议待办") { showsMeetingReminders = true }
                     }
                     Button("在本机处理选文") { workshop = .init(text: inlineSelection.text ?? message.content) }
@@ -188,16 +204,12 @@ extension MessageRowView {
                     if !message.content.isEmpty || actions.onToggleBookmark != nil {
                         ControlGroup {
                             if !message.content.isEmpty {
-                                Button {
-                                    if let onToggleSpeak = actions.onToggleSpeak {
-                                        onToggleSpeak()
-                                    } else {
-                                        speech.toggleSpeaking(messageID: message.id, text: message.content, personaID: meta.groupMemberID)
-                                    }
-                                } label: {
-                                    Label(isSpeaking ? String(localized: "停止朗读") : String(localized: "朗读回复"),
-                                          systemImage: isSpeaking ? "stop.fill" : "speaker.wave.2")
-                                }
+                                MessageSpeakMenuButton(
+                                    messageID: message.id,
+                                    text: message.content,
+                                    personaID: meta.groupMemberID,
+                                    onToggleSpeak: actions.onToggleSpeak
+                                )
                             }
                             if let onToggleBookmark = actions.onToggleBookmark {
                                 Button {
@@ -259,13 +271,17 @@ extension MessageRowView {
                         }
                     }
                 } label: {
-                    replyActionLabel("更多", icon: "ellipsis")
+                    Label("更多", systemImage: "ellipsis")
+                        .labelStyle(.iconOnly)
+                        .font(.footnote.weight(.medium))
+                        .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                        .contentShape(Rectangle())
                 }
                 .hoverEffect(.highlight)
                 .accessibilityLabel("更多消息操作")
                 .accessibilityIdentifier("reply.more")
             }
-            .foregroundStyle(.secondary)
+            .foregroundStyle(DS.Surface.inkSecondary)
 
             if showReplyDetails { replyDetails }
             if totalRevisions > 1, let select = actions.onSelectRevision {
@@ -339,9 +355,9 @@ extension MessageRowView {
     ) -> some View {
         HStack(spacing: 2) {
             Button(action: onPrev) {
-                Image(systemName: "chevron.left")
+                Image(systemName: "chevron.backward")
                     .font(.caption2.weight(.bold))
-                    .frame(minWidth: 32, minHeight: DS.TouchTarget.minimum)
+                    .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -353,9 +369,9 @@ extension MessageRowView {
                 .font(.caption2.monospacedDigit())
 
             Button(action: onNext) {
-                Image(systemName: "chevron.right")
+                Image(systemName: "chevron.forward")
                     .font(.caption2.weight(.bold))
-                    .frame(minWidth: 32, minHeight: DS.TouchTarget.minimum)
+                    .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -363,7 +379,7 @@ extension MessageRowView {
             .disabled(current + 1 >= total)
             .accessibilityLabel("下一版本")
         }
-        .foregroundStyle(.secondary)
+        .foregroundStyle(DS.Surface.inkSecondary)
         .padding(.horizontal, 4)
         .background(DS.Surface.neutralChipFill, in: Capsule())
     }
@@ -373,8 +389,13 @@ extension MessageRowView {
             HStack {
                 Text("回复详情").fontWeight(.semibold)
                 Spacer()
-                Button("收起") { showReplyDetails = false }
-                    .accessibilityIdentifier("reply.details.close")
+                Button { showReplyDetails = false } label: {
+                    Text("收起")
+                        .foregroundStyle(preferences.accentTheme.readableText)
+                        .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("reply.details.close")
             }
             if !message.providerName.isEmpty { LabeledContent("服务商", value: message.providerName) }
             let model = message.modelDisplayName.isEmpty ? message.modelID : message.modelDisplayName
@@ -392,5 +413,32 @@ extension MessageRowView {
         }
         .font(.footnote)
         .dsCard(cornerRadius: DS.Radius.md, fill: DS.Surface.subtle, padding: DS.Spacing.md)
+    }
+}
+
+/// Isolates observation of `SpeechService.speakingMessageID` to this single button so toggling
+/// TTS playback does not invalidate every message row in the conversation timeline.
+private struct MessageSpeakMenuButton: View {
+    let messageID: UUID
+    let text: String
+    let personaID: UUID?
+    let onToggleSpeak: (() -> Void)?
+
+    @State private var speech = SpeechService.shared
+
+    var body: some View {
+        let isSpeaking = speech.speakingMessageID == messageID
+        Button {
+            if let onToggleSpeak {
+                onToggleSpeak()
+            } else {
+                speech.toggleSpeaking(messageID: messageID, text: text, personaID: personaID)
+            }
+        } label: {
+            Label(
+                isSpeaking ? String(localized: "停止朗读") : String(localized: "朗读回复"),
+                systemImage: isSpeaking ? "stop.fill" : "speaker.wave.2"
+            )
+        }
     }
 }

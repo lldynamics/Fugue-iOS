@@ -581,8 +581,8 @@ struct PadCommandPaletteSheet: View {
             .frame(minHeight: DS.TouchTarget.minimum)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .hoverEffect(.highlight)
+        // Let List activate the entire result row, including the gap before its trailing text.
+        .buttonStyle(.automatic)
         .listRowBackground(activeItem == item ? theme.softFill : DS.Surface.card)
         .id(item.id)
     }

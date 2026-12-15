@@ -262,6 +262,7 @@ private struct SettingsWorkspaceModalsModifier: ViewModifier {
                         do {
                             try await plan.prepareBlobFiles(for: selected)
                             let result = try plan.applyWithMemoryReview(selected, in: modelContext, connections: connections)
+                            SearchIndexer.shared.scheduleRebuild(in: modelContext.container)
                             controller.actionAlert = .init(title: result.summary.title, message: result.message,
                                                            memoryReview: result.shouldOfferReview ? result : nil)
                         } catch {

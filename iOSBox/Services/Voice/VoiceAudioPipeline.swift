@@ -5,10 +5,13 @@ import os
 
 /// Convert the microphone's negotiated hardware format before it leaves the audio callback.
 final class VoiceInputConverter: @unchecked Sendable {
-    let converter: AVAudioConverter
+    private let converter: AVAudioConverter
+    // Each input tap owns a converter. A route rebuild installs a new one.
+    private var outputBuffer: AVAudioPCMBuffer?
+    private var silence = Data()
     private let framesReceived = OSAllocatedUnfairLock(initialState: 0)
     var capturedFrames: Int { framesReceived.withLock { $0 } }
-    let target: AVAudioFormat
+    private let target: AVAudioFormat
 
     init?(_ input: AVAudioFormat, rate: Double) {
         guard let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: rate, channels: 1, interleaved: false),
@@ -19,9 +22,14 @@ final class VoiceInputConverter: @unchecked Sendable {
         self.converter = converter
     }
 
-    func convert(_ source: AVAudioPCMBuffer) -> Data? {
+    private func convert(_ source: AVAudioPCMBuffer) -> Data? {
         let capacity = AVAudioFrameCount(ceil(Double(source.frameLength) * target.sampleRate / source.format.sampleRate)) + 20
-        guard let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return nil }
+        // The converter uses the capacity to determine how many output frames to request.
+        if outputBuffer?.frameCapacity != capacity {
+            outputBuffer = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity)
+        }
+        guard let output = outputBuffer else { return nil }
+        output.frameLength = 0
         var supplied = false
         var error: NSError?
         let status = converter.convert(to: output, error: &error) { _, state in
@@ -38,7 +46,12 @@ final class VoiceInputConverter: @unchecked Sendable {
         { [self] buffer, _ in
             guard let bytes = convert(buffer) else { return }
             framesReceived.withLock { $0 += bytes.count / 2 }
-            continuation.yield(muted.muted.load(ordering: .relaxed) ? Data(repeating: 0, count: bytes.count) : bytes)
+            if muted.muted.load(ordering: .relaxed) {
+                if silence.count != bytes.count { silence = Data(count: bytes.count) }
+                continuation.yield(silence)
+            } else {
+                continuation.yield(bytes)
+            }
         }
     }
 }
@@ -108,11 +121,8 @@ final class VoiceAudioPipeline {
 
     var onPlaybackGraphWillRebuild: (@MainActor () -> Void)?
     private var engine: AVAudioEngine?
-    private var player: AVAudioPlayerNode?
-    private var playerGeneration = 0
-    private var scheduledBuffers = 0
-    private var lastPlayerOutput: ContinuousClock.Instant?
-    private(set) var duplex: VoiceProcessingAudioIO?
+    private var output: VoiceProcessingAudioIO?
+    var duplex: VoiceProcessingAudioIO? { engine == nil ? output : nil }
     private var forwarderTask: Task<Void, Never>?
     private var inputWatchdog: Task<Void, Never>?
     private var routeDebounceTask: Task<Void, Never>?
@@ -141,11 +151,7 @@ final class VoiceAudioPipeline {
 
     var capturesDeviceMicrophone: Bool { pcmInput == nil }
 
-    var speakerRecentlyRendered: Bool {
-        if let duplex { return duplex.speakerRecentlyRendered }
-        if scheduledBuffers > 0 { return true }
-        return lastPlayerOutput.map { $0.duration(to: .now) < .milliseconds(280) } ?? false
-    }
+    var speakerRecentlyRendered: Bool { output?.speakerRecentlyRendered == true }
 
     var firstOutputTime: UInt64? { duplex?.firstOutputTime }
     var gapCount: Int? { duplex?.gapCount }
@@ -245,7 +251,7 @@ final class VoiceAudioPipeline {
         onRouteChanged: @escaping @MainActor (RouteState) -> Void,
         onFatalError: @escaping @MainActor (String) -> Void
     ) throws {
-        if duplex != nil || player != nil { onPlaybackGraphWillRebuild?() }
+        if output != nil { onPlaybackGraphWillRebuild?() }
         tearDownNodesOnly()
 
         var captureFramesCounter: (() -> Int)?
@@ -262,7 +268,7 @@ final class VoiceAudioPipeline {
                 try fallbackWithoutVoiceProcessing(onFirstAudioCaptured: onFirstAudioCaptured, onRouteChanged: onRouteChanged, onFatalError: onFatalError)
                 return
             }
-            duplex = io
+            output = io
             emittedCaptureSampleRate = 24_000
             watchdogRate = 24_000
             captureFramesCounter = { io.capturedFrames }
@@ -275,7 +281,7 @@ final class VoiceAudioPipeline {
             }
         } else {
             let newEngine = AVAudioEngine()
-            let newPlayer = AVAudioPlayerNode()
+            let io = VoiceProcessingAudioIO(immediatePlayback: true)
             guard let playbackFormat = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1) else {
                 throw ModelTaskError.invalid(String(localized: "音频格式不可用"))
             }
@@ -305,13 +311,18 @@ final class VoiceAudioPipeline {
             } else {
                 emittedCaptureSampleRate = activeInputSampleRate
             }
+            let newPlayer = try Self.makePlaybackSource(io)
             newEngine.attach(newPlayer)
             newEngine.connect(newPlayer, to: newEngine.mainMixerNode, format: playbackFormat)
             engine = newEngine
-            player = newPlayer
+            output = io
             newEngine.prepare()
-            try newEngine.start()
-            newPlayer.play()
+            do {
+                try newEngine.start()
+            } catch {
+                tearDownNodesOnly()
+                throw error
+            }
         }
 
         if let captureFramesCounter {
@@ -505,63 +516,38 @@ final class VoiceAudioPipeline {
 
     // MARK: - Playback Controls
 
-    func beginPlaybackItem() {
-        duplex?.beginItem()
-    }
-
-    func finishEnqueuingPlayback() {
-        duplex?.finishEnqueuing()
-    }
-
-    func enqueuePCM24kMonoInt16(_ data: Data) -> Int {
-        guard data.count >= 2, data.count.isMultiple(of: 2) else { return 0 }
-        if let duplex {
-            return duplex.enqueue(data)
+    // Keep the graph running through interruptions. The render thread pulls
+    // PCM from the same bounded queue as VoiceProcessingIO and never waits.
+    nonisolated static func makePlaybackSource(_ io: VoiceProcessingAudioIO) throws -> AVAudioSourceNode {
+        guard let pcm = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24_000,
+                                      channels: 1, interleaved: true) else {
+            throw ModelTaskError.invalid(String(localized: "音频格式不可用"))
         }
-        guard engine?.isRunning == true,
-              let player,
-              let format = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1),
-              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(data.count / 2)),
-              let samples = buffer.floatChannelData?[0] else {
-            return 0
-        }
-        buffer.frameLength = buffer.frameCapacity
-        data.withUnsafeBytes { bytes in
-            for i in 0..<Int(buffer.frameLength) {
-                samples[i] = Float(Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: 2 * i, as: Int16.self))) / 32768
+        return AVAudioSourceNode(format: pcm) { _, _, frames, list in
+            let buffer = list.pointee.mBuffers
+            guard let data = buffer.mData, Int(buffer.mDataByteSize) >= Int(frames) * 2 else {
+                return kAudio_ParamError
             }
+            io.render(into: data, count: Int(frames) * 2)
+            return noErr
         }
-        let generation = playerGeneration
-        scheduledBuffers += 1
-        player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { @Sendable [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, generation == self.playerGeneration else { return }
-                self.scheduledBuffers -= 1
-                self.lastPlayerOutput = .now
-            }
-        }
-        return Int(buffer.frameLength)
     }
 
-    func playedFrames() -> AVAudioFramePosition {
-        if let duplex { return duplex.renderedFrames }
-        guard let time = player?.lastRenderTime, let position = player?.playerTime(forNodeTime: time) else { return 0 }
-        return position.sampleTime
-    }
-
-    private func stopPlayer() {
-        if scheduledBuffers > 0 { lastPlayerOutput = .now }
-        scheduledBuffers = 0
-        playerGeneration += 1
-        player?.stop()
-    }
-
+    func beginPlaybackItem() { output?.beginItem() }
+    func finishEnqueuingPlayback() { output?.finishEnqueuing() }
+    func enqueuePCM24kMonoInt16(_ data: Data) -> Int { output?.enqueue(data) ?? 0 }
+    func playedFrames() -> AVAudioFramePosition { output?.renderedFrames ?? 0 }
     func stopAndDiscardPlayback(resumePlayer: Bool) {
-        stopPlayer()
-        if resumePlayer, engine?.isRunning == true {
-            player?.play()
+        output?.discardPlayback()
+        if !resumePlayer && engine != nil {
+            if pcmInput == nil {
+                engine?.inputNode.removeTap(onBus: 0)
+            }
+            engine?.stop()
+            engine = nil
+            output?.stop()
+            output = nil
         }
-        duplex?.discardPlayback()
     }
 
     private func tearDownNodesOnly() {
@@ -572,12 +558,10 @@ final class VoiceAudioPipeline {
         if pcmInput == nil {
             engine?.inputNode.removeTap(onBus: 0)
         }
-        stopPlayer()
         engine?.stop()
-        player = nil
         engine = nil
-        duplex?.stop()
-        duplex = nil
+        output?.stop()
+        output = nil
     }
 
     func stop() {

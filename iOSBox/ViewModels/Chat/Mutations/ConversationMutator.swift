@@ -21,6 +21,7 @@ final class ConversationMutator {
 
     let sessionStore: ConversationSessionStore
     let persistNewTurn: (ModelContext) throws -> Void
+    private let persistMetadataEdit: (ModelContext) throws -> Void
     private let persistFinalTurn: (ModelContext) throws -> Void
     let searchIndexer: SearchIndexer
     let spotlightIndexer: SpotlightIndexService
@@ -34,6 +35,7 @@ final class ConversationMutator {
     init(
         sessionStore: ConversationSessionStore = .shared,
         persistNewTurn: @escaping (ModelContext) throws -> Void = { try $0.save() },
+        persistMetadataEdit: @escaping (ModelContext) throws -> Void = { try $0.save() },
         persistFinalTurn: @escaping (ModelContext) throws -> Void = { try $0.save() },
         searchIndexer: SearchIndexer = .shared,
         spotlightIndexer: SpotlightIndexService = .shared,
@@ -42,6 +44,7 @@ final class ConversationMutator {
     ) {
         self.sessionStore = sessionStore
         self.persistNewTurn = persistNewTurn
+        self.persistMetadataEdit = persistMetadataEdit
         self.persistFinalTurn = persistFinalTurn
         self.searchIndexer = searchIndexer
         self.spotlightIndexer = spotlightIndexer
@@ -70,6 +73,8 @@ final class ConversationMutator {
             personaExcerpts: message.assistanceMetadata.personaExcerpts,
             privateSpeaker: message.assistanceMetadata.privateSpeaker,
             knowledgeEvidence: message.assistanceMetadata.knowledgeEvidence,
+            search: message.assistanceMetadata.search,
+            requestedSearchQuery: message.assistanceMetadata.requestedSearchQuery,
             claimChecks: message.assistanceMetadata.claimChecks,
             createdAt: Date()
         )
@@ -165,6 +170,10 @@ final class ConversationMutator {
                 row.conversation = conversation
                 if let parentID, conversation.activeLeafMessageID == parentID { conversation.activeLeafMessageID = id }
             }
+            restoreValues(to: row)
+        }
+
+        @MainActor func restoreValues(to row: ChatMessage) {
             row.content = content
             row.reasoningContent = reasoning
             row.attachmentsData = attachmentsData
@@ -183,6 +192,16 @@ final class ConversationMutator {
             row.accentHex = accentHex
             row.errorMessage = error
             row.isStreaming = false
+        }
+    }
+
+    /// Restore only the reply being restarted; other unsaved edits in the context belong to the user.
+    func replyStartRollback(for message: ChatMessage) -> () -> Void {
+        let snapshot = UnsavedReply(message, insertedIDs: [])
+        let wasStreaming = message.isStreaming
+        return {
+            snapshot.restoreValues(to: message)
+            message.isStreaming = wasStreaming
         }
     }
 
@@ -330,9 +349,12 @@ final class ConversationMutator {
         )
         if let quote = options.quotedExcerpt?.trimmingCharacters(in: .whitespacesAndNewlines), !quote.isEmpty {
             var userMeta = AssistanceMetadata()
-            userMeta.quotedExcerpt = String(quote.prefix(1200))
+            userMeta.quotedMaterials = ChatMaterial.validated(options.quotedMaterials, text: quote)
+            userMeta.quotedExcerpt = ChatMaterial.excerpt(quote, items: userMeta.quotedMaterials)
+            userMeta.quoteOrigin = options.quoteOrigin
             userMsg.assistanceMetadata = userMeta
         }
+        userMsg.assistanceMetadata.historySelection = options.historySelection
         userMsg.assistanceMetadata.selectedMemoryIDs = options.selectedMemoryIDs
         userMsg.assistanceMetadata.omittedMemory = options.omitMemory
         if options.omitKnowledge { userMsg.assistanceMetadata.omittedKnowledge = true }
@@ -410,18 +432,27 @@ final class ConversationMutator {
         }
     }
 
+    // Establish a clean boundary before the synchronous edit. If the pre-save fails,
+    // leave pending changes untouched. Only the second save may roll back this edit.
+    private func beginMetadataMutation(_ context: ModelContext) throws {
+        guard PersistenceController.canCommitUserData(in: context) else { throw CocoaError(.fileWriteNoPermission) }
+        if context.hasChanges { try context.save() }
+    }
+
     private func commitMetadataMutation(
         in conversation: Conversation?,
         context: ModelContext,
         updateTimestamp: Bool = false
-    ) {
+    ) -> Bool {
         if updateTimestamp { conversation?.updatedAt = Date() }
         conversation?.recomputeSummary()
-        try? context.save()
+        do { try persistMetadataEdit(context) }
+        catch { context.rollback(); return false }
         if let convID = conversation?.id {
             sessionStore.existingSession(for: convID)?.invalidateTimelineSnapshot()
             searchIndexer.markConversationDirty(convID, in: context.container)
         }
+        return true
     }
 
     func cleanupInterruptedGroupTail(in conversation: Conversation, context: ModelContext) {
@@ -436,7 +467,11 @@ final class ConversationMutator {
         } else if last.errorMessage == String(localized: "已停止生成") {
             last.errorMessage = nil
         }
-        try? context.save()
+        do {
+            try context.save()
+        } catch {
+            FugueLog.persistence.error("Failed to save post-stop message cleanup (code \((error as NSError).code))")
+        }
     }
 
     func invalidateStaleRollingSummaryIfNeeded(
@@ -459,10 +494,10 @@ final class ConversationMutator {
         rollingSummaryStore.clear(for: conversationID)
     }
 
-    func insertContextDivider(in conversation: Conversation, context: ModelContext) {
-        guard !sessionStore.isGenerating(in: conversation.id),
-              PersistenceController.canCommitUserData(in: context) else { return }
-        clearRollingSummary(for: conversation.id)
+    @discardableResult
+    func insertContextDivider(in conversation: Conversation, context: ModelContext) -> Bool {
+        guard (try? beginMetadataMutation(context)) != nil else { return false }
+        guard !sessionStore.isGenerating(in: conversation.id) else { return false }
         let tree = nextTreeParent(in: conversation)
         let divider = ChatMessage(
             role: .system,
@@ -473,30 +508,39 @@ final class ConversationMutator {
         meta.isContextDivider = true
         divider.assistanceMetadata = meta
         attachMessage(divider, to: conversation, parentID: tree.parentID, updateActiveLeaf: tree.usesTree, context: context)
-        commitMetadataMutation(in: conversation, context: context, updateTimestamp: true)
+        guard commitMetadataMutation(in: conversation, context: context, updateTimestamp: true) else { return false }
+        clearRollingSummary(for: conversation.id)
+        return true
     }
 
-    func toggleContextExclusion(for message: ChatMessage, context: ModelContext) {
+    @discardableResult
+    func toggleContextExclusion(for message: ChatMessage, context: ModelContext) -> Bool {
+        guard (try? beginMetadataMutation(context)) != nil else { return false }
         var meta = message.assistanceMetadata
         meta.isExcludedFromContext.toggle()
         persistMetadata(meta, on: message)
-        commitMetadataMutation(in: message.conversation, context: context)
+        guard commitMetadataMutation(in: message.conversation, context: context) else { return false }
+        if let chat = message.conversation { invalidateStaleRollingSummaryIfNeeded(in: chat) }
+        return true
     }
 
-    func toggleBookmark(for message: ChatMessage, context: ModelContext) {
+    @discardableResult
+    func toggleBookmark(for message: ChatMessage, context: ModelContext) -> Bool {
+        guard (try? beginMetadataMutation(context)) != nil else { return false }
         var meta = message.assistanceMetadata
         meta.isBookmarked.toggle()
-        meta.bookmarkUpdatedTimestamp = Date().timeIntervalSince1970
+        meta.bookmarkUpdatedTimestamp = max(Date.now.timeIntervalSince1970, (meta.bookmarkUpdatedTimestamp ?? 0).nextUp)
         let isBookmarkedNow = meta.isBookmarked
         message.isBookmarked = isBookmarkedNow
         persistMetadata(meta, on: message)
-        commitMetadataMutation(in: message.conversation, context: context)
+        guard commitMetadataMutation(in: message.conversation, context: context) else { return false }
         if let conv = message.conversation {
             if !isBookmarkedNow {
                 spotlightIndexer.removeMessage(conversationID: conv.id, messageID: message.id)
             }
             spotlightIndexer.indexConversation(conv)
         }
+        return true
     }
 
     func deleteSingleMessage(
@@ -517,9 +561,18 @@ final class ConversationMutator {
         let deletedID = message.id
         let convID = conversation.id
         if context.hasChanges {
-            guard (try? context.save()) != nil else { return }
+            do {
+                try context.save()
+            } catch {
+                FugueLog.persistence.error("Failed to flush pending changes before message delete (code \((error as NSError).code))")
+                return
+            }
         }
         MessagePresenceChange.recordDeletion([deletedID], in: conversation)
+        if let stages = conversation.assistanceSettings.stageSummaries {
+            conversation.assistanceSettings.stageSummaries = ConversationStage.merged(
+                stages, nil, changes: conversation.backupState.messageChanges ?? [:])
+        }
         ConversationTree.detachBeforeDeleting(message, in: conversation)
         conversation.messages.removeAll { $0.id == deletedID }
         context.delete(message)
@@ -534,18 +587,19 @@ final class ConversationMutator {
         spotlightIndexer.indexConversation(conversation)
     }
 
+    @discardableResult
     func selectRevision(
         index targetIndex: Int,
         for assistantMessage: ChatMessage,
         context: ModelContext
-    ) {
-        guard !assistantMessage.isStreaming else { return }
+    ) -> Bool {
+        guard !assistantMessage.isStreaming else { return false }
         var meta = assistantMessage.assistanceMetadata
         if meta.activeRevisionIndex == nil,
            (!assistantMessage.content.isEmpty || !assistantMessage.reasoningContent.isEmpty || !assistantMessage.attachments.isEmpty) {
             meta.revisions.append(Self.snapshotRevision(of: assistantMessage))
         }
-        guard meta.revisions.indices.contains(targetIndex) else { return }
+        guard meta.revisions.indices.contains(targetIndex), (try? beginMetadataMutation(context)) != nil else { return false }
 
         let chosen = meta.revisions[targetIndex]
         assistantMessage.applyRevision(chosen, metadata: &meta)
@@ -557,7 +611,9 @@ final class ConversationMutator {
             meta.activeRevisionIndex = targetIndex
         }
         assistantMessage.assistanceMetadata = meta
-        commitMetadataMutation(in: assistantMessage.conversation, context: context)
+        guard commitMetadataMutation(in: assistantMessage.conversation, context: context) else { return false }
+        if let chat = assistantMessage.conversation { invalidateStaleRollingSummaryIfNeeded(in: chat) }
+        return true
     }
 
     @discardableResult
@@ -565,7 +621,8 @@ final class ConversationMutator {
         upTo message: ChatMessage,
         in conversation: Conversation,
         context: ModelContext
-    ) -> Conversation {
+    ) throws -> Conversation {
+        try beginMetadataMutation(context)
         let active = ConversationTree.activeMessages(in: conversation)
         let prefixSlice: [ChatMessage]
         if let idx = active.firstIndex(where: { $0.id == message.id }) {
@@ -600,15 +657,16 @@ final class ConversationMutator {
         )
         var forkSettings = conversation.assistanceSettings
         forkSettings.linkedFriendName = nil
+        forkSettings.stageSummaries = nil
         forked.assistanceSettings = forkSettings
         forked.assistanceSettings.voicePractice = nil
         forked.assistanceSettings.studyCheckpoint = nil
         forked.folderTag = conversation.folderTag
         forked.isGroupMode = conversation.isGroupMode
         forked.groupMembers = conversation.groupMembers
-        guard PersistenceController.canCommitUserData(in: context) else { return conversation }
         context.insert(forked)
 
+        var copiedIDs: [UUID: UUID] = [:]
         for (index, src) in prefixSlice.enumerated() {
             let copy = ChatMessage(
                 role: src.role,
@@ -634,6 +692,10 @@ final class ConversationMutator {
             copy.finishReason = src.finishReason
             if src.assistanceMetadataData != nil {
                 var meta = src.assistanceMetadata
+                if case .selected(let ids) = meta.historySelection {
+                    // Keep an empty selection restrictive when no referenced row was copied.
+                    meta.historySelection = .selected(Set(ids.compactMap { copiedIDs[$0] }))
+                }
                 meta.revisions = []
                 meta.arenaDecisions = nil
                 meta.activeRevisionIndex = nil
@@ -641,12 +703,15 @@ final class ConversationMutator {
                     copy.assistanceMetadata = meta
                 }
             }
+            copiedIDs[src.id] = copy.id
             copy.conversation = forked
             forked.messages.append(copy)
             context.insert(copy)
         }
         forked.recomputeSummary()
-        try? context.save()
+        do { try persistMetadataEdit(context) }
+        catch { context.rollback(); throw error }
+        searchIndexer.markConversationDirty(forked.id, in: context.container)
         return forked
     }
 
@@ -672,7 +737,13 @@ final class ConversationMutator {
         if !meta.handledMemories.contains(fact) {
             meta.handledMemories.append(fact)
         }
+        let previous = message.assistanceMetadataData
         persistMetadata(meta, on: message)
-        try? context.save()
+        do {
+            try context.save()
+        } catch {
+            message.assistanceMetadataData = previous
+            FugueLog.persistence.error("Failed to save memory proposal dismissal (code \((error as NSError).code))")
+        }
     }
 }

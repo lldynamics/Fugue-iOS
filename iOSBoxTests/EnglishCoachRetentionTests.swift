@@ -9,6 +9,68 @@ final class EnglishCoachRetentionTests: XCTestCase {
                       providers: [], presets: [], conversations: [], englishCoach: try store.snapshotForBackup())
     }
 
+    func testQueuedVoiceCheckpointsFlushLatestTranscriptBeforeReload() throws {
+        let url = try TestStoreDirectory.make().appendingPathComponent("voice.json")
+        let runtime = CoachRuntime(fileURL: url)
+        let text = String(repeating: "Practice. ", count: 2048)
+        let sessions = (0..<250).map { i in
+            CoachPracticeSession(profile: PracticeProfile(), turns: [
+                EnglishRoleplayTurn(speaker: .learner, text: "\(i) \(text)")
+            ])
+        }
+        try runtime.mergeImported(.init(freePracticeSessions: sessions))
+        let id = sessions[0].id
+        let lineID = UUID()
+        func line(_ number: Int) -> LiveVoiceLine {
+            LiveVoiceLine(id: lineID, role: .assistant, text: "reply \(number)", isFinal: true)
+        }
+        let syncStart = ContinuousClock.now
+        runtime.syncRealtimeLinesToFreeSession(sessionID: id, lines: [line(0)])
+        let synchronous = syncStart.duration(to: .now)
+        let start = ContinuousClock.now
+        for i in 1...10 { runtime.checkpointVoiceLines([line(i)], sessionID: id, dailyLesson: false) }
+        let queued = start.duration(to: .now)
+        runtime.flushVoiceCheckpoint()
+        let total = start.duration(to: .now)
+        let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        print("Voice checkpoint bytes=\(size) synchronous=\(synchronous) enqueue10=\(queued) includingFlush=\(total)")
+        XCTAssertNil(runtime.storageError)
+        let reopened = CoachRuntime(fileURL: url)
+        XCTAssertEqual(reopened.freeSession(id: id)?.turns.last?.text, "reply 10")
+        XCTAssertEqual(reopened.freeSession(id: sessions[249].id)?.turns.first?.text, sessions[249].turns.first?.text)
+        runtime.checkpointVoiceLines([line(11)], sessionID: id, dailyLesson: false)
+        runtime.syncRealtimeLinesToFreeSession(sessionID: id, lines: [line(12)], ending: true)
+        runtime.reload()
+        XCTAssertEqual(runtime.freeSession(id: id)?.turns.last?.text, "reply 12")
+    }
+
+    func testVoiceCheckpointPreservesOtherSessionsAcrossReloadAndUnrelatedEdits() throws {
+        let path = try TestStoreDirectory.make().appendingPathComponent("history.json")
+        let runtime = CoachRuntime(fileURL: path)
+        let stamp = Date(timeIntervalSince1970: 1_800_000_000)
+        let sessions = (0..<100).map { i in
+            CoachPracticeSession(profile: PracticeProfile(), turns: [
+                EnglishRoleplayTurn(speaker: .learner, text: String(repeating: "x", count: 2048) + String(i), createdAt: stamp)
+            ], createdAt: stamp, updatedAt: stamp)
+        }
+        try runtime.mergeImported(.init(freePracticeSessions: sessions))
+        let id = sessions[0].id
+        let line = LiveVoiceLine(role: .assistant, text: "first reply", startedAt: stamp.addingTimeInterval(1), isFinal: true)
+        runtime.syncRealtimeLinesToFreeSession(sessionID: id, lines: [line], now: stamp.addingTimeInterval(0.1))
+        let reopened = CoachRuntime(fileURL: path)
+        XCTAssertEqual(reopened.freeSession(id: id)?.turns.last?.id, line.id)
+        XCTAssertEqual(reopened.freeSession(id: sessions[99].id)?.turns, sessions[99].turns)
+
+        // An edit outside the voice checkpoint must invalidate its saved array baseline.
+        let other = try XCTUnwrap(runtime.freeSessions.freePracticeSessions.firstIndex { $0.id == sessions[99].id })
+        runtime.freeSessions.freePracticeSessions[other].tutorSummary = "other change"
+        let amended = LiveVoiceLine(id: line.id, role: .assistant, text: "revised reply", isFinal: true)
+        runtime.syncRealtimeLinesToFreeSession(sessionID: id, lines: [amended], now: stamp.addingTimeInterval(0.2))
+        reopened.reload()
+        XCTAssertEqual(reopened.freeSession(id: id)?.turns.first { $0.id == line.id }?.text, "revised reply")
+        XCTAssertEqual(reopened.freeSession(id: sessions[99].id)?.tutorSummary, "other change")
+    }
+
     func testPendingTutorRepliesSurviveExitAndRetryExactlyOnce() throws {
         let url = try TestStoreDirectory.make().appendingPathComponent("practice.json")
         let original = CoachRuntime(fileURL: url)

@@ -3,11 +3,11 @@ import XCTest
 @MainActor
 final class ReadingAndBallotFlowTests: XCTestCase {
     private func launch(personas: Bool = false, sourceLayout: Bool = false, showHistory: Bool = true,
-                        extraArguments: [String] = []) -> XCUIApplication {
+                        padOrientation: UIDeviceOrientation = .landscapeLeft, extraArguments: [String] = []) -> XCUIApplication {
         continueAfterFailure = false
         let original = XCUIDevice.shared.orientation
         if UIDevice.current.userInterfaceIdiom == .pad {
-            XCUIDevice.shared.orientation = .landscapeLeft
+            XCUIDevice.shared.orientation = padOrientation
             addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = original }
         }
         let app = XCUIApplication()
@@ -29,7 +29,7 @@ final class ReadingAndBallotFlowTests: XCTestCase {
     }
 
     func testOpenSavedWritingWorkspaceAndCancelSetup() {
-        let app = launch(extraArguments: ["-iosbox.pad.workspaceExpanded", "NO"])
+        let app = launch()
         let draft = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "草稿", "走访笔记整理成三个要点")).firstMatch
         XCTAssertTrue(draft.waitForExistence(timeout: 8), app.debugDescription)
         capture("Draft shown in chat history")
@@ -60,21 +60,19 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         XCTAssertEqual(input.value as? String, "帮我把这份走访笔记整理成三个要点。")
     }
 
-    func testPadSidebarRemembersWorkspaceDisclosureAndOffersBatchManagement() throws {
+    func testPadSidebarKeepsWorkspaceTabsVisibleAndOffersBatchManagement() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
         let app = launch()
-        let workspace = app.buttons["pad.space.chat"]
-        let disclosure = app.descendants(matching: .any).matching(identifier: "pad.space.disclosure").firstMatch
-        let initiallyExpanded = workspace.isHittable
-        disclosure.tap()
-        if initiallyExpanded { XCTAssertTrue(workspace.waitForNonExistence(timeout: 5)) }
-        else { XCTAssertTrue(workspace.waitForExistence(timeout: 5)) }
+        func checkTabs() {
+            for id in ["pad.space.chat", "pad.space.bookshelf", "资料库"] {
+                XCTAssertTrue(app.buttons[id].wait(for: \.isHittable, toEqual: true, timeout: 5), id)
+            }
+        }
+        checkTabs()
         app.terminate()
         app.launch()
         app.openWorkspaceDrawerIfNeeded()
-        XCTAssertTrue(disclosure.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertEqual(workspace.isHittable, !initiallyExpanded)
-        disclosure.tap()
+        checkTabs()
         app.buttons["pad.history.menu"].tap()
         let batch = app.descendants(matching: .any).matching(identifier: "pad.history.batch").firstMatch
         XCTAssertTrue(batch.waitForExistence(timeout: 5), app.debugDescription)
@@ -101,7 +99,7 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         XCTAssertFalse(thinking.exists)
         app.buttons["收起工具面板"].tap()
         model.tap()
-        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "sample-b")).firstMatch.tap()
+        app.buttons["modelPicker.select.sample-b"].firstMatch.tap()
         XCTAssertTrue(model.label.contains("sample-b"), model.label)
         let input = app.descendants(matching: .any).matching(identifier: "chatComposer.input").firstMatch
         XCTAssertEqual(input.value as? String, "帮我把这份走访笔记整理成三个要点。")
@@ -109,7 +107,7 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         XCTAssertTrue(thinking.waitForExistence(timeout: 5))
         app.buttons["收起工具面板"].tap()
         model.tap()
-        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "sample-a")).firstMatch.tap()
+        app.buttons["modelPicker.select.sample-a"].firstMatch.tap()
         XCTAssertTrue(model.label.contains("sample-a"), model.label)
         XCTAssertFalse(app.staticTexts["chatComposer.connectionHint"].exists)
         XCTAssertEqual(input.value as? String, "帮我把这份走访笔记整理成三个要点。")
@@ -135,8 +133,20 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         XCTAssertTrue(price.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "USD 输入", "输出")).firstMatch.exists)
         XCTAssertTrue(app.staticTexts["识图（本地标记）"].exists)
-        XCTAssertTrue(app.staticTexts["思考"].exists)
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "模型能力可能根据名称推测")).firstMatch.exists)
+        XCTAssertTrue(app.staticTexts["思考（本地标记）"].exists)
+        XCTAssertFalse(app.staticTexts["显示已保存的模型。"].exists)
+        let explanation = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "模型能力可能根据名称推测")).firstMatch
+        XCTAssertFalse(explanation.exists)
+        let info = app.buttons["modelPicker.info.sample-a"].firstMatch
+        XCTAssertTrue(info.waitForExistence(timeout: 5), app.debugDescription)
+        info.tap()
+        let inspector = app.navigationBars["模型详情与测速"]
+        XCTAssertTrue(inspector.waitForExistence(timeout: 5), app.debugDescription)
+        inspector.buttons["完成"].tap()
+        let help = app.buttons["modelPicker.pricingHelp"]
+        XCTAssertTrue(help.waitForExistence(timeout: 5), app.debugDescription)
+        help.tap()
+        XCTAssertTrue(explanation.waitForExistence(timeout: 5), app.debugDescription)
         capture("Model details in picker")
         picker.buttons["关闭"].tap()
         XCTAssertEqual(input.value as? String, "帮我把这份走访笔记整理成三个要点。")
@@ -157,11 +167,12 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         input.tap()
         input.typeText("x" + XCUIKeyboardKey.delete.rawValue)
         XCTAssertEqual(input.value as? String, expected)
-        tapAfterKeyboardLayout(control, beside: input, in: app)
+        tapAfterKeyboardLayout(control, beside: input, in: app, writingDraft: true)
         return input
     }
 
-    private func tapAfterKeyboardLayout(_ control: XCUIElement, beside input: XCUIElement, in app: XCUIApplication) {
+    private func tapAfterKeyboardLayout(_ control: XCUIElement, beside input: XCUIElement, in app: XCUIApplication,
+                                        writingDraft: Bool = false) {
         var previousLayout: [CGRect]?
         let settled = NSPredicate { _, _ in
             guard input.isHittable, control.exists, control.isHittable else {
@@ -182,6 +193,13 @@ final class ReadingAndBallotFlowTests: XCTestCase {
             return layout == previousLayout
         }
         wait(for: [XCTNSPredicateExpectation(predicate: settled, object: nil)], timeout: 12)
+        if writingDraft && UIDevice.current.userInterfaceIdiom == .pad {
+            let keyboard = app.keyboards.firstMatch
+            if keyboard.exists {
+                XCTAssertLessThanOrEqual(control.frame.maxY, keyboard.frame.minY)
+            }
+            capture("Draft model above keyboard")
+        }
         // Use the observed position. XCUIElement.tap() can scroll a toolbar or composer
         // control after the keyboard moves and compute an offscreen hit point.
         let button = control.frame
@@ -204,10 +222,15 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         app.buttons["关闭搜索"].tap()
         XCTAssertEqual(web.label, "联网")
 
+        // The iPad popover covers the microphone even though it remains in the hierarchy.
+        let close = app.buttons["收起工具面板"]
+        XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        close.tap()
+        XCTAssertTrue(web.waitForNonExistence(timeout: 5))
         let voice = app.buttons["chatComposer.voice"]
-        XCTAssertTrue(voice.exists)
+        XCTAssertTrue(voice.wait(for: \.isHittable, toEqual: true, timeout: 5))
         voice.tap()
-        XCTAssertTrue(app.buttons["语音输入"].exists)
+        XCTAssertTrue(app.buttons["语音输入"].waitForExistence(timeout: 5))
         app.buttons["chatComposer.liveCall"].tap()
         let call = app.navigationBars["实时通话"]
         XCTAssertTrue(call.waitForExistence(timeout: 8), app.debugDescription)
@@ -327,11 +350,17 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         input.tap()
         input.typeText("draft")
         tapAfterKeyboardLayout(model, beside: input, in: app)
-        let other = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "sample-b")).firstMatch
+        let other = app.buttons["modelPicker.select.sample-b"].firstMatch
         XCTAssertTrue(other.waitForExistence(timeout: 8), app.debugDescription)
+        let star = app.buttons["modelPicker.favorite.sample-b"].firstMatch
+        let initialStarLabel = star.label
         other.tap()
         XCTAssertTrue(model.label.contains("sample-b"), model.label)
         XCTAssertEqual(input.value as? String, "draft")
+        tapAfterKeyboardLayout(model, beside: input, in: app)
+        XCTAssertTrue(star.waitForExistence(timeout: 5))
+        XCTAssertEqual(star.label, initialStarLabel)
+        app.navigationBars["切换对话模型"].buttons["关闭"].tap()
 
         sources.tap()
         let skip = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "本次不使用知识库")).firstMatch
@@ -387,13 +416,363 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         latest.tap()
         wait(for: [XCTNSPredicateExpectation(predicate: visible, object: nil)], timeout: 8)
         XCTAssertFalse(latest.exists)
+        if isPad { capture("Reading split after returning to turn 500") }
+    }
+
+    func testRenderedFormulasKeepCopyControlsWhileScrolling() throws {
+        let pad = UIDevice.current.userInterfaceIdiom == .pad
+        var arguments = ["-ui-test-formula-appearance"]
+        if !pad { arguments.append("-ui-test-dark-appearance") }
+        let app = launch(personas: true, extraArguments: arguments)
+        openReadingConversation(in: app)
+        let timeline = app.scrollViews["chat.timeline"]
+        let images = timeline.descendants(matching: .any).matching(identifier: "markdown.formula.rendered")
+        let long = images.element(boundBy: 1)
+        XCTAssertTrue(long.waitForExistence(timeout: 10))
+        let copy = timeline.buttons.matching(identifier: "复制公式")
+        XCTAssertEqual(copy.count, 2)
+        let button = copy.element(boundBy: 1)
+        let original = button.frame
+        XCTAssertTrue(button.isHittable)
+        // AX can return 43.99999999999994 pt for a 132-pixel target at 3x.
+        // Check both edges in display pixels, retaining the full 44 pt requirement.
+        let screen = try XCTUnwrap(XCUIScreen.main.screenshot().image.cgImage)
+        let scale = (CGFloat(max(screen.width, screen.height)) / max(app.frame.width, app.frame.height)).rounded()
+        XCTAssertGreaterThanOrEqual(scale, 1)
+        XCTAssertGreaterThanOrEqual((original.maxX * scale).rounded() - (original.minX * scale).rounded(), 44 * scale)
+        XCTAssertGreaterThanOrEqual((original.maxY * scale).rounded() - (original.minY * scale).rounded(), 44 * scale)
+        let scroller = try XCTUnwrap(timeline.scrollViews.allElementsBoundByIndex.first {
+            $0.frame.minY <= original.midY && $0.frame.maxY >= original.midY
+        })
+        XCTAssertLessThanOrEqual(scroller.frame.maxX, original.minX + 1)
+        capture("Formula start")
+        let start = long.frame
+        scroller.swipeLeft()
+        XCTAssertLessThan(long.frame.minX, start.minX - 20)
+        XCTAssertEqual(button.frame.minX, original.minX, accuracy: 1)
+        XCTAssertTrue(button.isHittable)
+        capture("Formula end")
+    }
+
+    func testCodeBlockControlsInLightAndDark() {
+        for dark in [false, true] {
+            var arguments = ["-ui-test-code-appearance"]
+            if dark { arguments.append("-ui-test-dark-appearance") }
+            let app = launch(personas: true, extraArguments: arguments)
+            openReadingConversation(in: app)
+            let timeline = app.scrollViews["chat.timeline"]
+            let toggle = timeline.buttons["显示行号"]
+            let copy = timeline.buttons["复制代码"]
+            XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+            XCTAssertFalse(toggle.isSelected)
+            toggle.tap()
+            let numbers = output((1...10).map(String.init).joined(separator: "\n"), in: timeline)
+            XCTAssertTrue(numbers.waitForExistence(timeout: 5))
+            XCTAssertTrue(toggle.isSelected)
+            XCTAssertTrue(copy.isHittable)
+            XCTAssertGreaterThanOrEqual(copy.frame.height, 44)
+            XCTAssertLessThanOrEqual(toggle.frame.maxX, copy.frame.minX)
+            capture(dark ? "Code dark" : "Code light")
+            toggle.tap()
+            XCTAssertTrue(numbers.waitForNonExistence(timeout: 5))
+            app.terminate()
+        }
+    }
+
+    func testPadMixedTimelineOpensAtLatestInPortrait() throws {
+        try verifyMixedPortraitOpening(from: .portrait)
+    }
+
+    func testPadMixedTimelineOpensAfterRotatingToPortrait() throws {
+        try verifyMixedPortraitOpening(from: .landscapeLeft)
+    }
+
+    private func verifyMixedPortraitOpening(from orientation: UIDeviceOrientation) throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        let app = launch(personas: true, padOrientation: orientation, extraArguments: [
+            "-ui-test-long-timeline", "-ui-test-large-timeline", "-ui-test-mixed-markdown"
+        ])
+        if orientation.isLandscape {
+            XCTAssertGreaterThan(app.frame.width, app.frame.height)
+            XCUIDevice.shared.orientation = .portrait
+            // The mini collapses its sidebar when the portrait column becomes too narrow.
+            app.openWorkspaceDrawerIfNeeded()
+        }
+        XCTAssertGreaterThan(app.frame.height, app.frame.width)
+        openReadingConversation(in: app)
+        let timeline = app.scrollViews["chat.timeline"]
+        XCTAssertTrue(timeline.waitForExistence(timeout: 8))
+        let last = output("第500轮回复", in: timeline)
+        let visible = NSPredicate { _, _ in
+            last.exists && !last.frame.isEmpty && timeline.frame.contains(last.frame)
+        }
+        wait(for: [XCTNSPredicateExpectation(predicate: visible, object: nil)], timeout: 8)
+        capture(orientation.isLandscape ? "Rotated mixed reply" : "Portrait mixed reply")
+        assertTimeline(timeline, endsAbove: app.buttons["composer.suggestReply"])
+    }
+
+    private func assertTimeline(_ timeline: XCUIElement, endsAbove control: XCUIElement,
+                                file: StaticString = #filePath, line: UInt = #line) {
+        // The last message may clear the composer even while history scrolls behind it.
+        XCTAssertTrue(control.waitForExistence(timeout: 5), file: file, line: line)
+        let separated = NSPredicate { _, _ in
+            let viewport = timeline.frame
+            let footer = control.frame
+            return !viewport.isEmpty && !footer.isEmpty && viewport.maxY <= footer.minY + 1
+        }
+        let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: separated, object: nil)], timeout: 4)
+        XCTAssertEqual(result, .completed, "Timeline \(timeline.frame) overlaps composer control \(control.frame)",
+                       file: file, line: line)
+    }
+
+    func testPadSuggestionsResizeTimelineWithoutCoveringLatestReply() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        let app = openLongTimeline(extra: ["-ui-test-large-timeline", "-ui-test-mixed-markdown"])
+        let timeline = app.scrollViews["chat.timeline"]
+        let last = output("第500轮回复", in: timeline)
+        let toggle = app.buttons["composer.suggestReply"]
+        let second = app.buttons["composer.replySuggestion.1"]
+        XCTAssertTrue(last.waitForExistence(timeout: 8))
+        assertTimeline(timeline, endsAbove: toggle)
+        let originalHeight = timeline.frame.height
+
+        toggle.tap()
+        XCTAssertTrue(second.waitForExistence(timeout: 12))
+        assertTimeline(timeline, endsAbove: toggle)
+        XCTAssertTrue(second.isHittable)
+        XCTAssertLessThan(timeline.frame.height, originalHeight)
+        XCTAssertTrue(timeline.frame.contains(last.frame) && !last.frame.isEmpty)
+        let actionsVisible = NSPredicate { _, _ in
+            let viewport = timeline.frame
+            let reply = last.frame
+            return timeline.buttons.matching(identifier: "reply.followUp").allElementsBoundByIndex.contains {
+                let frame = $0.frame
+                return frame.minY >= reply.maxY && viewport.contains(frame) && $0.isHittable
+            }
+        }
+        wait(for: [XCTNSPredicateExpectation(predicate: actionsVisible, object: nil)], timeout: 5)
+        capture("Expanded suggestions")
+
+        toggle.tap()
+        XCTAssertTrue(second.waitForNonExistence(timeout: 5))
+        assertTimeline(timeline, endsAbove: toggle)
+        XCTAssertEqual(timeline.frame.height, originalHeight, accuracy: 1)
+        XCTAssertTrue(timeline.frame.contains(last.frame) && !last.frame.isEmpty)
+
+        timeline.swipeDown(velocity: .fast)
+        let latest = app.buttons["chat.latest"]
+        XCTAssertTrue(latest.waitForExistence(timeout: 5))
+        toggle.tap()
+        XCTAssertTrue(second.waitForExistence(timeout: 12))
+        assertTimeline(timeline, endsAbove: toggle)
+        XCTAssertTrue(latest.isHittable)
+        XCTAssertFalse(last.exists && timeline.frame.contains(last.frame))
+    }
+
+    func testPadMixedTimelineReturnsToSamePositionWithReverseDrags() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        let app = openLongTimeline(extra: ["-ui-test-large-timeline", "-ui-test-mixed-markdown"])
+        let timeline = app.scrollViews["chat.timeline"]
+        let last = output("第500轮回复", in: timeline)
+        let latest = app.buttons["chat.latest"]
+        let atEnd = NSPredicate { _, _ in
+            last.exists && !last.frame.isEmpty && timeline.frame.contains(last.frame) && !latest.exists
+        }
+        wait(for: [XCTNSPredicateExpectation(predicate: atEnd, object: nil)], timeout: 8)
+        let initialGap = timeline.frame.maxY - last.frame.maxY
+        let upper = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.2))
+        let lower = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.8))
+        for count in 1...3 {
+            for _ in 0..<count {
+                upper.press(forDuration: 0.1, thenDragTo: lower, withVelocity: .fast, thenHoldForDuration: 0.3)
+            }
+            XCTAssertTrue(latest.waitForExistence(timeout: 4))
+            XCTAssertFalse(last.exists && timeline.frame.intersects(last.frame))
+            // Reverse the gestures without tapping the button, which would recreate the scroll view.
+            for _ in 0...count {
+                lower.press(forDuration: 0.1, thenDragTo: upper, withVelocity: .fast, thenHoldForDuration: 0.3)
+            }
+            wait(for: [XCTNSPredicateExpectation(predicate: atEnd, object: nil)], timeout: 8)
+            XCTAssertEqual(timeline.frame.maxY - last.frame.maxY, initialGap, accuracy: 2)
+        }
+    }
+
+    func testPadMixedHistorySurvivesBackgroundAndReturnsToLatest() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        let app = openLongTimeline(extra: ["-ui-test-large-timeline", "-ui-test-mixed-markdown"])
+        let timeline = app.scrollViews["chat.timeline"]
+        let last = output("第500轮回复", in: timeline)
+        let latest = app.buttons["chat.latest"]
+        func expectTail() {
+            let visible = NSPredicate { _, _ in
+                last.exists && !last.frame.isEmpty && timeline.frame.contains(last.frame) && !latest.exists
+            }
+            wait(for: [XCTNSPredicateExpectation(predicate: visible, object: nil)], timeout: 8)
+        }
+        func roundTrip() {
+            XCUIDevice.shared.press(.home)
+            XCTAssertTrue(app.wait(for: .runningBackground, timeout: 8))
+            app.activate()
+            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 8))
+        }
+        expectTail()
+        let prompt = output("第499次现场记录", in: timeline)
+        for _ in 0..<12 {
+            if prompt.exists && prompt.isHittable && timeline.frame.contains(prompt.frame) { break }
+            let start = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+            let end = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
+            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0.3)
+        }
+        expectVisible(prompt)
+        expectVisible(latest)
+        capture("History before background")
+        roundTrip()
+        expectVisible(prompt)
+        expectVisible(latest)
+        capture("History after foreground")
+        latest.tap()
+        expectTail()
+        roundTrip()
+        expectTail()
+    }
+
+    func testPadMixedMarkdownKeepsControlsAndPageBoundaryDuringFastScrolling() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        let app = openLongTimeline(extra: ["-ui-test-large-timeline", "-ui-test-mixed-markdown"])
+        let timeline = app.scrollViews["chat.timeline"]
+        let last = output("第500轮回复", in: timeline)
+        let latest = app.buttons["chat.latest"]
+        func expectLastReply() {
+            let visible = NSPredicate { _, _ in
+                last.exists && !last.frame.isEmpty && timeline.frame.contains(last.frame) && !latest.exists
+            }
+            wait(for: [XCTNSPredicateExpectation(predicate: visible, object: nil)], timeout: 8)
+        }
+        @discardableResult
+        func reveal(_ matches: XCUIElementQuery) throws -> XCUIElement {
+            for _ in 0..<10 {
+                let frame = timeline.frame
+                if let visible = matches.allElementsBoundByIndex.first(where: {
+                    frame.contains($0.frame) && $0.isHittable
+                }) { return visible }
+                let start = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.27))
+                let end = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.64))
+                start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0.3)
+            }
+            return try XCTUnwrap(matches.allElementsBoundByIndex.first { $0.isHittable })
+        }
+
+        expectLastReply()
+        let expand = try reveal(timeline.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "展开全部代码")))
+        let collapse = timeline.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "收起代码")).firstMatch
+        XCTAssertTrue(expand.label.contains("36"))
+        expand.tap()
+        XCTAssertTrue(collapse.waitForExistence(timeout: 6))
+        if !collapse.isHittable { timeline.swipeUp(velocity: .slow) }
+        collapse.tap()
+        XCTAssertTrue(expand.waitForExistence(timeout: 6))
+        let toggle = try reveal(timeline.buttons.matching(identifier: "显示行号"))
+        let numbers = output((1...20).map(String.init).joined(separator: "\n"), in: timeline)
+        XCTAssertFalse(toggle.isSelected)
+        toggle.tap()
+        XCTAssertTrue(numbers.waitForExistence(timeout: 5))
+        XCTAssertTrue(toggle.isSelected)
+        XCTAssertTrue(output("505.5", in: timeline).waitForExistence(timeout: 5))
+        XCTAssertTrue(output("第499站", in: timeline).exists)
+        capture("Mixed code and formula")
+        assertTimeline(timeline, endsAbove: app.buttons["composer.suggestReply"])
+        toggle.tap()
+        XCTAssertTrue(numbers.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(toggle.isSelected)
+        let copyButtons = timeline.buttons.matching(identifier: "复制表格")
+        // Each fourth reply has the same copy button. Centre the actual station row so
+        // a fast drag on the mini cannot silently measure turn 495 instead of 499.
+        let station = output("第499站", in: timeline)
+        let viewport = timeline.frame
+        for _ in 0..<10 {
+            let offset = viewport.midY - station.frame.midY
+            if abs(offset) < viewport.height * 0.18 { break }
+            let start = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: offset > 0 ? 0.22 : 0.78))
+            let limit = viewport.height * 0.52
+            let end = start.withOffset(CGVector(dx: 0, dy: min(limit, max(-limit, offset))))
+            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        capture("Mixed table")
+        assertTimeline(timeline, endsAbove: app.buttons["composer.suggestReply"])
+        XCTAssertTrue(station.exists)
+        XCTAssertTrue(!station.frame.isEmpty && viewport.contains(station.frame))
+        // The last column is right aligned. It should reach the same edge as the copy control.
+        let headers = timeline.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "距离"))
+        let copy = try XCTUnwrap(copyButtons.allElementsBoundByIndex.first {
+            !$0.frame.isEmpty && viewport.contains($0.frame) && $0.isHittable
+        })
+        let copyFrame = copy.frame
+        let headerFrames = headers.allElementsBoundByIndex.map(\.frame)
+        // iOS expands the accessibility frame of a header beyond the visible text.
+        // Its center stays in the header row even when the top edge reaches into the toolbar.
+        let distance = try XCTUnwrap(headerFrames.first {
+            !$0.isEmpty && viewport.contains($0) && abs($0.midY - copyFrame.maxY - 16.5) < 3
+        }, "Last column candidates \(headerFrames), copy control \(copyFrame)")
+        XCTAssertEqual(distance.maxX, copyFrame.maxX, accuracy: 14)
+        print("Table last header \(distance), copy control \(copyFrame)")
+        let suggest = app.buttons["composer.suggestReply"]
+        XCTAssertTrue(latest.isHittable)
+        XCTAssertGreaterThanOrEqual(latest.frame.minY, viewport.maxY - 1)
+        XCTAssertEqual(latest.frame.midY, suggest.frame.midY, accuracy: 2)
+        XCTAssertGreaterThanOrEqual(latest.frame.minX, suggest.frame.maxX)
+
+        let earlier = timeline.buttons["chat.earlierPage"]
+        for _ in 0..<28 {
+            if earlier.exists && earlier.isHittable { break }
+            timeline.swipeDown(velocity: .fast)
+        }
+        expectVisible(earlier)
+        earlier.tap()
+        expectVisible(output("第471次现场记录", in: timeline))
+        expectVisible(latest)
+        latest.tap()
+        expectLastReply()
+    }
+
+    func testPadHistoryFollowUpQuotesTheVisibleReplyAfterScrolling() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        let app = openLongTimeline(extra: ["-ui-test-large-timeline"])
+        let timeline = app.scrollViews["chat.timeline"]
+        let last = output("第500轮回复", in: timeline)
+        XCTAssertTrue(last.waitForExistence(timeout: 8))
+        XCTAssertTrue(timeline.frame.contains(last.frame) && !last.frame.isEmpty)
+        let earlier = timeline.buttons["chat.earlierPage"]
+        for _ in 0..<16 {
+            if earlier.exists && earlier.isHittable { break }
+            timeline.swipeDown(velocity: .fast)
+        }
+        expectVisible(earlier)
+        // The first reply in the expanded 60-message window is turn 471. The
+        // paragraph has a readable frame but does not itself need an activation point.
+        let text = "第471轮回复：已记录溪水与石阶的变化。"
+        let paragraph = output(text, in: timeline)
+        XCTAssertTrue(paragraph.waitForExistence(timeout: 6))
+        let viewport = timeline.frame
+        let frame = paragraph.frame
+        XCTAssertTrue(viewport.contains(frame) && !frame.isEmpty, paragraph.description)
+        let buttons = timeline.buttons.matching(identifier: "reply.followUp").allElementsBoundByIndex
+        let followUp = try XCTUnwrap(buttons.first {
+            let bounds = $0.frame
+            return viewport.contains(bounds) && bounds.minY >= frame.maxY &&
+                bounds.minY - frame.maxY < 48 && $0.isHittable
+        })
+        followUp.tap()
+        let quote = app.staticTexts["chatComposer.quote"]
+        XCTAssertTrue(quote.waitForExistence(timeout: 6))
+        XCTAssertTrue(quote.label.contains(text), quote.label)
+        assertTimeline(timeline, endsAbove: quote)
     }
 
     func testOpeningPageFillsTallViewportWithEarlierCompactRows() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
         let app = openLongTimeline(extra: ["-ui-test-compact-timeline"])
         let timeline = app.scrollViews["chat.timeline"]
-        // The seventh row from the end only appears after extending the six-row opening page.
+        // The compact rows should fill the viewport while keeping the latest one visible.
         let earlier = timeline.staticTexts["短记录 74"]
         let last = timeline.staticTexts["短记录 80"]
         for row in [earlier, last] {
@@ -564,6 +943,7 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         app.buttons["完成"].firstMatch.tap()
         input.tap()
         input.typeText("7194")
+        checkDraft()
         awaitPose(.regular, "reopened with keyboard")
         checkDraft()
         XCTAssertTrue(chapter.label.contains("溪边的旧路"))
@@ -596,7 +976,8 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         let chat = buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "山路手记")).firstMatch
         if hasList {
             XCTAssertTrue(list.waitForExistence(timeout: 8))
-            for _ in 0..<4 where !chat.isHittable {
+            for _ in 0..<4 {
+                if chat.isHittable { break }
                 list.swipeUp()
             }
         }
@@ -611,17 +992,16 @@ final class ReadingAndBallotFlowTests: XCTestCase {
     }
 
     private func expectVisible(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
-        if UIDevice.current.userInterfaceIdiom == .phone {
-            XCTAssertTrue(element.wait(for: \.isHittable, toEqual: true, timeout: 6), element.description, file: file, line: line)
-            return
-        }
-        let visible = NSPredicate { candidate, _ in
-            guard let element = candidate as? XCUIElement, element.exists else { return false }
+        // Each accessibility query can require another snapshot of the whole split view.
+        // Wait on a single property, then check the settled frame outside the polling loop.
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        XCTAssertTrue(element.wait(for: \.isHittable, toEqual: true, timeout: isPad ? 8 : 6),
+                      element.description, file: file, line: line)
+        if isPad {
             let frame = element.frame
-            return !frame.isEmpty && frame.minX.isFinite && frame.minY.isFinite && element.isHittable
+            XCTAssertTrue(!frame.isEmpty && frame.minX.isFinite && frame.minY.isFinite,
+                          "Invalid element frame: \\(frame)", file: file, line: line)
         }
-        let wait = XCTNSPredicateExpectation(predicate: visible, object: element)
-        XCTAssertEqual(XCTWaiter.wait(for: [wait], timeout: 8), .completed, element.description, file: file, line: line)
     }
 
     private func scrollToHistory(in timeline: XCUIElement, awayFrom last: XCUIElement) {
@@ -692,11 +1072,11 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         XCTAssertTrue(quote.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(quote.label.contains("山路手记 · 溪边的旧路"), quote.label)
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
-        let input = app.descendants(matching: .any).matching(identifier: "chatComposer.input").firstMatch
+        let input = app.textFields["chatComposer.input"]
         input.typeText("draft")
         let model = app.buttons["chatComposer.model"]
-        model.tap()
-        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "sample-b")).firstMatch.tap()
+        tapAfterKeyboardLayout(model, beside: input, in: app)
+        app.buttons["modelPicker.select.sample-b"].firstMatch.tap()
         XCTAssertTrue(model.label.contains("sample-b"), model.label)
         XCTAssertEqual(input.value as? String, "draft")
         XCTAssertTrue(quote.exists)
@@ -738,6 +1118,26 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         capture("Follow up on selected words")
     }
 
+    func testReplyMenuReflectsBookmarkChangesWhenReopened() {
+        let app = launch()
+        let chat = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "山路手记")).firstMatch
+        XCTAssertTrue(chat.waitForExistence(timeout: 8))
+        chat.tap()
+        let more = app.buttons["reply.more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 6))
+        XCTAssertEqual(more.label, "更多消息操作")
+        for title in ["收藏消息", "取消收藏"] {
+            more.tap()
+            let bookmark = app.buttons[title]
+            XCTAssertTrue(bookmark.waitForExistence(timeout: 5))
+            if title == "取消收藏" { capture("Reply actions after bookmarking") }
+            bookmark.tap()
+            XCTAssertTrue(bookmark.waitForNonExistence(timeout: 5))
+        }
+        more.tap()
+        XCTAssertTrue(app.buttons["收藏消息"].waitForExistence(timeout: 5))
+    }
+
     func testReplyDetailsAndPDFLiveInMoreMenu() throws {
         let app = try openPhoneReply()
         let more = app.buttons["reply.more"]
@@ -752,6 +1152,8 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         XCTAssertTrue(model.waitForExistence(timeout: 5), app.debugDescription)
         let close = app.buttons["reply.details.close"]
         if !close.isHittable { app.swipeUp() }
+        XCTAssertGreaterThanOrEqual(close.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(close.frame.height, 44)
         close.tap()
         XCTAssertFalse(model.exists)
         XCTAssertTrue(more.waitForExistence(timeout: 5))
@@ -779,17 +1181,22 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         verifySelectedQuote(in: app, from: body)
     }
 
-    func testPhoneComparisonKeepsRegenerateUnderMore() throws {
+    func testPhoneHistoricalComparisonAllowsQuoteAndBookmarkWithoutRegeneration() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
         let app = launch(personas: true)
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "访谈笔记")).firstMatch.tap()
         let more = app.buttons.matching(identifier: "reply.more").firstMatch
         XCTAssertTrue(more.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts.matching(identifier: "chat.comparisonSelected").firstMatch.exists)
+        XCTAssertTrue(app.buttons.matching(identifier: "reply.followUp").firstMatch.isHittable)
+        // The composer can select a model for a new turn, never to rewrite an archived candidate.
+        XCTAssertTrue(app.buttons["chatComposer.model"].isHittable)
         XCTAssertFalse(app.buttons["reply.regenerate"].exists)
         more.tap()
-        let regenerate = app.buttons["重答"]
-        XCTAssertTrue(regenerate.waitForExistence(timeout: 6), app.debugDescription)
-        XCTAssertFalse(app.buttons["chatComposer.model"].exists)
+        XCTAssertTrue(app.buttons["收藏消息"].waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertTrue(app.buttons["回复详情"].exists)
+        XCTAssertFalse(app.buttons["reply.regenerate"].exists)
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "重答")).firstMatch.exists)
     }
 
     func testBookFriendKeepsSeparateProgressAndModelControls() {
@@ -880,7 +1287,11 @@ final class ReadingAndBallotFlowTests: XCTestCase {
     }
 
     func testDirectoryShowsPeopleAndBookFriendsAndKeepsShelfSeparate() {
-        let app = launch(personas: true, sourceLayout: true, extraArguments: ["-iosbox.pref.moduleGroupChatEnabled", "YES", "-iosbox.pref.moduleEnglishCoachEnabled", "YES"])
+        // Other flows finish onboarding. This flow needs a first-time learner on every run.
+        let app = launch(personas: true, sourceLayout: true, extraArguments: [
+            "-ui-test-learning-journal", "-iosbox.pref.moduleGroupChatEnabled", "YES",
+            "-iosbox.pref.moduleEnglishCoachEnabled", "YES"
+        ])
         app.openWorkspaceDrawerIfNeeded()
         app.openWorkspaceLibrary()
         app.selectWorkshopSection("好友")
@@ -994,9 +1405,8 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         let person = app.buttons["林舟"]
         XCTAssertTrue(person.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(app.buttons["与 林舟 私聊"].isHittable)
-        app.buttons["邀请 林舟 进群"].tap()
-        XCTAssertTrue(app.buttons["创建新群"].waitForExistence(timeout: 5), app.debugDescription)
-        app.navigationBars["邀请进群"].buttons["取消"].tap()
+        XCTAssertFalse(app.buttons["邀请 林舟 进群"].exists)
+        XCTAssertFalse(app.buttons["创建新群"].exists)
         app.buttons["与 林舟 私聊"].tap()
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "chatComposer.input").firstMatch.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(app.buttons["chatComposer.model"].label.contains("sample-b"), app.debugDescription)
@@ -1035,13 +1445,27 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         let inspector = app.buttons["chat.inspector"]
         XCTAssertTrue(inspector.waitForExistence(timeout: 8), app.debugDescription)
         inspector.tap()
-        let source = app.buttons["reading.citation.1"]
+        let source = app.collectionViews.buttons.matching(identifier: "reading.citation.1").firstMatch
         for _ in 0..<3 where !source.isHittable { app.swipeUp() }
         XCTAssertTrue(source.isHittable, app.debugDescription)
         source.tap()
         XCTAssertTrue(app.staticTexts["reading.highlight"].waitForExistence(timeout: 8), app.debugDescription)
         app.buttons["reading.quote"].tap()
         XCTAssertTrue(app.staticTexts["chatComposer.quote"].label.contains("路边的草倒向同一侧"))
+    }
+
+    func testCodeOnlyCitationKeepsOpenableSavedSource() {
+        let app = launch(extraArguments: ["-ui-test-code-only-citation"])
+        let chat = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "山路手记")).firstMatch
+        XCTAssertTrue(chat.waitForExistence(timeout: 8))
+        chat.tap()
+        let citation = app.buttons["reading.citation.1"]
+        XCTAssertTrue(citation.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(citation.label.contains("路边的草倒向同一侧"), citation.label)
+        XCTAssertFalse(app.buttons["找到 1 段相关原文"].exists)
+        XCTAssertFalse(app.links["〔原文 1〕"].exists)
+        citation.tap()
+        XCTAssertTrue(app.staticTexts["reading.highlight"].waitForExistence(timeout: 8), app.debugDescription)
     }
 
     func testCitationOpensOriginalAndQuotesIntoSameChat() {
@@ -1059,10 +1483,19 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         XCTAssertTrue(chat.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(chat.isHittable, app.debugDescription)
         chat.tap()
-        // A passage already linked inline as a footnote is not repeated in a "found N passages" list.
+        // Saved evidence remains available even when an inline link is also present.
         let citation = app.links["〔原文 1〕"]
         XCTAssertTrue(citation.waitForExistence(timeout: 8), app.debugDescription)
-        XCTAssertFalse(app.buttons["找到 1 段相关原文"].exists)
+        XCTAssertTrue(app.buttons["reading.citation.1"].exists)
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            let suggest = app.buttons["composer.suggestReply"]
+            let model = app.buttons["chatComposer.model"].firstMatch
+            XCTAssertTrue(suggest.isHittable && model.isHittable)
+            XCTAssertEqual(suggest.frame.midY, model.frame.midY, accuracy: 2)
+            XCTAssertLessThanOrEqual(model.frame.maxX, suggest.frame.minX + 1)
+            XCTAssertEqual(app.buttons["reading.open"].label, "打开书籍")
+        }
+        capture("Book chat with direct source")
         if UIDevice.current.userInterfaceIdiom == .pad {
             let question = app.staticTexts["作者怎样写出雨后的变化？"]
             let timeline = app.scrollViews["chat.timeline"]
@@ -1091,14 +1524,23 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         let input = app.descendants(matching: .any).matching(identifier: "chatComposer.input").firstMatch
         XCTAssertTrue(input.waitForExistence(timeout: 8))
         let quote = app.staticTexts["chatComposer.quote"]
-        XCTAssertTrue(quote.label.contains("山路手记") && quote.label.contains("溪边的旧路") && quote.label.contains("路边的草倒向同一侧"), quote.label)
+        XCTAssertTrue(quote.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(quote.label.hasPrefix("路边的草倒向同一侧") && quote.label.contains("山路手记") && quote.label.contains("溪边的旧路"), quote.label)
         XCTAssertTrue(input.isHittable)
         XCTAssertGreaterThanOrEqual(input.frame.minY, quote.frame.maxY)
         XCTAssertLessThan(input.frame.minY - quote.frame.maxY, 80, "The quote should stay next to the input instead of filling the conversation.")
         if UIDevice.current.userInterfaceIdiom == .pad {
             app.typeText("Follow up")
             XCTAssertEqual(input.value as? String, "Follow up")
-            app.segmentedControls["reading.layoutMode"].buttons["沉浸阅读"].tap()
+            let segmented = app.segmentedControls["reading.layoutMode"]
+            if segmented.exists {
+                segmented.buttons["沉浸阅读"].tap()
+            } else {
+                let menu = app.buttons["reading.layoutMode"]
+                XCTAssertTrue(menu.waitForExistence(timeout: 5))
+                menu.tap()
+                app.buttons["沉浸阅读"].firstMatch.tap()
+            }
             XCTAssertFalse(input.exists)
             followUp.tap()
             XCTAssertTrue(input.waitForExistence(timeout: 5))
@@ -1106,6 +1548,19 @@ final class ReadingAndBallotFlowTests: XCTestCase {
             XCTAssertEqual(input.value as? String, "Follow up again")
         }
         if UIDevice.current.userInterfaceIdiom == .phone {
+            let question = "草为什么倒向同一侧？"
+            input.typeText(question)
+            XCTAssertEqual(input.value as? String, question)
+            capture("Quote with question")
+            let before = quote.label
+            app.buttons["chatComposer.quote.expand"].tap()
+            let full = app.staticTexts["chatComposer.quote.fullText"]
+            XCTAssertTrue(full.waitForExistence(timeout: 5), app.debugDescription)
+            XCTAssertEqual(full.label, "《山路手记》 · 溪边的旧路\n路边的草倒向同一侧")
+            app.buttons["chatComposer.quote.done"].tap()
+            XCTAssertTrue(full.waitForNonExistence(timeout: 5))
+            XCTAssertEqual(quote.label, before)
+            XCTAssertEqual(input.value as? String, question)
             app.openWorkspaceDrawerIfNeeded()
             XCTAssertTrue(app.navigationBars["历史"].waitForExistence(timeout: 5))
             XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))

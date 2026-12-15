@@ -18,87 +18,73 @@ enum TurnEvidenceLoader {
         approvedIDs: Set<UUID>,
         limits: [UUID: Int],
         context: ModelContext
-    ) async {
-        let usesKnowledge = !slots.contains { $0.message.assistanceMetadata.omittedKnowledge } && !approvedIDs.isEmpty
-        let isSynthesisTurn = slots.allSatisfy { $0.kind == .synthesis || $0.message.isSynthesis }
-        let isContinuationTurn = slots.allSatisfy { $0.kind == .continuation || $0.appendToExisting }
-        guard !isSynthesisTurn && usesKnowledge else { return }
+    ) async throws {
+        guard !approvedIDs.isEmpty, !slots.contains(where: { $0.message.assistanceMetadata.omittedKnowledge }),
+              !slots.allSatisfy({ $0.kind == .synthesis || $0.message.isSynthesis }) else { return }
 
-        if isContinuationTurn {
-            if let saved = slots.compactMap({ $0.message.assistanceMetadata.knowledgeEvidence }).first {
-                var existingKB = saved.forAutomaticPrompt
-                existingKB.passages = existingKB.passages.filter { passage in
-                    guard approvedIDs.contains(passage.volumeID), let index = passage.chapterIndex, index >= 0,
-                          index <= (limits[passage.volumeID] ?? Int.max),
-                          let book = try? BookLibrary.find(passage.volumeID, in: context),
-                          let original = book.chapterText(at: index) else { return false }
-                    return original.contains(passage.excerpt)
+        let continuing = slots.allSatisfy { $0.kind == .continuation || $0.appendToExisting }
+        let target = continuing ? history.dropLast().lastIndex(where: { $0.role == .user })
+            : history.lastIndex(where: { $0.role == .user })
+        let evidence: KnowledgeEvidence
+        if continuing, let saved = slots.compactMap({ $0.message.assistanceMetadata.knowledgeEvidence }).first {
+            var existing = saved.forAutomaticPrompt
+            existing.passages = try existing.passages.filter { passage in
+                guard approvedIDs.contains(passage.volumeID), let index = passage.chapterIndex, index >= 0,
+                      index <= (limits[passage.volumeID] ?? Int.max) else { return false }
+                guard let book = try? BookLibrary.find(passage.volumeID, in: context),
+                      let original = book.chapterText(at: index) else {
+                    throw UnreadableSource(title: passage.documentTitle, reason: BookImportError.unavailable.localizedDescription)
                 }
-                if !existingKB.passages.isEmpty {
-                    let targetIdx = history.dropLast().lastIndex(where: { $0.role == .user })
-                        ?? history.indices.last
-                    if let targetIdx {
-                        let targetMsg = history[targetIdx]
-                        history[targetIdx] = LLMPromptMessage(
-                            role: targetMsg.role,
-                            content: (targetMsg.content.isEmpty ? "" : targetMsg.content + "\n\n") + existingKB.promptText(),
-                            attachments: targetMsg.attachments
-                        )
-                    }
-                }
-            } else if let contMsg = slots.first?.message {
-                let active = ConversationTree.activeMessages(in: conversation)
-                let cutoff = active.firstIndex(where: { $0.id == contMsg.id }).map { Array(active[..<$0]) } ?? active
-                let originalQuestion = PromptAssembler.bookQuestion(in: cutoff)
-                if !originalQuestion.isEmpty,
-                   let kbEv = try? await KnowledgeRuntime.retrieve(
-                       volumeIDs: Array(approvedIDs),
-                       in: context,
-                       query: originalQuestion,
-                       maxPassages: AppPreferences.shared.automaticPassageLimit,
-                       chapterLimits: limits
-                   ),
-                   !kbEv.passages.isEmpty {
-                    for slot in slots where ChatExecutionUtilities.isAlive(slot.message) && slot.message.assistanceMetadata.knowledgeEvidence == nil {
-                        var meta = slot.message.assistanceMetadata
-                        meta.knowledgeEvidence = kbEv
-                        slot.message.assistanceMetadata = meta
-                    }
-                    let targetIdx = history.dropLast().lastIndex(where: { $0.role == .user })
-                        ?? history.indices.last
-                    if let targetIdx {
-                        let targetMsg = history[targetIdx]
-                        history[targetIdx] = LLMPromptMessage(
-                            role: targetMsg.role,
-                            content: (targetMsg.content.isEmpty ? "" : targetMsg.content + "\n\n") + kbEv.promptText(),
-                            attachments: targetMsg.attachments
-                        )
-                    }
-                }
+                return original.contains(passage.excerpt)
             }
+            evidence = existing
         } else {
-            let question = history.last(where: { $0.role == .user })?.content ?? ""
-            if let kbEv = try? await KnowledgeRuntime.retrieve(
-                volumeIDs: Array(approvedIDs),
-                in: context,
-                query: question,
-                maxPassages: AppPreferences.shared.automaticPassageLimit,
-                chapterLimits: limits
-            ) {
-                for slot in slots where ChatExecutionUtilities.isAlive(slot.message) {
-                    var meta = slot.message.assistanceMetadata
-                    meta.knowledgeEvidence = kbEv
-                    slot.message.assistanceMetadata = meta
-                }
-                if !kbEv.passages.isEmpty, let lastIdx = history.indices.last {
-                    let oldLast = history[lastIdx]
-                    history[lastIdx] = LLMPromptMessage(
-                        role: oldLast.role,
-                        content: (oldLast.content.isEmpty ? "" : oldLast.content + "\n\n") + kbEv.promptText(),
-                        attachments: oldLast.attachments
-                    )
-                }
+            let query: String
+            if continuing, let reply = slots.first?.message {
+                let active = ConversationTree.activeMessages(in: conversation)
+                query = PromptAssembler.bookQuestion(in: Array(active.prefix { $0.id != reply.id }))
+            } else {
+                query = target.map { history[$0].content } ?? ""
             }
+            let runtime = KnowledgeRuntime.shared
+            let ids = conversation.assistanceSettings.knowledgeVolumeIDs.filter(approvedIDs.contains)
+            let docs = KnowledgeRuntime.snapshots(for: ids, in: context, skipCachedIn: runtime)
+            guard Set(docs.map(\.id)) == approvedIDs else {
+                throw UnreadableSource(title: String(localized: "知识库"), reason: BookImportError.unavailable.localizedDescription)
+            }
+            do {
+                evidence = try await runtime.retrieveWithCacheRetry(
+                    initialSnapshots: docs, query: query,
+                    maxPassages: AppPreferences.shared.automaticPassageLimit, chapterLimits: limits,
+                    requireAllVolumes: true
+                ) { @MainActor missing in
+                    KnowledgeRuntime.snapshots(for: missing, in: context)
+                }
+            } catch let failure as KnowledgeRuntime.DocumentReadFailure {
+                throw UnreadableSource(title: failure.title, reason: failure.reason)
+            } catch {
+                if ChatExecutionUtilities.isCancellation(error) { throw error }
+                throw UnreadableSource(title: docs.map(\.title).joined(separator: "、"), reason: error.localizedDescription)
+            }
+            try Task.checkCancellation()
+            for slot in slots where ChatExecutionUtilities.isAlive(slot.message) {
+                slot.message.assistanceMetadata.knowledgeEvidence = evidence
+            }
+        }
+        guard !evidence.passages.isEmpty, let index = target ?? history.indices.last else { return }
+        let original = history[index]
+        history[index] = LLMPromptMessage(
+            role: original.role,
+            content: (original.content.isEmpty ? "" : original.content + "\n\n") + evidence.promptText(),
+            attachments: original.attachments
+        )
+    }
+
+    private struct UnreadableSource: LocalizedError {
+        let title: String
+        let reason: String
+        var errorDescription: String? {
+            String(localized: "无法读取资料「\(title)」：\(reason)。请恢复资料后重试，或选择“本次不使用知识库”后重新发送。")
         }
     }
 

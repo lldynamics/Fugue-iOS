@@ -16,10 +16,33 @@ enum ReadingSplitSeparator: Equatable {
     case staticVertical(y: CGFloat)
 }
 
+extension EnvironmentValues {
+    @Entry var readingPanesStacked: Bool? = nil
+}
+
 struct ReadingSplitGeometry: Equatable {
+    static let dividerWidth: CGFloat = 14
+
     let first: CGRect
     let second: CGRect
     let separator: ReadingSplitSeparator
+
+    // Use the measured panes, including arrangements with a physical gap.
+    var stacked: Bool { first.maxY <= second.minY || second.maxY <= first.minY }
+
+    static func bookFraction(width: CGFloat, isPad: Bool, saved: Double?) -> Double {
+        if let saved { return saved }
+        guard isPad else { return 0.56 }
+        // Split smaller windows evenly. Once chat has 540 pt, give extra room
+        // to the book until it reaches the original wide-window proportion.
+        let usable = max(1, width - dividerWidth)
+        return min(0.56, max(0.5, 1 - 540 / usable))
+    }
+
+    static func preferredBookFraction(height: CGFloat) -> Double {
+        // Leave more room for the transcript when the keyboard shortens a stacked workspace.
+        min(0.5, max(0.36, 1 - 340 / max(1, Double(height))))
+    }
 
     static func resolve(
         bounds: CGRect,
@@ -35,7 +58,6 @@ struct ReadingSplitGeometry: Equatable {
             return ReadingSplitGeometry(first: bounds, second: bounds, separator: .none)
         }
 
-        let dividerWidth: CGFloat = 14
         let usable = max(0, bounds.width - dividerWidth)
         let minFallbackPane = min(280, usable / 2)
         let primaryWidth = min(max(minFallbackPane, usable * fraction), max(0, usable - minFallbackPane))
@@ -194,12 +216,13 @@ struct ReadingWorkspaceLayout<Book: View, Chat: View, DividerView: View>: View {
                         .allowsHitTesting(false)
                 }
             }
+            .environment(\.readingPanesStacked, isSplit && hasBounds ? layout.stacked : nil)
             .frame(width: bounds.width, height: bounds.height)
             .background {
                 if #available(iOS 27.1, *), isSplit {
                     ArrangementView {
                         pane(.primary)
-                            .splitArrangementLayoutRatio(idealHorizontal: fraction, idealVertical: 0.5)
+                            .splitArrangementLayoutRatio(idealHorizontal: fraction, idealVertical: ReadingSplitGeometry.preferredBookFraction(height: bounds.height))
                     } secondary: {
                         pane(.secondary)
                     }

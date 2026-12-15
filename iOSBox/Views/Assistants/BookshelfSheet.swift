@@ -9,15 +9,7 @@ struct BookshelfSheet: View {
     @Query(sort: \BookVolume.importedAt, order: .reverse) private var books: [BookVolume]
     @Query private var readingStates: [ShelfReadingState]
 
-    @State private var showBookFriends = false
-    @State private var preselectedBookID: UUID?
-    @State private var pickingBookFile = false
-    @State private var importingBook = false
-    @State private var startingLibraryDiscussion = false
-    @State private var createdLibraryChatID: UUID?
-    @State private var showingReadingNotes = false
-    @State private var bookToRemove: BookVolume?
-    @State private var bookError: String?
+    @State private var shelf = BookshelfPresentation()
     @State private var preferences = AppPreferences.shared
     @State private var ocrQueue = BackgroundPDFOCRQueue.shared
 
@@ -30,19 +22,20 @@ struct BookshelfSheet: View {
                     books: books,
                     readingStates: readingStates,
                     ocrQueue: ocrQueue,
-                    importingBook: importingBook,
+                    importingBook: shelf.importingBook,
                     theme: theme,
-                    onStartLibraryDiscussion: { startingLibraryDiscussion = true },
-                    onPickBookFile: { pickingBookFile = true },
-                    onShowReadingNotes: { showingReadingNotes = true },
+                    onStartLibraryDiscussion: { shelf.startingLibraryDiscussion = true },
+                    onPickBookFile: { shelf.pickingBookFile = true },
+                    onShowReadingNotes: { shelf.showingReadingNotes = true },
                     onStartKnowledgeChat: { book, newDiscussion in
-                        startKnowledgeChat(with: book, newDiscussion: newDiscussion)
+                        shelf.start(book, newDiscussion: newDiscussion, providers: providers, in: modelContext,
+                                    navigation: workspaceNavigation, close: onClose)
                     },
                     onCreateBookFriend: { book in
-                        preselectedBookID = book.id
-                        showBookFriends = true
+                        shelf.preselectedBookID = book.id
+                        shelf.showBookFriends = true
                     },
-                    onRemoveBook: { bookToRemove = $0 }
+                    onRemoveBook: { shelf.bookToRemove = $0 }
                 )
             }
             .scrollContentBackground(.hidden)
@@ -51,64 +44,10 @@ struct BookshelfSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("完成", action: onClose) }
             }
-            .bookshelfSharedModals(
-                showingReadingNotes: $showingReadingNotes,
-                startingLibraryDiscussion: $startingLibraryDiscussion,
-                pickingBookFile: $pickingBookFile,
-                bookToRemove: $bookToRemove,
-                bookError: $bookError,
-                providers: providers,
-                preferences: preferences,
-                modelContext: modelContext,
-                onCreatedChat: { createdLibraryChatID = $0.id },
-                onDismissCreatedChat: routeCreatedLibraryChatIfNeeded,
-                onImportBookURL: importBookToShelf
-            )
-            .sheet(isPresented: $showBookFriends, onDismiss: routeCreatedLibraryChatIfNeeded) {
-                BookFriendSetupSheet(initialBookID: preselectedBookID) { chat in
-                    createdLibraryChatID = chat.id
-                    showBookFriends = false
-                }
-            }
-        }
-    }
-
-    private func openConversationInCurrentWindow(_ id: UUID, openOriginal: Bool = false) {
-        BookshelfReadingMetrics.openConversationInCurrentWindow(id, openOriginal: openOriginal, navigation: workspaceNavigation)
-    }
-
-    private func routeCreatedLibraryChatIfNeeded() {
-        guard let id = createdLibraryChatID else { return }
-        createdLibraryChatID = nil
-        onClose()
-        openConversationInCurrentWindow(id)
-    }
-
-    private func startKnowledgeChat(with book: BookVolume, newDiscussion: Bool = false) {
-        do {
-            let chat = try BookshelfReadingMetrics.startKnowledgeChat(
-                with: book,
-                newDiscussion: newDiscussion,
-                providers: providers,
-                preferences: preferences,
-                in: modelContext
-            )
-            onClose()
-            openConversationInCurrentWindow(chat.id, openOriginal: !newDiscussion)
-        } catch {
-            bookError = error.localizedDescription
-        }
-    }
-
-    private func importBookToShelf(_ url: URL) {
-        importingBook = true
-        Task { @MainActor in
-            defer { importingBook = false }
-            do {
-                preselectedBookID = try await BookImporter.importToShelf(url, in: modelContext).id
-            } catch {
-                bookError = error.localizedDescription
-            }
+            .modifier(BookshelfSharedModalsModifier(shelf: shelf, providers: providers) { chat in
+                onClose()
+                BookshelfReadingMetrics.openConversationInCurrentWindow(chat.id, navigation: workspaceNavigation)
+            })
         }
     }
 }

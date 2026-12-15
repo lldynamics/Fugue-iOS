@@ -16,24 +16,14 @@ enum InlineMarkdownCache {
     static let maximumCachedLength = 16_000
 
     static func attributedString(for raw: String, cacheable: Bool = true) -> AttributedString? {
-        if cacheable && raw.count <= maximumCachedLength {
-            let key = raw as NSString
-            if let hit = cache.object(forKey: key) {
-                return hit.value
-            }
-            guard let parsed = try? AttributedString(
-                markdown: raw,
-                options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-            ) else {
-                return nil
-            }
-            cache.setObject(MarkdownAttributedStringBox(parsed), forKey: key)
-            return parsed
-        }
-        return try? AttributedString(
+        let key: NSString? = cacheable && raw.count <= maximumCachedLength ? raw as NSString : nil
+        if let key, let hit = cache.object(forKey: key) { return hit.value }
+        guard let parsed = try? AttributedString(
             markdown: raw,
             options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        )
+        ) else { return nil }
+        if let key { cache.setObject(MarkdownAttributedStringBox(parsed), forKey: key) }
+        return parsed
     }
 
     static func clear() {

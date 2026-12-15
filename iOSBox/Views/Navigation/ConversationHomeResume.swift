@@ -5,13 +5,22 @@ import SwiftUI
 struct ConversationHomeResume {
     let recentConversation: Conversation?
     let latestDraft: Conversation?
+    private let drafts: [(conversation: Conversation, date: Date)]
+
+    var draftCount: Int { drafts.count }
+    var needsDraftPicker: Bool { draftCount > 1 || (draftCount > 0 && latestDraft == nil) }
+
+    /// Keep the common home refresh linear. Only sort when opening the picker.
+    var orderedDrafts: [Conversation] {
+        drafts.sorted { $0.date > $1.date }.map(\.conversation)
+    }
 
     var recentHasDraft: Bool {
         guard let recentConversation else { return false }
-        return latestDraft?.id == recentConversation.id
+        return drafts.contains { $0.conversation.id == recentConversation.id }
     }
 
-    var standaloneDraft: Conversation? { recentHasDraft ? nil : latestDraft }
+    var standaloneDraft: Conversation? { latestDraft?.id == recentConversation?.id ? nil : latestDraft }
 
     var featuredIDs: Set<UUID> {
         Set([recentConversation?.id, latestDraft?.id].compactMap { $0 })
@@ -20,25 +29,32 @@ struct ConversationHomeResume {
     static func resolve(
         from conversations: [Conversation], excluding studyID: UUID?, draftDates: [UUID: Date]
     ) -> Self {
-        let eligible = conversations.lazy.filter { !$0.isDeleted && $0.id != studyID }
-        let draft = eligible.filter { draftDates[$0.id] != nil }.max {
-            draftDates[$0.id, default: .distantPast] < draftDates[$1.id, default: .distantPast]
+        // Learning is featured separately, but every unfinished answer belongs in All Drafts.
+        let eligible = conversations.lazy.filter { !$0.isDeleted }
+        var drafts: [(conversation: Conversation, date: Date)] = []
+        for chat in eligible {
+            if let date = draftDates[chat.id] { drafts.append((chat, date)) }
         }
-        let recent = eligible.filter { $0.messageCount > 0 }.max { $0.updatedAt < $1.updatedAt }
-        return Self(recentConversation: recent, latestDraft: draft)
+        let draft = drafts.lazy.filter { $0.conversation.id != studyID && $0.conversation.modeRaw != "study" }
+            .max { $0.date < $1.date }
+        let recent = eligible.filter { $0.id != studyID && $0.modeRaw != "study" && $0.messageCount > 0 }
+            .max { $0.updatedAt < $1.updatedAt }
+        return Self(recentConversation: recent, latestDraft: draft?.conversation, drafts: drafts)
     }
 }
 
 /// Shared card look for the home screen's resume / study entries so they read as one group.
 private struct HomeEntryCardModifier: ViewModifier {
+    let emphasized: Bool
+
     func body(content: Content) -> some View {
         content
             .padding(.horizontal, DS.Spacing.md)
-            .padding(.vertical, DS.Spacing.sm)
-            .background(DS.Surface.card, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+            .padding(.vertical, emphasized ? DS.Spacing.sm : 0)
+            .background(emphasized ? DS.Surface.card : .clear, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
-                    .strokeBorder(DS.Surface.hairline, lineWidth: 1)
+                    .strokeBorder(emphasized ? DS.Surface.hairline : .clear, lineWidth: 1)
                     .allowsHitTesting(false)
             )
             .contentShape(Rectangle())
@@ -46,7 +62,9 @@ private struct HomeEntryCardModifier: ViewModifier {
 }
 
 extension View {
-    func homeEntryCard() -> some View { modifier(HomeEntryCardModifier()) }
+    func homeEntryCard(emphasized: Bool = true) -> some View {
+        modifier(HomeEntryCardModifier(emphasized: emphasized))
+    }
 }
 
 struct ConversationHomeResumeButton: View {
@@ -85,7 +103,12 @@ struct ConversationHomeResumeButton: View {
                         Text(verbatim: summary ?? conversation.title).font(.subheadline).lineLimit(2)
                     } else {
                         Text("继续最近对话", tableName: "ConversationHome").font(.headline)
-                        Text(verbatim: conversation.title).font(.subheadline).lineLimit(2)
+                        HStack(spacing: DS.Spacing.xs) {
+                            Text(verbatim: conversation.title).font(.subheadline).lineLimit(2)
+                            if conversation.isGroupMode {
+                                DSBadge(text: "群聊", style: .accent(theme))
+                            }
+                        }
                         if kind.showsDraft {
                             Text("待续草稿").font(.caption).foregroundStyle(DS.Surface.inkSecondary)
                             if let summary {

@@ -212,7 +212,7 @@ struct ConversationBackup: Codable {
 
     // Hash only portable configuration. Activity, organization, device cursors and history
     // have independent merge rules and must never make a settings edit appear newer.
-    func configurationDigest() throws -> UUID {
+    func configurationDigest(legacy: Bool = false) throws -> UUID {
         var config = self
         config.messages = []
         config.title = ""
@@ -223,6 +223,24 @@ struct ConversationBackup: Codable {
         config.updatedAt = .distantPast
         config.assistanceSettings = (assistanceSettings ?? AssistanceSettings()).forPersonaBackup
         config.assistanceSettings?.studyCheckpoint = nil
+        config.assistanceSettings?.stageSummaries = nil
+        if !legacy {
+            // Only include settings that incoming configurations can actually change.
+            // Locally chosen recipients and independent project revisions must not
+            // turn into conflicts when a second device edits the system prompt.
+            config.contextMessageLimit = 0
+            config.isArenaMode = false
+            config.primaryTarget = nil
+            config.arenaTargets = []
+            let source = config.assistanceSettings ?? AssistanceSettings()
+            var portable = AssistanceSettings(enablePromptCaching: source.enablePromptCaching,
+                groupMembers: source.groupMembers, groupSpeakingMode: source.groupSpeakingMode,
+                groupSpeechStyle: source.groupSpeechStyle, groupMaxRelayTurns: source.groupMaxRelayTurns,
+                groupSplitShortBubbles: source.groupSplitShortBubbles)
+            portable.linkedFriendName = source.linkedFriendName
+            portable.fallbackOnExtendedErrors = source.fallbackOnExtendedErrors
+            config.assistanceSettings = portable
+        }
         config.legacyImportID = nil
         config.organizationEdits = nil
         config.messageChanges = nil

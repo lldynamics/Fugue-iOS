@@ -4421,36 +4421,36 @@
         }
       }
     },
-    "暂无近期会话，轻点开启新的推演或速记": {
+    "暂无近期会话，轻点开启新对话或速记": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "No recent chats yet. Tap to start a new session or quick note."
+            "value": "No recent chats yet. Tap to start a new chat or quick note."
           }
         },
         "en-US": {
           "stringUnit": {
             "state": "translated",
-            "value": "No recent chats yet. Tap to start a new session or quick note."
+            "value": "No recent chats yet. Tap to start a new chat or quick note."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "最近のチャットはありません。タップして新しい推論やメモを始めましょう"
+            "value": "最近のチャットはありません。タップして新しいチャットやメモを始めましょう"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "暂无近期会话，轻点开启新的推演或速记"
+            "value": "暂无近期会话，轻点开启新对话或速记"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "暫無近期會話，輕點開啟新的推演或速記"
+            "value": "暫無近期會話，輕點開啟新對話或速記"
           }
         }
       }
@@ -5339,36 +5339,36 @@
         }
       }
     },
-    "立即开始新推演": {
+    "立即开始新对话": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Start New Session"
+            "value": "Start New Chat"
           }
         },
         "en-US": {
           "stringUnit": {
             "state": "translated",
-            "value": "Start New Session"
+            "value": "Start New Chat"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "新しいセッションを開始"
+            "value": "新しいチャットを開始"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "立即开始新推演"
+            "value": "立即开始新对话"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "立即開始新推演"
+            "value": "立即開始新對話"
           }
         }
       }
@@ -6253,6 +6253,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "解鎖「夜奔」以檢視你的私人對話與記憶"
+          }
+        }
+      }
+    },
+    "该自定义技能已停用，请在快捷指令中重新选择内置技能。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This custom skill has been retired. Choose a built-in skill again in Shortcuts."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This custom skill has been retired. Choose a built-in skill again in Shortcuts."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このカスタムスキルは廃止されました。ショートカットで内蔵スキルを選び直してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该自定义技能已停用，请在快捷指令中重新选择内置技能。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此自訂技能已停用，請在捷徑中重新選擇內建技能。"
           }
         }
       }

@@ -112,7 +112,8 @@ actor ConversationHistorySearch {
             var bestRankByConv: [UUID: Double] = [:]
 
             for hit in convHits {
-                guard let cid = UUID(uuidString: hit.parentID) else { continue }
+                guard let cid = UUID(uuidString: hit.parentID),
+                      hydrated.conversationUpdatedAt[cid] != nil else { continue }
                 detailMatchedIDs.insert(cid)
                 bestRankByConv[cid] = min(bestRankByConv[cid] ?? .infinity, hit.bm25Score)
             }
@@ -120,6 +121,7 @@ actor ConversationHistorySearch {
             var messageHitsByConv: [UUID: [ConversationSearchResult.Hit]] = [:]
             for hit in msgHits {
                 guard let cid = UUID(uuidString: hit.parentID),
+                      hydrated.conversationUpdatedAt[cid] != nil,
                       let mid = UUID(uuidString: hit.itemID),
                       let msgPayload = hydrated.messagesByID[mid] else { continue }
 
@@ -145,7 +147,7 @@ actor ConversationHistorySearch {
 
             let matchedConvIDs = detailMatchedIDs.union(messageHitsByConv.keys)
             var convResults: [ConversationSearchResult] = []
-            for cid in matchedConvIDs {
+            for cid in matchedConvIDs where hydrated.conversationUpdatedAt[cid] != nil {
                 let sortedHits = (messageHitsByConv[cid] ?? []).sorted { lhs, rhs in
                     if lhs.createdAt != rhs.createdAt { return lhs.createdAt > rhs.createdAt }
                     return lhs.id.uuidString < rhs.id.uuidString

@@ -447,7 +447,7 @@ struct WindowSceneObserver: UIViewRepresentable {
 /// window's composer as structured citations/quotes, while preserving plain text for external apps.
 enum CrossWindowDragPayload: Codable, Equatable, Sendable {
     case readingCitation(ReadingCitation)
-    case quotedReply(text: String, speaker: String?)
+    case quotedReply(text: String, speaker: String?, origin: QuoteOrigin? = nil)
 
     static let jsonEnvelopeMagic = "fugue.crossWindowDrag.v1"
 
@@ -477,7 +477,7 @@ enum CrossWindowDragPayload: Codable, Equatable, Sendable {
         switch self {
         case .readingCitation(let citation):
             return citation.excerpt
-        case .quotedReply(let text, _):
+        case .quotedReply(let text, _, _):
             return text
         }
     }

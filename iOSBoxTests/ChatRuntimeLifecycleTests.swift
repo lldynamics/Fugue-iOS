@@ -104,6 +104,75 @@ final class ChatRuntimeLifecycleTests: XCTestCase {
         XCTAssertTrue(conversation.messages.isEmpty)
     }
 
+    func testRegenerateDoesNotStartWhenInitialSaveFails() async throws {
+        try await assertFailedReplyStartPreservesOriginal(continuing: false)
+    }
+
+    func testContinuationDoesNotStartWhenInitialSaveFails() async throws {
+        try await assertFailedReplyStartPreservesOriginal(continuing: true)
+    }
+
+    private func assertFailedReplyStartPreservesOriginal(continuing: Bool) async throws {
+        context.autosaveEnabled = false
+        let (conversation, providers) = makeConversationWithKeylessProvider()
+        let target = try XCTUnwrap(conversation.primaryTarget)
+        let question = ChatMessage(role: .user, content: "SYNTHETIC_QUESTION", sortIndex: 0)
+        let reply = ChatMessage(role: .assistant, content: "ORIGINAL_REPLY", target: target, sortIndex: 1)
+        for message in [question, reply] {
+            context.insert(message)
+            message.conversation = conversation
+        }
+        conversation.messages = [question, reply]
+        reply.parentMessageID = question.id
+        reply.reasoningContent = "ORIGINAL_REASONING"
+        reply.finishReason = "length"
+        conversation.activeLeafMessageID = reply.id
+        try context.save()
+        let originalMetadata = reply.assistanceMetadataData
+        let unrelated = Conversation(title: "Unrelated unsaved edit")
+        context.insert(unrelated)
+        var writes = 0
+        var failSave = true
+        let engine = ChatRuntime(persistNewTurn: { ctx in
+            writes += 1
+            if failSave { throw CocoaError(.fileWriteOutOfSpace) }
+            try ctx.save()
+        }, stream: { _ in
+            AsyncThrowingStream { continuation in
+                continuation.yield(.contentDelta("UNEXPECTED_REPLY"))
+                continuation.yield(.done)
+                continuation.finish()
+            }
+        })
+        if continuing {
+            engine.turns.continueGeneration(assistantMessage: reply, in: conversation, providers: providers, context: context)
+        } else {
+            engine.turns.regenerate(assistantMessage: reply, in: conversation, providers: providers, context: context)
+        }
+        XCTAssertEqual(writes, 1)
+        XCTAssertFalse(engine.sessions.isGenerating(in: conversation.id))
+        XCTAssertEqual(reply.content, "ORIGINAL_REPLY")
+        XCTAssertEqual(reply.reasoningContent, "ORIGINAL_REASONING")
+        XCTAssertEqual(reply.finishReason, "length")
+        XCTAssertEqual(reply.assistanceMetadataData, originalMetadata)
+        XCTAssertFalse(reply.isStreaming)
+        XCTAssertEqual(unrelated.title, "Unrelated unsaved edit")
+        XCTAssertNotNil(unrelated.modelContext)
+        XCTAssertNotNil(reply.errorMessage)
+        await engine.stopAndWait(for: conversation.id)
+        // Once storage recovers, an explicit retry can begin normally.
+        failSave = false
+        if continuing {
+            engine.turns.continueGeneration(assistantMessage: reply, in: conversation, providers: providers, context: context)
+        } else {
+            engine.turns.regenerate(assistantMessage: reply, in: conversation, providers: providers, context: context)
+        }
+        XCTAssertEqual(writes, 2)
+        XCTAssertTrue(engine.sessions.isGenerating(in: conversation.id))
+        XCTAssertNil(reply.errorMessage)
+        await engine.stopAndWait(for: conversation.id)
+    }
+
     func testFailedFinalSaveKeepsReplyForLocalRetry() throws {
         context.autosaveEnabled = false
         let chat = Conversation()

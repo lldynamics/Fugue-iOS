@@ -10,7 +10,7 @@ struct BackupJSONImportShape: Decodable {
     enum Shape { case plain, encrypted, hot, cold }
     static let shapeKey = CodingUserInfoKey(rawValue: "backupImportShape")!
     enum Key: String, CodingKey {
-        case archive, versionedArchive, formatVersion, conversations, hotConversations, messages, assistanceMetadata, revisions, attachments
+        case archive, versionedArchive, formatVersion, conversations, hotConversations, messages, assistanceSettings, assistanceMetadata, revisions, attachments
         case providers, presets, requests, memories, books, annotations, tombstones
         case personaProfiles, shelfPositions, memoryCollections, blindCases, capabilityProbes, mcpServers
     }
@@ -29,7 +29,13 @@ struct BackupJSONImportShape: Decodable {
         "claimChecks", "statements", "arenaDecisions", "answers", "tags", "selectedMemoryIDs",
         "fallbackNotices", "revisions", "attachments", "editedVersions", "proposedMemories",
         "handledMemories", "toolCalls", "personaExcerpts", "groupReactions", "search", "sources",
-        "tavilyQueries", "knowledgeEvidence", "passages", "bookReply", "excerpts"
+        "quotedMaterials", "historySelection", "selected", "_0", "tavilyQueries", "knowledgeEvidence", "passages", "bookReply", "excerpts"
+    ].compactMap(AnyKey.init(stringValue:))
+
+    private static let settingsCollectionFields = [
+        "stageSummaries", "sourceIDs", "studyCheckpoint", "reviews", "attempts",
+        "project", "bookIDs", "scopedMemoryIDs", "fallbackTargets", "knowledgeVolumeIDs",
+        "groupMembers", "voicePractice", "targets", "learnerTurnIDs", "voiceMessageIDs", "interruptedTutorIDs"
     ].compactMap(AnyKey.init(stringValue:))
 
     private static let topLevelArrayKeys: [Key] = [
@@ -112,10 +118,41 @@ struct BackupJSONImportShape: Decodable {
                 try checkMetadata(object.superDecoder(forKey: key), field: key.stringValue, depth: depth + 1, records: &records)
             }
         } else if var items = try? decoder.unkeyedContainer() {
-            let limit = field == "attachments" ? AttachmentProcessor.maximumAttachmentCount : 1_024
+            let path = decoder.codingPath.suffix(3).map(\.stringValue)
+            let limit: Int
+            if field == "attachments" {
+                limit = AttachmentProcessor.maximumAttachmentCount
+            } else if path == ["historySelection", "selected", "_0"] {
+                limit = BackupArchiveValidator.maximumImportedMessagesPerConversation
+            } else {
+                limit = 1_024
+            }
             try count(items, limit: limit, budget: &records)
             while !items.isAtEnd {
                 try checkMetadata(items.superDecoder(), depth: depth + 1, records: &records)
+            }
+        }
+    }
+
+    /// Bound collections retained in conversation assistance settings before materializing the model graph.
+    private static func checkSettings(_ decoder: Decoder, field: String = "", depth: Int = 0, records: inout Int) throws {
+        guard depth <= 64 else { throw BackupError.fileTooLarge }
+        if let object = try? decoder.container(keyedBy: AnyKey.self) {
+            for key in settingsCollectionFields where object.contains(key) {
+                try checkSettings(object.superDecoder(forKey: key), field: key.stringValue, depth: depth + 1, records: &records)
+            }
+        } else if var items = try? decoder.unkeyedContainer() {
+            let limit: Int
+            if field == "bookIDs" {
+                limit = 12
+            } else if field == "sourceIDs" {
+                limit = 24
+            } else {
+                limit = 1_024
+            }
+            try count(items, limit: limit, budget: &records)
+            while !items.isAtEnd {
+                try checkSettings(items.superDecoder(), depth: depth + 1, records: &records)
             }
         }
     }
@@ -135,6 +172,9 @@ struct BackupJSONImportShape: Decodable {
             }
             try count(messages, limit: records, budget: &records)
             guard !legacy else { continue }
+            if conversation.contains(.assistanceSettings), try !conversation.decodeNil(forKey: .assistanceSettings) {
+                try checkSettings(conversation.superDecoder(forKey: .assistanceSettings), records: &records)
+            }
             while !messages.isAtEnd {
                 let message = try messages.nestedContainer(keyedBy: Key.self)
                 let attachments = try message.nestedUnkeyedContainer(forKey: .attachments)
@@ -170,10 +210,47 @@ struct BackupContentBudget {
     }
 
     mutating func count(_ chat: ConversationBackup) throws {
+        if let settings = chat.assistanceSettings {
+            try count(settings.linkedFriendName)
+            if let project = settings.project {
+                try count(project.name)
+                try count(project.instruction)
+                try count(project.notes)
+                try count(project.defaultModelID)
+            }
+            for stage in settings.stageSummaries ?? [] {
+                try count(stage.notes.conclusions)
+                try count(stage.notes.openQuestions)
+                try count(stage.notes.nextSteps)
+            }
+            if let study = settings.studyCheckpoint {
+                try count(study.goal)
+                try count(study.stickingPoint)
+                try count(study.nextQuestion)
+                try count(study.material)
+                for review in study.reviews ?? [] {
+                    try count(review.question)
+                    try count(review.stableKey)
+                }
+            }
+        }
         for message in chat.messages {
             try BackupArchiveValidator.countRevisions(in: message, remaining: &remainingRevisions)
             try count(message.content)
             try count(message.reasoningContent)
+            try count(message.assistanceMetadata?.quotedExcerpt)
+            for material in message.assistanceMetadata?.quotedMaterials ?? [] {
+                try count(material.text)
+            }
+            for check in message.assistanceMetadata?.claimChecks ?? [] {
+                try count(check.checkedText)
+                try count(check.model)
+                for statement in check.statements {
+                    try count(statement.text)
+                    try count(statement.quote)
+                    try count(statement.citation?.excerpt)
+                }
+            }
             for decision in message.assistanceMetadata?.arenaDecisions ?? [] {
                 try count(decision.question)
                 try count(decision.reason)

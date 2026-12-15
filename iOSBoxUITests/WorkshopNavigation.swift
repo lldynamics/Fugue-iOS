@@ -36,13 +36,12 @@ extension XCUIApplication {
     func expandPadWorkspacesIfNeeded(file: StaticString = #filePath, line: UInt = #line) {
         openWorkspaceDrawerIfNeeded(file: file, line: line)
         let history = collectionViews["chat.history.list"]
-        let disclosure = descendants(matching: .any).matching(identifier: "pad.space.disclosure").firstMatch
-        for _ in 0..<4 where !buttons["pad.space.chat"].isHittable && !disclosure.isHittable && history.exists {
+        let chat = buttons["pad.space.chat"]
+        for _ in 0..<4 {
+            if chat.isHittable || !history.exists { break }
             history.swipeDown()
         }
-        if !buttons["pad.space.chat"].isHittable {
-            disclosure.tap()
-        }
+        XCTAssertTrue(chat.wait(for: \.isHittable, toEqual: true, timeout: 5), debugDescription, file: file, line: line)
     }
 
     func openWorkspaceLibrary(file: StaticString = #filePath, line: UInt = #line) {
@@ -114,9 +113,22 @@ extension XCUIApplication {
         XCTAssertTrue(row.waitForExistence(timeout: 5), debugDescription, file: file, line: line)
         let nested = row.switches.firstMatch
         let control = nested.exists ? nested : row
-        XCTAssertEqual(control.value as? String, enabled ? "0" : "1", file: file, line: line)
+        let initial = enabled ? "0" : "1"
+        let target = enabled ? "1" : "0"
+        XCTAssertTrue(control.wait(for: \.isHittable, toEqual: true, timeout: 5), debugDescription, file: file, line: line)
+        XCTAssertEqual(control.value as? String, initial, file: file, line: line)
         control.tap()
-        XCTAssertEqual(control.value as? String, enabled ? "1" : "0", file: file, line: line)
-        buttons["optionalModules.done"].tap()
+        // The nested switch can be replaced when the journal link appears or disappears.
+        // Observe the labelled row and only retry a missed tap if both values are unchanged.
+        let changed = switches.matching(NSPredicate(format: "identifier == %@ AND value == %@", identifier, target)).firstMatch
+        if !changed.waitForExistence(timeout: 4), row.exists, row.value as? String == initial,
+           control.isHittable, control.value as? String == initial {
+            control.tap()
+        }
+        XCTAssertTrue(changed.waitForExistence(timeout: 5), debugDescription, file: file, line: line)
+        XCTAssertEqual(control.value as? String, target, file: file, line: line)
+        let done = buttons["optionalModules.done"]
+        done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 5), debugDescription, file: file, line: line)
     }
 }
