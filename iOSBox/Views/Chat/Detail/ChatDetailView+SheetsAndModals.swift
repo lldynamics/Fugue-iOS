@@ -1,11 +1,11 @@
 import SwiftData
 import SwiftUI
 import UIKit
+import FugueCore
+import FugueLLM
 
 extension ChatDetailView {
     func presentSheet(_ sheet: ChatActiveSheet) {
-        // Keep the legacy routes decodable but do not present a roundtable editor.
-        guard sheet != .groupSetup, sheet != .bookInvitation else { return }
         pendingSheetDismissAction = nil
         sheetHandoff.present(sheet)
     }
@@ -107,13 +107,6 @@ extension ChatDetailView {
             ))
             .presentationSizing(.form)
 
-        case .groupSetup:
-            GroupSetupSheet(
-                existingConversation: conversation,
-                providers: providers
-            )
-            .presentationSizing(.page)
-
         case .originalBook:
             if let id = citationVolumeID ?? conversation.readingVolumeID {
                 readerNavigation(for: id) { dismissActiveSheet() }
@@ -125,11 +118,6 @@ extension ChatDetailView {
         case .bookProgress:
             if let friend = conversation.activeBookFriend {
                 BookReadingProgressSheet(chat: conversation, friend: friend, onOpen: openBookConversation)
-            }
-
-        case .bookInvitation:
-            if let friend = conversation.activeBookFriend {
-                BookInvitationSheet(friend: friend, onOpen: openBookConversation)
             }
 
         case .questionDirectory:

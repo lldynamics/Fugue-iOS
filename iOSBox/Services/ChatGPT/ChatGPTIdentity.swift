@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import FugueCore
 
 enum ChatGPTIdentity {
     struct Identity: Decodable {

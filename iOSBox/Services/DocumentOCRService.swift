@@ -1,6 +1,7 @@
 import Foundation
 import UIKit
 import Vision
+import FugueCore
 
 enum DocumentOCRFormatter {
     static let maxOCRCharacters = 80_000

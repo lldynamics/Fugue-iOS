@@ -1,6 +1,8 @@
 import CryptoKit
 import Foundation
 import Observation
+import FugueCore
+import FugueLLM
 
 struct ProviderBalanceSnapshot: Equatable, Sendable {
     enum SourceKind: String, Equatable, Sendable {

@@ -1,6 +1,9 @@
 import XCTest
 import SwiftData
 @testable import iOSBox
+import FugueCore
+import FugueLLM
+import FuguePersistence
 
 private final class EnhancementCapture: @unchecked Sendable {
     private let lock = NSLock()

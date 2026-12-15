@@ -1,6 +1,8 @@
 import SwiftData
 import SwiftUI
 import UIKit
+import FugueCore
+import FugueLLM
 
 extension ProviderDetailView {
     var appearanceEditorSheet: some View {
@@ -196,11 +198,12 @@ extension ProviderDetailView {
             let oldHeaders = provider.customHeaders
             var headers = oldHeaders
             let previous = headers[existingIdx]
-            let account = KeychainService.headerAccount(providerID: provider.credentialID, headerID: editingID)
-            let previousSecret = previous.isSecret ? KeychainService.shared.loadSecret(account: account) : nil
+            let previousSecret = previous.isSecret
+                ? ProviderCredentialStore.loadHeaderSecret(providerID: provider.credentialID, headerID: editingID)
+                : nil
             if newHeaderIsSecret {
                 let secretToStore = newHeaderValue.isEmpty ? (!previous.isSecret ? previous.value : nil) : newHeaderValue
-                if let secretToStore, !KeychainService.shared.saveSecret(secretToStore, account: account) {
+                if let secretToStore, !ProviderCredentialStore.saveHeaderSecret(secretToStore, providerID: provider.credentialID, headerID: editingID) {
                     saveError = genericSaveFailureMessage
                     return
                 }
@@ -213,7 +216,7 @@ extension ProviderDetailView {
             do {
                 try modelContext.save()
                 if previous.isSecret && !newHeaderIsSecret {
-                    KeychainService.shared.deleteSecret(account: account)
+                    ProviderCredentialStore.deleteHeaderSecret(providerID: provider.credentialID, headerID: editingID)
                 }
                 newHeaderValue = ""
                 saveError = nil
@@ -221,9 +224,9 @@ extension ProviderDetailView {
             } catch {
                 provider.customHeaders = oldHeaders
                 if let previousSecret, previous.isSecret {
-                    _ = KeychainService.shared.saveSecret(previousSecret, account: account)
+                    _ = ProviderCredentialStore.saveHeaderSecret(previousSecret, providerID: provider.credentialID, headerID: editingID)
                 } else if !previous.isSecret && newHeaderIsSecret {
-                    KeychainService.shared.deleteSecret(account: account)
+                    ProviderCredentialStore.deleteHeaderSecret(providerID: provider.credentialID, headerID: editingID)
                 }
                 saveError = error.localizedDescription
             }
@@ -278,7 +281,7 @@ extension ProviderDetailView {
                     updated.append(item)
                 }
                 if updated != extraAPIKeys {
-                    guard KeychainService.shared.saveExtraAPIKeys(updated, for: provider.credentialID) else {
+                    guard ProviderCredentialStore.saveExtraAPIKeys(updated, for: provider.credentialID) else {
                         saveError = genericSaveFailureMessage
                         return
                     }

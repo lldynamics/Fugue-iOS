@@ -1,4 +1,5 @@
 import Foundation
+import FuguePersistence
 
 /// Public facade for parsing Office Open XML documents (.docx, .xlsx, .pptx) securely inside
 /// an isolated ZIP + XMLParser pass without executing macros, external DTDs, or external entities.

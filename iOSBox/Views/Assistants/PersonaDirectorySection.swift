@@ -1,10 +1,9 @@
 import SwiftUI
 import SwiftData
+import FuguePersistence
 
 struct PersonaDirectorySection: View {
     let profiles: [PersonaProfile]
-    let invite: (GroupMember) -> Void
-    let allowsGroupInvitations: Bool
     var searchQuery: String = ""
     var onOpenMemory: ((FriendMemorySubject) -> Void)? = nil
     @Environment(\.modelContext) private var context
@@ -77,14 +76,10 @@ struct PersonaDirectorySection: View {
             FriendActionLabel(title: "私聊", icon: "bubble.left")
         }.buttonStyle(.plain)
         .accessibilityLabel(Text("与 \(profile.name) 私聊"))
-        FriendMemoryAndInviteButtons(
+        FriendMemoryButton(
             name: profile.name,
             memoryCount: activeCount,
-            allowsGroupInvitations: allowsGroupInvitations,
-            onOpenMemory: { presentMemory(subject) },
-            onInvite: {
-                do { invite(try profile.member()) } catch { self.error = error.localizedDescription }
-            }
+            onOpenMemory: { presentMemory(subject) }
         )
     }
 }
@@ -190,44 +185,5 @@ struct PersonaProfileEditor: View {
                 }
             }
         }
-    }
-}
-
-struct PersonaInvitationView: View {
-    let member: GroupMember
-    @Query(sort: \Conversation.updatedAt, order: .reverse) private var conversations: [Conversation]
-    @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
-    @Environment(\.modelContext) private var context
-    @Environment(\.dismiss) private var dismiss
-    @State private var creating = false
-    @State private var error: String?
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Button("创建新群") { creating = true }
-                ForEach(conversations.filter(\.isGroupMode)) { chat in
-                    Button(chat.title) {
-                        do {
-                            try PersonaLibrary.invite(member, to: chat, in: context)
-                            finish(chat)
-                        } catch { self.error = error.localizedDescription }
-                    }.disabled(chat.groupMembers.count >= 6 || chat.groupMembers.contains { $0.profileID == member.profileID })
-                }
-                if let error { Text(verbatim: error).foregroundStyle(DS.StatusText.error) }
-            }
-            .navigationTitle("邀请进群")
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
-            .sheet(isPresented: $creating) {
-                GroupCreationFlow(providers: providers, invitedProfile: member, onCreated: finish)
-            }
-        }
-    }
-
-    @Environment(\.friendChatRoute) private var openFriendConversation
-
-    private func finish(_ chat: Conversation) {
-        dismiss()
-        openFriendConversation(chat)
     }
 }

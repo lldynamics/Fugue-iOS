@@ -1,6 +1,7 @@
 import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
+import FuguePersistence
 
 struct PhoneLibraryView: View {
     let books: [BookVolume]

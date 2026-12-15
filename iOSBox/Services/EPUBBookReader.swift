@@ -1,5 +1,8 @@
 import Foundation
+import FugueCore
 import ZIPFoundation
+import FugueLLM
+import FuguePersistence
 
 /// Reads only local publication documents in spine order. Book resources are never installed or rendered.
 enum EPUBBookReader {

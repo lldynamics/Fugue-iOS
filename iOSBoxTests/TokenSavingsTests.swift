@@ -1,6 +1,8 @@
 import SwiftData
 import XCTest
 @testable import iOSBox
+import FugueCore
+import FugueLLM
 
 /// These integration tests exercise the shared engine with explicitly chosen defaults.
 @MainActor

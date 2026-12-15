@@ -1,5 +1,6 @@
 import Foundation
 import NaturalLanguage
+import FuguePersistence
 
 struct BookCharacterSuggestion: Identifiable, Equatable, Sendable {
     var id: String { name }

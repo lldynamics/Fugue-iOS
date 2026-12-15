@@ -1,6 +1,7 @@
 import Foundation
 import FugueLLM
 import SwiftData
+import FugueCore
 
 
 // MARK: - Archive format

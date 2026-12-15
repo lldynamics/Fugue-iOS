@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+import FuguePersistence
 
 /// Full-stage iPad Friends & Roundtables workspace featuring a dual-column directory and rich
 /// character/memory inspector pane when wide, adapting cleanly to stacked list when narrow.
@@ -61,9 +62,6 @@ struct PadFriendsWorkspaceView: View {
     @State private var removingProfile: PersonaProfile?
     @State private var showBookFriends = false
     @State private var preselectedBookID: UUID?
-    @State private var showGroupSetup = false
-    @State private var invitedProfile: GroupMember?
-    @State private var invitingBookChat: Conversation?
     @State private var activeMemorySubject: FriendMemorySubject?
     @State private var createdChatID: UUID?
     @State private var errorMessage: String?
@@ -80,11 +78,6 @@ struct PadFriendsWorkspaceView: View {
 
     private var filteredBookFriends: [BookFriendHistory] {
         FriendsDirectoryFilter.bookFriends(conversations, books: books, matching: trimmedQuery)
-    }
-
-    private var filteredGroups: [Conversation] {
-        guard preferences.showsGroupChat else { return [] }
-        return FriendsDirectoryFilter.groups(conversations, matching: trimmedQuery)
     }
 
     var body: some View {
@@ -135,15 +128,11 @@ struct PadFriendsWorkspaceView: View {
             errorMessage: $errorMessage,
             onDeleted: ensureSelection
         )
-        .modifier(FriendsModulePresentation(destination: $module, providers: providers, profiles: profiles, onOpenConversation: { openConversationInCurrentWindow($0.id) }))
+        .modifier(FriendsModulePresentation(destination: $module, onOpenConversation: { openConversationInCurrentWindow($0.id) }))
         .friendsSharedSheets(
             showBookFriends: $showBookFriends,
             preselectedBookID: preselectedBookID,
-            invitedProfile: $invitedProfile,
             activeMemorySubject: $activeMemorySubject,
-            invitingBookChat: $invitingBookChat,
-            showGroupSetup: $showGroupSetup,
-            providers: providers,
             onCreatedChat: { createdChatID = $0.id },
             onDismissCreatedChat: routeCreatedChatIfNeeded
         )
@@ -155,9 +144,7 @@ struct PadFriendsWorkspaceView: View {
             return filteredProfiles.first(where: { $0.id == id })?.name ?? String(localized: "好友")
         case .bookFriend(let id):
             return filteredBookFriends.first(where: { $0.id == id })?.friend.name ?? String(localized: "好友")
-        case .group(let id):
-            return filteredGroups.first(where: { $0.id == id })?.title ?? String(localized: "好友")
-        case nil:
+        case .group, nil:
             return String(localized: "好友")
         }
     }
@@ -169,8 +156,7 @@ struct PadFriendsWorkspaceView: View {
             onCreateBookFriend: {
                 preselectedBookID = books.first?.id
                 showBookFriends = true
-            },
-            onCreateGroup: preferences.showsGroupChat ? { showGroupSetup = true } : nil
+            }
         )
     }
 
@@ -194,7 +180,6 @@ struct PadFriendsWorkspaceView: View {
             hasMatchingLinkedChats: !FriendsDirectoryFilter.linkedChats(conversations, matching: trimmedQuery).isEmpty,
             filteredProfiles: filteredProfiles,
             filteredBookFriends: filteredBookFriends,
-            filteredGroups: filteredGroups,
             books: books,
             preferences: preferences,
             memoryStore: memoryStore,
@@ -204,11 +189,7 @@ struct PadFriendsWorkspaceView: View {
             },
             onDeletePersona: { removingProfile = $0 },
             onOpenPrivateChat: { openPrivateChat($0) },
-            onInvitePersona: { profile in
-                do { invitedProfile = try profile.member() } catch { errorMessage = error.localizedDescription }
-            },
             onOpenConversation: { openConversationInCurrentWindow($0) },
-            onInviteBookChat: { invitingBookChat = $0 },
             onOpenMemory: { activeMemorySubject = $0 }
         )
     }
@@ -313,7 +294,7 @@ struct PadFriendsWorkspaceView: View {
         List {
             if trimmedQuery.isEmpty {
                 FriendsModulesSection(destination: $module)
-                if EmptyFriendsView.isNeeded(profiles: profiles, conversations: conversations, showsGroupChat: preferences.showsGroupChat) {
+                if EmptyFriendsView.isNeeded(profiles: profiles, conversations: conversations, showsGroupChat: false) {
                     EmptyFriendsView().listRowBackground(Color.clear)
                 }
             }
@@ -378,23 +359,6 @@ struct PadFriendsWorkspaceView: View {
                         .lineLimit(1)
                 }
             }
-
-            if preferences.showsGroupChat {
-                friendDirectorySection("圆桌群聊", items: filteredGroups) { group in
-                    directoryRow(
-                        selection: .group(group.id),
-                        opensNarrowDetail: opensNarrowDetail,
-                        title: group.title
-                    ) {
-                        DSIconTile(systemImage: "person.3", tint: AppPreferences.shared.accentTheme.readableText, size: 36, cornerRadius: DS.Radius.sm)
-                    } subtitle: {
-                        Text(group.groupMembers.map(\.name).joined(separator: " · "))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-            }
         }
         .accessibilityIdentifier("friends.chatList")
         .listStyle(.insetGrouped)
@@ -404,7 +368,6 @@ struct PadFriendsWorkspaceView: View {
     private var visibleSelections: [Selection] {
         filteredProfiles.map { .persona($0.id) }
             + filteredBookFriends.map { .bookFriend($0.id) }
-            + (preferences.showsGroupChat ? filteredGroups.map { .group($0.id) } : [])
     }
 
     private func ensureSelection() {

@@ -1,6 +1,9 @@
 import Foundation
 import Testing
 @testable import iOSBox
+import FugueCore
+import FugueLLM
+import FuguePersistence
 
 private struct RepeatedPatternBytes: AsyncSequence, Sendable {
     typealias Element = UInt8

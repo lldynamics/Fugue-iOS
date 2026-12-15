@@ -1,6 +1,8 @@
 import SwiftData
 import SwiftUI
 import UIKit
+import FugueCore
+import FugueLLM
 
 extension ProviderDetailView {
     func promoteExtraKeyToPrimary(at index: Int) {
@@ -18,12 +20,12 @@ extension ProviderDetailView {
         if !oldPrimary.isEmpty && !updatedExtras.contains(oldPrimary) {
             updatedExtras.insert(oldPrimary, at: 0)
         }
-        guard KeychainService.shared.saveExtraAPIKeys(updatedExtras, for: provider.credentialID) else {
+        guard ProviderCredentialStore.saveExtraAPIKeys(updatedExtras, for: provider.credentialID) else {
             saveError = String(localized: "保存失败，请保留输入并重试。")
             return
         }
-        guard KeychainService.shared.saveAPIKey(promoted, for: provider.credentialID) else {
-            _ = KeychainService.shared.saveExtraAPIKeys(previousExtras, for: provider.credentialID)
+        guard ProviderCredentialStore.saveAPIKey(promoted, for: provider.credentialID) else {
+            _ = ProviderCredentialStore.saveExtraAPIKeys(previousExtras, for: provider.credentialID)
             saveError = String(localized: "保存失败，请保留输入并重试。")
             return
         }
@@ -38,7 +40,7 @@ extension ProviderDetailView {
         guard editsCurrentAccount, extraAPIKeys.indices.contains(index) else { return }
         var updated = extraAPIKeys
         updated.remove(at: index)
-        guard KeychainService.shared.saveExtraAPIKeys(updated, for: provider.credentialID) else {
+        guard ProviderCredentialStore.saveExtraAPIKeys(updated, for: provider.credentialID) else {
             saveError = String(localized: "保存失败，请保留输入并重试。")
             return
         }
@@ -103,7 +105,7 @@ extension ProviderDetailView {
         probingKeyDigest = digest
         defer { probingKeyDigest = nil }
         do {
-            let result = try await LLMTransportRuntime.shared.pingModel(
+            let result = try await ProviderConnectivityService.pingModel(
                 providerName: provider.name,
                 protocolType: provider.protocolType,
                 baseURL: provider.baseURL,
@@ -133,7 +135,7 @@ extension ProviderDetailView {
             guard LLMHTTPPolicy.sanitizedAPIKey(apiKeyInput) == provider.apiKey,
                   extraAPIKeys == provider.extraAPIKeys else { throw AppCompliance.RequestChanged() }
             let validate = provider.transmissionCheck()
-            let ping = try await LLMTransportRuntime.shared.pingModel(
+            let ping = try await ProviderConnectivityService.pingModel(
                 providerName: provider.name,
                 protocolType: provider.protocolType,
                 baseURL: provider.baseURL,
@@ -188,7 +190,7 @@ extension ProviderDetailView {
             initialValue: provider.apiKey,
             saveHandler: { trimmed in
                 guard provider.credentialID == credentialID else { return false }
-                return KeychainService.shared.saveAPIKey(trimmed, for: credentialID)
+                return ProviderCredentialStore.saveAPIKey(trimmed, for: credentialID)
             }
         )
         coordinator.onResult = { ok, trimmed in

@@ -3,6 +3,8 @@ import Foundation
 import SwiftData
 import Observation
 import UIKit
+import FugueCore
+import FugueExtensionShared
 
 @MainActor
 @Observable

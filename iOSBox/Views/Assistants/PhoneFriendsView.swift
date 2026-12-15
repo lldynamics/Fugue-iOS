@@ -1,13 +1,12 @@
 import SwiftData
 import SwiftUI
+import FuguePersistence
 
 struct BookFriendsDirectorySection: View {
     @Environment(\.friendChatRoute) private var openFriendConversation
     let conversations: [Conversation]
     let books: [BookVolume]
-    let allowsGroupInvitations: Bool
     var searchQuery: String = ""
-    let onInviteBookFriend: (Conversation) -> Void
     var onOpenMemory: ((FriendMemorySubject) -> Void)? = nil
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -62,16 +61,13 @@ struct BookFriendsDirectorySection: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(Text("与 \(friend.name) 私聊"))
-                    FriendMemoryAndInviteButtons(
+                    FriendMemoryButton(
                         name: friend.name,
                         memoryCount: activeCount,
-                        allowsGroupInvitations: allowsGroupInvitations,
-                        inviteIdentifier: "friend.invite.\(chat.id)",
                         onOpenMemory: {
                             if let onOpenMemory { onOpenMemory(subject) }
                             else { fallbackMemorySubject = subject }
-                        },
-                        onInvite: { onInviteBookFriend(chat) }
+                        }
                     )
                 }
             }
@@ -93,9 +89,6 @@ struct PhoneFriendsView: View {
     @State private var searchText = ""
     @State private var showBookFriends = false
     @State private var preselectedBookID: UUID?
-    @State private var showGroupSetup = false
-    @State private var invitedProfile: GroupMember?
-    @State private var inviting: Conversation?
     @State private var activeMemorySubject: FriendMemorySubject?
     @Environment(\.friendChatRoute) private var openFriendConversation
     @State private var createdChat: Conversation?
@@ -106,15 +99,11 @@ struct PhoneFriendsView: View {
         return (listWidth - 720) / 2
     }
 
-    private var filteredGroupChats: [Conversation] {
-        FriendsDirectoryFilter.groups(conversations, matching: searchText)
-    }
-
     var body: some View {
         List {
             if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 FriendsModulesSection(destination: $module)
-                if preferences.showsBookFriends && EmptyFriendsView.isNeeded(profiles: profiles, conversations: conversations, showsGroupChat: preferences.showsGroupChat) {
+                if preferences.showsBookFriends && EmptyFriendsView.isNeeded(profiles: profiles, conversations: conversations, showsGroupChat: false) {
                     EmptyFriendsView().listRowBackground(Color.clear)
                 }
             }
@@ -123,8 +112,6 @@ struct PhoneFriendsView: View {
 
                 PersonaDirectorySection(
                     profiles: profiles,
-                    invite: { invitedProfile = $0 },
-                    allowsGroupInvitations: preferences.showsGroupChat,
                     searchQuery: searchText,
                     onOpenMemory: { activeMemorySubject = $0 }
                 )
@@ -132,24 +119,9 @@ struct PhoneFriendsView: View {
                 BookFriendsDirectorySection(
                     conversations: conversations,
                     books: books,
-                    allowsGroupInvitations: preferences.showsGroupChat,
                     searchQuery: searchText,
-                    onInviteBookFriend: { inviting = $0 },
                     onOpenMemory: { activeMemorySubject = $0 }
                 )
-            }
-
-            if preferences.showsGroupChat {
-                friendDirectorySection("圆桌群聊", items: filteredGroupChats) { group in
-                    Button { openFriendConversation(group) } label: {
-                        PhoneWorkspaceRow(
-                            title: group.title,
-                            subtitle: group.groupMembers.map(\.name).joined(separator: " · "),
-                            symbol: "person.3"
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
             }
         }
         .accessibilityIdentifier("friends.chatList")
@@ -161,7 +133,6 @@ struct PhoneFriendsView: View {
         .overlay {
             let trimmedQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmedQuery.isEmpty,
-               (!preferences.showsGroupChat || filteredGroupChats.isEmpty),
                (!preferences.showsBookFriends || (
                    FriendsDirectoryFilter.linkedChats(conversations, matching: trimmedQuery).isEmpty &&
                    FriendsDirectoryFilter.profiles(profiles, matching: trimmedQuery).isEmpty &&
@@ -177,28 +148,23 @@ struct PhoneFriendsView: View {
             prompt: "搜索好友或书名"
         )
         .toolbar {
-            if preferences.showsBookFriends || preferences.showsGroupChat {
+            if preferences.showsBookFriends {
                 ToolbarItem(placement: .topBarTrailing) {
                     FriendsAddMenu(
                         providers: providers,
                         onCreateBookFriend: {
                             preselectedBookID = books.first?.id
                             showBookFriends = true
-                        },
-                        onCreateGroup: preferences.showsGroupChat ? { showGroupSetup = true } : nil
+                        }
                     )
                 }
             }
         }
-        .modifier(FriendsModulePresentation(destination: $module, providers: providers, profiles: profiles, onOpenConversation: openFriendConversation.callAsFunction))
+        .modifier(FriendsModulePresentation(destination: $module, onOpenConversation: openFriendConversation.callAsFunction))
         .friendsSharedSheets(
             showBookFriends: $showBookFriends,
             preselectedBookID: preselectedBookID,
-            invitedProfile: $invitedProfile,
             activeMemorySubject: $activeMemorySubject,
-            invitingBookChat: $inviting,
-            showGroupSetup: $showGroupSetup,
-            providers: providers,
             onCreatedChat: { createdChat = $0 },
             onDismissCreatedChat: routeCreatedChatIfNeeded
         )

@@ -1,5 +1,7 @@
 import Foundation
 import SwiftData
+import FugueCore
+import FuguePersistence
 
 struct ImportedOrganization: Codable, Equatable {
     var title: String

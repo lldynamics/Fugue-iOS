@@ -1,6 +1,7 @@
 import Foundation
 import FugueCore
 import SwiftData
+import FuguePersistence
 
 extension BackupImportCoordinator {
     static func validateArchiveBeforeMutation(

@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import FugueCore
 
 enum MonthlyBudgetLevel: Equatable {
     case unconfigured

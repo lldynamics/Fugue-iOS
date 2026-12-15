@@ -4,6 +4,7 @@ import ImageIO
 import PDFKit
 import UniformTypeIdentifiers
 import CoreTransferable
+import FugueCore
 
 /// PhotosPicker provides a temporary file; process it before the transfer scope ends.
 /// Loading Data.self would allocate the whole original before checking its size.

@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import FugueCore
 
 /// The byline belongs to the reply, even if the reusable profile is edited later.
 struct PersonaByline: Codable, Equatable, Sendable {

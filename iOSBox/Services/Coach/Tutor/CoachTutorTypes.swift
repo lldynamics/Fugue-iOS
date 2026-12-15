@@ -1,4 +1,5 @@
 import Foundation
+import FugueCore
 
 enum CoachTutorError: LocalizedError {
     case noReadyModel

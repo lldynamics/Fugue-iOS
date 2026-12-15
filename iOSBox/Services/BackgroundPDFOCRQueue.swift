@@ -3,6 +3,8 @@ import Observation
 import os
 import PDFKit
 import SwiftData
+import FugueCore
+import FuguePersistence
 
 private final class PDFOCRCancellationToken: @unchecked Sendable {
     private let state = OSAllocatedUnfairLock(initialState: false)

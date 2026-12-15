@@ -1,6 +1,8 @@
 import SwiftData
 import XCTest
 @testable import iOSBox
+import FugueExtensionShared
+import FuguePersistence
 
 @MainActor
 final class PublicationReviewRegressionTests: XCTestCase {

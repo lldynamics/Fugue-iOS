@@ -3,6 +3,7 @@ import BackgroundTasks
 import SwiftData
 import Synchronization
 import UIKit
+import FugueCore
 
 struct ScheduledGroupEntity: AppEntity {
     static let typeDisplayRepresentation = TypeDisplayRepresentation(name: .init("AI 任务组", table: "TaskGroups"))

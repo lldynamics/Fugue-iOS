@@ -1,4 +1,5 @@
 import SwiftUI
+import FugueCore
 
 enum ComposerTool: String, Identifiable {
     case context, materials

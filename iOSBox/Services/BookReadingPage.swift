@@ -1,4 +1,6 @@
 import Foundation
+import FugueCore
+import FuguePersistence
 
 /// Local provenance only: this identity is never appended to a model prompt.
 enum QuoteOrigin: Codable, Equatable, Hashable, Sendable {

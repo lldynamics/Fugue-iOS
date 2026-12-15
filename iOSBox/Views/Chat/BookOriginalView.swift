@@ -1,5 +1,7 @@
 import SwiftData
 import SwiftUI
+import FugueCore
+import FuguePersistence
 
 struct BookReaderLayoutMetrics: Equatable {
     let horizontalPadding: CGFloat

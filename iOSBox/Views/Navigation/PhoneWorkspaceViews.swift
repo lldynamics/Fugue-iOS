@@ -1,6 +1,7 @@
 import SwiftData
 import SwiftUI
 import UIKit
+import FugueLLM
 
 struct FriendChatRoute {
     var open: (@MainActor (Conversation) -> Void)?

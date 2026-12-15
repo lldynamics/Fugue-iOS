@@ -1,6 +1,8 @@
 import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
+import FugueCore
+import FuguePersistence
 
 /// Unified Language & Personal English Acquisition Hub ("语习私教"):
 /// Four cohesive pillars — Daily English Micro-Lessons, 8-Language Free Practice, Cross-Provider SRS & Memory, and Study Journal.

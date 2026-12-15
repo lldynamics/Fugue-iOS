@@ -1,4 +1,5 @@
 import Foundation
+import FugueCore
 
 enum WebpageApprovalDecision: Sendable, Equatable {
     case allow

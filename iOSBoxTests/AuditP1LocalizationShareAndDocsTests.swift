@@ -3,6 +3,7 @@ import JavaScriptCore
 import Testing
 import UIKit
 @testable import iOSBox
+import FugueCore
 
 struct AuditP1LocalizationShareAndDocsTests {
 

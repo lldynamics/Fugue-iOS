@@ -4,6 +4,8 @@ import UIKit
 import PDFKit
 import SwiftData
 @testable import iOSBox
+import FugueCore
+import FugueLLM
 
 private final class ReadCounter: Sendable {
     private let reads = Mutex(0)

@@ -2,6 +2,8 @@ import Foundation
 import LocalAuthentication
 import Observation
 import SwiftUI
+import FugueCore
+import FugueExtensionShared
 
 enum BiometryKind: Equatable, Sendable {
     case faceID

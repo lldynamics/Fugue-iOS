@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 import Observation
 import Speech
+import FugueCore
 
 @MainActor
 @Observable

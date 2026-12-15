@@ -3,6 +3,9 @@ import PDFKit
 import SwiftData
 import Vision
 @testable import iOSBox
+import FugueCore
+import FugueLLM
+import FuguePersistence
 
 final class ModelWorkbenchTests: XCTestCase {
     @MainActor func testTimeoutPreservesConfirmedCapabilityAndLegacyUnknownStaysUnknown() async throws {

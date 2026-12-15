@@ -3,6 +3,8 @@ import Network
 import SwiftData
 import XCTest
 @testable import iOSBox
+import FugueCore
+import FugueLLM
 
 @MainActor final class ScheduledTaskGroupTests: XCTestCase {
     private func store() throws -> ModelContainer {

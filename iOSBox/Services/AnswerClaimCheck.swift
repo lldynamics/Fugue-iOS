@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import FugueCore
 
 struct ClaimCheckRecord: Codable, Equatable, Identifiable, Sendable {
     struct Statement: Codable, Equatable, Sendable {

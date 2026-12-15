@@ -1,5 +1,7 @@
 import CryptoKit
 import Foundation
+import FugueCore
+import FuguePersistence
 
 /// A per-character lexical index (IDF-weighted CJK/Latin) over the selected reading range, built off the main actor.
 actor BookReferenceSearch {

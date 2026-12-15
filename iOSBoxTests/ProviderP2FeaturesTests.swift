@@ -2,6 +2,8 @@ import CryptoKit
 import SwiftData
 import XCTest
 @testable import iOSBox
+import FugueCore
+import FugueLLM
 
 @MainActor
 final class ProviderP2FeaturesTests: XCTestCase {

@@ -1,4 +1,5 @@
 import SwiftUI
+import FugueCore
 
 struct ModelMediaSummary: View {
     let capabilities: ModelMediaCapabilities

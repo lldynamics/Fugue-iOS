@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import FugueCore
 
 /// Chapter excerpts are exact substrings with original UTF-16 positions, including
 /// for a selection containing composed characters or spanning a line break.

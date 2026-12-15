@@ -3,6 +3,8 @@ import os
 import SwiftUI
 import SwiftData
 import NaturalLanguage
+import FugueCore
+import FuguePersistence
 
 private struct RealtimeConnectivityProbeRow: View {
     let provider: ProviderConfig

@@ -1,5 +1,6 @@
 import Foundation
 import FugueCore
+import FugueLLM
 
 /// Freezes the chosen text account for the consent sheet and rechecks it for every outbound attempt.
 @MainActor

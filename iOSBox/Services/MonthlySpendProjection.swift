@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import FugueCore
 
 extension Notification.Name {
     static let fugueLedgerPricesCommitted = Notification.Name("fugue.ledgerPricesCommitted")

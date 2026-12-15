@@ -1,5 +1,7 @@
 import Foundation
 import SwiftData
+import FugueCore
+import FugueLLM
 
 /// Public facade orchestrating cloud TTS synthesis across sentence chunking,
 /// key-rotated HTTP transport, and ledger metering.

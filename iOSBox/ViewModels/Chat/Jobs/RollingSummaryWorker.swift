@@ -1,6 +1,7 @@
 import Foundation
 import FugueCore
 import SwiftData
+import FugueLLM
 
 /// Stateless worker preparing and executing incremental rolling context summaries.
 @MainActor

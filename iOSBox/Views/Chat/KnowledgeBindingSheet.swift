@@ -1,6 +1,7 @@
 import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
+import FuguePersistence
 
 struct KnowledgeBindingSheet: View {
     @Binding var selectedVolumeIDs: [UUID]

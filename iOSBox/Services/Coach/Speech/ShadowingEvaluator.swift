@@ -1,4 +1,5 @@
 import Foundation
+import FugueLLM
 
 // MARK: - Word-Level Shadowing Alignment & Pronunciation Scoring
 

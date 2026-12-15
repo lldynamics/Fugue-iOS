@@ -1,5 +1,7 @@
 #if canImport(FoundationModels)
 import FoundationModels
+import FugueCore
+import FuguePersistence
 #endif
 import SwiftData
 import SwiftUI

@@ -2,6 +2,7 @@ import SwiftData
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import FuguePersistence
 
 /// Full-stage iPad Bookshelf space with hero continue-reading banner, multi-column book cover grid or list,
 /// sort/filter controls, drag-and-drop import & multi-window drag out, background OCR progress,

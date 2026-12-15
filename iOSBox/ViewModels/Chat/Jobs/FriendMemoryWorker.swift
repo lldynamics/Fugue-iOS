@@ -1,6 +1,8 @@
 import Foundation
 import FugueCore
 import SwiftData
+import FugueLLM
+import FuguePersistence
 
 /// Stateless worker filtering friend-scoped dialogue and extracting persistent friend memories.
 @MainActor

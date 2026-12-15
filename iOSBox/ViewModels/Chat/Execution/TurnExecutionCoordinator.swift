@@ -9,20 +9,17 @@ final class TurnExecutionCoordinator {
     let sessionStore: ConversationSessionStore
     let mutator: ConversationMutator
     let slotRunner: SlotStreamRunner
-    let groups: GroupRelayCoordinator
 
     var onStopAndWait: (@MainActor (UUID) async -> Void)?
 
     init(
         sessionStore: ConversationSessionStore,
         mutator: ConversationMutator,
-        slotRunner: SlotStreamRunner,
-        groups: GroupRelayCoordinator
+        slotRunner: SlotStreamRunner
     ) {
         self.sessionStore = sessionStore
         self.mutator = mutator
         self.slotRunner = slotRunner
-        self.groups = groups
     }
 
     @discardableResult
@@ -61,11 +58,10 @@ final class TurnExecutionCoordinator {
         providers: [ProviderConfig],
         context: ModelContext,
         keepBranch: Bool = false,
-        authorizedGroupMentions: GroupMentionParseResult? = nil,
         automaticAIPlan: AutomaticAIRecipientPlan? = nil,
         authorizationIsCurrent: () -> Bool = { true }
     ) async -> SendOutcome {
-        guard groups.allowsLegacyExecution || !conversation.isGroupMode else { return .noAvailableModel }
+        guard !conversation.isGroupMode else { return .noAvailableModel }
         let trimmed = newText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !userMessage.attachments.isEmpty else { return .emptyInput }
         if let onStopAndWait {
@@ -88,7 +84,6 @@ final class TurnExecutionCoordinator {
             quoteOrigin: userMessage.assistanceMetadata.quoteOrigin,
             quotedMaterials: userMessage.assistanceMetadata.quotedMaterials,
             historySelection: userMessage.assistanceMetadata.historySelection,
-            authorizedGroupMentions: authorizedGroupMentions,
             automaticAIPlan: automaticAIPlan
         )
 
@@ -113,7 +108,7 @@ final class TurnExecutionCoordinator {
         context: ModelContext,
         automaticAIPlan: AutomaticAIRecipientPlan? = nil
     ) {
-        guard groups.allowsLegacyExecution || !conversation.isGroupMode else { return }
+        guard !conversation.isGroupMode else { return }
         guard !sessionStore.isGenerating(in: conversation.id), !mutator.hasUnsavedTurn(in: conversation.id),
               PersistenceController.canCommitUserData(in: context) else { return }
         let requested = overrideTarget ?? SendTargetPlanner.replyTarget(assistantMessage, in: conversation, providers: providers)
@@ -133,28 +128,11 @@ final class TurnExecutionCoordinator {
         let cutoffMessages = Array(active[..<targetIdx])
 
         let prevMeta = SendTargetPlanner.replyMetadata(for: assistantMessage, prior: cutoffMessages)
-        let groupPersona = SendTargetPlanner.replyPersona(for: assistantMessage, in: conversation, target: resolvedTarget)
-        let preferEnglishGroup = groupPersona != nil
-            ? PromptLanguageDetector.prefersEnglish(in: cutoffMessages)
-            : false
-        var personaExcerpts: [PersonaExcerpt]?
-
-        let historySnapshot: [LLMPromptMessage]
-        if let groupPersona {
-            historySnapshot = GroupPromptBuilder.buildPromptHistory(
-                messages: cutoffMessages,
-                for: groupPersona,
-                limit: conversation.contextMessageLimit,
-                preferEnglish: preferEnglishGroup,
-                recordReferences: { personaExcerpts = $0 }
-            )
-        } else {
-            historySnapshot = PromptAssembler.buildPromptHistory(
-                messages: cutoffMessages,
-                limit: conversation.contextMessageLimit,
-                conversation: conversation
-            )
-        }
+        let historySnapshot = PromptAssembler.buildPromptHistory(
+            messages: cutoffMessages,
+            limit: conversation.contextMessageLimit,
+            conversation: conversation
+        )
         guard !historySnapshot.isEmpty else { return }
 
         var preservedRevisions = prevMeta.revisions
@@ -176,7 +154,7 @@ final class TurnExecutionCoordinator {
         let toolsToAttach = agentTools(
             for: conversation,
             omitKnowledge: prevMeta.omittedKnowledge,
-            enabled: groupPersona == nil && conversation.assistanceSettings.enableAgentTools
+            enabled: conversation.assistanceSettings.enableAgentTools
         )
 
         let restoreReply = mutator.replyStartRollback(for: assistantMessage)
@@ -184,7 +162,7 @@ final class TurnExecutionCoordinator {
         assistantMessage.providerName = resolvedTarget.providerName
         assistantMessage.modelID = resolvedTarget.modelID
         assistantMessage.modelDisplayName = resolvedTarget.modelDisplayName
-        assistantMessage.accentHex = groupPersona?.accentHex ?? resolvedTarget.accentHex
+        assistantMessage.accentHex = resolvedTarget.accentHex
         assistantMessage.content = ""
         assistantMessage.reasoningContent = ""
         assistantMessage.attachments = []
@@ -209,16 +187,6 @@ final class TurnExecutionCoordinator {
         freshMeta.isExcludedFromContext = prevMeta.isExcludedFromContext
         freshMeta.revisions = preservedRevisions
         freshMeta.activeRevisionIndex = nil
-        freshMeta.personaExcerpts = personaExcerpts
-        freshMeta.groupMemberID = prevMeta.groupMemberID
-        freshMeta.groupMemberName = prevMeta.groupMemberName
-        freshMeta.groupMemberTitle = prevMeta.groupMemberTitle
-        freshMeta.groupMemberEmoji = prevMeta.groupMemberEmoji
-        freshMeta.isPersonaSimulation = groupPersona?.isSimulatedPersona == true
-        freshMeta.groupSpeechIntent = prevMeta.groupSpeechIntent
-        freshMeta.groupReplyToMessageID = prevMeta.groupReplyToMessageID
-        freshMeta.groupReplyToSpeaker = prevMeta.groupReplyToSpeaker
-        freshMeta.groupReplyToExcerpt = prevMeta.groupReplyToExcerpt
         if freshMeta.hasPersistedContent {
             assistantMessage.assistanceMetadata = freshMeta
         } else {
@@ -236,9 +204,6 @@ final class TurnExecutionCoordinator {
         launchReplySlot(
             message: assistantMessage,
             resolvedTarget: resolvedTarget,
-            groupPersona: groupPersona,
-            preferEnglishGroup: preferEnglishGroup,
-            speechIntent: prevMeta.groupSpeechIntent,
             baseSystemPrompt: memoryInfo.systemPrompt,
             memoryCount: memoryInfo.count,
             omitMemory: prevMeta.omittedMemory,
@@ -264,7 +229,7 @@ final class TurnExecutionCoordinator {
         context: ModelContext,
         automaticAIPlan: AutomaticAIRecipientPlan? = nil
     ) {
-        guard groups.allowsLegacyExecution || !conversation.isGroupMode else { return }
+        guard !conversation.isGroupMode else { return }
         guard !sessionStore.isGenerating(in: conversation.id), !mutator.hasUnsavedTurn(in: conversation.id),
               PersistenceController.canCommitUserData(in: context),
               !assistantMessage.isStreaming,
@@ -282,37 +247,20 @@ final class TurnExecutionCoordinator {
 
         guard assistantMessage.comparisonGroupID == nil, !assistantMessage.isSynthesis else { return }
         let prevMeta = SendTargetPlanner.replyMetadata(for: assistantMessage, prior: upToMessage)
-        let groupPersona = SendTargetPlanner.replyPersona(for: assistantMessage, in: conversation, target: resolvedTarget)
-        let preferEnglishGroup = groupPersona != nil
-            ? PromptLanguageDetector.prefersEnglish(in: upToMessage)
-            : false
-        var personaExcerpts: [PersonaExcerpt]?
 
         let continuationCue = "Continue writing directly from the exact point where your previous message stopped. Do not repeat any text already written or add introductory remarks."
-        let historySnapshot: [LLMPromptMessage]
-        if let groupPersona {
-            historySnapshot = GroupPromptBuilder.buildPromptHistory(
-                messages: upToMessage,
-                for: groupPersona,
-                limit: conversation.contextMessageLimit,
-                trailingCueIfNeeded: continuationCue,
-                preferEnglish: preferEnglishGroup,
-                recordReferences: { personaExcerpts = $0 }
-            )
-        } else {
-            var built = PromptAssembler.buildPromptHistory(
-                messages: upToMessage,
-                limit: conversation.contextMessageLimit,
-                conversation: conversation
-            )
-            guard built.last?.role == .assistant else { return }
-            built.append(LLMPromptMessage(
-                role: .user,
-                content: continuationCue,
-                attachments: []
-            ))
-            historySnapshot = built
-        }
+        var built = PromptAssembler.buildPromptHistory(
+            messages: upToMessage,
+            limit: conversation.contextMessageLimit,
+            conversation: conversation
+        )
+        guard built.last?.role == .assistant else { return }
+        built.append(LLMPromptMessage(
+            role: .user,
+            content: continuationCue,
+            attachments: []
+        ))
+        let historySnapshot = built
         guard !historySnapshot.isEmpty else { return }
 
         let topic = PromptAssembler.bookQuestion(in: upToMessage)
@@ -334,8 +282,6 @@ final class TurnExecutionCoordinator {
             meta.claimChecks = nil
             assistantMessage.assistanceMetadata = meta
         }
-        if let personaExcerpts { assistantMessage.assistanceMetadata.appendPersonaExcerpts(personaExcerpts) }
-        if groupPersona?.isSimulatedPersona == true { assistantMessage.assistanceMetadata.isPersonaSimulation = true }
         assistantMessage.finishReason = nil
         assistantMessage.isStreaming = true
         do {
@@ -349,9 +295,6 @@ final class TurnExecutionCoordinator {
         launchReplySlot(
             message: assistantMessage,
             resolvedTarget: resolvedTarget,
-            groupPersona: groupPersona,
-            preferEnglishGroup: preferEnglishGroup,
-            speechIntent: prevMeta.groupSpeechIntent,
             baseSystemPrompt: memoryInfo.systemPrompt,
             memoryCount: memoryInfo.count,
             omitMemory: prevMeta.omittedMemory,
@@ -388,9 +331,6 @@ final class TurnExecutionCoordinator {
     private func launchReplySlot(
         message: ChatMessage,
         resolvedTarget: ResolvedModelTarget,
-        groupPersona: GroupMember?,
-        preferEnglishGroup: Bool,
-        speechIntent: GroupSpeechIntent?,
         baseSystemPrompt: String,
         memoryCount: Int,
         omitMemory: Bool,
@@ -408,31 +348,6 @@ final class TurnExecutionCoordinator {
         context: ModelContext,
         automaticAIPlan: AutomaticAIRecipientPlan?
     ) {
-        let effectiveSystemPrompt: String
-        let tempOverride: Double?
-        let sanitizer: GroupStreamSanitizer?
-        if let groupPersona {
-            effectiveSystemPrompt = GroupPromptBuilder.buildSystemPrompt(
-                for: groupPersona,
-                activeMembers: conversation.activeGroupMembers.isEmpty ? [groupPersona] : conversation.activeGroupMembers,
-                speechStyle: conversation.assistanceSettings.groupSpeechStyle,
-                intent: speechIntent ?? .openPerspective,
-                baseSystemPrompt: baseSystemPrompt,
-                allowPass: false,
-                preferEnglish: preferEnglishGroup
-            )
-            tempOverride = groupPersona.temperature
-            sanitizer = GroupStreamSanitizer(
-                speakerName: groupPersona.name,
-                speakerDisplayLabel: groupPersona.displayLabel,
-                isContinuation: appendToExisting
-            )
-        } else {
-            effectiveSystemPrompt = baseSystemPrompt
-            tempOverride = nil
-            sanitizer = nil
-        }
-
         let backups = SendTargetPlanner.replyFallbacks(
             for: message,
             after: resolvedTarget,
@@ -444,16 +359,15 @@ final class TurnExecutionCoordinator {
             message: message,
             candidates: [resolvedTarget] + backups,
             kind: kind,
-            systemPromptOverride: effectiveSystemPrompt,
-            temperatureOverride: tempOverride,
+            systemPromptOverride: baseSystemPrompt,
+            temperatureOverride: nil,
             appendToExisting: appendToExisting,
             tools: tools,
-            groupSanitizer: sanitizer,
-            bookTurn: (groupPersona?.bookFriend ?? conversation.activeBookFriend).map {
+            bookTurn: conversation.activeBookFriend.map {
                 BookTurn(
                     friend: SendTargetPlanner.restrictedFriend($0, in: conversation),
                     question: topic,
-                    memberID: groupPersona?.id
+                    memberID: nil
                 )
             }
         )
@@ -486,19 +400,7 @@ final class TurnExecutionCoordinator {
         keepBranch: Bool = false,
         onKnowledgeFailure: (@MainActor () -> Void)? = nil
     ) -> SendOutcome {
-        if conversation.isGroupMode {
-            return groups.sendGroupMessage(
-                text: text,
-                attachments: attachments,
-                in: conversation,
-                providers: providers,
-                context: context,
-                kind: kind,
-                options: options,
-                editing: original,
-                keepBranch: keepBranch
-            )
-        }
+        guard !conversation.isGroupMode else { return .noAvailableModel }
 
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else { return .emptyInput }
@@ -519,8 +421,7 @@ final class TurnExecutionCoordinator {
             in: conversation,
             providers: providers,
             kind: kind,
-            override: options.overrideTarget,
-            pickedMentions: options.pickedMentions
+            override: options.overrideTarget
         ), let candidateChain = plan.candidates.first, let primaryTarget = candidateChain.first else {
             return .noAvailableModel
         }

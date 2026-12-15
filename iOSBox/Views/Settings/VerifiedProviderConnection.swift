@@ -1,5 +1,7 @@
 import Foundation
 import SwiftData
+import FugueCore
+import FugueLLM
 
 /// The result of probing a draft. Verification performs no writes. Only the user's
 /// save action may create an account or replace the explicitly selected account's key.
@@ -70,7 +72,7 @@ struct VerifiedProviderConnection {
         let oldUpdated = provider.updatedAt
         let oldKey = previousConnection?.apiKey ?? ""
         if !cleanKey.isEmpty && cleanKey != oldKey {
-            guard KeychainService.shared.saveAPIKey(cleanKey, for: provider.credentialID) else {
+            guard ProviderCredentialStore.saveAPIKey(cleanKey, for: provider.credentialID) else {
                 throw LLMError.apiError(String(localized: "钥匙串保存失败，请重试。"))
             }
         }
@@ -87,8 +89,8 @@ struct VerifiedProviderConnection {
                 provider.updatedAt = oldUpdated
             }
             if !cleanKey.isEmpty && cleanKey != oldKey {
-                if oldKey.isEmpty { KeychainService.shared.deleteAPIKey(for: provider.credentialID) }
-                else { KeychainService.shared.saveAPIKey(oldKey, for: provider.credentialID) }
+                if oldKey.isEmpty { ProviderCredentialStore.deleteAPIKey(for: provider.credentialID) }
+                else { ProviderCredentialStore.saveAPIKey(oldKey, for: provider.credentialID) }
             }
             throw error
         }

@@ -1,4 +1,6 @@
 import Foundation
+import FugueCore
+import FugueLLM
 
 /// Bounded ephemeral HTTP executor with API key pool rotation, consent verification,
 /// and same-origin redirect enforcement for cloud audio endpoints.

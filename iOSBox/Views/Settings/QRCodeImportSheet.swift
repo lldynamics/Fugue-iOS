@@ -5,6 +5,7 @@ import SwiftUI
 import UIKit
 import Vision
 import VisionKit
+import FugueCore
 
 struct QRCodeImportSheet: View {
     private struct BoundedQRPhoto: Transferable {

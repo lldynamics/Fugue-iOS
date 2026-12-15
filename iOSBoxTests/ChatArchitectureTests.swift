@@ -4,6 +4,7 @@ import SwiftData
 import UIKit
 import XCTest
 @testable import iOSBox
+import FugueCore
 
 private final class LockedFlag: @unchecked Sendable {
     private let lock = NSLock()

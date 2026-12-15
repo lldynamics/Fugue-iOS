@@ -1,4 +1,5 @@
 import SwiftUI
+import FuguePersistence
 
 struct BookReaderHeaderBar: View {
     let bookTitle: String

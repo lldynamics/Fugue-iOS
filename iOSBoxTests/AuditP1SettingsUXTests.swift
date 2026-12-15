@@ -3,6 +3,7 @@ import SwiftData
 import Testing
 import UIKit
 @testable import iOSBox
+import FugueCore
 
 private final class AuditTavilyMockURLProtocol: URLProtocol {
     static let handler = MockHTTPHandler()

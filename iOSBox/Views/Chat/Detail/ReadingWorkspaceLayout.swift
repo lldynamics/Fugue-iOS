@@ -1,4 +1,5 @@
 import SwiftUI
+import FugueLLM
 
 private enum Pane: Hashable { case primary, secondary }
 

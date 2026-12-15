@@ -1,10 +1,12 @@
 import SwiftData
 import SwiftUI
 import UIKit
+import FugueCore
+import FugueLLM
+import FuguePersistence
 
 struct QuickKeySetupSheet: View {
     let isFirstConnection: Bool
-    let continuesToGroup: Bool
     let onConnected: (ProviderConfig, ResolvedModelTarget) -> Void
 
     @Environment(\.modelContext) private var modelContext
@@ -29,11 +31,10 @@ struct QuickKeySetupSheet: View {
     @State private var setDefault = AppPreferences.shared.defaultTargetID?.isEmpty ?? true
     @State private var choosingProvider = false
 
-    init(isFirstConnection: Bool = false, continuesToGroup: Bool = false,
+    init(isFirstConnection: Bool = false,
          draft: ProviderSetupDraft = ProviderSetupDraft(),
          onConnected: @escaping (ProviderConfig, ResolvedModelTarget) -> Void = { _, _ in }) {
         self.isFirstConnection = isFirstConnection
-        self.continuesToGroup = continuesToGroup
         self.onConnected = onConnected
         _draft = State(initialValue: draft)
     }
@@ -41,7 +42,6 @@ struct QuickKeySetupSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                if continuesToGroup { Text("连接后将继续选择群成员。").foregroundStyle(.secondary) }
                 ProviderSetupPicker(draft: $draft)
                 if draft.serviceID == ProviderTemplate.openAIResponses.id, ChatGPTPlan.isEnabled {
                     ChatGPTConnectionSection(onConnected: finishConnection)
@@ -361,7 +361,7 @@ struct QuickKeySetupSheet: View {
             models: models
         )
         if !cleanKey.isEmpty {
-            guard KeychainService.shared.saveAPIKey(cleanKey, for: provider.credentialID) else {
+            guard ProviderCredentialStore.saveAPIKey(cleanKey, for: provider.credentialID) else {
                 statusBanner = (false, String(localized: "钥匙串保存失败，请重试。"))
                 return
             }
@@ -393,7 +393,7 @@ struct QuickKeySetupSheet: View {
             return
         }
         if setDefault { AppPreferences.shared.defaultTargetID = target.id }
-        if !continuesToGroup { dismiss() }
+        dismiss()
         onConnected(provider, target)
     }
 
@@ -461,7 +461,7 @@ struct QuickKeySetupSheet: View {
             var fetched: [ModelSpec] = []
             var fetchError: Error?
             do {
-                fetched = try await LLMTransportRuntime.shared.fetchModels(
+                fetched = try await ProviderConnectivityService.fetchModels(
                     providerName: providerTitle, protocolType: draft.protocolType, baseURL: cleanURL,
                     apiKey: cleanKey, apiKeys: [], customHeaders: previous?.headers ?? []
                 )
@@ -489,7 +489,7 @@ struct QuickKeySetupSheet: View {
 
             let ping: LLMPingResult
             do {
-                ping = try await LLMTransportRuntime.shared.pingModel(
+                ping = try await ProviderConnectivityService.pingModel(
                     providerName: providerTitle, protocolType: draft.protocolType, baseURL: cleanURL,
                     apiKey: cleanKey, apiKeys: [], customHeaders: previous?.headers ?? [],
                     modelID: chosenModel.id, supportsReasoning: chosenModel.supportsReasoning

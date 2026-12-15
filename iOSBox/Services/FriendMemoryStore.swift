@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import FugueCore
 
 struct FriendMemorySubject: Codable, Hashable, Identifiable, Sendable {
     enum Kind: String, Codable, Hashable, Sendable {

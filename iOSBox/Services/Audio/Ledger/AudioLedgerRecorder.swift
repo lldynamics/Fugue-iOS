@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import FugueCore
 
 /// Records ASR and Cloud TTS requests and practice metering into the SwiftData request ledger.
 @MainActor

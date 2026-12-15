@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import FugueCore
 
 struct SearchSettingsKeyManager {
     let engine: WebSearchEngine
@@ -16,12 +17,12 @@ struct SearchSettingsKeyManager {
     }
 
     func loadSavedKey() -> String {
-        KeychainService.shared.loadSecret(account: account)
+        ProviderCredentialStore.loadSearchSecret(account: account)
     }
 
     @discardableResult
     func saveKey(_ rawDraftKey: String) -> Bool {
-        KeychainService.shared.saveRevocableSecret(rawDraftKey, account: account)
+        ProviderCredentialStore.saveSearchSecret(rawDraftKey, account: account)
     }
 
     func hasUnsavedChanges(draftKey: String, savedKey: String) -> Bool {

@@ -5,6 +5,8 @@ import SwiftData
 import UIKit
 import XCTest
 @testable import iOSBox
+import FugueCore
+import FugueLLM
 
 private struct ByteArraySequence: AsyncSequence {
     typealias Element = UInt8
@@ -129,7 +131,7 @@ final class AuditFixesTests: XCTestCase {
         XCTAssertFalse(olderConv.assistanceSettings.enablePromptCaching)
     }
 
-    func testGroupWebSearchFailureIsFailClosed() async throws {
+    func testManualWebSearchFailureIsFailClosed() async throws {
         let db = try makeInMemoryContainer()
         let ctx = db.mainContext
         let provider = ProviderConfig(
@@ -138,12 +140,7 @@ final class AuditFixesTests: XCTestCase {
         )
         ctx.insert(provider)
         let target = provider.makeTarget(for: provider.models[0])
-        let chat = Conversation(title: "圆桌搜索测试", primaryTarget: target)
-        chat.isGroupMode = true
-        chat.groupMembers = [
-            GroupMember(name: "甲", title: "分析", avatarEmoji: "🦊", accentHex: "#3F6EF6", rolePrompt: "分析问题", target: target),
-            GroupMember(name: "乙", title: "反方", avatarEmoji: "🦉", accentHex: "#E85D75", rolePrompt: "提出质疑", target: target)
-        ]
+        let chat = Conversation(title: "搜索失败阻断测试", primaryTarget: target)
         ctx.insert(chat)
         try ctx.save()
 
@@ -174,7 +171,7 @@ final class AuditFixesTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
 
-        XCTAssertEqual(modelCalls.get(), 0, "Group models must not start when explicit web search fails")
+        XCTAssertEqual(modelCalls.get(), 0, "Model must not start when explicit web search fails")
         let searchRecords = try ctx.fetch(FetchDescriptor<RequestRecord>()).filter { $0.kind == .webSearch }
         XCTAssertEqual(searchRecords.count, 1)
         XCTAssertEqual(searchRecords.first?.status, .failed)

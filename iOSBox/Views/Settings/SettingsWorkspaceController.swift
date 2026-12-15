@@ -105,7 +105,7 @@ final class SettingsWorkspaceController {
         probeStates[provider.id] = .testing
         do {
             let validate = provider.transmissionCheck(for: spec.id)
-            let result = try await LLMTransportRuntime.shared.pingModel(
+            let result = try await ProviderConnectivityService.pingModel(
                 providerName: provider.name,
                 protocolType: provider.protocolType,
                 baseURL: provider.baseURL,

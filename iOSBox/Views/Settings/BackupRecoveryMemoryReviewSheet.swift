@@ -1,6 +1,7 @@
 import Foundation
 import SwiftData
 import SwiftUI
+import FuguePersistence
 
 struct BackupRecoveryResult: Identifiable {
     let id = UUID()

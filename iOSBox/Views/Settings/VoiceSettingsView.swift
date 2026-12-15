@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+import FuguePersistence
 
 struct VoiceSettingsView: View {
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]

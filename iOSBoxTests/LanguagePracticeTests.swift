@@ -4,6 +4,8 @@ import SwiftData
 import SwiftUI
 import XCTest
 @testable import iOSBox
+import FugueCore
+import FuguePersistence
 
 private final class PracticeSocketFixture: LiveVoiceSocket, @unchecked Sendable {
     private let incoming = AsyncStream<URLSessionWebSocketTask.Message>.makeStream()

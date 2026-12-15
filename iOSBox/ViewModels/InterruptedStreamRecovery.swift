@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import FugueCore
 
 /// Repairs assistant messages left in `isStreaming == true` because the app was killed,
 /// crashed, or suspended mid-generation. Must run once per launch, before any new

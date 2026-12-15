@@ -1,4 +1,5 @@
 import Foundation
+import FugueCore
 
 enum PromptTemplateEngine {
     struct VariableOption: Identifiable {

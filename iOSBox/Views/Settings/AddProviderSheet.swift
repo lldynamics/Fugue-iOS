@@ -1,6 +1,8 @@
 import SwiftUI
 import SwiftData
 import UIKit
+import FugueCore
+import FugueLLM
 
 struct AddProviderSheet: View {
     var onCreated: (ProviderConfig) -> Void
@@ -162,7 +164,7 @@ struct AddProviderSheet: View {
         )
 
         if !draft.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            guard KeychainService.shared.saveAPIKey(request.apiKey, for: provider.credentialID) else {
+            guard ProviderCredentialStore.saveAPIKey(request.apiKey, for: provider.credentialID) else {
                 saveError = String(localized: "保存失败，请保留输入并重试。")
                 return
             }

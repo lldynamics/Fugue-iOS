@@ -3,6 +3,8 @@ import SwiftData
 import UniformTypeIdentifiers
 import UIKit
 @testable import iOSBox
+import FugueCore
+import FugueLLM
 
 private final class ReaderURLProtocol: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { true }

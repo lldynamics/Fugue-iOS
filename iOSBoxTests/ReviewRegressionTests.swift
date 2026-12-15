@@ -1,6 +1,9 @@
 import XCTest
 import SwiftData
 @testable import iOSBox
+import FugueCore
+import FugueLLM
+import FuguePersistence
 
 let onePixelPNGFixture = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGOQmbDvPwAEoAJqugc36QAAAABJRU5ErkJggg=="
 

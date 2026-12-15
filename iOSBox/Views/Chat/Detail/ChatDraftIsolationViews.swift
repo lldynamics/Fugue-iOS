@@ -1,4 +1,5 @@
 import SwiftUI
+import FugueCore
 
 /// Isolates `@Observable` `draft.text` / `draft.attachments` tracking inside the model picker button
 /// so typing in the composer does not invalidate `ChatDetailView.body` or diff the message timeline.
@@ -47,7 +48,6 @@ struct ChatComposerHost: View {
     let isGenerating: Bool
     @Binding var requestOptions: ComposerRequestOptions
     let onOpenModelPicker: () -> Void
-    let onOpenGroupSetup: () -> Void
     let onOpenOptions: () -> Void
     let onManageKnowledge: () -> Void
     var onOpenQuoteOrigin: ((QuoteOrigin) -> Void)? = nil
@@ -85,7 +85,6 @@ struct ChatComposerHost: View {
             isGenerating: isGenerating,
             requestOptions: $requestOptions,
             onOpenModelPicker: onOpenModelPicker,
-            onOpenGroupSetup: onOpenGroupSetup,
             onOpenOptions: onOpenOptions,
             onManageKnowledge: onManageKnowledge,
             onOpenQuoteOrigin: onOpenQuoteOrigin,

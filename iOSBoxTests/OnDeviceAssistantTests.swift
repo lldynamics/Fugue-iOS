@@ -2,6 +2,8 @@ import Foundation
 import SwiftData
 import Testing
 @testable import iOSBox
+import FugueCore
+import FugueLLM
 
 private actor ManualMemoryCancelGate {
     private(set) var started = false

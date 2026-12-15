@@ -1,5 +1,6 @@
 import Foundation
 import FugueCore
+import FugueLLM
 
 struct BackupFormatProbe: Decodable {
     let formatVersion: Int

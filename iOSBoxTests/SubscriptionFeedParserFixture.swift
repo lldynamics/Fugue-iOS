@@ -2,6 +2,7 @@
 import Foundation
 @testable import iOSBox
 import CryptoKit
+import FugueCore
 
 struct PersonaFeedItem: Codable, Equatable, Sendable {
     let id: String

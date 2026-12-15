@@ -2,6 +2,8 @@ import AVFAudio
 import SwiftData
 import XCTest
 @testable import iOSBox
+import FugueCore
+import FuguePersistence
 
 @MainActor
 final class WorkspaceConsistencyTests: XCTestCase {
@@ -453,5 +455,48 @@ extension WorkspaceConsistencyTests {
         )
         XCTAssertEqual(hits.map(\.id), [live.id])
         XCTAssertFalse(hits.contains { $0.id == ghostID })
+    }
+
+    func testMemoryCollectionStoreMigratesLegacyPresetBindingsAndKeepsSeparateFile() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mem-coll-migrate-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let legacyURL = dir.appendingPathComponent("preset-knowledge-bindings.json")
+        let collectionsURL = dir.appendingPathComponent("memory-collections.json")
+        let presetID = UUID()
+        let volumeID = UUID()
+        let collectionID = UUID()
+        let memID = UUID()
+        let legacyDict: [String: [UUID]] = [
+            presetID.uuidString: [volumeID],
+            "\(NamedMemoryCollection.legacyPrefix)\(collectionID.uuidString).写作风格": [memID]
+        ]
+        try JSONEncoder().encode(legacyDict).write(to: legacyURL)
+
+        let store = MemoryCollectionStore(fileURL: collectionsURL, legacyPresetBindingsURL: legacyURL)
+        let migrated = try store.collections()
+        XCTAssertEqual(migrated, [NamedMemoryCollection(id: collectionID, name: "写作风格", memoryIDs: [memID])])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: collectionsURL.path))
+
+        // Legacy preset bindings keep preset volume mapping while legacy collection keys are pruned.
+        let cleanedLegacy = try JSONDecoder().decode([String: [UUID]].self, from: Data(contentsOf: legacyURL))
+        XCTAssertEqual(cleanedLegacy[presetID.uuidString], [volumeID])
+        XCTAssertFalse(cleanedLegacy.keys.contains { $0.hasPrefix(NamedMemoryCollection.legacyPrefix) })
+
+        // Dedicated store supports independent CRUD.
+        try store.rename(collectionID, to: "深度写作")
+        XCTAssertEqual(try store.collections().map(\.name), ["深度写作"])
+        try store.removeMemories([memID])
+        XCTAssertEqual(try store.collections().first?.memoryIDs, [])
+        try store.delete(collectionID)
+        XCTAssertTrue(try store.collections().isEmpty)
+    }
+
+    func testAppEnvironmentLazilyResolvesServices() {
+        let isolatedCollections = MemoryCollectionStore(fileURL: nil)
+        let env = AppEnvironment(memoryCollections: isolatedCollections)
+        XCTAssertTrue(env.memoryCollections === isolatedCollections)
+        XCTAssertTrue(env.chat === env.chat)
     }
 }

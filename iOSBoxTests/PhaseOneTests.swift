@@ -1,6 +1,8 @@
 import XCTest
 import SwiftData
 @testable import iOSBox
+import FugueCore
+import FugueLLM
 
 private final class RequestCapture: @unchecked Sendable {
     private let lock = NSLock()

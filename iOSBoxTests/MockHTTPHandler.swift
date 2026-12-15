@@ -1,5 +1,6 @@
 import Foundation
 import os
+import FuguePersistence
 
 /// URLSession invokes URLProtocol on its own queue, including in MainActor tests.
 final class MockHTTPHandler: Sendable {

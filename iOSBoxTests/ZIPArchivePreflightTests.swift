@@ -1,4 +1,5 @@
 import Foundation
+import FugueCore
 import Testing
 import ZIPFoundation
 @testable import iOSBox

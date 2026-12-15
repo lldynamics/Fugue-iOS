@@ -1,6 +1,9 @@
 import SwiftData
 import XCTest
 @testable import iOSBox
+import FugueCore
+import FugueLLM
+import FuguePersistence
 
 private final class PhaseBMockURLProtocol: URLProtocol {
     static let handler = MockHTTPHandler()

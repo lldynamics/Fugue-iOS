@@ -1,6 +1,7 @@
 import Foundation
 import SwiftData
 @testable import iOSBox
+import FugueCore
 
 /// The four entities whose persistent layout changed at the CAS cutover.
 /// The remaining entities have the same stored properties in both releases.

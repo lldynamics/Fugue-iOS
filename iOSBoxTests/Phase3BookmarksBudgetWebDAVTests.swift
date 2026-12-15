@@ -1,5 +1,6 @@
 import XCTest
 @testable import iOSBox
+import FugueCore
 
 final class Phase3BookmarksBudgetWebDAVTests: XCTestCase {
 

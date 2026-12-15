@@ -1,6 +1,7 @@
 import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
+import FuguePersistence
 
 /// Dual-column iPadOS Settings.app-style workspace that renders the full Provider & Settings
 /// directory on the left and displays the selected provider or setting panel live on the right.

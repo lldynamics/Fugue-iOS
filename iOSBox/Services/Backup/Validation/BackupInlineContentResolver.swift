@@ -1,5 +1,6 @@
 import Foundation
 import FugueCore
+import FuguePersistence
 
 /// Resolves or verifies inline binary payloads for legacy JSON backups while enforcing strict byte budgets
 /// and SHA-256 digest integrity. Only a local export may read missing payloads from `CASBlobStore`.

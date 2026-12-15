@@ -1,5 +1,6 @@
 import Foundation
 import os
+import FuguePersistence
 
 /// Thread-safe membership set allowing `@MainActor` snapshot builders to skip faulting warm volumes
 /// without hopping onto `KnowledgeRuntime`.

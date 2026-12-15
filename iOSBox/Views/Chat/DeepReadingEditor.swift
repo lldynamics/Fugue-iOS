@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+import FugueLLM
 
 typealias ReadingDraftAction = @MainActor @Sendable (ReadingDraftRequest) throws -> Void
 

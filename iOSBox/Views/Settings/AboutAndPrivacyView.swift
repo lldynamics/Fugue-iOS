@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+import FugueCore
 
 struct AboutAndPrivacyView: View {
     @Environment(\.modelContext) private var modelContext

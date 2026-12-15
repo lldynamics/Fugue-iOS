@@ -1,6 +1,7 @@
 import AppIntents
 import SwiftData
 import SwiftUI
+import FugueExtensionShared
 
 struct SystemQuickEntryGuideView: View {
     var onDismissSettings: (() -> Void)? = nil

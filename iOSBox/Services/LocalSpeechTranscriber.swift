@@ -1,5 +1,6 @@
 import Foundation
 import Speech
+import FugueCore
 
 enum LocalSpeechTranscriber {
     private static let extTrimChars = CharacterSet(charactersIn: ". ")

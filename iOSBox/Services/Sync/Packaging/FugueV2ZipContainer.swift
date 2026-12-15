@@ -1,6 +1,8 @@
 import Foundation
+import FugueCore
 import FuguePersistence
 import ZIPFoundation
+import FugueLLM
 
 private let maximumBackupZipEntries = 50_000
 private let maximumBackupZipPathBytes = 4 * 1024 * 1024

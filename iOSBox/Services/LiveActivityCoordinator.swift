@@ -1,6 +1,8 @@
 import ActivityKit
 import Foundation
 import Observation
+import FugueCore
+import FugueExtensionShared
 
 struct GenerationOutcome {
     let activityPhase: IOSBoxGenerationAttributes.Phase

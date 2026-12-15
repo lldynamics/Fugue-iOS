@@ -2,6 +2,8 @@ import CoreData
 import CryptoKit
 import SwiftData
 import UIKit
+import FugueCore
+import FugueLLM
 
 /// The prompt and destination are approved together. Shortcuts only supplies a group UUID.
 struct ScheduledPrompt: Codable, Identifiable, Equatable {

@@ -1,5 +1,6 @@
 import Foundation
 import FugueCore
+import FugueLLM
 
 enum WebSearchEngine: String, CaseIterable, Identifiable, Codable, Sendable {
     case tavily

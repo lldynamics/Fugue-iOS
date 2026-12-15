@@ -1,6 +1,7 @@
 import Foundation
 import FugueCore
 import SwiftData
+import FugueLLM
 
 /// One authorized extraction from the user's own text, captured at send time.
 @MainActor

@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import FugueCore
 
 /// Membership is carried by conversations, so restoring a subset restores a
 /// usable workspace. Model configuration is a reference, never credentials.

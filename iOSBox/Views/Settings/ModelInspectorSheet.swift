@@ -1,6 +1,8 @@
 import SwiftData
 import SwiftUI
 import UIKit
+import FugueCore
+import FugueLLM
 
 struct ModelInspectorSheet: View {
     @Bindable var provider: ProviderConfig
@@ -203,7 +205,7 @@ struct ModelInspectorSheet: View {
         defer { isPinging = false }
         do {
             let validate = provider.transmissionCheck()
-            let result = try await LLMTransportRuntime.shared.pingModel(
+            let result = try await ProviderConnectivityService.pingModel(
                 providerName: provider.name,
                 protocolType: provider.protocolType,
                 baseURL: provider.baseURL,

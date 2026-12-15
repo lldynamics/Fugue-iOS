@@ -1,5 +1,6 @@
 import XCTest
 @testable import iOSBox
+import FugueCore
 
 final class ModelPricingDisplayTests: XCTestCase {
     func testOnlyCompleteValidPricesAreDisplayed() throws {

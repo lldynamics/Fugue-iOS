@@ -1,6 +1,8 @@
 import Foundation
 import FuguePersistence
 import SwiftData
+import FugueCore
+import FugueLLM
 
 /// A user-edited checkpoint. Unlike rolling context, it never goes into a prompt automatically.
 struct ConversationStage: Codable, Equatable, Identifiable, Sendable {

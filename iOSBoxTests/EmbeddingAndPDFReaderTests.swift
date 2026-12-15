@@ -7,6 +7,7 @@ import SwiftData
 import Testing
 import UIKit
 @testable import iOSBox
+import FuguePersistence
 
 @Suite("BYOK Embedding Hybrid Retrieval & Native PDF Box-Select", .serialized)
 @MainActor

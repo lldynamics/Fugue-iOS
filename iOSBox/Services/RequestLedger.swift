@@ -1,6 +1,7 @@
 import Foundation
 import FuguePersistence
 import SwiftData
+import FugueCore
 
 enum LedgerPeriod: String, CaseIterable, Identifiable {
     case today, month, all

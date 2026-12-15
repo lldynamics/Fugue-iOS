@@ -1,4 +1,6 @@
 import Foundation
+import FugueCore
+import FugueLLM
 
 /// Unsaved connection fields shared by guided setup and manual creation.
 struct ProviderSetupDraft: Equatable, Identifiable {

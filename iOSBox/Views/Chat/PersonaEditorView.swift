@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import FugueCore
 
 struct PersonaEditorView: View {
     @Binding var member: GroupMember

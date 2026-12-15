@@ -1,6 +1,8 @@
 import SwiftData
 import SwiftUI
 import UIKit
+import FugueCore
+import FugueLLM
 
 extension ChatDetailView {
     func openQuoteOrigin(_ origin: QuoteOrigin) {
@@ -153,7 +155,7 @@ extension ChatDetailView {
         let text = draft.text
         let attachments = draft.attachments
         guard let plan = SendTargetPlanner.sendTargets(text: text, attachments: attachments, in: conversation,
-                                                      providers: providers, override: options.overrideTarget, pickedMentions: options.pickedMentions) else {
+                                                      providers: providers, override: options.overrideTarget) else {
             sendBlockedReason = .noAvailableModel
             return
         }
@@ -166,7 +168,6 @@ extension ChatDetailView {
             includeAutoTitle: titleDisclosureTarget(for: plan) != nil,
             includePersonalMemory: !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         )
-        options.authorizedGroupMentions = plan.mentionOnly ? plan.groupMentions : nil
         let usesTools = usesSingleChatTools
         let usesSearch = options.searchQuery != nil || (usesTools && WebSearchClient.isConfigured)
         let searchConfigured = WebSearchClient.isConfigured(engine: readsPage ? .tavily : nil)
@@ -197,16 +198,14 @@ extension ChatDetailView {
                   !usesSearch || WebSearchClient.manualDestination(query: latestOptions.searchQuery) == searchDestination,
                   usesTools == usesSingleChatTools,
                   let latest = SendTargetPlanner.sendTargets(text: text, attachments: attachments, in: conversation,
-                                                             providers: providers, override: options.overrideTarget,
-                                                             pickedMentions: latestOptions.pickedMentions) else { return false }
+                                                             providers: providers, override: options.overrideTarget) else { return false }
             let currentAutomaticPlan = self.automaticPlan(
                 for: latest.candidates.flatMap { $0 }.filter(isReady),
                 omitMemory: options.omitMemory,
                 includeAutoTitle: titleDisclosureTarget(for: latest) != nil,
                 includePersonalMemory: !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             )
-            return automaticPlan == currentAutomaticPlan && disclosureTargets(for: latest) == targets && latest.mentionOnly == plan.mentionOnly
-                && (!plan.mentionOnly || latest.groupMentions == plan.groupMentions)
+            return automaticPlan == currentAutomaticPlan && disclosureTargets(for: latest) == targets
         }
         let proceed: (Set<UUID>?) -> Void = { selected in
             guard isCurrent() else {
@@ -221,9 +220,6 @@ extension ChatDetailView {
             approved.searchDestinationWasReviewed = usesSearch
             authorize(targets, search: usesSearch, tools: usesTools, automaticPlan: automaticPlan,
                       pageReader: readsPage ? searchDestination : nil, isCurrent: isCurrent) {
-                if conversation.isGroupMode {
-                    approved.approvedGroupConnections = GroupConnectionSnapshot.snapshot(for: plan.candidates.flatMap { $0 }, providers: providers)
-                }
                 sendDraft(approved)
             }
         }
@@ -243,10 +239,9 @@ extension ChatDetailView {
         var knowledgeIDs = Set(options.omitKnowledge ? [] : conversation.assistanceSettings.knowledgeVolumeIDs)
         if let friend = conversation.activeBookFriend { knowledgeIDs.insert(friend.bookID) }
         let knowledgeCount = knowledgeIDs.count
-        let estimateRequests = conversation.isGroupMode
         let nativeSearch = !conversation.isGroupMode && conversation.assistanceSettings.enableNativeGrounding
         let canSearchWithTools = searchConfigured && usesSingleChatTools
-        guard canSearchWithTools || estimateRequests || memories.contains(where: \.included) || knowledgeCount > 0 ||
+        guard canSearchWithTools || memories.contains(where: \.included) || knowledgeCount > 0 ||
                 !draft.attachments.isEmpty || options.searchQuery != nil || nativeSearch else { return nil }
 
         let title = titleDisclosureTarget(for: plan).map { recipients(for: [$0])[0] }
@@ -263,64 +258,16 @@ extension ChatDetailView {
             searchRecipients.append(String(localized: "回答模型的原生联网"))
         }
 
-        var requestCount: String?
-        var estimateSelection: ((Set<UUID>) -> ChatSendReview.Costs)?
-        if estimateRequests {
-            let budgetNotice = reviewBudgetNotice()
-            let text = draft.text, attachments = draft.attachments, quote = draft.quotedText
-            let count: String
-            if conversation.isGroupMode, let opening = chat.groups.groupOpening(.question(text, plan.groupMentions), in: conversation,
-                providers: providers, prior: activeMessages, speakingMode: conversation.assistanceSettings.groupSpeakingMode) {
-                count = String(localized: "本次最多 \(opening.maxTurns) 轮发言")
-                let question = ChatMessage(role: .user, content: text, attachments: attachments)
-                question.assistanceMetadata.quotedExcerpt = quote
-                let history = activeMessages + [question]
-                estimateSelection = { selected in
-                    groupCosts(opening, history: history, omittedMemory: options.omitMemory, selected: selected, budgetNotice: budgetNotice)
-                }
-            } else {
-                let targets = plan.candidates.compactMap { $0.first(where: isReady) }
-                count = String(localized: "约 \(targets.count) 次模型请求")
-                estimateSelection = { selected in
-                    let estimates = targets.map { target in
-                        TokenEstimator.estimateUpcomingInput(
-                            conversation: conversation, providers: providers, draftText: text, attachments: attachments,
-                            quotedText: quote, target: target, omitMemory: options.omitMemory,
-                            omitKnowledge: options.omitKnowledge, selectedMemoryIDs: selected,
-                            quotedMaterials: options.quotedMaterials, historySelection: options.historySelection,
-                            retryReplyID: options.retryReplyID
-                        )
-                    }
-                    let inputs = zip(targets, estimates).enumerated().map { index, pair in
-                        ChatSendReview.InputEstimate(id: String(index), name: pair.0.modelDisplayName, cost: pair.1.estimatedCostText)
-                    }
-                    return .init(inputs: inputs, budgetNotice: budgetNotice(estimates))
-                }
-            }
-            requestCount = [count, externalSearch ? String(localized: "最多 1 次外部搜索") : nil].compactMap { $0 }.joined(separator: " · ")
-        }
         var seen = Set<String>()
         let answerRecipients = recipients(for: plan.candidates.flatMap { $0 }.filter(isReady)).filter { seen.insert($0).inserted }
         return ChatSendReview(answerRecipients: answerRecipients, titleRecipient: title, attachmentCount: draft.attachments.count,
                               knowledgeCount: knowledgeCount,
                               searchRecipient: searchRecipients.isEmpty ? nil : searchRecipients.joined(separator: " · "),
-                              searchQuery: options.searchQuery, requestCount: requestCount, estimateSelection: estimateSelection,
+                              searchQuery: options.searchQuery, requestCount: nil, estimateSelection: nil,
                               adjustModels: {
-                                  reviewedSend = { presentSheet(conversation.isGroupMode ? .groupSetup : .model) }
+                                  reviewedSend = { presentSheet(.model) }
                                   sendReview = nil
                               }, memories: memories, automaticRecipients: automaticPlan.disclosures, send: proceed)
-    }
-
-    func groupCosts(_ opening: GroupOpening, history: [ChatMessage], omittedMemory: Bool,
-                            selected: Set<UUID>?, budgetNotice: ([TokenEstimator.Estimate]) -> String?) -> ChatSendReview.Costs {
-        let memory = PromptAssembler.prepareMemory(conversation: conversation, omitMemory: omittedMemory, selectedIDs: selected,
-                                                   topic: PromptAssembler.bookQuestion(in: history), context: modelContext)
-        let estimates = chat.groups.estimateGroupOpening(opening, history: history, in: conversation, providers: providers,
-                                                         baseSystemPrompt: memory.systemPrompt, omitMemory: omittedMemory)
-        let inputs = zip(opening.steps, estimates).map { step, estimate in
-            ChatSendReview.InputEstimate(id: step.member.id.uuidString, name: step.member.displayLabel, cost: estimate.estimatedCostText)
-        }
-        return .init(inputs: inputs, budgetNotice: budgetNotice(estimates))
     }
 
     func reviewBudgetNotice() -> ([TokenEstimator.Estimate]) -> String? {
@@ -355,7 +302,7 @@ extension ChatDetailView {
     }
 
     func titleDisclosureTarget(for plan: SendTargetPlanner.SendTargets) -> ResolvedModelTarget? {
-        if !plan.mentionOnly, conversation.assistanceSettings.autoGenerateTitle,
+        if conversation.assistanceSettings.autoGenerateTitle,
            !conversation.messages.contains(where: { $0.role == .user }) {
             return SendTargetPlanner.titleTarget(in: conversation, providers: providers)
         }
@@ -486,7 +433,7 @@ extension ChatDetailView {
         let answerTargets = plan.candidates.flatMap { $0 }
         var targets = answerTargets
         let omitMemory = message.assistanceMetadata.omittedMemory || previousAnswer?.assistanceMetadata.omittedMemory == true
-        let shouldRetitle = !plan.mentionOnly && conversation.assistanceSettings.autoGenerateTitle
+        let shouldRetitle = conversation.assistanceSettings.autoGenerateTitle
             && message.id == activeMessages.first(where: { $0.role == .user })?.id
         let automaticPlan = automaticPlan(for: answerTargets.filter(isReady), omitMemory: omitMemory, includeAutoTitle: shouldRetitle, includePersonalMemory: !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         if shouldRetitle, let title = SendTargetPlanner.titleTarget(in: conversation, providers: providers) { targets.append(title) }
@@ -506,7 +453,6 @@ extension ChatDetailView {
             Task {
                 let outcome = await chat.turns.editUserMessageAndResend(userMessage: message, newText: text, in: conversation,
                                                                          providers: providers, context: modelContext, keepBranch: true,
-                                                                         authorizedGroupMentions: plan.mentionOnly ? plan.groupMentions : nil,
                                                                          automaticAIPlan: automaticPlan, authorizationIsCurrent: stillCurrent)
                 if outcome != .sent { sendBlockedReason = outcome }
             }
@@ -515,27 +461,6 @@ extension ChatDetailView {
 
     func sendDraft(_ options: GenerationOptions) {
         guard draft.canSend, !sendingInterruption else { return }
-        if conversation.isGroupMode && session.isGenerating {
-            let textSnapshot = draft.text
-            let attachmentsSnapshot = draft.attachments
-            sendingInterruption = true
-            isPinnedToBottom = true
-            Task {
-                defer { sendingInterruption = false }
-                let outcome = await chat.groups.bargeInGroupMessage(
-                    text: textSnapshot,
-                    attachments: attachmentsSnapshot,
-                    in: conversation,
-                    providers: providers,
-                    context: modelContext,
-                    options: options
-                )
-                let sameDraft = draft.text == textSnapshot && draft.attachments == attachmentsSnapshot
-                    && draft.quotedText == options.quotedExcerpt && draft.quoteOrigin == options.quoteOrigin && draft.quotedMaterials == options.quotedMaterials && draft.pickedMentions == options.pickedMentions
-                handleSendOutcome(outcome, clearDraft: sameDraft)
-            }
-            return
-        }
 
         let outcome = chat.turns.sendUserMessage(
             text: draft.text,

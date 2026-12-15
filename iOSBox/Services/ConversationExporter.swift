@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import UIKit
+import FugueLLM
 
 enum ConversationExporter {
     struct Options {

@@ -1,4 +1,6 @@
 import Foundation
+import FugueCore
+import FugueLLM
 
 struct SearchSource: Equatable, Codable, Identifiable, Sendable {
     var id: Int

@@ -1,5 +1,6 @@
 import PDFKit
 import SwiftUI
+import FugueCore
 
 enum AttachmentSendFormat: String, CaseIterable {
     case original, text, both

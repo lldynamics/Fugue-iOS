@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import FugueLLM
 
 private struct ReadingReferencesKey: EnvironmentKey {
     static let defaultValue = ReadingReferences()

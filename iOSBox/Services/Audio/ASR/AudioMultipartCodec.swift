@@ -1,4 +1,5 @@
 import Foundation
+import FugueCore
 
 /// Safe filename/MIME sanitization, bounded security-scoped file reading, and multipart/form-data
 /// body encoding for Whisper-compatible transcription uploads.

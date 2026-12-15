@@ -1,6 +1,7 @@
 import FugueCore
 import SwiftData
 import SwiftUI
+import FuguePersistence
 
 struct CoachStudyJournalView: View {
     let providers: [ProviderConfig]

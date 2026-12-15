@@ -2,6 +2,7 @@ import Foundation
 import FugueCore
 import Observation
 import SwiftData
+import FugueLLM
 
 /// Coordinates post-turn background jobs (auto-title, rolling summary, friend memory extraction),
 /// per-conversation cancellation, and shared `BackgroundExecutionLease` lifetime.

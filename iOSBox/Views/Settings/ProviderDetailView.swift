@@ -1,6 +1,8 @@
 import SwiftUI
 import SwiftData
 import UIKit
+import FugueCore
+import FugueLLM
 
 struct ProviderDetailView: View {
     enum ModelListFilter: String, CaseIterable, Identifiable {

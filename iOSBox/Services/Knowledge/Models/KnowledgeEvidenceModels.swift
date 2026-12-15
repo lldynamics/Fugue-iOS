@@ -1,4 +1,5 @@
 import Foundation
+import FuguePersistence
 
 // MARK: - Knowledge Evidence Models
 

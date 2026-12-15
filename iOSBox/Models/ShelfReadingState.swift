@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import FugueCore
 
 @Model
 final class ShelfReadingState {

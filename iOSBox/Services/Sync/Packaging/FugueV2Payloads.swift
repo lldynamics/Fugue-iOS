@@ -4,6 +4,7 @@ import FugueCore
 import FuguePersistence
 import os
 import SwiftData
+import FugueLLM
 
 // MARK: - V2 Hot / Cold Payloads
 

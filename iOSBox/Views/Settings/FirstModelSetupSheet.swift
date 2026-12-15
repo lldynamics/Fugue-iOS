@@ -1,12 +1,13 @@
 import SwiftData
 import SwiftUI
+import FugueCore
+import FuguePersistence
 
 struct FirstModelSetupSheet: View {
-    var continuesToGroup = false
     let onConnected: (ResolvedModelTarget) -> Void
 
     var body: some View {
-        QuickKeySetupSheet(isFirstConnection: true, continuesToGroup: continuesToGroup) { _, target in
+        QuickKeySetupSheet(isFirstConnection: true) { _, target in
             onConnected(target)
         }
     }
@@ -105,7 +106,7 @@ enum ModelSetup {
     }
 
     private static func ping(_ connection: SharedConnection, _ target: ResolvedModelTarget) async throws {
-        _ = try await LLMTransportRuntime.shared.pingModel(providerName: target.providerName, protocolType: target.protocolType,
+        _ = try await ProviderConnectivityService.pingModel(providerName: target.providerName, protocolType: target.protocolType,
                                           baseURL: connection.baseURL, apiKey: connection.apiKey,
                                           apiKeys: connection.extraAPIKeys ?? [],
                                           customHeaders: connection.headers, modelID: target.modelID,

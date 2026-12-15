@@ -1,5 +1,6 @@
 import XCTest
 @testable import iOSBox
+import FugueCore
 
 /// Multi-language localization (zh-Hans, zh-Hant, en, en-US, ja) and SwiftMath rendering.
 final class LocalizationTests: XCTestCase {

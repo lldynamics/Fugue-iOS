@@ -1,6 +1,8 @@
 import SwiftUI
 import SwiftData
 import Charts
+import FugueCore
+import FuguePersistence
 
 /// Scopes `RequestRecord` `@Query` fetches to the active period (using the `startedAt` index)
 /// and current calendar month (for the budget gauge), avoiding unbounded full-table loads by default.

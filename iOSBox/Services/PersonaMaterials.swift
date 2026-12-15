@@ -1,4 +1,5 @@
 import Foundation
+import FugueCore
 
 struct PersonaExcerpt: Codable, Equatable, Sendable {
     let source: String

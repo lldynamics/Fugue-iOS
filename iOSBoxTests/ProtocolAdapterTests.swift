@@ -1,5 +1,7 @@
 import XCTest
 @testable import iOSBox
+import FugueCore
+import FugueLLM
 
 /// Request-body construction and stream-parsing rules for the three protocol adapters.
 final class ProtocolAdapterTests: XCTestCase {

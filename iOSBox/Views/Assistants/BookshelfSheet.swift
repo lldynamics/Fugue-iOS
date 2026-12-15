@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+import FuguePersistence
 
 struct BookshelfSheet: View {
     let onClose: () -> Void

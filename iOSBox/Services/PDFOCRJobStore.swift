@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import SwiftData
+import FuguePersistence
 
 /// An unfinished scan belongs to the database that imported it. Text in the shelf remains
 /// authoritative; these local files only supply input and a cursor for offline recognition.

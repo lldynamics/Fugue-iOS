@@ -221,9 +221,6 @@ extension ChatDetailView {
 
         var book: [UIAction] = []
         if conversation.activeBookFriend != nil {
-            if preferences.showsGroupChat {
-                book.append(action(String(localized: "邀请进群"), "person.2.badge.plus") { presentSheet(.bookInvitation) })
-            }
             book.append(action(String(localized: "调整阅读进度"), "bookmark", disabled: session.isGenerating) {
                 presentSheet(.bookProgress)
             })
@@ -369,13 +366,6 @@ extension ChatDetailView {
 
         if conversation.activeBookFriend != nil {
             Section {
-                if preferences.showsGroupChat {
-                    Button {
-                        presentSheet(.bookInvitation)
-                    } label: {
-                        Label("邀请进群", systemImage: "person.2.badge.plus")
-                    }
-                }
                 Button {
                     presentSheet(.bookProgress)
                 } label: {

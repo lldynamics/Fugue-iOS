@@ -1,15 +1,14 @@
 import SwiftData
 import SwiftUI
 
-/// Right-hand detail inspector pane for `PadFriendsWorkspaceView`, presenting personas,
-/// spoiler-scoped book friends, and roundtable groups.
+/// Right-hand detail inspector pane for `PadFriendsWorkspaceView`, presenting personas
+/// and spoiler-scoped book friends.
 struct PadFriendsDetailPane: View {
     let selection: PadFriendsWorkspaceView.Selection?
     let trimmedQuery: String
     let hasMatchingLinkedChats: Bool
     let filteredProfiles: [PersonaProfile]
     let filteredBookFriends: [BookFriendHistory]
-    let filteredGroups: [Conversation]
     let books: [BookVolume]
     let preferences: AppPreferences
     let memoryStore: FriendMemoryStore
@@ -17,9 +16,7 @@ struct PadFriendsDetailPane: View {
     let onEditPersona: (PersonaProfile) -> Void
     let onDeletePersona: (PersonaProfile) -> Void
     let onOpenPrivateChat: (PersonaProfile) -> Void
-    let onInvitePersona: (PersonaProfile) -> Void
     let onOpenConversation: (UUID) -> Void
-    let onInviteBookChat: (Conversation) -> Void
     let onOpenMemory: (FriendMemorySubject) -> Void
 
     private var theme: DS.AccentTheme { preferences.accentTheme }
@@ -39,12 +36,8 @@ struct PadFriendsDetailPane: View {
                 } else {
                     emptyDetailState
                 }
-            case .group(let id):
-                if let group = filteredGroups.first(where: { $0.id == id }) {
-                    groupDetail(group)
-                } else {
-                    emptyDetailState
-                }
+            case .group:
+                emptyDetailState
             case nil:
                 if trimmedQuery.isEmpty || hasMatchingLinkedChats {
                     emptyDetailState
@@ -128,8 +121,7 @@ struct PadFriendsDetailPane: View {
                 name: profile.name,
                 subject: subject,
                 memoryCount: entries.count,
-                onChat: { onOpenPrivateChat(profile) },
-                onInvite: { onInvitePersona(profile) }
+                onChat: { onOpenPrivateChat(profile) }
             )
         }
     }
@@ -159,9 +151,7 @@ struct PadFriendsDetailPane: View {
                 name: friend.name,
                 subject: subject,
                 memoryCount: entries.count,
-                inviteIdentifier: "friend.invite.\(chat.id)",
-                onChat: { onOpenConversation(chat.id) },
-                onInvite: { onInviteBookChat(chat) }
+                onChat: { onOpenConversation(chat.id) }
             )
 
             memoryOverviewCard(subject: subject, summary: summary, entries: entries, name: friend.name)
@@ -194,61 +184,12 @@ struct PadFriendsDetailPane: View {
         }
     }
 
-    private func groupDetail(_ group: Conversation) -> some View {
-        detailScrollContainer {
-            HStack(spacing: DS.Spacing.lg) {
-                DSIconTile(systemImage: "person.3.fill", tint: AppPreferences.shared.accentTheme.readableText, size: 58, cornerRadius: DS.Radius.lg)
-                VStack(alignment: .leading, spacing: DS.Spacing.xs) {
-                    Text(verbatim: group.title)
-                        .font(.system(.title2, design: .serif).weight(.bold))
-                    Text("\(group.activeGroupMembers.count) 位活跃成员 · \(group.messageCount) 条消息")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button {
-                    onOpenConversation(group.id)
-                } label: {
-                    Text("进入群聊")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(theme.solidForeground)
-                        .padding(.horizontal, DS.Spacing.lg)
-                        .frame(minHeight: DS.TouchTarget.minimum)
-                        .background(theme.solidFill, in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .hoverEffect(.lift)
-            }
-
-            detailSectionCard("群成员阵容") {
-                ForEach(group.groupMembers) { member in
-                    HStack(spacing: DS.Spacing.md) {
-                        Text(member.avatarEmoji)
-                            .font(.title3)
-                            .frame(width: 36, height: 36)
-                            .background(Color(hex: member.accentHex).opacity(0.14), in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: member.displayLabel)
-                                .font(.subheadline.weight(.semibold))
-                            Text(verbatim: "\(member.target.providerName) · \(member.target.modelDisplayName)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                    }
-                }
-            }
-        }
-    }
-
     @ViewBuilder
     private func friendDetailActionBar(
         name: String,
         subject: FriendMemorySubject,
         memoryCount: Int,
-        inviteIdentifier: String? = nil,
-        onChat: @escaping () -> Void,
-        onInvite: @escaping () -> Void
+        onChat: @escaping () -> Void
     ) -> some View {
         HStack(spacing: DS.Spacing.sm) {
             Button(action: onChat) {
@@ -263,14 +204,11 @@ struct PadFriendsDetailPane: View {
             .hoverEffect(.lift)
             .accessibilityLabel(Text("与 \(name) 私聊"))
 
-            FriendMemoryAndInviteButtons(
+            FriendMemoryButton(
                 name: name,
                 memoryCount: memoryCount,
-                allowsGroupInvitations: preferences.showsGroupChat,
-                inviteIdentifier: inviteIdentifier,
                 appliesHoverEffect: true,
-                onOpenMemory: { onOpenMemory(subject) },
-                onInvite: onInvite
+                onOpenMemory: { onOpenMemory(subject) }
             )
         }
     }

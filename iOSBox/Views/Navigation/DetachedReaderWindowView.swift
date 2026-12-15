@@ -1,6 +1,7 @@
 import SwiftData
 import SwiftUI
 import UIKit
+import FuguePersistence
 
 /// Chrome-free auxiliary iPadOS window dedicated to book reading, notes, and bidirectional
 /// cross-window collaboration with companion chat windows.

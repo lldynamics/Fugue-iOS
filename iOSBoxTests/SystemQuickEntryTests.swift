@@ -2,6 +2,8 @@ import SwiftData
 import XCTest
 import Synchronization
 @testable import iOSBox
+import FugueCore
+import FugueExtensionShared
 
 @MainActor
 final class SystemQuickEntryTests: XCTestCase {

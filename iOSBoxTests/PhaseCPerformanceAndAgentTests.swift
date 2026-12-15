@@ -2,6 +2,8 @@ import Foundation
 import SwiftData
 import XCTest
 @testable import iOSBox
+import FugueCore
+import FugueExtensionShared
 
 final class PhaseCPerformanceAndAgentTests: XCTestCase {
 

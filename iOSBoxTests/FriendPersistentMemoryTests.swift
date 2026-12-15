@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import iOSBox
+import FugueCore
 
 private final class FriendMemoryRequestRecorder: @unchecked Sendable {
     private let lock = NSLock()
@@ -247,49 +248,34 @@ struct FriendPersistentMemoryTests {
         let allRecords = try context.fetch(FetchDescriptor<RequestRecord>())
         #expect(allRecords.contains { $0.kind == .friendMemoryExtraction && $0.status == .succeeded && $0.promptTokens == 80 })
 
-        // 2. Invite Friend A into a Roundtable Group Chat alongside Bystander B (bound to ProviderB)
-        let bystander = GroupMember(
-            name: "老周",
-            title: "结构顾问",
-            avatarEmoji: "🧱",
-            rolePrompt: "专注承重核算。",
-            target: targetB
-        )
-        let groupChat = Conversation(title: "老宅改造圆桌", primaryTarget: targetA)
-        groupChat.isGroupMode = true
-        groupChat.groupMembers = [ try savedProfile.member().inRoom(), bystander ]
-        var gs = groupChat.assistanceSettings
-        gs.groupSpeakingMode = .roundRobin
-        gs.groupMaxRelayTurns = 2
-        groupChat.assistanceSettings = gs
-        context.insert(groupChat)
+        // 2. A second private chat with Friend A receives the shared memory; an unrelated chat on ProviderB never sees it.
+        let secondPrivateChat = Conversation(title: "林清 · 新话题", primaryTarget: targetA)
+        secondPrivateChat.assistanceSettings.privatePersona = try savedProfile.member()
+        let unrelatedChat = Conversation(title: "结构顾问私聊", primaryTarget: targetB)
+        context.insert(secondPrivateChat)
+        context.insert(unrelatedChat)
         try context.save()
 
         recorder.reset()
-        #expect(engine.turns.sendUserMessage(text: "大家怎么看天窗施工？", attachments: [], in: groupChat, providers: [providerA, providerB], context: context) == .sent)
-        await waitUntilIdle(engine, conversationID: groupChat.id)
+        #expect(engine.turns.sendUserMessage(text: "天窗施工顺序怎么排？", attachments: [], in: secondPrivateChat, providers: [providerA, providerB], context: context) == .sent)
+        await waitUntilIdle(engine, conversationID: secondPrivateChat.id)
+        #expect(engine.turns.sendUserMessage(text: "承重怎么核算？", attachments: [], in: unrelatedChat, providers: [providerA, providerB], context: context) == .sent)
+        await waitUntilIdle(engine, conversationID: unrelatedChat.id)
 
         let chatRequests = recorder.requests.filter { !$0.systemPrompt.contains("仅输出合法 JSON") }
         let friendARequest = try #require(chatRequests.first { $0.modelID == "friend-a-model" })
         let bystanderBRequest = try #require(chatRequests.first { $0.modelID == "bystander-b-model" })
 
-        // Friend A receives their shared memory in group chat; Bystander B (ProviderB) NEVER sees Friend A's private memory!
         #expect(friendARequest.systemPrompt.contains("秋天改造江南老宅的北向天窗"))
         #expect(!bystanderBRequest.systemPrompt.contains("秋天改造江南老宅的北向天窗"))
 
-        // Second group round reaches 4 relevant messages for Friend A -> group dialogue updates Friend A's memory back!
-        #expect(engine.turns.sendUserMessage(text: "另外木构榫卯预算我想控制在十五万以内。", attachments: [], in: groupChat, providers: [providerA, providerB], context: context) == .sent)
-        await waitUntilIdle(engine, conversationID: groupChat.id)
-
-        let entriesAfterGroup = store.visibleEntries(for: subject, includeDisabled: false)
-        #expect(entriesAfterGroup.contains { $0.content.contains("十五万以内") })
-
-        // Back in 1-on-1 private chat, Friend A immediately knows the budget agreed in the group chat!
-        recorder.reset()
-        #expect(engine.turns.sendUserMessage(text: "我们回私聊细聊预算分配吧。", attachments: [], in: privateChat, providers: [providerA, providerB], context: context) == .sent)
-        await waitUntilIdle(engine, conversationID: privateChat.id)
-        let privateFollowUp = try #require(recorder.requests.first { !$0.systemPrompt.contains("仅输出合法 JSON") })
-        #expect(privateFollowUp.systemPrompt.contains("十五万以内"))
+        // 3. Retired roundtable chats remain read-only and reject new sends.
+        let archivedGroup = Conversation(title: "老宅改造圆桌", primaryTarget: targetA)
+        archivedGroup.isGroupMode = true
+        archivedGroup.groupMembers = [try savedProfile.member().inRoom()]
+        context.insert(archivedGroup)
+        try context.save()
+        #expect(engine.turns.sendUserMessage(text: "大家怎么看天窗施工？", attachments: [], in: archivedGroup, providers: [providerA, providerB], context: context) == .noAvailableModel)
     }
 
     @Test("Automatic friend memory will not switch to an unapproved utility account")

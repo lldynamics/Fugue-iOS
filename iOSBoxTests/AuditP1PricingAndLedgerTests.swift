@@ -3,6 +3,8 @@ import os
 import SwiftData
 import Testing
 @testable import iOSBox
+import FugueCore
+import FugueLLM
 
 @Suite("Audit P1 Pricing, Multi-Currency Ledger & Templates")
 @MainActor

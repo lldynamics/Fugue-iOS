@@ -3,6 +3,7 @@ import SwiftUI
 import PhotosUI
 import UIKit
 import UniformTypeIdentifiers
+import FugueCore
 
 extension ComposerBarView {
     // MARK: - Expandable Capability & Attachment Drawer

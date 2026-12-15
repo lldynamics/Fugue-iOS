@@ -2,6 +2,8 @@
 import Foundation
 import SwiftData
 import UIKit
+import FugueCore
+import FuguePersistence
 
 /// Content for the explicitly launched UI test scene.
 @MainActor

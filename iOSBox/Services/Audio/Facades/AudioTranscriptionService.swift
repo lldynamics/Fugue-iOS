@@ -1,5 +1,7 @@
 import Foundation
 import SwiftData
+import FugueCore
+import FugueLLM
 
 /// Public facade orchestrating cloud audio transcription across endpoint routing, multipart encoding,
 /// key-rotated HTTP transport, response parsing, and ledger recording.

@@ -5,6 +5,7 @@ import Observation
 import SwiftData
 import XCTest
 @testable import iOSBox
+import FugueCore
 
 private final class ArchLockedFlag: @unchecked Sendable {
     private let lock = NSLock()

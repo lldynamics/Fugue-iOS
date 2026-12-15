@@ -1,6 +1,7 @@
 import SwiftData
 import XCTest
 @testable import iOSBox
+import FugueCore
 
 @MainActor
 final class ProviderAccountAndBudgetTests: XCTestCase {
@@ -196,17 +197,5 @@ final class ProviderAccountAndBudgetTests: XCTestCase {
         XCTAssertEqual(provider.enabledModels.first?.inputPricePerMillion, 3)
         XCTAssertThrowsError(try ProviderModelCatalog.enable(modelID: retired.id, on: provider, in: context))
         XCTAssertEqual(provider.models.map(\.id), ["retired", "new"])
-    }
-
-    func testSendReviewTurnBoundMatchesGroupModesAndMentions() {
-        func turns(_ mode: GroupSpeakingMode, planned: Int, explicit: Bool, active: Int, configured: Int) -> Int {
-            GroupSpeakerScheduler.maximumTurnsForUserMessage(speakingMode: mode, plannedCount: planned,
-                explicitMentions: explicit, activeCount: active, configuredLimit: configured)
-        }
-        XCTAssertEqual(turns(.roundRobin, planned: 4, explicit: false, active: 4, configured: 2), 4)
-        XCTAssertEqual(turns(.mentionOnly, planned: 2, explicit: true, active: 5, configured: 6), 2)
-        XCTAssertEqual(turns(.smartRelay, planned: 3, explicit: false, active: 3, configured: 8), 4)
-        XCTAssertEqual(turns(.smartRelay, planned: 4, explicit: true, active: 4, configured: 2), 4)
-        XCTAssertEqual(turns(.mentionOnly, planned: 0, explicit: false, active: 4, configured: 2), 0)
     }
 }

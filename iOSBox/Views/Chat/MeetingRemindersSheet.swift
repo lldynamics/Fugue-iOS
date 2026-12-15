@@ -1,4 +1,5 @@
 import SwiftUI
+import FugueExtensionShared
 
 struct MeetingRemindersSheet: View {
     let reply: ChatMessage

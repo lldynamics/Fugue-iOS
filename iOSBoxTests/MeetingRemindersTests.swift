@@ -2,6 +2,7 @@ import EventKit
 import SwiftData
 import XCTest
 @testable import iOSBox
+import FugueExtensionShared
 
 @MainActor
 final class MeetingRemindersTests: XCTestCase {

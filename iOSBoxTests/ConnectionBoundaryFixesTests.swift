@@ -4,6 +4,9 @@ import Foundation
 import SwiftData
 import XCTest
 @testable import iOSBox
+import FugueCore
+import FugueLLM
+import FuguePersistence
 
 private final class BoundaryMockURLProtocol: URLProtocol {
     struct MockReply {

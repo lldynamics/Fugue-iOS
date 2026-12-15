@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import FugueLLM
 
 @MainActor
 final class ReplyTextSelection {

@@ -1,4 +1,6 @@
 import Foundation
+import FugueCore
+import FugueLLM
 
 private struct LossyDecodableArray<Element: Decodable>: Decodable {
     let elements: [Element]
@@ -135,9 +137,7 @@ struct GenerationOptions: Equatable, Sendable {
     var historySelection: TurnHistorySelection?
     var overrideTarget: ResolvedModelTarget?
     var pickedMentions: [PickedGroupMention] = []
-    var authorizedGroupMentions: GroupMentionParseResult?
     var automaticAIPlan: AutomaticAIRecipientPlan?
-    var approvedGroupConnections: [String: String]?
 }
 
 struct ComposerRequestOptions: Equatable, Sendable {

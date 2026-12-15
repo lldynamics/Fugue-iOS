@@ -1,5 +1,6 @@
 import AVFAudio
 import Foundation
+import FugueCore
 
 /// Parses OpenAI/Whisper JSON and plain-text transcription responses along with optional
 /// duration and token/seconds metering metadata.

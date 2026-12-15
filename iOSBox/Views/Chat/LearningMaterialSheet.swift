@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+import FuguePersistence
 
 /// Only user-selected text crosses this boundary. The label identifies the source in the preview,
 /// and is never added to a model request, a study checkpoint or an English review card.

@@ -1,4 +1,5 @@
 import Foundation
+import FugueCore
 
 enum TranscriptActionMode: Sendable {
     case meetingMinutes

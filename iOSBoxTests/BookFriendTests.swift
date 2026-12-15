@@ -6,6 +6,8 @@ import UniformTypeIdentifiers
 import XCTest
 import ZIPFoundation
 @testable import iOSBox
+import FugueCore
+import FuguePersistence
 
 @MainActor
 final class BookFriendTests: XCTestCase {
@@ -319,20 +321,18 @@ final class BookFriendTests: XCTestCase {
         XCTAssertFalse(page.located)
     }
 
-    func testGroupCharacterReadsOnlyGroupScopeOnSendRetryAndContinuation() async throws {
+    func testBookCharacterReadsOnlyChapterScopeOnSendRetryAndContinuation() async throws {
         let db = try container(), ctx = db.mainContext, book = try stored(in: ctx)
         let provider = ProviderConfig(name: "本地", protocolType: .openAICompatible, baseURL: "http://127.0.0.1", models: [ModelSpec(id: "ok")])
         ctx.insert(provider)
         let target = provider.makeTarget(for: provider.models[0])
-        let solo = try BookLibrary.open(character(book), target: target, in: ctx)
-        let note = ChatMessage(role: .user, content: "仅出现在私聊的暗号", sortIndex: 0)
-        note.conversation = solo; ctx.insert(note)
-        let group = Conversation(title: "读书会", primaryTarget: target)
-        group.assistanceSettings = AssistanceSettings(isGroupMode: true, groupSpeakingMode: .roundRobin)
-        ctx.insert(group)
-        try BookLibrary.invite(character(book, cutoff: 0), to: group, providers: [provider], in: ctx)
-        // The same full manuscript is also attached as general group knowledge.
-        group.assistanceSettings.knowledgeVolumeIDs = [book.id]
+        let otherSolo = try BookLibrary.open(character(book), target: target, in: ctx)
+        let note = ChatMessage(role: .user, content: "仅出现在另一段私聊的暗号", sortIndex: 0)
+        note.conversation = otherSolo; ctx.insert(note)
+
+        let scopedChat = try BookLibrary.open(character(book, cutoff: 0), target: target, in: ctx)
+        // The same full manuscript is also attached as general knowledge; spoiler cutoff must still hold.
+        scopedChat.assistanceSettings.knowledgeVolumeIDs = [book.id]
         let warm = try await KnowledgeRuntime.retrieve(volumeIDs: [book.id], in: ctx, query: "灯塔")
         XCTAssertTrue(warm.passages.contains { $0.chapterIndex == 2 })
         let requests = OSAllocatedUnfairLock(initialState: [LLMChatRequest]())
@@ -340,17 +340,17 @@ final class BookFriendTests: XCTestCase {
             requests.withLock { $0.append(request) }
             return AsyncThrowingStream { stream in stream.yield(.contentDelta("我们等雨停。")); stream.yield(.done); stream.finish() }
         })
-        XCTAssertEqual(engine.turns.sendUserMessage(text: "什么时候出门？渡口与灯塔在哪里？", attachments: [], in: group, providers: [provider], context: ctx), .sent)
-        await idle(engine, group.id)
-        let reply = try XCTUnwrap(group.sortedMessages.last)
+        XCTAssertEqual(engine.turns.sendUserMessage(text: "什么时候出门？渡口与灯塔在哪里？", attachments: [], in: scopedChat, providers: [provider], context: ctx), .sent)
+        await idle(engine, scopedChat.id)
+        let reply = try XCTUnwrap(scopedChat.sortedMessages.last)
         XCTAssertEqual(reply.assistanceMetadata.bookReply?.excerpts.first?.chapter, "第一章 初见")
         let knowledge = try XCTUnwrap(reply.assistanceMetadata.knowledgeEvidence)
         XCTAssertFalse(knowledge.passages.isEmpty)
         XCTAssertTrue(knowledge.passages.allSatisfy { $0.chapterIndex == 0 })
-        engine.turns.regenerate(assistantMessage: reply, in: group, providers: [provider], context: ctx)
-        await idle(engine, group.id)
-        engine.turns.continueGeneration(assistantMessage: reply, in: group, providers: [provider], context: ctx)
-        await idle(engine, group.id)
+        engine.turns.regenerate(assistantMessage: reply, in: scopedChat, providers: [provider], context: ctx)
+        await idle(engine, scopedChat.id)
+        engine.turns.continueGeneration(assistantMessage: reply, in: scopedChat, providers: [provider], context: ctx)
+        await idle(engine, scopedChat.id)
         let sent = requests.withLock { $0 }
         XCTAssertEqual(sent.count, 3)
         for req in sent {
@@ -360,13 +360,15 @@ final class BookFriendTests: XCTestCase {
             XCTAssertTrue(body.contains("雨停后再出门"))
             XCTAssertFalse(body.contains("晚霞染红的灯塔"))
             XCTAssertFalse(body.contains("铜钟搬到鹭洲"))
-            XCTAssertFalse(body.contains("仅出现在私聊的暗号"))
+            XCTAssertFalse(body.contains("仅出现在另一段私聊的暗号"))
         }
-        var members = group.groupMembers
-        BookGroupRoster.setProgress(for: book.id, through: 1, in: &members)
-        group.assistanceSettings.groupMembers = members
-        let request = try XCTUnwrap(sent.first)
-        XCTAssertThrowsError(try request.validateBeforeSending?())
+
+        // Retired roundtable conversations remain read-only and reject new sends.
+        let archivedGroup = Conversation(title: "读书会", primaryTarget: target)
+        archivedGroup.assistanceSettings = AssistanceSettings(isGroupMode: true, groupSpeakingMode: .roundRobin)
+        ctx.insert(archivedGroup)
+        try BookLibrary.invite(character(book, cutoff: 0), to: archivedGroup, providers: [provider], in: ctx)
+        XCTAssertEqual(engine.turns.sendUserMessage(text: "继续讨论", attachments: [], in: archivedGroup, providers: [provider], context: ctx), .noAvailableModel)
     }
 
     func testBackupRestoresOneBookForSeveralFriendsAndRejectsChangedContentAtomically() async throws {

@@ -1,4 +1,5 @@
 import Foundation
+import FugueCore
 
 enum ModelPricingCatalog {
     struct Preset: Identifiable, Equatable {

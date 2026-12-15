@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import iOSBox
+import FugueCore
 
 @Suite("Chunked Map-Reduce Document Extraction", .serialized)
 @MainActor

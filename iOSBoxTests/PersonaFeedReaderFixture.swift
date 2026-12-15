@@ -1,6 +1,7 @@
 #if DEBUG
 import Foundation
 @testable import iOSBox
+import FugueCore
 
 struct PersonaFeedReader {
     typealias Fetch = @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)

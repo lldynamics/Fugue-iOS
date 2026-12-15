@@ -2,6 +2,7 @@ import CryptoKit
 import SwiftData
 import SwiftUI
 import UIKit
+import FuguePersistence
 
 extension ArtifactWindowPayload {
     /// Extracts the newest previewable code block from the active message branch (ignoring still-streaming replies).

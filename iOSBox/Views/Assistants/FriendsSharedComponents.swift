@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+import FugueCore
 
 struct EmptyFriendsView: View {
     static func isNeeded(profiles: [PersonaProfile], conversations: [Conversation], showsGroupChat: Bool) -> Bool {
@@ -54,7 +55,6 @@ struct LinkedChatFriendsSection: View {
 struct FriendsAddMenu: View {
     let providers: [ProviderConfig]
     let onCreateBookFriend: () -> Void
-    var onCreateGroup: (() -> Void)? = nil
 
     @State private var draft: GroupMember?
     @State private var pendingTarget: ResolvedModelTarget?
@@ -75,11 +75,6 @@ struct FriendsAddMenu: View {
                 }
                 Button(action: onCreateBookFriend) {
                     Label("从书中创建好友", systemImage: "book.pages")
-                }
-            }
-            if let onCreateGroup {
-                Button(action: onCreateGroup) {
-                    Label("发起圆桌群聊", systemImage: "person.3")
                 }
             }
         } label: {
@@ -203,15 +198,12 @@ struct FriendActionRow<Content: View>: View {
     }
 }
 
-/// Shared memory and group-invitation pill buttons reused across compact friend rows and iPad detail bars.
-struct FriendMemoryAndInviteButtons: View {
+/// Shared memory pill button reused across compact friend rows and iPad detail bars.
+struct FriendMemoryButton: View {
     let name: String
     let memoryCount: Int
-    let allowsGroupInvitations: Bool
-    var inviteIdentifier: String? = nil
     var appliesHoverEffect: Bool = false
     let onOpenMemory: () -> Void
-    let onInvite: () -> Void
 
     var body: some View {
         Button(action: onOpenMemory) {
@@ -224,16 +216,6 @@ struct FriendMemoryAndInviteButtons: View {
         .buttonStyle(.plain)
         .modifier(OptionalHoverHighlightModifier(enabled: appliesHoverEffect))
         .accessibilityLabel(Text("\(name) 的好友记忆"))
-
-        if allowsGroupInvitations {
-            Button(action: onInvite) {
-                FriendActionLabel(title: "邀请进群", icon: "person.2.badge.plus")
-            }
-            .buttonStyle(.plain)
-            .modifier(OptionalHoverHighlightModifier(enabled: appliesHoverEffect))
-            .accessibilityLabel(Text("邀请 \(name) 进群"))
-            .modifier(OptionalAccessibilityIdentifierModifier(identifier: inviteIdentifier))
-        }
     }
 }
 
@@ -243,18 +225,6 @@ private struct OptionalHoverHighlightModifier: ViewModifier {
     func body(content: Content) -> some View {
         if enabled {
             content.hoverEffect(.highlight)
-        } else {
-            content
-        }
-    }
-}
-
-private struct OptionalAccessibilityIdentifierModifier: ViewModifier {
-    let identifier: String?
-
-    func body(content: Content) -> some View {
-        if let identifier {
-            content.accessibilityIdentifier(identifier)
         } else {
             content
         }
@@ -320,11 +290,7 @@ struct PersonaProfileLifecycleModifier: ViewModifier {
 struct FriendsSharedSheetsModifier: ViewModifier {
     @Binding var showBookFriends: Bool
     let preselectedBookID: UUID?
-    @Binding var invitedProfile: GroupMember?
     @Binding var activeMemorySubject: FriendMemorySubject?
-    @Binding var invitingBookChat: Conversation?
-    @Binding var showGroupSetup: Bool
-    let providers: [ProviderConfig]
     let onCreatedChat: (Conversation) -> Void
     let onDismissCreatedChat: () -> Void
 
@@ -336,23 +302,8 @@ struct FriendsSharedSheetsModifier: ViewModifier {
                     showBookFriends = false
                 }
             }
-            .sheet(item: $invitedProfile) { PersonaInvitationView(member: $0) }
             .sheet(item: $activeMemorySubject) { subject in
                 FriendMemorySheet(subjects: [subject])
-            }
-            .sheet(item: $invitingBookChat, onDismiss: onDismissCreatedChat) { chat in
-                if let friend = chat.activeBookFriend {
-                    BookInvitationSheet(friend: friend) { opened in
-                        onCreatedChat(opened)
-                        invitingBookChat = nil
-                    }
-                }
-            }
-            .sheet(isPresented: $showGroupSetup, onDismiss: onDismissCreatedChat) {
-                GroupCreationFlow(providers: providers) { created in
-                    onCreatedChat(created)
-                    showGroupSetup = false
-                }
             }
     }
 }
@@ -375,22 +326,14 @@ extension View {
     func friendsSharedSheets(
         showBookFriends: Binding<Bool>,
         preselectedBookID: UUID?,
-        invitedProfile: Binding<GroupMember?>,
         activeMemorySubject: Binding<FriendMemorySubject?>,
-        invitingBookChat: Binding<Conversation?>,
-        showGroupSetup: Binding<Bool>,
-        providers: [ProviderConfig],
         onCreatedChat: @escaping (Conversation) -> Void,
         onDismissCreatedChat: @escaping () -> Void
     ) -> some View {
         modifier(FriendsSharedSheetsModifier(
             showBookFriends: showBookFriends,
             preselectedBookID: preselectedBookID,
-            invitedProfile: invitedProfile,
             activeMemorySubject: activeMemorySubject,
-            invitingBookChat: invitingBookChat,
-            showGroupSetup: showGroupSetup,
-            providers: providers,
             onCreatedChat: onCreatedChat,
             onDismissCreatedChat: onDismissCreatedChat
         ))

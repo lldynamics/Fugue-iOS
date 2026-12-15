@@ -2,6 +2,7 @@ import SwiftData
 import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
+import FugueCore
 
 struct ComposerBarView: View {
     private static let importableDocumentTypes: [UTType] = [
@@ -15,7 +16,6 @@ struct ComposerBarView: View {
     let isGenerating: Bool
     @Binding var requestOptions: ComposerRequestOptions
     let onOpenModelPicker: () -> Void
-    var onOpenGroupSetup: (() -> Void)? = nil
     let onOpenOptions: () -> Void
     let onManageKnowledge: () -> Void
     var onOpenQuoteOrigin: ((QuoteOrigin) -> Void)? = nil

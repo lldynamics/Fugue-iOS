@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import FugueCore
 
 extension MessageRowView {
     // MARK: - User Prompt (Editorial Section Heading or Soft Micro-Bubble)

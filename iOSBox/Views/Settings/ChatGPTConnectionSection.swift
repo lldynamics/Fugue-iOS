@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import FugueCore
 
 struct ChatGPTConnectionSection: View {
     var provider: ProviderConfig? = nil
@@ -103,7 +104,7 @@ struct ChatGPTConnectionSection: View {
             account.setEnabled(wasEnabled)
             if provider == nil {
                 if account.modelContext != nil { context.delete(account) }
-                KeychainService.shared.deleteSecret(account: ChatGPTPlanSession.account(localID))
+                ProviderCredentialStore.deleteChatGPTSession(for: localID)
             }
             throw error
         }

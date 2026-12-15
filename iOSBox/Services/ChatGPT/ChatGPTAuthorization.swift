@@ -1,6 +1,7 @@
 import AuthenticationServices
 import Foundation
 import Network
+import FugueCore
 
 @MainActor
 final class ChatGPTAuthorization {

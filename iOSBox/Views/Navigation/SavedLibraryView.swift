@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftData
 import UniformTypeIdentifiers
+import FuguePersistence
 
 /// A projection of existing local bookmarks and book notes. No new store, memory, or model access.
 struct SavedLibraryItem: Identifiable, Sendable {

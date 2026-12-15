@@ -4,6 +4,7 @@ import os
 import PDFKit
 import SwiftData
 import UniformTypeIdentifiers
+import FuguePersistence
 
 enum BookImporter {
     static let maximumFileBytes = 64 * 1_024 * 1_024

@@ -1,6 +1,8 @@
 import SwiftUI
 import SwiftData
 import UIKit
+import FugueCore
+import FuguePersistence
 
 struct ChatDetailView: View {
     @Bindable var conversation: Conversation

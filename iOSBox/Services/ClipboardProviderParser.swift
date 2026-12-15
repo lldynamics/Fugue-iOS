@@ -1,4 +1,6 @@
 import Foundation
+import FugueCore
+import FugueLLM
 
 struct ClipboardProviderCandidate: Equatable {
     let apiKey: String

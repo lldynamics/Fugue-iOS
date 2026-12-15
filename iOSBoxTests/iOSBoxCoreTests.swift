@@ -1,5 +1,7 @@
 import XCTest
 @testable import iOSBox
+import FugueCore
+import FugueLLM
 
 final class iOSBoxCoreTests: XCTestCase {
 

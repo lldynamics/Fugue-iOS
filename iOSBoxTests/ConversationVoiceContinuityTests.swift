@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import XCTest
 @testable import iOSBox
+import FugueCore
 
 @MainActor
 final class ConversationVoiceContinuityTests: XCTestCase {

@@ -1,9 +1,10 @@
 import Foundation
 import FugueCore
 import SwiftData
+import FugueLLM
 
 /// Composition root assembling the chat domain coordinators and session store.
-/// No forwarding facade methods: callers address `turns`, `groups`,
+/// No forwarding facade methods: callers address `turns`,
 /// `mutations`, `tools`, `jobs`, or `sessions` directly, plus unified `stop` helpers.
 @MainActor
 final class ChatRuntime {
@@ -13,7 +14,6 @@ final class ChatRuntime {
     let tools: ToolExecutionCoordinator
     let jobs: PostTurnJobCoordinator
     let slotRunner: SlotStreamRunner
-    let groups: GroupRelayCoordinator
     let turns: TurnExecutionCoordinator
 
     convenience init(
@@ -39,8 +39,7 @@ final class ChatRuntime {
         searchIndexer: SearchIndexer = .shared,
         spotlightIndexer: SpotlightIndexService = .shared,
         cloudSync: CloudSyncRuntime = .shared,
-        liveActivity: LiveActivityCoordinator = .shared,
-        allowsLegacyRoundtableExecution: Bool = true
+        liveActivity: LiveActivityCoordinator = .shared
     ) {
         let resolvedSessions: ConversationSessionStore
         let resolvedLease: BackgroundExecutionLease
@@ -84,21 +83,10 @@ final class ChatRuntime {
             stream: stream,
             liveActivity: liveActivity
         )
-        let groups = GroupRelayCoordinator(
-            sessionStore: resolvedSessions,
-            mutator: mutations,
-            slotRunner: slotRunner,
-            jobs: jobs,
-            friendMemoryStore: friendMemoryStore,
-            search: search,
-            liveActivity: liveActivity,
-            allowsLegacyExecution: allowsLegacyRoundtableExecution
-        )
         let turns = TurnExecutionCoordinator(
             sessionStore: resolvedSessions,
             mutator: mutations,
-            slotRunner: slotRunner,
-            groups: groups
+            slotRunner: slotRunner
         )
 
         self.backgroundLease = resolvedLease
@@ -107,7 +95,6 @@ final class ChatRuntime {
         self.tools = tools
         self.jobs = jobs
         self.slotRunner = slotRunner
-        self.groups = groups
         self.turns = turns
 
         mutations.onCancelRollingSummary = { [weak jobs] convID in
@@ -118,9 +105,6 @@ final class ChatRuntime {
             if self.sessions.isGenerating(in: convID) || self.jobs.hasActiveJobs(for: convID) {
                 await self.stopAndWait(for: convID)
             }
-        }
-        groups.onStopAndWait = { [weak self] convID in
-            await self?.stopAndWait(for: convID)
         }
         turns.onStopAndWait = { [weak self] convID in
             await self?.stopAndWait(for: convID)

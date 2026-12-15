@@ -1,5 +1,8 @@
 import SwiftUI
 import SwiftData
+import FugueCore
+import FugueLLM
+import FuguePersistence
 
 struct ModelPricingSheet: View {
     let provider: ProviderConfig

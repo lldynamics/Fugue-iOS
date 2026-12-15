@@ -1,6 +1,7 @@
 import PDFKit
 import SwiftUI
 import UIKit
+import FugueCore
 
 struct SelectableTextRepresentable: UIViewRepresentable {
     let text: String

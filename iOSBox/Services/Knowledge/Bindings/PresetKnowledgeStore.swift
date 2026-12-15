@@ -1,44 +1,7 @@
 import Foundation
 
-/// A named selection stores IDs only. Applying it copies the currently enabled IDs into the caller's scope.
-struct NamedMemoryCollection: Identifiable, Codable, Equatable, Sendable {
-    let id: UUID; var name: String; var memoryIDs: [UUID]
-    static let maximumNameLength = 120
-    var isValid: Bool {
-        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && name.count <= Self.maximumNameLength && Set(memoryIDs).count == memoryIDs.count
-    }
-
-    func selection(among enabledIDs: Set<UUID>) -> Set<UUID> { enabledIDs.intersection(memoryIDs) }
-
-    // The original file also carries preset UUIDs and memory.<preset UUID>. Older
-    // readers ignore these keys and preserve them when editing an unrelated binding.
-    fileprivate static let prefix = "memory.collection."
-    fileprivate var bindingKey: String { Self.prefix + id.uuidString + "." + name }
-
-    fileprivate static func parse(_ key: String, members: [UUID]) -> Self? {
-        guard key.hasPrefix(prefix) else { return nil }
-        let parts = key.dropFirst(prefix.count).split(separator: ".", maxSplits: 1)
-        guard parts.count == 2, let id = UUID(uuidString: String(parts[0])) else { return nil }
-        return Self(id: id, name: String(parts[1]), memoryIDs: members)
-    }
-
-    fileprivate static func find(_ id: UUID, in bindings: [String: [UUID]]) -> (key: String, collection: Self)? {
-        for (key, members) in bindings {
-            if let collection = parse(key, members: members), collection.id == id { return (key, collection) }
-        }
-        return nil
-    }
-
-    static func read(_ bindings: [String: [UUID]]) -> [Self] {
-        bindings.compactMap { parse($0.key, members: $0.value) }.sorted {
-            let order = $0.name.localizedStandardCompare($1.name)
-            return order == .orderedSame ? $0.id.uuidString < $1.id.uuidString : order == .orderedAscending
-        }
-    }
-}
-
-/// Persists optional reference knowledge-volume bindings, per-preset memory scopes, and named
-/// memory collections without altering frozen SwiftData SQLite schemas.
+/// Persists optional reference knowledge-volume bindings and per-preset memory scopes
+/// without altering frozen SwiftData SQLite schemas.
 final class PresetKnowledgeStore: @unchecked Sendable {
     static let shared = PresetKnowledgeStore()
     // SwiftData save observers may synchronously read bindings on the committing thread.
@@ -46,8 +9,26 @@ final class PresetKnowledgeStore: @unchecked Sendable {
     private var inMemory: [String: [UUID]] = [:]
     private var inMemoryPending: [String: [UUID]] = [:]
     private let fileURL: URL?
+    let collectionStore: MemoryCollectionStore
 
-    init(fileURL: URL? = PresetKnowledgeStore.defaultFileURL()) { self.fileURL = fileURL }
+    init(
+        fileURL: URL? = PresetKnowledgeStore.defaultFileURL(),
+        collectionStore: MemoryCollectionStore? = nil
+    ) {
+        self.fileURL = fileURL
+        if let collectionStore {
+            self.collectionStore = collectionStore
+        } else if let fileURL {
+            if fileURL == Self.defaultFileURL() {
+                self.collectionStore = .shared
+            } else {
+                let siblingURL = fileURL.deletingLastPathComponent().appendingPathComponent("memory-collections.json")
+                self.collectionStore = MemoryCollectionStore(fileURL: siblingURL, legacyPresetBindingsURL: fileURL)
+            }
+        } else {
+            self.collectionStore = MemoryCollectionStore(fileURL: nil)
+        }
+    }
 
     static func defaultFileURL() -> URL? {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("preset-knowledge-bindings.json")
@@ -108,55 +89,29 @@ final class PresetKnowledgeStore: @unchecked Sendable {
         }
     }
 
-    func memoryCollections() throws -> [NamedMemoryCollection] { NamedMemoryCollection.read(try readableBindings()) }
+    func memoryCollections() throws -> [NamedMemoryCollection] {
+        try collectionStore.collections()
+    }
 
     @discardableResult
     func saveMemoryCollection(name: String, memoryIDs: Set<UUID>) throws -> NamedMemoryCollection {
-        let collection = NamedMemoryCollection(
-            id: UUID(), name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-            memoryIDs: memoryIDs.sorted { $0.uuidString < $1.uuidString }
-        )
-        guard collection.isValid else { throw BackupError.unrecognizedFormat }
-        try change { $0[collection.bindingKey] = collection.memoryIDs }
-        return collection
+        try collectionStore.save(name: name, memoryIDs: memoryIDs)
     }
 
     func renameMemoryCollection(_ id: UUID, to name: String) throws {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.count <= NamedMemoryCollection.maximumNameLength else { throw BackupError.unrecognizedFormat }
-        try change { bindings in
-            guard let found = NamedMemoryCollection.find(id, in: bindings) else { return }
-            var renamed = found.collection
-            renamed.name = trimmed
-            bindings.removeValue(forKey: found.key)
-            bindings[renamed.bindingKey] = renamed.memoryIDs
-        }
+        try collectionStore.rename(id, to: name)
     }
 
     func deleteMemoryCollection(_ id: UUID) throws {
-        try change { bindings in
-            if let found = NamedMemoryCollection.find(id, in: bindings) { bindings.removeValue(forKey: found.key) }
-        }
+        try collectionStore.delete(id)
     }
 
     func removeFromMemoryCollections(_ ids: Set<UUID>) throws {
-        guard !ids.isEmpty else { return }
-        try change { bindings in
-            for key in Array(bindings.keys) where key.hasPrefix(NamedMemoryCollection.prefix) { bindings[key]?.removeAll { ids.contains($0) } }
-        }
+        try collectionStore.removeMemories(ids)
     }
 
     func restoreMemoryCollections(_ incoming: [NamedMemoryCollection], survivingIDs: Set<UUID>) throws -> Int {
-        guard !incoming.isEmpty else { return 0 }
-        var added = 0
-        try change { bindings in
-            var known = Set(bindings.keys.compactMap { NamedMemoryCollection.parse($0, members: [])?.id })
-            for group in incoming where known.insert(group.id).inserted {
-                bindings[group.bindingKey] = group.memoryIDs.filter { survivingIDs.contains($0) }
-                added += 1
-            }
-        }
-        return added
+        try collectionStore.restore(incoming, survivingIDs: survivingIDs)
     }
 
     private var pendingRestoresKey: String? {

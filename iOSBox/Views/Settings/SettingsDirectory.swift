@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+import FugueCore
 
 /// The phone and tablet navigate differently but expose the same settings and search terms.
 @MainActor

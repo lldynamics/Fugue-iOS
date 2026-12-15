@@ -1,6 +1,8 @@
 import Foundation
+import FugueCore
 import Synchronization
 import ZIPFoundation
+import FugueLLM
 
 enum OOXMLPackageLimits {
     static let maxExpandedBytes = 64 * 1_024 * 1_024

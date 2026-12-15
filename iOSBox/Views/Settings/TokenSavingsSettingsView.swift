@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+import FuguePersistence
 
 struct TokenSavingsSettingsView: View {
     @State private var showsPresetDetails = false

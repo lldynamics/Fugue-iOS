@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import FugueCore
 
 struct ConversationVoiceContext: Equatable {
     struct Turn: Equatable {

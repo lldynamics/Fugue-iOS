@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import UIKit
+import FugueCore
 
 extension Notification.Name {
     static let iosBoxWebDAVAuthorizationChanged = Notification.Name("IOSBoxWebDAVAuthorizationChanged")

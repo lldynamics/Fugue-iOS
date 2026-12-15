@@ -1,5 +1,7 @@
 import SwiftData
 import SwiftUI
+import FugueCore
+import FugueLLM
 
 struct SettingsProviderRows<Row: View>: View {
     @Environment(\.modelContext) private var modelContext

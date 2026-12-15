@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import FugueCore
 
 /// One connection to a lesson. Reconnecting appends to the existing conversation and starts a new clock.
 @MainActor final class PracticeCall {

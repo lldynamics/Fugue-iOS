@@ -1,5 +1,7 @@
 import AppIntents
 import UniformTypeIdentifiers
+import FugueCore
+import FugueExtensionShared
 
 private extension AppIntent {
     @MainActor func confirmTransmission(to model: ModelEntity, includesImage: Bool, lock: ShortcutService.LockAuthorization) async throws {

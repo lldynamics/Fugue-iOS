@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import FugueCore
 
 /// Compatibility helpers for previously saved replies and their attribution.
 enum ArenaSynthesis {

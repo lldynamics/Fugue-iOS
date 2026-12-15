@@ -1,6 +1,8 @@
 import XCTest
 import SwiftData
 @testable import iOSBox
+import FugueCore
+import FuguePersistence
 
 @MainActor
 final class ReadingEvidenceUpgradeTests: XCTestCase {

@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Observation
+import FugueCore
 
 struct RollingContextSummary: Codable, Equatable, Sendable {
     var conversationID: UUID

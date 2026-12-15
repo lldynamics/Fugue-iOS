@@ -2,6 +2,8 @@ import CoreSpotlight
 import SwiftUI
 import SwiftData
 import UIKit
+import FugueCore
+import FugueExtensionShared
 
 @MainActor
 @Observable
@@ -46,8 +48,6 @@ final class MultiSceneLockShieldCoordinator {
     func update(visible: Bool, controller: AppLockController) -> Bool {
         isVisible = visible
         activeController = controller
-        // Ensure legacy single-scene presenter window stays hidden so we never double-mount overlays.
-        AppLockWindowPresenter.shared.update(visible: false, controller: controller)
 
         let connectedWindowScenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let validSceneIDs = Set(connectedWindowScenes.map(ObjectIdentifier.init))

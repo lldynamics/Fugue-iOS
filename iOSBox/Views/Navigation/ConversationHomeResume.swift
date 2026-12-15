@@ -1,4 +1,5 @@
 import SwiftUI
+import FugueCore
 
 /// Recent activity and unfinished writing are independent; a blank landing draft is neither.
 @MainActor

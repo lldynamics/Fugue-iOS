@@ -1,6 +1,7 @@
 import SwiftData
 import SwiftUI
 import UIKit
+import FugueCore
 
 extension ProviderDetailView {
     @ViewBuilder

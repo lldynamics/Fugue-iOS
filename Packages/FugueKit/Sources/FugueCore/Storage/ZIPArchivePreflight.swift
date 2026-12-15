@@ -2,10 +2,10 @@ import Foundation
 
 /// Validate the metadata ZIPFoundation will traverse before opening an archive.
 /// The same checks apply to in-memory documents and the protected backup copy.
-enum ZIPArchivePreflight {
+public enum ZIPArchivePreflight {
     private static let maximumTailBytes = 65_535 + 22
     private static let maximumEntries = 50_000
-    private enum InvalidArchive: Error { case invalid }
+    public enum InvalidArchive: Error, Sendable { case invalid }
 
     private struct Source {
         let size: Int
@@ -20,14 +20,14 @@ enum ZIPArchivePreflight {
     }
 
     @discardableResult
-    static func validate(_ data: Data) throws -> Int {
+    public static func validate(_ data: Data) throws -> Int {
         try validate(Source(size: data.count) { offset, count in
             data.subdata(in: (data.startIndex + offset)..<(data.startIndex + offset + count))
         })
     }
 
     @discardableResult
-    static func validate(fileURL: URL) throws -> Int {
+    public static func validate(fileURL: URL) throws -> Int {
         let handle = try FileHandle(forReadingFrom: fileURL)
         defer { try? handle.close() }
         let size = try handle.seekToEnd()

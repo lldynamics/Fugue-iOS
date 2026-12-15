@@ -1,4 +1,5 @@
 import Foundation
+import FugueCore
 
 enum GroupSpeakingMode: String, Codable, CaseIterable, Sendable, Identifiable {
     case smartRelay

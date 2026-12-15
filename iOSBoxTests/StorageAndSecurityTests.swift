@@ -1,6 +1,7 @@
 import XCTest
 import SwiftUI
 @testable import iOSBox
+import FugueCore
 
 final class NetworkLocationTests: XCTestCase {
 

@@ -1,6 +1,7 @@
 import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
+import FuguePersistence
 
 @MainActor
 private func optionalBinding<T: Sendable>(_ value: Binding<T?>) -> Binding<Bool> {

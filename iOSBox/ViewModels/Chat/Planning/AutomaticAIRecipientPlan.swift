@@ -1,5 +1,7 @@
 import CryptoKit
 import Foundation
+import FugueCore
+import FugueLLM
 
 struct AutomaticAIRecipientPlan: Equatable, Sendable {
     enum Purpose: String, Sendable {

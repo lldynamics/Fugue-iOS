@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+import FuguePersistence
 
 struct ProjectWorkspace: View {
     let open: (Conversation) -> Void

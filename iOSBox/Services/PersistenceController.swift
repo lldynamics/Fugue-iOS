@@ -4,6 +4,8 @@ import SQLite3
 import SwiftData
 import UIKit
 import os
+import FugueCore
+import FuguePersistence
 
 /// Builds the app's `ModelContainer`. Transient environment errors (locked device before first unlock,
 /// file lock contention, or out-of-space) fall back to an in-memory recovery container without touching

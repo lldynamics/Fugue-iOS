@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+import FuguePersistence
 
 struct MemoryScopePicker: View {
     @Binding var selection: Set<UUID>?
@@ -45,7 +46,7 @@ struct MemoryScopePicker: View {
                         Menu {
                             Button("重命名") { edit(group) }
                             Button("删除集合", role: .destructive) {
-                                update { try PresetKnowledgeStore.shared.deleteMemoryCollection(group.id) }
+                                update { try MemoryCollectionStore.shared.delete(group.id) }
                             }
                         } label: {
                             Image(systemName: "ellipsis.circle")
@@ -69,8 +70,8 @@ struct MemoryScopePicker: View {
             Button("取消", role: .cancel) {}
             Button("保存") {
                 update {
-                    if let editingID { try PresetKnowledgeStore.shared.renameMemoryCollection(editingID, to: name) }
-                    else { try PresetKnowledgeStore.shared.saveMemoryCollection(name: name, memoryIDs: checkedIDs) }
+                    if let editingID { try MemoryCollectionStore.shared.rename(editingID, to: name) }
+                    else { try MemoryCollectionStore.shared.save(name: name, memoryIDs: checkedIDs) }
                 }
             }
             .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || name.count > NamedMemoryCollection.maximumNameLength)
@@ -86,7 +87,7 @@ struct MemoryScopePicker: View {
     private func update(_ action: () throws -> Void) {
         do {
             try action()
-            collections = try PresetKnowledgeStore.shared.memoryCollections()
+            collections = try MemoryCollectionStore.shared.collections()
             error = nil
         } catch { self.error = error.localizedDescription }
     }

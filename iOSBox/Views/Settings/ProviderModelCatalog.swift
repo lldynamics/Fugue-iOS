@@ -1,6 +1,8 @@
 import CryptoKit
 import SwiftUI
 import SwiftData
+import FugueCore
+import FugueLLM
 
 struct ModelCatalogRequest: Equatable {
     let protocolType: APIProtocolType
@@ -36,7 +38,7 @@ struct ModelCatalogRequest: Equatable {
             guard baseURL == ChatGPTPlan.resource, protocolType == .openAIResponses else { throw ChatGPTPlanError.authorization }
             return try await ChatGPTPlan.catalog(for: planCredentialID, validateBeforeSending: validateBeforeSending)
         }
-        return try await LLMTransportRuntime.shared.fetchModels(providerName: "", protocolType: protocolType, baseURL: baseURL, apiKey: apiKey,
+        return try await ProviderConnectivityService.fetchModels(providerName: "", protocolType: protocolType, baseURL: baseURL, apiKey: apiKey,
                                         apiKeys: extraKeys, customHeaders: headers, validateBeforeSending: validateBeforeSending)
     }
 }

@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import FugueCore
 
 private extension ProviderSetupDraft {
     var selectedTemplate: ProviderTemplate? { ProviderTemplate.setupChoices.first { $0.id == serviceID } }

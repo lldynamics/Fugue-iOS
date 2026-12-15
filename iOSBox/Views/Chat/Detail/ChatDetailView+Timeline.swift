@@ -1,6 +1,7 @@
 import SwiftData
 import SwiftUI
 import UIKit
+import FugueCore
 
 /// Read when opening search or rebuilding the message window. Moving the viewport alone
 /// does not change any row, so recording its position must not invalidate the timeline.
@@ -475,16 +476,14 @@ extension ChatDetailView {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Spacer()
-            Button("调整") {
-                if conversation.isGroupMode {
-                    presentSheet(.groupSetup)
-                } else {
+            if !conversation.isGroupMode {
+                Button("调整") {
                     beginModelSetup()
                 }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
             }
-            .font(.caption.weight(.semibold))
-            .buttonStyle(.bordered)
-            .controlSize(.mini)
         }
         .dsCard(cornerRadius: DS.Radius.md, fill: DS.StatusText.warning.opacity(0.08), borderColor: DS.StatusText.warning.opacity(0.20), padding: DS.Spacing.md)
     }
@@ -525,17 +524,7 @@ extension ChatDetailView {
             }
 
             if conversation.isGroupMode && !conversation.groupMembers.isEmpty {
-                VStack(spacing: DS.Spacing.sm) {
-                    FlowGroupRosterPreview(members: conversation.groupMembers)
-                    Button {
-                        presentSheet(.groupSetup)
-                    } label: {
-                        Label("调整群成员与发言规则", systemImage: "person.3.fill")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                }
+                FlowGroupRosterPreview(members: conversation.groupMembers)
             }
 
             VStack(spacing: DS.Spacing.sm) {

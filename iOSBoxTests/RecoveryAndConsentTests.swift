@@ -2,6 +2,8 @@ import SwiftData
 import os
 import XCTest
 @testable import iOSBox
+import FugueCore
+import FugueLLM
 
 @MainActor
 final class RecoveryAndConsentTests: XCTestCase {

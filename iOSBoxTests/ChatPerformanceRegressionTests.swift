@@ -3,6 +3,7 @@ import SwiftData
 import UIKit
 import os
 @testable import iOSBox
+import FugueCore
 
 @MainActor
 final class ChatPerformanceRegressionTests: XCTestCase {

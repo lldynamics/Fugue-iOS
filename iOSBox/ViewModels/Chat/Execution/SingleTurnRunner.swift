@@ -7,7 +7,7 @@ import SwiftData
 @MainActor
 enum SingleTurnRunner {
     enum CandidateStreamResult {
-        case completed(toolTurn: LLMPromptMessage?, groupDirective: GroupTurnDirective?)
+        case completed(toolTurn: LLMPromptMessage?)
         case failed(error: Error, receivedOutput: Bool, abnormalFinish: Bool)
     }
 
@@ -20,7 +20,6 @@ enum SingleTurnRunner {
         attemptNumber: inout Int,
         conversationID: UUID,
         appendToExisting: Bool,
-        groupSanitizer: GroupStreamSanitizer? = nil,
         into message: ChatMessage,
         context: ModelContext,
         sessionStore: ConversationSessionStore,
@@ -32,7 +31,6 @@ enum SingleTurnRunner {
         let initialPromptTokens = appendToExisting ? (LLMUsage.valid(message.promptTokens) ?? 0) : 0
         let initialCompletionTokens = appendToExisting ? (LLMUsage.valid(message.completionTokens) ?? 0) : 0
         let initialCachedTokens = appendToExisting ? (LLMUsage.valid(message.cachedTokens) ?? 0) : 0
-        let prefixBeforeContinuation = appendToExisting ? message.content : ""
         var roundContent = ""
         var roundReasoning = ""
         var collectedToolCalls: [LLMToolCall] = []
@@ -44,7 +42,6 @@ enum SingleTurnRunner {
             remainingMedia = max(0, remainingMedia - (attachment.dataBase64?.utf8.count ?? 0))
         }
         var auxiliaryBytes = 0
-        var sanitizer = groupSanitizer
         var metrics = PendingRequestMetrics()
 
         var record = RequestRecord(
@@ -184,9 +181,8 @@ enum SingleTurnRunner {
                         thinkingMs = elapsedMs(since: tStart)
                         recordedThinkingDuration = true
                     }
-                    let visibleDelta = sanitizer != nil ? sanitizer!.ingest(delta) : delta
-                    if !visibleDelta.isEmpty {
-                        slotState.appendContent(visibleDelta, thinkingDurationMs: thinkingMs)
+                    if !delta.isEmpty {
+                        slotState.appendContent(delta, thinkingDurationMs: thinkingMs)
                     } else if let thinkingMs {
                         slotState.setThinkingDurationIfNeeded(thinkingMs)
                     }
@@ -223,19 +219,10 @@ enum SingleTurnRunner {
             try Task.checkCancellation()
             slotState.flushFrame(forceCheckpoint: false)
 
-            var parsedGroupDirective: GroupTurnDirective?
-            if var activeSanitizer = sanitizer {
-                let finalized = activeSanitizer.finalize()
-                parsedGroupDirective = finalized.directive
-                let finalizedContent = appendToExisting ? (prefixBeforeContinuation + finalized.visibleText) : finalized.visibleText
-                slotState.updateContentDirectly(finalizedContent)
-                if ChatExecutionUtilities.isAlive(message) { message.content = finalizedContent }
-            }
-
             let totalElapsed = elapsedMs()
             guard syncStagedToMessage(ms: totalElapsed, includeThinkingDuration: true) else {
                 record.finish(.cancelled, elapsedMs: totalElapsed)
-                return .completed(toolTurn: nil, groupDirective: parsedGroupDirective)
+                return .completed(toolTurn: nil)
             }
 
             if !collectedToolCalls.isEmpty, metrics.finishReason == nil {
@@ -244,12 +231,10 @@ enum SingleTurnRunner {
                     role: .assistant, content: roundContent, reasoningContent: roundReasoning,
                     thinkingBlocks: collectedThinkingBlocks, responsesToolOutput: responsesToolOutput, toolCalls: collectedToolCalls
                 )
-                return .completed(toolTurn: turn, groupDirective: parsedGroupDirective)
+                return .completed(toolTurn: turn)
             }
 
-            if parsedGroupDirective?.isPass == true {
-                record.finish(.succeeded, elapsedMs: totalElapsed)
-            } else if message.content.isEmpty && message.attachments.isEmpty {
+            if message.content.isEmpty && message.attachments.isEmpty {
                 switch metrics.finishReason {
                 case .contentFilter:
                     message.errorMessage = LLMFinishReason.contentFilter.userNotice
@@ -271,7 +256,7 @@ enum SingleTurnRunner {
                 record.finish(metrics.finishReason == nil ? .succeeded : .incomplete, elapsedMs: totalElapsed)
             }
 
-            return .completed(toolTurn: nil, groupDirective: parsedGroupDirective)
+            return .completed(toolTurn: nil)
         } catch {
             slotState.flushFrame(forceCheckpoint: true)
             let totalElapsed = elapsedMs()

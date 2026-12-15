@@ -1,6 +1,8 @@
 import SwiftUI
 import SwiftData
 import UIKit
+import FugueCore
+import FuguePersistence
 
 struct ConversationListView: View {
     @Binding var pendingConversationToOpen: Conversation?
@@ -66,7 +68,6 @@ struct ConversationListView: View {
     @State var pendingDeletion: Conversation?
     @State var deletionError: String?
     @State var deletionUndo: ConversationDeletionUndo?
-    @State var showGroupSetup = false
     @State var studySetupChat: Conversation?
     @State var showBookmarksHub = false
     @State var showQuickKeySetup = false
@@ -429,11 +430,6 @@ struct ConversationListView: View {
             StudyCheckpointEditor(chat: draft, original: nil) { entry in
                 let chat = try entry.start(in: modelContext) { draft }
                 openConversation(chat)
-            }
-        }
-        .sheet(isPresented: $showGroupSetup) {
-            GroupCreationFlow(providers: providers) { created in
-                openConversation(created)
             }
         }
         .sheet(isPresented: $showQuickKeySetup) {

@@ -6,6 +6,7 @@ import SwiftData
 import Testing
 import UIKit
 @testable import iOSBox
+import FuguePersistence
 
 private final class MultimodalVoiceSocketFixture: LiveVoiceSocket, @unchecked Sendable {
     let autoReplyGeminiSetup: Bool

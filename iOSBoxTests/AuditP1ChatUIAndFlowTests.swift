@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import iOSBox
+import FugueCore
+import FugueExtensionShared
 
 @Suite("Audit P1 Chat UI, Audio Consent & Sheet Handoff Regression Tests", .serialized)
 @MainActor

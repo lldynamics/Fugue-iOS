@@ -1,6 +1,7 @@
 import AppIntents
 import SwiftData
 import UniformTypeIdentifiers
+import FugueCore
 
 struct SkillPresetEntity: AppEntity {
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "AI 技能"

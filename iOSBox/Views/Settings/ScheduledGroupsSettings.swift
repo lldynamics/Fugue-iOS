@@ -1,6 +1,9 @@
 import AppIntents
 import SwiftData
 import SwiftUI
+import FugueCore
+import FugueLLM
+import FuguePersistence
 
 struct ScheduledGroupsSettings: View {
     @Environment(\.modelContext) private var providerContext

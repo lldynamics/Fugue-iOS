@@ -4,6 +4,9 @@ import SwiftData
 import WebKit
 import XCTest
 @testable import iOSBox
+import FugueCore
+import FugueLLM
+import FuguePersistence
 
 private final class MockSSEProtocol: URLProtocol {
     typealias Handler = @Sendable (URLRequest) -> (Int, [String: String], Data)

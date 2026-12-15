@@ -1,5 +1,8 @@
 import SwiftData
 import SwiftUI
+import FugueCore
+import FugueLLM
+import FuguePersistence
 
 struct FriendMemorySheet: View {
     let subjects: [FriendMemorySubject]

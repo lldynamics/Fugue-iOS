@@ -1,4 +1,5 @@
 import Foundation
+import FugueCore
 
 struct GroupPersona: Codable, Equatable, Sendable {
     var materials: [PersonaMaterial] = []

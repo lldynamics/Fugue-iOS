@@ -37,7 +37,6 @@ struct StreamSlot {
     }
 
     var tools: [LLMToolDefinition] = []
-    var groupSanitizer: GroupStreamSanitizer? = nil
     var bookTurn: BookTurn? = nil
     var approvedKnowledgeIDs: Set<UUID>?
     var knowledgeChapterLimits: [UUID: Int]?
@@ -299,14 +298,13 @@ final class SlotStreamRunner {
         }
     }
 
-    @discardableResult
     func runSlotWithFallback(
         slot: StreamSlot,
         historySnapshot: [LLMPromptMessage],
         conversation: Conversation,
         providers: [ProviderConfig],
         context: ModelContext
-    ) async -> GroupTurnDirective? {
+    ) async {
         let message = slot.message
         let messageID = message.id
         let conversationID = conversation.id
@@ -354,19 +352,19 @@ final class SlotStreamRunner {
                         : error.localizedDescription
                     message.isStreaming = false
                 }
-                return nil
+                return
             }
         }
 
         for (candidateIndex, target) in slot.candidates.enumerated() {
-            guard ChatExecutionUtilities.isAlive(message) else { return nil }
+            guard ChatExecutionUtilities.isAlive(message) else { return }
 
             guard let provider = providers.first(where: { $0.id == target.providerID && $0.isEnabled && !$0.isDeleted }),
                   let currentSpec = provider.enabledModels.first(where: { $0.id == target.modelID }) else {
                 if candidateIndex + 1 < slot.candidates.count { continue }
                 message.errorMessage = LLMError.unavailableModel.localizedDescription
                 message.isStreaming = false
-                return nil
+                return
             }
 
             let apiKey = provider.apiKey
@@ -377,7 +375,7 @@ final class SlotStreamRunner {
                 if candidateIndex + 1 < slot.candidates.count { continue }
                 message.errorMessage = LLMError.missingAPIKey(provider.name).localizedDescription
                 message.isStreaming = false
-                return nil
+                return
             }
 
             if candidateIndex > 0 {
@@ -581,7 +579,7 @@ final class SlotStreamRunner {
                     }
                     message.errorMessage = error.localizedDescription
                     message.isStreaming = false
-                    return nil
+                    return
                 }
 
                 let outcome = await SingleTurnRunner.runCandidateStream(
@@ -593,7 +591,6 @@ final class SlotStreamRunner {
                     attemptNumber: &attemptNumber,
                     conversationID: conversation.id,
                     appendToExisting: slot.appendToExisting || toolRound > 0,
-                    groupSanitizer: slot.groupSanitizer,
                     into: message,
                     context: context,
                     sessionStore: sessionStore,
@@ -601,14 +598,14 @@ final class SlotStreamRunner {
                 )
 
                 switch outcome {
-                case .completed(let toolTurn, let groupDirective):
+                case .completed(let toolTurn):
                     if let toolTurn, toolRound < toolRoundLimit, ChatExecutionUtilities.isAlive(message) {
                         let toolCalls = toolTurn.toolCalls
                         let searches = toolCalls.filter { $0.name == "web_search" }.count
                         guard toolCalls.count <= remainingToolCalls, searches <= remainingSearches else {
                             message.errorMessage = String(localized: "本轮工具调用已达上限。")
                             message.isStreaming = false
-                            return groupDirective
+                            return
                         }
                         remainingToolCalls -= toolCalls.count
                         remainingSearches -= searches
@@ -622,13 +619,13 @@ final class SlotStreamRunner {
                             do { try validateTarget() } catch {
                                 message.errorMessage = error.localizedDescription
                                 message.isStreaming = false
-                                return groupDirective
+                                return
                             }
                             guard conversation.assistanceSettings.enableAgentTools,
                                   !conversation.isGroupMode else {
                                 message.errorMessage = LLMError.unavailableTool.localizedDescription
                                 message.isStreaming = false
-                                return groupDirective
+                                return
                             }
                             let exec = await tools.execute(
                                 call: call,
@@ -657,7 +654,7 @@ final class SlotStreamRunner {
                                 }
                                 message.isStreaming = false
                             }
-                            return groupDirective
+                            return
                         }
                         if !message.content.isEmpty && !message.content.hasSuffix("\n") {
                             message.content.append("\n\n")
@@ -670,7 +667,7 @@ final class SlotStreamRunner {
                     if ChatExecutionUtilities.isAlive(message) {
                         message.isStreaming = false
                     }
-                    return groupDirective
+                    return
 
                 case .failed(let error, let receivedOutput, let hadAbnormalFinish):
                     let hasMoreBackups = candidateIndex + 1 < slot.candidates.count
@@ -683,7 +680,7 @@ final class SlotStreamRunner {
                         attemptNumber += 1
                         break roundLoop
                     }
-                    guard ChatExecutionUtilities.isAlive(message) else { return nil }
+                    guard ChatExecutionUtilities.isAlive(message) else { return }
                     if ChatExecutionUtilities.isCancellation(error) {
                         if message.content.isEmpty && message.reasoningContent.isEmpty && message.attachments.isEmpty {
                             message.errorMessage = String(localized: "已停止生成")
@@ -692,10 +689,9 @@ final class SlotStreamRunner {
                         message.errorMessage = error.localizedDescription
                     }
                     message.isStreaming = false
-                    return nil
+                    return
                 }
             }
         }
-        return nil
     }
 }

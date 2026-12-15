@@ -1,4 +1,5 @@
 import Foundation
+import FuguePersistence
 
 /// Extracts slide body text and speaker notes from PresentationML (.pptx) packages.
 enum PptxManuscriptExtractor {

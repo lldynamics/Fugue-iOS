@@ -1,6 +1,7 @@
 import Foundation
 import FugueCore
 import SwiftData
+import FugueLLM
 
 struct AutoTitleApproval {
     let previousTitle: String

@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import FugueCore
 
 /// Consolidates all modal sheet routes presented from `ChatDetailView`.
 enum ChatActiveSheet: Identifiable, Equatable {
@@ -7,11 +8,9 @@ enum ChatActiveSheet: Identifiable, Equatable {
     case inspector
     case model
     case settings
-    case groupSetup
     case knowledge
     case originalBook
     case bookProgress
-    case bookInvitation
     case search
     case questionDirectory
     case stageSummary(marking: UUID?, selection: String?)
@@ -28,11 +27,9 @@ enum ChatActiveSheet: Identifiable, Equatable {
         case .inspector: return "inspector"
         case .model: return "model"
         case .settings: return "settings"
-        case .groupSetup: return "groupSetup"
         case .knowledge: return "knowledge"
         case .originalBook: return "originalBook"
         case .bookProgress: return "bookProgress"
-        case .bookInvitation: return "bookInvitation"
         case .search: return "search"
         case .questionDirectory: return "questionDirectory"
         case .stageSummary: return "stageSummary"

@@ -1,5 +1,7 @@
 import Foundation
 import SwiftData
+import FugueCore
+import FugueLLM
 
 struct PracticeProfile: Codable, Equatable, Sendable {
     static let languages = ["en", "ja", "es", "fr", "de", "ko", "it", "zh-Hans"]

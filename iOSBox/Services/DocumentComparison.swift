@@ -1,4 +1,6 @@
 import Foundation
+import FugueCore
+import FuguePersistence
 
 /// A local line diff. Only the selected chapters are read from the file store.
 /// Intern lines once so repeated long paragraphs are cheap in the alignment table.

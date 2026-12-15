@@ -34,4 +34,21 @@ struct CoreInfrastructureTests {
         #expect(text.contains("# AppVersion: 1.0 (test)"))
         #expect(text.contains("# Subsystem: \(FugueLog.subsystem)"))
     }
+
+    @Test("ZIPArchivePreflight validates minimal empty ZIP and rejects malformed archives in FugueCore")
+    func zipArchivePreflightInFugueCore() throws {
+        // Minimal valid 22-byte End of Central Directory record (0 entries).
+        let emptyZip = Data([
+            0x50, 0x4b, 0x05, 0x06,
+            0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00
+        ])
+        #expect(try ZIPArchivePreflight.validate(emptyZip) == 0)
+        #expect(throws: (any Error).self) {
+            try ZIPArchivePreflight.validate(Data("not-a-zip".utf8))
+        }
+    }
 }

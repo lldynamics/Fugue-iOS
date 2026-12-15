@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import FugueLLM
 
 // MARK: - Lightweight Attachment Metadata Cache
 

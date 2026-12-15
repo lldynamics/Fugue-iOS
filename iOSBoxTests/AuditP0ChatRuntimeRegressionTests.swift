@@ -2,6 +2,8 @@ import Foundation
 import SwiftData
 import Testing
 @testable import iOSBox
+import FugueCore
+import FugueLLM
 
 private final class AuditRequestRecorder: @unchecked Sendable {
     private let lock = NSLock()
@@ -406,7 +408,7 @@ struct AuditP0ChatRuntimeRegressionTests {
         #expect(!regenRequest.systemPrompt.contains("- Stale summary covering a1"))
         #expect(store.summary(for: conv.id)?.summaryText != "- Stale summary covering a1")
 
-        // 5. Group mode never injects a private rolling summary
+        // 5. Archived group mode rejects new sends and never leaks a private rolling summary
         store.save(RollingContextSummary(
             conversationID: conv.id,
             summaryText: "- Should never leak into group mode",
@@ -417,10 +419,8 @@ struct AuditP0ChatRuntimeRegressionTests {
         conv.isGroupMode = true
         conv.groupMembers = [member]
         recorder.reset()
-        #expect(engine.turns.sendUserMessage(text: "@Alex Thoughts?", attachments: [], in: conv, providers: [provider], context: context) == .sent)
-        await waitUntilIdle(engine, conversationID: conv.id)
-        let groupReq = try #require(recorder.requests.first)
-        #expect(!groupReq.systemPrompt.contains("Should never leak into group mode"))
+        #expect(engine.turns.sendUserMessage(text: "@Alex Thoughts?", attachments: [], in: conv, providers: [provider], context: context) == .noAvailableModel)
+        #expect(recorder.requests.isEmpty)
     }
 
     // MARK: - 2. continueGeneration Local Knowledge Evidence Preservation
@@ -619,7 +619,7 @@ struct AuditP0ChatRuntimeRegressionTests {
         await waitUntilIdle(engine, conversationID: conv.id)
         #expect(conv.sortedMessages.last?.content == "Served by backup-vision")
 
-        // Part C: Group chat regenerate & continueGeneration preserve preferEnglish formatting
+        // Part C: Archived group chats reject regenerate & continueGeneration
         let groupConv = Conversation(title: "Architecture Room", primaryTarget: backupTextTarget)
         let member = GroupMember(
             name: "Grace",
@@ -646,85 +646,8 @@ struct AuditP0ChatRuntimeRegressionTests {
 
         recorder.reset()
         engine.turns.regenerate(assistantMessage: engReply, in: groupConv, providers: providers, context: context)
-        await waitUntilIdle(engine, conversationID: groupConv.id)
-        let regenGroupReq = try #require(recorder.requests.first)
-        #expect(regenGroupReq.messages.first?.content.contains("[Host]:") == true)
-        #expect(regenGroupReq.messages.first?.content.contains("[群主]:") == false)
-
         engReply.finishReason = LLMFinishReason.length.rawValue
-        recorder.reset()
         engine.turns.continueGeneration(assistantMessage: engReply, in: groupConv, providers: providers, context: context)
-        await waitUntilIdle(engine, conversationID: groupConv.id)
-        let contGroupReq = try #require(recorder.requests.first)
-        #expect(contGroupReq.messages.first?.content.contains("[Host]:") == true)
-        #expect(contGroupReq.messages.first?.content.contains("[群主]:") == false)
-    }
-
-    // MARK: - 4. Arena Context Selection Branch Re-parenting
-
-    // MARK: - 5. Group Relay Multi-Bubble Stop / Cancellation Data Preservation
-
-    @Test("Stopping group relay during multi-bubble split delay preserves all generated segments")
-    func groupRelayMultiBubbleCancellationPreservesGeneratedText() async throws {
-        let container = try makeInMemoryContainer()
-        let context = container.mainContext
-        let provider = makeLocalProvider(models: [
-            ModelSpec(id: "member-a", displayName: "Member A"),
-            ModelSpec(id: "member-b", displayName: "Member B")
-        ])
-        context.insert(provider)
-
-        let targetA = provider.makeTarget(for: provider.models[0])
-        let targetB = provider.makeTarget(for: provider.models[1])
-        let memberA = GroupMember(name: "林晓", title: "产品", avatarEmoji: "👩‍💼", rolePrompt: "犀利", target: targetA)
-        let memberB = GroupMember(name: "老王", title: "架构", avatarEmoji: "🧑‍💻", rolePrompt: "稳健", target: targetB)
-
-        let conv = Conversation(title: "Group Split Cancel", primaryTarget: targetA)
-        var settings = AssistanceSettings()
-        settings.isGroupMode = true
-        settings.groupMembers = [memberA, memberB]
-        settings.groupSpeakingMode = .smartRelay
-        settings.groupSpeechStyle = .naturalShort
-        settings.groupSplitShortBubbles = true
-        conv.assistanceSettings = settings
-        context.insert(conv)
-        try context.save()
-
-        let streamFinished = AuditSignalFlag()
-        let part1 = "第一段核心判断非常明确，切入点很准！"
-        let part2 = "第二段关键执行细节也已经生成完毕，绝不能在停止时丢失！ @群主 你觉得呢？"
-
-        let engine = ChatRuntime { _ in
-            AsyncThrowingStream { continuation in
-                continuation.yield(.contentDelta("\(part1)\n\n\(part2)"))
-                continuation.yield(.contentDelta("[[GROUP_META: next=HOST | intent=probe]]"))
-                continuation.yield(.done)
-                continuation.finish()
-                streamFinished.signal()
-            }
-        }
-
-        #expect(engine.turns.sendUserMessage(
-            text: "@林晓 评估一下这个方案",
-            attachments: [],
-            in: conv,
-            providers: [provider],
-            context: context
-        ) == .sent)
-
-        let waitStream = ContinuousClock.now + .seconds(2)
-        while !streamFinished.isSignaled && ContinuousClock.now < waitStream {
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-        // Wait briefly so the main actor enters the 200ms inter-bubble sleep after truncating to part 1
-        try? await Task.sleep(for: .milliseconds(40))
-        await engine.stopAndWait(for: conv.id)
-
-        let assistantBubbles = ConversationTree.activeMessages(in: conv).filter { $0.role == .assistant }
-        #expect(!assistantBubbles.isEmpty)
-        let combinedText = assistantBubbles.map(\.content).joined(separator: "\n\n")
-        #expect(combinedText.contains(part1))
-        #expect(combinedText.contains(part2))
-        #expect(assistantBubbles.last?.assistanceMetadata.groupAskedHost == true)
+        #expect(recorder.requests.isEmpty)
     }
 }

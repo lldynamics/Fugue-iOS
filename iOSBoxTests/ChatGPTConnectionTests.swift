@@ -4,6 +4,8 @@ import Security
 import SwiftData
 import XCTest
 @testable import iOSBox
+import FugueCore
+import FugueLLM
 
 @MainActor
 final class ChatGPTConnectionTests: XCTestCase {

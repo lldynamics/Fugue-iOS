@@ -1,4 +1,5 @@
 import Foundation
+import FugueCore
 
 /// A registration belongs to one account and workspace on this installation.
 struct ChatGPTPlanSession: Codable, Equatable, Sendable {

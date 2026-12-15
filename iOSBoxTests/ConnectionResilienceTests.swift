@@ -2,6 +2,9 @@ import Foundation
 import SwiftData
 import XCTest
 @testable import iOSBox
+import FugueCore
+import FugueLLM
+import FuguePersistence
 
 private final class ResilienceMockURLProtocol: URLProtocol {
     typealias Handler = @Sendable (URLRequest, Int, URLProtocol, URLProtocolClient) -> Void

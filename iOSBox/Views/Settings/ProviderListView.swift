@@ -1,6 +1,8 @@
 import SwiftUI
 import SwiftData
 import UniformTypeIdentifiers
+import FugueCore
+import FuguePersistence
 
 struct ProviderListView: View {
     var onClose: (() -> Void)? = nil

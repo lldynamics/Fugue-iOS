@@ -1,5 +1,7 @@
 import SwiftUI
 import SwiftData
+import FugueCore
+import FuguePersistence
 
 enum PadInspectorTab: String, CaseIterable, Identifiable {
     case overview

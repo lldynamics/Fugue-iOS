@@ -1,5 +1,7 @@
 import SwiftUI
 import SwiftData
+import FugueCore
+import FuguePersistence
 
 private func optionalErrorBinding(_ error: Binding<String?>) -> Binding<Bool> {
     Binding(get: { error.wrappedValue != nil }, set: { if !$0 { error.wrappedValue = nil } })

@@ -3,6 +3,7 @@ import SwiftData
 import Testing
 import UniformTypeIdentifiers
 @testable import iOSBox
+import FugueCore
 
 @Suite("iPad Multi-Window Coordinator & Payloads")
 @MainActor

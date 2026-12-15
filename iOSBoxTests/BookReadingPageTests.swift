@@ -1,5 +1,7 @@
 import XCTest
 @testable import iOSBox
+import FugueCore
+import FuguePersistence
 
 final class BookReadingPageTests: XCTestCase {
     private let volume = UUID()

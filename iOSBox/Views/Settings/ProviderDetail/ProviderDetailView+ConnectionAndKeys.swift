@@ -1,6 +1,8 @@
 import SwiftData
 import SwiftUI
 import UIKit
+import FugueCore
+import FugueLLM
 
 extension ProviderDetailView {
     @discardableResult

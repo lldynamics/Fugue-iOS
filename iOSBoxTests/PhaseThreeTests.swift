@@ -1,6 +1,7 @@
 import XCTest
 import SwiftData
 @testable import iOSBox
+import FugueCore
 
 private final class PhaseThreeCapture: @unchecked Sendable {
     private let lock = NSLock()

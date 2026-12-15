@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import Observation
+import FugueCore
 
 enum AudioMeteringNormalizer {
     static let maxSamples = 36

@@ -1,6 +1,7 @@
 import SwiftUI
 import WebKit
 import UIKit
+import FugueLLM
 
 struct DockedArtifactPayload: Equatable, Identifiable {
     let id: UUID

@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+import FuguePersistence
 
 struct KnowledgeSearchSettingsView: View {
     @Environment(\.modelContext) private var modelContext
@@ -106,7 +107,7 @@ struct KnowledgeSearchSettingsView: View {
     }
 
     private func refreshStats() async {
-        stats = await SearchIndexRuntime.shared.stats()
+        stats = await SearchRuntime.shared.indexStats()
     }
 
     private func rebuildFullTextIndex() async {

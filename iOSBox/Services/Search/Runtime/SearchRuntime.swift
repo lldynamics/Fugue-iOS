@@ -30,4 +30,8 @@ final class SearchRuntime: Sendable {
         )
         self.attachmentCache = attachmentCache
     }
+
+    func indexStats() async -> FullTextIndexStats {
+        await index.stats()
+    }
 }

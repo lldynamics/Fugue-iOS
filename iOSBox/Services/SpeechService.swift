@@ -3,6 +3,7 @@ import AVFoundation
 import Speech
 import NaturalLanguage
 import Observation
+import FugueCore
 
 @MainActor
 @Observable

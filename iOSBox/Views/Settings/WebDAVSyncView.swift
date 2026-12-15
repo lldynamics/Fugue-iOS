@@ -118,15 +118,15 @@ struct WebDAVDraftConfig: Equatable, Codable {
             syncPassphrase: ""
         ).normalized
         if preferences.webDAVUsesBoundCredentials {
-            let record = KeychainService.shared.loadSecret(account: passwordAccount + "/configuration")
+            let record = ProviderCredentialStore.loadWebDAVBoundConfiguration(passwordAccount: passwordAccount)
             if let saved = try? JSONDecoder().decode(Self.self, from: Data(record.utf8)),
                saved.serverURL == draft.serverURL, saved.username == draft.username,
                saved.remotePath == draft.remotePath {
                 draft = saved
             }
         } else {
-            draft.password = KeychainService.shared.loadSecret(account: passwordAccount)
-            draft.syncPassphrase = KeychainService.shared.loadSecret(account: passphraseAccount)
+            draft.password = ProviderCredentialStore.loadWebDAVSecret(account: passwordAccount)
+            draft.syncPassphrase = ProviderCredentialStore.loadWebDAVSecret(account: passphraseAccount)
         }
         return draft
     }
@@ -143,11 +143,10 @@ struct WebDAVDraftConfig: Equatable, Codable {
         guard clean.validationError == nil else { return false }
         guard let data = try? JSONEncoder().encode(clean),
               let value = String(data: data, encoding: .utf8),
-              KeychainService.shared.saveSecret(value, account: passwordAccount + "/configuration") else { return false }
+              ProviderCredentialStore.saveWebDAVBoundConfiguration(value, passwordAccount: passwordAccount) else { return false }
         if clean != previous { preferences.didChangeWebDAVConfiguration() }
         preferences.webDAVUsesBoundCredentials = true
-        KeychainService.shared.deleteSecret(account: passwordAccount)
-        KeychainService.shared.deleteSecret(account: passphraseAccount)
+        ProviderCredentialStore.deleteWebDAVLegacySecrets(passwordAccount: passwordAccount, passphraseAccount: passphraseAccount)
         if preferences.webDAVServerURL != clean.serverURL || preferences.webDAVUsername != clean.username ||
             preferences.webDAVRemotePath != clean.remotePath {
             preferences.webDAVLastRemoteETag = ""
@@ -565,8 +564,10 @@ struct WebDAVSyncView: View {
         preferences.webDAVServerURL = ""
         preferences.webDAVUsername = ""
         preferences.webDAVRemotePath = WebDAVDraftConfig.defaultRemotePath
-        KeychainService.shared.deleteSecret(account: WebDAVSyncService.webDAVPasswordAccount)
-        KeychainService.shared.deleteSecret(account: WebDAVSyncService.webDAVPassphraseAccount)
+        ProviderCredentialStore.deleteWebDAVLegacySecrets(
+            passwordAccount: WebDAVSyncService.webDAVPasswordAccount,
+            passphraseAccount: WebDAVSyncService.webDAVPassphraseAccount
+        )
         coordinator.clearCachedState(preferences: preferences)
         setStatus(String(localized: "已清除本地 WebDAV 凭据与同步状态。"))
     }

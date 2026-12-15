@@ -1,6 +1,8 @@
 import SwiftUI
 import SwiftData
 import UIKit
+import FugueCore
+import FuguePersistence
 
 extension Notification.Name {
     static let fugueOpenCommandPalette = Notification.Name("FugueOpenCommandPalette")

@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+import FuguePersistence
 
 /// One entry point for learning. General goals stay in conversation storage; English keeps its own lessons and reviews.
 struct ContinueLearningHub: View {

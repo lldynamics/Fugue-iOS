@@ -2,7 +2,7 @@ import SwiftData
 import SwiftUI
 
 enum FriendsModule: Hashable, Identifiable {
-    case coach(UUID?), roundtables
+    case coach(UUID?)
     var id: Self { self }
 }
 
@@ -36,8 +36,6 @@ struct FriendsModulesSection: View {
 
 struct FriendsModulePresentation: ViewModifier {
     @Binding var destination: FriendsModule?
-    let providers: [ProviderConfig]
-    let profiles: [PersonaProfile]
     let onOpenConversation: (Conversation) -> Void
     @Environment(\.modelContext) private var context
     @State private var createdChat: Conversation?
@@ -60,8 +58,6 @@ struct FriendsModulePresentation: ViewModifier {
                         onOpenConversation: openChat
                     )
                     .presentationSizing(.page)
-                case .roundtables:
-                    FriendsRoundtablesSheet(providers: providers, profiles: profiles, onOpenConversation: openChat)
                 }
             }
     }
@@ -69,52 +65,5 @@ struct FriendsModulePresentation: ViewModifier {
     private func openChat(_ chat: Conversation) {
         createdChat = chat
         destination = nil
-    }
-}
-
-private struct FriendsRoundtablesSheet: View {
-    let providers: [ProviderConfig]
-    let profiles: [PersonaProfile]
-    let onOpenConversation: (Conversation) -> Void
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.horizontalSizeClass) private var width
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var creating = false
-    @State private var createdChat: Conversation?
-
-    var body: some View {
-        NavigationStack {
-            Group {
-                if width == .regular && !typeSize.isAccessibilitySize {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: DS.Spacing.xl) {
-                            WorkshopRoundtablesPadStage(providers: providers, profiles: profiles, preferences: .shared,
-                                onNeedGroupSetup: { creating = true }, onOpenConversation: onOpenConversation)
-                        }
-                        .padding()
-                    }
-                } else {
-                    List {
-                        WorkshopRoundtablesListSection(providers: providers, profiles: profiles, preferences: .shared,
-                            onNeedGroupSetup: { creating = true }, onOpenConversation: onOpenConversation)
-                    }
-                }
-            }
-            .navigationTitle("圆桌沙龙")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() } }
-                ToolbarItem(placement: .primaryAction) {
-                    Button { creating = true } label: { Label("发起自定义圆桌", systemImage: "plus") }
-                }
-            }
-            .sheet(isPresented: $creating, onDismiss: {
-                if let chat = createdChat { onOpenConversation(chat) }
-            }) {
-                GroupCreationFlow(providers: providers) { chat in
-                    createdChat = chat
-                    creating = false
-                }
-            }
-        }
     }
 }

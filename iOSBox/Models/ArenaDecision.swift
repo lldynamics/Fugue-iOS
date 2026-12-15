@@ -1,4 +1,5 @@
 import Foundation
+import FugueCore
 
 struct ArenaDecision: Codable, Equatable, Identifiable, Sendable {
     struct Answer: Codable, Equatable, Identifiable, Sendable {

@@ -1,4 +1,5 @@
 import Foundation
+import FuguePersistence
 
 /// Extracts visible worksheets from SpreadsheetML (.xlsx) packages with strict shared-string
 /// amplification byte budgets, column/row ceilings, and cached whitespace normalization.

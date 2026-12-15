@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import FugueCore
 
 struct CoachTTSAudioCache: Sendable {
     let directory: URL

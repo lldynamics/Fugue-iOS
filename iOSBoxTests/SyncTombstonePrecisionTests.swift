@@ -2,6 +2,8 @@ import Foundation
 import SwiftData
 import XCTest
 @testable import iOSBox
+import FugueCore
+import FuguePersistence
 
 @MainActor
 final class SyncTombstonePrecisionTests: XCTestCase {

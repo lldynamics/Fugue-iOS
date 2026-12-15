@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftData
 import UIKit
+import FuguePersistence
 
 struct BookmarkedMessageEntry: Identifiable, Hashable {
     let id: UUID

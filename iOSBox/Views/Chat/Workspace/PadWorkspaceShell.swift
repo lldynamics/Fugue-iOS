@@ -1,6 +1,7 @@
 import SwiftData
 import SwiftUI
 import UIKit
+import FugueLLM
 
 /// Scoped native UISearchBar for the left directory column of iPad split workspaces,
 /// keeping search visually confined to the directory column without stretching across the detail pane.

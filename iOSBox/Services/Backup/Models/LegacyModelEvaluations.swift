@@ -1,4 +1,5 @@
 import Foundation
+import FugueCore
 
 /// Retained for reading, syncing, and backing up evaluation data created by older versions.
 struct BlindCase: Codable, Identifiable, Equatable, Sendable {

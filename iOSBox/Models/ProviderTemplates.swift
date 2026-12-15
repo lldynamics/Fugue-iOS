@@ -1,4 +1,5 @@
 import Foundation
+import FugueCore
 
 struct ProviderTemplate: Identifiable {
     enum Category: String, CaseIterable, Identifiable {

@@ -6,6 +6,7 @@ import SwiftData
 import UIKit
 import XCTest
 @testable import iOSBox
+import FuguePersistence
 
 @MainActor
 final class DataLifecycleRegressionTests: XCTestCase {

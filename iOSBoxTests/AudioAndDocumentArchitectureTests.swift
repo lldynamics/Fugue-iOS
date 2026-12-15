@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import iOSBox
+import FugueCore
 
 @Suite("Audio & Office Document Architecture Tests", .serialized)
 struct AudioAndDocumentArchitectureTests {

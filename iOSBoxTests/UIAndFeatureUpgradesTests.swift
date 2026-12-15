@@ -4,6 +4,8 @@ import SwiftData
 import UIKit
 import XCTest
 @testable import iOSBox
+import FugueCore
+import FugueLLM
 
 @MainActor
 final class UIAndFeatureUpgradesTests: XCTestCase {

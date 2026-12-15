@@ -2,6 +2,7 @@ import CoreSpotlight
 import Foundation
 import SwiftData
 import UniformTypeIdentifiers
+import FugueCore
 
 @MainActor
 final class SpotlightIndexService {

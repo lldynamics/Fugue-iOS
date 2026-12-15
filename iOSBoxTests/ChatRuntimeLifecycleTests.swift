@@ -1,6 +1,8 @@
 import XCTest
 import SwiftData
 @testable import iOSBox
+import FugueCore
+import FuguePersistence
 
 @MainActor
 final class ChatRuntimeLifecycleTests: XCTestCase {
@@ -51,7 +53,7 @@ final class ChatRuntimeLifecycleTests: XCTestCase {
         reply.parentMessageID = question.id
         conversation.activeLeafMessageID = reply.id
         try context.save()
-        let runtime = ChatRuntime(allowsLegacyRoundtableExecution: false)
+        let runtime = ChatRuntime()
         XCTAssertTrue(conversation.isGroupMode)
         XCTAssertFalse(AppPreferences.shared.showsGroupChat)
         XCTAssertFalse(conversation.canLinkAsFriend)
@@ -61,12 +63,6 @@ final class ChatRuntimeLifecycleTests: XCTestCase {
         let edited = await runtime.turns.editUserMessageAndResend(userMessage: question, newText: "Edit",
             in: conversation, providers: providers, context: context)
         XCTAssertEqual(edited, .noAvailableModel)
-        let interrupted = await runtime.groups.bargeInGroupMessage(text: "Interrupt", attachments: [],
-            in: conversation, providers: providers, context: context)
-        XCTAssertEqual(interrupted, .noAvailableModel)
-        XCTAssertEqual(runtime.groups.continueGroupDiscussion(in: conversation, providers: providers, context: context), .noAvailableModel)
-        XCTAssertEqual(runtime.groups.startGroupVote(in: conversation, providers: providers, context: context), .noAvailableModel)
-        XCTAssertEqual(runtime.groups.summarizeGroupDiscussion(in: conversation, providers: providers, context: context), .noAvailableModel)
         runtime.turns.regenerate(assistantMessage: reply, in: conversation, providers: providers, context: context)
         runtime.turns.continueGeneration(assistantMessage: reply, in: conversation, providers: providers, context: context)
         XCTAssertFalse(runtime.sessions.isGenerating(in: conversation.id))

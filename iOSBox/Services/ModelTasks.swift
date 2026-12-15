@@ -1,6 +1,8 @@
 import CryptoKit
 import SwiftData
 import UIKit
+import FugueCore
+import FugueLLM
 
 enum ModelTaskError: LocalizedError {
     case invalid(String)

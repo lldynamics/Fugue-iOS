@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import FugueCore
 
 private enum TranscriptionEngine: String, CaseIterable, Identifiable {
     case whisper

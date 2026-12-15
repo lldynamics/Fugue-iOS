@@ -15,6 +15,7 @@ enum BackupExportBuilder {
 
     struct SidecarSnapshot {
         let bindings: [String: [UUID]]
+        let memoryCollections: [NamedMemoryCollection]
         let includeMemoryCollections: Bool
         let tombstones: [SyncTombstone]
         let english: CoachPersistedState?
@@ -59,9 +60,11 @@ enum BackupExportBuilder {
             hasDraft = { _ in false }
         }
         if isPersistent { try MCPServerStore.shared.requireAvailableForBackup() }
+        let includeCollections = tombstoneStore == nil
         return SidecarSnapshot(
             bindings: try knowledgeStore.readableBindings(),
-            includeMemoryCollections: tombstoneStore == nil,
+            memoryCollections: includeCollections ? try knowledgeStore.memoryCollections() : [],
+            includeMemoryCollections: includeCollections,
             tombstones: try tombstoneStore?.allTombstones() ?? [],
             english: isPersistent ? try CoachRuntime.shared.snapshotForBackup() : nil,
             friendMemories: try (friendMemoryStore ?? (isPersistent ? .shared : nil))?.exportState(),
@@ -255,7 +258,7 @@ enum BackupExportBuilder {
         let memories = try context.fetch(FetchDescriptor<PersonalMemory>(sortBy: [SortDescriptor(\.createdAt)]))
         let bindings = sidecars.bindings
         let memoryIDs = Set(memories.map(\.id))
-        let collections: [NamedMemoryCollection] = sidecars.includeMemoryCollections ? NamedMemoryCollection.read(bindings).map { group in
+        let collections: [NamedMemoryCollection] = sidecars.includeMemoryCollections ? sidecars.memoryCollections.map { group in
             var snapshot = group
             snapshot.memoryIDs = group.memoryIDs.filter { memoryIDs.contains($0) }
             return snapshot

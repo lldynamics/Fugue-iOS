@@ -1,4 +1,5 @@
 import Foundation
+import FugueCore
 
 /// One self-assessment history per exercise. The answer draft and tutor conversation remain separate.
 struct StudyReview: Codable, Equatable, Identifiable {

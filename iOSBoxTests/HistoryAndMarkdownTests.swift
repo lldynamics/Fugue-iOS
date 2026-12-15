@@ -1,5 +1,7 @@
 import XCTest
 @testable import iOSBox
+import FugueCore
+import FugueLLM
 
 @MainActor
 final class PromptHistoryTests: XCTestCase {
@@ -82,31 +84,23 @@ final class PromptHistoryTests: XCTestCase {
         let recent = ChatMessage(role: .user, content: "比较", attachments: [file], sortIndex: 2)
         let current = ChatMessage(role: .user, content: "总结", attachments: [file], sortIndex: 3)
         let messages = [upload, ChatMessage(role: .assistant, content: "已读", sortIndex: 1), recent, current]
-        let provider = ProviderConfig(name: "Fixture", protocolType: .openAICompatible,
-                                      baseURL: "http://localhost/v1", models: [ModelSpec(id: "fixture")])
-        let member = GroupMember(name: "A", rolePrompt: "", target: provider.makeTarget(for: provider.models[0]))
 
         for limit in [20, 0] {
-            let histories = [
-                PromptAssembler.buildPromptHistory(messages: messages, limit: limit),
-                GroupPromptBuilder.buildPromptHistory(messages: messages, for: member, limit: limit)
-            ]
-            for history in histories {
-                let docs = history.flatMap(\.attachments)
-                XCTAssertEqual(docs.count, 3)
-                XCTAssertEqual(docs.suffix(2).map(\.extractedText), [original, original])
-                let old = try XCTUnwrap(docs.first)
-                if limit == 0 {
-                    XCTAssertEqual(old.extractedText, original)
-                } else {
-                    let excerpt = try XCTUnwrap(old.extractedText)
-                    XCTAssertTrue(excerpt.hasPrefix(String(original.prefix(3_000))))
-                    XCTAssertTrue(excerpt.hasSuffix(String(original.suffix(1_000))))
-                    XCTAssertFalse(excerpt.contains("中"))
-                    let sent = LLMMessagePreprocessor.composeTextWithDocuments(text: "阅读", attachments: [old], includePDFText: true)
-                    let full = LLMMessagePreprocessor.composeTextWithDocuments(text: "阅读", attachments: [file], includePDFText: true)
-                    XCTAssertLessThan(TokenEstimator.estimateTokens(for: sent), TokenEstimator.estimateTokens(for: full) / 4)
-                }
+            let history = PromptAssembler.buildPromptHistory(messages: messages, limit: limit)
+            let docs = history.flatMap(\.attachments)
+            XCTAssertEqual(docs.count, 3)
+            XCTAssertEqual(docs.suffix(2).map(\.extractedText), [original, original])
+            let old = try XCTUnwrap(docs.first)
+            if limit == 0 {
+                XCTAssertEqual(old.extractedText, original)
+            } else {
+                let excerpt = try XCTUnwrap(old.extractedText)
+                XCTAssertTrue(excerpt.hasPrefix(String(original.prefix(3_000))))
+                XCTAssertTrue(excerpt.hasSuffix(String(original.suffix(1_000))))
+                XCTAssertFalse(excerpt.contains("中"))
+                let sent = LLMMessagePreprocessor.composeTextWithDocuments(text: "阅读", attachments: [old], includePDFText: true)
+                let full = LLMMessagePreprocessor.composeTextWithDocuments(text: "阅读", attachments: [file], includePDFText: true)
+                XCTAssertLessThan(TokenEstimator.estimateTokens(for: sent), TokenEstimator.estimateTokens(for: full) / 4)
             }
         }
         XCTAssertEqual(upload.attachments.first?.hydratedExtractedText(from: .shared), original)

@@ -2,6 +2,7 @@ import SwiftData
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import FugueCore
 
 extension ChatDetailView {
     var writingFirst: Bool {
@@ -47,7 +48,6 @@ extension ChatDetailView {
             isGenerating: session.isGenerating,
             requestOptions: $draft.requestOptions,
             onOpenModelPicker: beginModelSetup,
-            onOpenGroupSetup: { presentSheet(.groupSetup) },
             onOpenOptions: { presentSheet(.options) },
             onManageKnowledge: { presentSheet(.knowledge) },
             onOpenQuoteOrigin: openQuoteOrigin,
@@ -211,7 +211,6 @@ extension ChatDetailView {
 
     var phoneStartModeMenu: some View {
         ChatStartModeMenu(
-            onOpenGroup: { presentSheet(.groupSetup) },
             onOpenOptions: { presentSheet(.options) }
         )
     }

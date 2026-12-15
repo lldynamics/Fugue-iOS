@@ -4,6 +4,7 @@ import FuguePersistence
 import SwiftData
 import XCTest
 @testable import iOSBox
+import FugueCore
 
 @MainActor
 final class WebDAVMergeRegressionTests: XCTestCase {

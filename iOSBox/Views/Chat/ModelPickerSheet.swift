@@ -1,5 +1,7 @@
 import SwiftUI
 import SwiftData
+import FugueCore
+import FuguePersistence
 
 enum ModelPricingDisplay {
     static func rateText(_ rate: Double) -> String {

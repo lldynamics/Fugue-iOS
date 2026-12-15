@@ -1,5 +1,6 @@
 import Foundation
 import FugueCore
+import FugueLLM
 
 /// Stateless planning and routing helper resolving targets, fallbacks, personas,
 /// book-friend spoiler limits, reply metadata, and automatic background AI recipients.
@@ -8,8 +9,6 @@ enum SendTargetPlanner {
     struct SendTargets {
         let candidates: [[ResolvedModelTarget]]
         let routeNotice: String?
-        let groupMentions: GroupMentionParseResult?
-        let mentionOnly: Bool
     }
 
     static func availableTargets(from providers: [ProviderConfig]) -> [ResolvedModelTarget] {
@@ -38,11 +37,6 @@ enum SendTargetPlanner {
         return meta
     }
 
-    private static func deduplicatedTargets(_ targets: [ResolvedModelTarget]) -> [ResolvedModelTarget] {
-        var seen = Set<String>()
-        return targets.filter { seen.insert($0.id).inserted }
-    }
-
     /// Used by both disclosure previews and the send path, including routing and fallback.
     static func sendTargets(
         text: String,
@@ -50,85 +44,59 @@ enum SendTargetPlanner {
         in conversation: Conversation,
         providers: [ProviderConfig],
         kind: RequestKind = .answer,
-        override: ResolvedModelTarget? = nil,
-        pickedMentions: [PickedGroupMention] = [],
-        forGroupAction: Bool = false
+        override: ResolvedModelTarget? = nil
     ) -> SendTargets? {
+        guard !conversation.isGroupMode else { return nil }
         let requiresVision = attachments.contains { $0.kind == .image }
         var routeNotice: String?
-        var groupMentions: GroupMentionParseResult?
-        var mentionOnly = false
-        let slotsTargets: [[ResolvedModelTarget]]
-
-        if conversation.isGroupMode {
-            let activeMembers = conversation.activeGroupMembers
-            var members = activeMembers
-            if !forGroupAction {
-                let mentions = GroupMentionParser.extractMentions(
-                    in: text,
-                    activeMembers: conversation.groupMembers,
-                    pickedMentions: pickedMentions
-                )
-                groupMentions = .init(mentionsAll: mentions.mentionsAll, members: mentions.members.filter {
-                    !$0.isMuted && AssistancePolicy.resolve($0.target, providers: providers) != nil
-                })
-                mentionOnly = conversation.assistanceSettings.groupSpeakingMode == .mentionOnly
-                if mentionOnly { members = groupMentions?.members ?? [] }
-            }
-            let groupResolved = deduplicatedTargets(members.compactMap { AssistancePolicy.resolve($0.target, providers: providers) })
-            guard !groupResolved.isEmpty else { return nil }
-            slotsTargets = groupResolved.map { [$0] }
-        } else {
-            func fallbacks(after target: ResolvedModelTarget) -> [ResolvedModelTarget] {
-                kind == .shortcut ? [] : AssistancePolicy.fallbacks(
-                    after: target, settings: conversation.assistanceSettings, providers: providers, requiresVision: requiresVision
-                )
-            }
-            let chosenPrimary: ResolvedModelTarget
-            let backups: [ResolvedModelTarget]
-            if let override {
-                guard let resolved = AssistancePolicy.resolve(override, providers: providers, requiresVision: requiresVision) else { return nil }
-                chosenPrimary = resolved
-                backups = fallbacks(after: resolved)
-                if resolved.id != conversation.primaryTarget?.id {
-                    routeNotice = String(localized: "本次指定：\(resolved.providerName) · \(resolved.modelDisplayName)")
-                }
-            } else {
-                guard let basePrimary = conversation.primaryTarget else { return nil }
-                if kind != .shortcut && conversation.assistanceSettings.automaticRouting {
-                    if let routed = AssistancePolicy.route(primary: basePrimary, settings: conversation.assistanceSettings,
-                                                           text: text, attachments: attachments, providers: providers) {
-                        if routed.id != basePrimary.id {
-                            routeNotice = String(localized: "已按输入类型选择：\(routed.providerName) · \(routed.modelDisplayName)")
-                        }
-                        chosenPrimary = routed
-                        backups = fallbacks(after: routed)
-                    } else {
-                        let intendedTarget: ResolvedModelTarget
-                        if requiresVision {
-                            intendedTarget = conversation.assistanceSettings.imageTarget ?? basePrimary
-                        } else if AssistancePolicy.isCode(text: text, attachments: attachments),
-                                  let code = conversation.assistanceSettings.codeTarget {
-                            intendedTarget = code
-                        } else {
-                            intendedTarget = basePrimary
-                        }
-                        backups = fallbacks(after: intendedTarget)
-                        guard !backups.isEmpty else { return nil }
-                        chosenPrimary = intendedTarget
-                    }
-                } else if let live = AssistancePolicy.resolve(basePrimary, providers: providers) {
-                    chosenPrimary = live
-                    backups = fallbacks(after: live)
-                } else {
-                    backups = fallbacks(after: basePrimary)
-                    guard !backups.isEmpty else { return nil }
-                    chosenPrimary = basePrimary
-                }
-            }
-            slotsTargets = [[chosenPrimary] + backups]
+        func fallbacks(after target: ResolvedModelTarget) -> [ResolvedModelTarget] {
+            kind == .shortcut ? [] : AssistancePolicy.fallbacks(
+                after: target, settings: conversation.assistanceSettings, providers: providers, requiresVision: requiresVision
+            )
         }
-        return SendTargets(candidates: slotsTargets, routeNotice: routeNotice, groupMentions: groupMentions, mentionOnly: mentionOnly)
+        let chosenPrimary: ResolvedModelTarget
+        let backups: [ResolvedModelTarget]
+        if let override {
+            guard let resolved = AssistancePolicy.resolve(override, providers: providers, requiresVision: requiresVision) else { return nil }
+            chosenPrimary = resolved
+            backups = fallbacks(after: resolved)
+            if resolved.id != conversation.primaryTarget?.id {
+                routeNotice = String(localized: "本次指定：\(resolved.providerName) · \(resolved.modelDisplayName)")
+            }
+        } else {
+            guard let basePrimary = conversation.primaryTarget else { return nil }
+            if kind != .shortcut && conversation.assistanceSettings.automaticRouting {
+                if let routed = AssistancePolicy.route(primary: basePrimary, settings: conversation.assistanceSettings,
+                                                       text: text, attachments: attachments, providers: providers) {
+                    if routed.id != basePrimary.id {
+                        routeNotice = String(localized: "已按输入类型选择：\(routed.providerName) · \(routed.modelDisplayName)")
+                    }
+                    chosenPrimary = routed
+                    backups = fallbacks(after: routed)
+                } else {
+                    let intendedTarget: ResolvedModelTarget
+                    if requiresVision {
+                        intendedTarget = conversation.assistanceSettings.imageTarget ?? basePrimary
+                    } else if AssistancePolicy.isCode(text: text, attachments: attachments),
+                              let code = conversation.assistanceSettings.codeTarget {
+                        intendedTarget = code
+                    } else {
+                        intendedTarget = basePrimary
+                    }
+                    backups = fallbacks(after: intendedTarget)
+                    guard !backups.isEmpty else { return nil }
+                    chosenPrimary = intendedTarget
+                }
+            } else if let live = AssistancePolicy.resolve(basePrimary, providers: providers) {
+                chosenPrimary = live
+                backups = fallbacks(after: live)
+            } else {
+                backups = fallbacks(after: basePrimary)
+                guard !backups.isEmpty else { return nil }
+                chosenPrimary = basePrimary
+            }
+        }
+        return SendTargets(candidates: [[chosenPrimary] + backups], routeNotice: routeNotice)
     }
 
     static func replyTarget(_ message: ChatMessage, in conversation: Conversation, providers: [ProviderConfig]) -> ResolvedModelTarget? {
@@ -136,31 +104,6 @@ enum SendTargetPlanner {
             return conversation.primaryTarget.flatMap { AssistancePolicy.resolve($0, providers: providers) }
         }
         return AssistancePolicy.resolve(providerID: id, modelID: message.modelID, providers: providers)
-    }
-
-    static func replyPersona(for message: ChatMessage, in conversation: Conversation, target: ResolvedModelTarget) -> GroupMember? {
-        let meta = message.assistanceMetadata
-        if let id = meta.groupMemberID, var member = conversation.groupMembers.first(where: { $0.id == id }) {
-            // An alternate model may keep the public role and AI attribution, but receives none of the bound samples.
-            if member.target.id != target.id {
-                member.persona = member.isSimulatedPersona ? GroupPersona() : nil
-                member.bookFriend = nil
-            }
-            if member.persona == nil, meta.isPersonaSimulation { member.persona = GroupPersona() }
-            return member
-        }
-        guard let name = meta.groupMemberName, !name.isEmpty else { return nil }
-        var historical = GroupMember(
-            id: meta.groupMemberID ?? UUID(),
-            name: name,
-            title: meta.groupMemberTitle ?? "",
-            avatarEmoji: meta.groupMemberEmoji ?? "🤖",
-            accentHex: message.accentHex,
-            rolePrompt: "",
-            target: target
-        )
-        if meta.isPersonaSimulation { historical.persona = GroupPersona() }
-        return historical
     }
 
     static func titleTarget(in conversation: Conversation, providers: [ProviderConfig]) -> ResolvedModelTarget? {

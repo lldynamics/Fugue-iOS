@@ -1,36 +1,6 @@
 import SwiftUI
 import UIKit
 
-@MainActor
-final class AppLockWindowPresenter {
-    static let shared = AppLockWindowPresenter()
-    private var window: UIWindow?
-
-    func update(visible: Bool, controller: AppLockController) {
-        if visible {
-            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-            guard let scene = scenes.first(where: { $0.activationState != .unattached }) ?? scenes.first else {
-                return
-            }
-            if window == nil || window?.windowScene !== scene {
-                let hosting = UIHostingController(rootView: AppLockOverlayView(controller: controller))
-                hosting.view.backgroundColor = .clear
-                let overlay = UIWindow(windowScene: scene)
-                overlay.rootViewController = hosting
-                overlay.windowLevel = .alert + 5
-                overlay.backgroundColor = .clear
-                self.window = overlay
-            }
-            window?.isHidden = false
-            window?.makeKeyAndVisible()
-        } else if let window {
-            window.isHidden = true
-            window.resignKey()
-            window.windowScene?.windows.first(where: { $0 !== window && !$0.isHidden })?.makeKey()
-        }
-    }
-}
-
 struct AppLockOverlayView: View {
     var controller: AppLockController
     @State private var preferences = AppPreferences.shared

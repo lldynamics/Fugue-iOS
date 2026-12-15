@@ -1,6 +1,7 @@
 import SwiftData
 import SwiftUI
 import UIKit
+import FuguePersistence
 
 /// iPad ⌘K quick switcher across workspace spaces, conversations, bookshelf volumes,
 /// friends, settings panels, and quick commands.

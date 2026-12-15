@@ -2,6 +2,7 @@ import SwiftData
 import UIKit
 import XCTest
 @testable import iOSBox
+import FugueCore
 
 @MainActor
 final class FugueFunctionalAuditTests: XCTestCase {

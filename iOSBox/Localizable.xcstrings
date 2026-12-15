@@ -1327,40 +1327,6 @@
         }
       }
     },
-    "%lld 人 · %@": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld members · %@"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld members · %@"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld人 · %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld 人 · %@"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld 人 · %@"
-          }
-        }
-      }
-    },
     "%lld 份不同版本已另存至「找回的草稿」分组": {
       "localizations": {
         "en": {
@@ -1425,40 +1391,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "%lld 位成員：%@"
-          }
-        }
-      }
-    },
-    "%lld 位活跃成员 · %lld 条消息": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld active members · %lld messages"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld active members · %lld messages"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "アクティブメンバー %lld人 · %lld件のメッセージ"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld 位活跃成员 · %lld 条消息"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld 位活躍成員 · %lld 則訊息"
           }
         }
       }
@@ -1629,40 +1561,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "%lld 本"
-          }
-        }
-      }
-    },
-    "%lld 条": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld turns"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld turns"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lldターン"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld 条"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld 則"
           }
         }
       }
@@ -7515,40 +7413,6 @@
         }
       }
     },
-    "《%@》读书群": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ Book Club"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ Book Club"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "『%@』読書会"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "《%@》读书群"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "《%@》讀書群"
-          }
-        }
-      }
-    },
     "「%@」同步成功，发现 %lld 个工具。": {
       "localizations": {
         "en": {
@@ -7855,40 +7719,6 @@
         }
       }
     },
-    "一键套用圆桌模板": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Quick Roundtable Templates"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Quick Roundtable Templates"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ラウンドテーブルテンプレートを適用"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "一键套用圆桌模板"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "一鍵套用圓桌範本"
-          }
-        }
-      }
-    },
     "一键打开「夜奔」开始录音并生成纪要。": {
       "localizations": {
         "en": {
@@ -8055,40 +7885,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "一鍵測速"
-          }
-        }
-      }
-    },
-    "一键混搭模型": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mix Models Automatically"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mix Models Automatically"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "モデルを自動ミックス"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "一键混搭模型"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "一鍵混搭模型"
           }
         }
       }
@@ -9351,74 +9147,6 @@
         }
       }
     },
-    "不可用 · %@": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unavailable · %@"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unavailable · %@"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "利用不可 · %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "不可用 · %@"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "無法使用 · %@"
-          }
-        }
-      }
-    },
-    "不同角色可绑定不同服务商的模型同群碰撞；点击成员可展开修改人设、头像色与底层模型。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Assign different providers and models to each persona. Tap a member to edit its persona, badge color and underlying model."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Assign different providers and models to each persona. Tap a member to edit its persona, badge color and underlying model."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "役割ごとに異なるプロバイダーのモデルを割り当ててグループで議論できます。メンバーをタップすると、ペルソナ、アイコンカラー、使用モデルを編集できます。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "不同角色可绑定不同服务商的模型同群碰撞；点击成员可展开修改人设、头像色与底层模型。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "不同角色可綁定不同服務商的模型在同群激盪；點按成員可展開修改人設、頭像顏色與底層模型。"
-          }
-        }
-      }
-    },
     "不同进度的对话": {
       "localizations": {
         "en": {
@@ -9925,40 +9653,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "與本機重疊的項目"
-          }
-        }
-      }
-    },
-    "个人对话：%@。群聊：%@。群内回复可能提到后续情节。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Personal chat: %@. Group chat: %@. Group replies may reveal later events."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Personal chat: %@. Group chat: %@. Group replies may reveal later events."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "個人チャット：%@。グループチャット：%@。グループ内の返信では今後の展開に触れることがあります。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "个人对话：%@。群聊：%@。群内回复可能提到后续情节。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "個人對話：%@。群聊：%@。群內回覆可能提到後續情節。"
           }
         }
       }
@@ -12003,40 +11697,6 @@
         }
       }
     },
-    "人物资料和模型可在「助手」中的人物档案编辑。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Edit this persona’s reference material and model in Assistants."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Edit this persona’s reference material and model in Assistants."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ペルソナの資料とモデルは「アシスタント」のペルソナ設定から編集できます。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "人物资料和模型可在「助手」中的人物档案编辑。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "人物資料與模型可在「助手」中的人物檔案編輯。"
-          }
-        }
-      }
-    },
     "仅 @ 点名发言": {
       "localizations": {
         "en": {
@@ -13465,40 +13125,6 @@
         }
       }
     },
-    "从人物档案邀请": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Invite a saved persona"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Invite a saved persona"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "保存済みペルソナから招待"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "从人物档案邀请"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "從人物檔案邀請"
-          }
-        }
-      }
-    },
     "从会议记录或长文提取待办事项、负责人与截止时间": {
       "localizations": {
         "en": {
@@ -13631,40 +13257,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "從好友列表繼續這段原對話，保留現有聊天記錄。"
-          }
-        }
-      }
-    },
-    "从好友选择": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Choose from friends"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Choose from friends"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "フレンドから選択"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "从好友选择"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "從好友選擇"
           }
         }
       }
@@ -15981,40 +15573,6 @@
         }
       }
     },
-    "使用群内阅读进度？": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Use the group’s reading progress?"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Use the group’s reading progress?"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "グループの読書進捗を使用しますか？"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "使用群内阅读进度？"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "使用群內閱讀進度？"
-          }
-        }
-      }
-    },
     "使用设备密码": {
       "localizations": {
         "en": {
@@ -16487,74 +16045,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "儲存"
-          }
-        }
-      }
-    },
-    "保存为我的圆桌模板": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Save as My Roundtable Template"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Save as My Roundtable Template"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "マイラウンドテーブルテンプレートとして保存"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "保存为我的圆桌模板"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "儲存為我的圓桌範本"
-          }
-        }
-      }
-    },
-    "保存为独立人物档案": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Save as a reusable persona"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Save as a reusable persona"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "再利用可能なペルソナとして保存"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "保存为独立人物档案"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "儲存為獨立人物檔案"
           }
         }
       }
@@ -18221,40 +17711,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "允許系統分享使用此服務商"
-          }
-        }
-      }
-    },
-    "先在「书中好友」导入书籍并创建一个人物。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Import a book and create a character in Book Friends first."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Import a book and create a character in Book Friends first."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "まず「本のフレンド」で書籍を読み込み、キャラクターを作成してください。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "先在「书中好友」导入书籍并创建一个人物。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "先在「書中好友」匯入書籍並建立一個人物。"
           }
         }
       }
@@ -21897,40 +21353,6 @@
         }
       }
     },
-    "创建新群": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Create a group"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Create a group"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "新規グループを作成"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "创建新群"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "建立新群組"
-          }
-        }
-      }
-    },
     "创建独立人物档案，或从书架书籍中生成按阅读进度防剧透的书中好友，并支持邀请加入圆桌群聊。": {
       "localizations": {
         "en": {
@@ -21965,40 +21387,6 @@
         }
       }
     },
-    "创建群聊": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Create Group"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Create Group"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "グループを作成"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "创建群聊"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "建立群聊"
-          }
-        }
-      }
-    },
     "创建角色": {
       "localizations": {
         "en": {
@@ -22029,40 +21417,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "建立角色"
-          }
-        }
-      }
-    },
-    "创建读书群": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Create a book club"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Create a book club"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "読書グループを作成"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "创建读书群"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "建立讀書群"
           }
         }
       }
@@ -22335,40 +21689,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "刪除模型"
-          }
-        }
-      }
-    },
-    "删除模板": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Delete Template"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Delete Template"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "テンプレートを削除"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "删除模板"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "刪除範本"
           }
         }
       }
@@ -24073,40 +23393,6 @@
         }
       }
     },
-    "单轮自动接力上限": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Max Auto-Relay Turns"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Max Auto-Relay Turns"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "自動リレーの最大ターン数"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "单轮自动接力上限"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "單輪自動接力上限"
-          }
-        }
-      }
-    },
     "历史": {
       "localizations": {
         "en": {
@@ -25603,40 +24889,6 @@
         }
       }
     },
-    "发起圆桌群聊": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "New Group Chat"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "New Group Chat"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ラウンドテーブルを開始"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "发起圆桌群聊"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "發起圓桌群聊"
-          }
-        }
-      }
-    },
     "发起实时语音陪练": {
       "localizations": {
         "en": {
@@ -25667,40 +24919,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "發起即時語音陪練"
-          }
-        }
-      }
-    },
-    "发起自定义圆桌": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Start Custom Roundtable"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Start Custom Roundtable"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "カスタム円卓を作成"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "发起自定义圆桌"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "發起自訂圓桌"
           }
         }
       }
@@ -26959,40 +26177,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "只傳送本次附件的原始檔，重複的工具結果只傳參照。個人記憶依提問篩選，好友記憶每 **8 則**新訊息擷取一次。開啟滾動摘要後會合併更新。"
-          }
-        }
-      }
-    },
-    "只带入人物和原书资料。群聊单独保存阅读进度和聊天记录。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Only the character and source book are used. The group keeps its own reading progress and chat history."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Only the character and source book are used. The group keeps its own reading progress and chat history."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "キャラクターと元の本の資料のみを引き継ぎます。グループチャットでは読書進捗とチャット履歴が個別に保存されます。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "只带入人物和原书资料。群聊单独保存阅读进度和聊天记录。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "僅帶入人物與原書資料。群聊會單獨儲存閱讀進度與聊天紀錄。"
           }
         }
       }
@@ -30329,40 +29513,6 @@
         }
       }
     },
-    "图标": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Icon"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Icon"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "アイコン"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "图标"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "圖示"
-          }
-        }
-      }
-    },
     "图标与主题颜色": {
       "localizations": {
         "en": {
@@ -30737,40 +29887,6 @@
         }
       }
     },
-    "圆桌群聊": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Group Chat"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Group Chat"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "グループチャット"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "圆桌群聊"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "圓桌群聊"
-          }
-        }
-      }
-    },
     "圆桌群聊 (%lld 人)": {
       "localizations": {
         "en": {
@@ -30971,40 +30087,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "在書中長按段落，選擇「摘錄與批註」。"
-          }
-        }
-      }
-    },
-    "在任意圆桌群聊的设置页点击「保存为我的圆桌模板」，即可在此一键复用自定义角色组合。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tap “Save as My Roundtable Template” in any group chat’s settings to reuse your custom persona lineup here in one tap."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tap “Save as My Roundtable Template” in any group chat’s settings to reuse your custom persona lineup here in one tap."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "任意のグループチャットの設定画面で「マイラウンドテーブルテンプレートとして保存」をタップすると、カスタムメンバー構成をここからワンタップで再利用できます。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在任意圆桌群聊的设置页点击「保存为我的圆桌模板」，即可在此一键复用自定义角色组合。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在任一圓桌群聊的設定頁點按「儲存為我的圓桌範本」，即可在此一鍵套用自訂角色組合。"
           }
         }
       }
@@ -34511,40 +33593,6 @@
         }
       }
     },
-    "头像": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Avatar"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Avatar"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "アバター"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "头像"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "頭像"
-          }
-        }
-      }
-    },
     "头像与主题色": {
       "localizations": {
         "en": {
@@ -34609,40 +33657,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "頭銜或身分（選填）"
-          }
-        }
-      }
-    },
-    "头衔（如：架构师）": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Title (e.g. Architect)"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Title (e.g. Architect)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "肩書き（例：アーキテクト）"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "头衔（如：架构师）"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "職稱（如：架構師）"
           }
         }
       }
@@ -35119,40 +34133,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "好友記憶未能寫入，可重新匯入備份。"
-          }
-        }
-      }
-    },
-    "如何套用这个模板？": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "How would you like to apply this template?"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "How would you like to apply this template?"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "このテンプレートをどのように適用しますか？"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "如何套用这个模板？"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "要如何套用這個範本？"
           }
         }
       }
@@ -40325,40 +39305,6 @@
         }
       }
     },
-    "已保存为圆桌模板": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Saved as Roundtable Template"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Saved as Roundtable Template"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ラウンドテーブルテンプレートとして保存しました"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已保存为圆桌模板"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已儲存為圓桌範本"
-          }
-        }
-      }
-    },
     "已保存的服务商": {
       "localizations": {
         "en": {
@@ -41273,40 +40219,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "已固定目前快照"
-          }
-        }
-      }
-    },
-    "已在群中": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Already in group"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Already in group"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "グループに参加済み"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已在群中"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已在群組中"
           }
         }
       }
@@ -44881,40 +43793,6 @@
         }
       }
     },
-    "底层模型": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Underlying Model"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Underlying Model"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ベースモデル"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "底层模型"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "底層模型"
-          }
-        }
-      }
-    },
     "开口 %lld 轮": {
       "localizations": {
         "en": {
@@ -45459,40 +44337,6 @@
         }
       }
     },
-    "开始 %@ 圆桌对话": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Start the %@ roundtable"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Start the %@ roundtable"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ のラウンドテーブルを開始"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "开始 %@ 圆桌对话"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "開始 %@ 圓桌對話"
-          }
-        }
-      }
-    },
     "开始回合精练": {
       "localizations": {
         "en": {
@@ -45897,40 +44741,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "開練模式"
-          }
-        }
-      }
-    },
-    "开聊": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Chat"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Chat"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "チャット"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "开聊"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "開聊"
           }
         }
       }
@@ -48791,40 +47601,6 @@
         }
       }
     },
-    "性格发散度 %@": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Creativity %@"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Creativity %@"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "創造性 %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "性格发散度 %@"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "性格發散度 %@"
-          }
-        }
-      }
-    },
     "性能极客": {
       "localizations": {
         "en": {
@@ -49675,40 +48451,6 @@
         }
       }
     },
-    "成员%lld": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Member %lld"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Member %lld"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "メンバー%lld"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "成员%lld"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "成員 %lld"
-          }
-        }
-      }
-    },
     "我": {
       "localizations": {
         "en": {
@@ -50045,40 +48787,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "我的書架（%lld）"
-          }
-        }
-      }
-    },
-    "我的圆桌阵容": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "My Roundtables"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "My Roundtables"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "マイラウンドテーブル"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "我的圆桌阵容"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "我的圓桌陣容"
           }
         }
       }
@@ -53075,40 +51783,6 @@
         }
       }
     },
-    "按此进度邀请": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Invite with this reading progress"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Invite with this reading progress"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "この読書進捗で招待"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "按此进度邀请"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "依此進度邀請"
-          }
-        }
-      }
-    },
     "按每批最多 4,096 个输出 Token 估算；服务商实际用量及重试会影响最终费用。": {
       "localizations": {
         "en": {
@@ -54125,40 +52799,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "推薦組合"
-          }
-        }
-      }
-    },
-    "描述该角色的思考视角、说话风格与关注重点…": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Describe this persona's perspective, tone and focus areas…"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Describe this persona's perspective, tone and focus areas…"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "このキャラクターの思考の視点、話し方、重視するポイントを記述…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "描述该角色的思考视角、说话风格与关注重点…"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "描述該角色的思考視角、說話風格與關注重點…"
           }
         }
       }
@@ -60249,40 +58889,6 @@
         }
       }
     },
-    "昵称（必填，用于 @点名）": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Name (required, used for @mentions)"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Name (required, used for @mentions)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ニックネーム（必須・@メンション用）"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "昵称（必填，用于 @点名）"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "暱稱（必填，用於 @點名）"
-          }
-        }
-      }
-    },
     "显示 API Key": {
       "localizations": {
         "en": {
@@ -61745,40 +60351,6 @@
         }
       }
     },
-    "暂时静音（只旁观不发言）": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mute Temporarily (Observe Only)"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mute Temporarily (Observe Only)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "一時ミュート（閲覧のみ・発言しない）"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "暂时静音（只旁观不发言）"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "暫時靜音（僅旁觀不發言）"
-          }
-        }
-      }
-    },
     "暂未绑定本地书架文档": {
       "localizations": {
         "en": {
@@ -62251,108 +60823,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "曾被辨識為：%@"
-          }
-        }
-      }
-    },
-    "替换将移除当前成员及其人物资料。保存群设置后生效。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Replacing the roster removes existing members and their character materials when you save the group."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Replacing the roster removes existing members and their character materials when you save the group."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "置き換えると、現在のメンバーとそのキャラクター資料が削除されます。グループ設定を保存すると適用されます。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "替换将移除当前成员及其人物资料。保存群设置后生效。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "取代將移除現有成員及其人物資料。儲存群組設定後生效。"
-          }
-        }
-      }
-    },
-    "替换群成员与设置": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Replace members and settings"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Replace members and settings"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "メンバーと設定を置き換える"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "替换群成员与设置"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "取代群組成員與設定"
-          }
-        }
-      }
-    },
-    "最多 1 次外部搜索": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Up to 1 external search"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Up to 1 external search"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "外部検索は最大 1 回"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "最多 1 次外部搜索"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "最多 1 次外部搜尋"
           }
         }
       }
@@ -67219,40 +65689,6 @@
         }
       }
     },
-    "本次最多 %lld 轮发言": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Up to %lld speaking turns"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Up to %lld speaking turns"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "今回は最大 %lld ターンまで"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "本次最多 %lld 轮发言"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "本次最多 %lld 輪發言"
-          }
-        }
-      }
-    },
     "本次未收到可核对的联网来源；未把回复写入对话。": {
       "localizations": {
         "en": {
@@ -67759,40 +66195,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "本章導讀"
-          }
-        }
-      }
-    },
-    "本群中来自这本书的好友共用此阅读进度。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Friends from this book share this reading limit in this group."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Friends from this book share this reading limit in this group."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "このグループ内の同じ本に由来するフレンドは、この読書進捗を共有します。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "本群中来自这本书的好友共用此阅读进度。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "本群組中來自這本書的好友共用此閱讀進度。"
           }
         }
       }
@@ -70449,40 +68851,6 @@
         }
       }
     },
-    "模型待连接": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Model needs setup"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Model needs setup"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "モデル未設定"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "模型待连接"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "模型待連線"
-          }
-        }
-      }
-    },
     "模型提议保存记忆": {
       "localizations": {
         "en": {
@@ -71397,40 +69765,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在載入文件…"
-          }
-        }
-      }
-    },
-    "正在发言…": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Speaking…"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Speaking…"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "発話中…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在发言…"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在發言…"
           }
         }
       }
@@ -76127,40 +74461,6 @@
         }
       }
     },
-    "潜水禁言": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Muted"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Muted"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ミュート中"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "潜水禁言"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "潛水禁言"
-          }
-        }
-      }
-    },
     "激活预览": {
       "localizations": {
         "en": {
@@ -79459,40 +77759,6 @@
         }
       }
     },
-    "移出群聊": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Remove from Group"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Remove from Group"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "グループから削除"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "移出群聊"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "移出群聊"
-          }
-        }
-      }
-    },
     "移出间隔复习 %@": {
       "localizations": {
         "en": {
@@ -81771,40 +80037,6 @@
         }
       }
     },
-    "精选圆桌阵容": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Featured Roundtables"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Featured Roundtables"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "おすすめのラウンドテーブル"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "精选圆桌阵容"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "精選圓桌陣容"
-          }
-        }
-      }
-    },
     "系统判定此设备当前不符合使用 Apple 端侧模型的条件。": {
       "localizations": {
         "en": {
@@ -82549,40 +80781,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "紅藍槓精辯論局"
-          }
-        }
-      }
-    },
-    "约 %lld 次模型请求": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "About %lld model requests"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "About %lld model requests"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "約 %lld 回のモデルリクエスト"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "约 %lld 次模型请求"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "約 %lld 次模型請求"
           }
         }
       }
@@ -84889,40 +83087,6 @@
         }
       }
     },
-    "群公共背景或讨论议题（可选，对全员生效）": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Shared group context or topic (optional, applies to all members)"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Shared group context or topic (optional, applies to all members)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "グループの共通背景や議題（任意・全メンバーに適用）"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "群公共背景或讨论议题（可选，对全员生效）"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "群組公共背景或討論議題（選填，對全員生效）"
-          }
-        }
-      }
-    },
     "群内阅读进度较远，请先确认本次邀请的范围。": {
       "localizations": {
         "en": {
@@ -84991,108 +83155,6 @@
         }
       }
     },
-    "群成员与模型分配（%lld/6）": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Members & Models (%lld/6)"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Members & Models (%lld/6)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "メンバーとモデル割り当て（%lld/6）"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "群成员与模型分配（%lld/6）"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "群組成員與模型分配（%lld/6）"
-          }
-        }
-      }
-    },
-    "群成员已满": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Group is full"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Group is full"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "グループが満員です"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "群成员已满"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "群組成員已滿"
-          }
-        }
-      }
-    },
-    "群成员或阅读进度已更新，请重新打开群设置。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Members or reading progress changed. Reopen group settings to load the changes."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Members or reading progress changed. Reopen group settings to load the changes."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "メンバーまたは読書進度が更新されました。グループ設定を開き直してください。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "群成员或阅读进度已更新，请重新打开群设置。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "群組成員或閱讀進度已更新，請重新開啟群組設定。"
-          }
-        }
-      }
-    },
     "群成员正在接力讨论…": {
       "localizations": {
         "en": {
@@ -85123,40 +83185,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "群組成員正在接力討論…"
-          }
-        }
-      }
-    },
-    "群成员阵容": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Group Roster"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Group Roster"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "グループメンバー構成"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "群成员阵容"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "群組成員陣容"
           }
         }
       }
@@ -85195,40 +83223,6 @@
         }
       }
     },
-    "群聊信息": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Group Info"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Group Info"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "グループ情報"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "群聊信息"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "群聊資訊"
-          }
-        }
-      }
-    },
     "群聊口语短句": {
       "localizations": {
         "en": {
@@ -85259,108 +83253,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "群聊口語短句"
-          }
-        }
-      }
-    },
-    "群聊名称（如：创业点子审委会）": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Group name (e.g. Startup Pitch Board)"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Group name (e.g. Startup Pitch Board)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "グループ名（例：起業アイデア検討会）"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "群聊名称（如：创业点子审委会）"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "群聊名稱（如：創業點子審委會）"
-          }
-        }
-      }
-    },
-    "群聊成员与规则": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Group Members & Rules"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Group Members & Rules"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "グループメンバーとルール"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "群聊成员与规则"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "群聊成員與規則"
-          }
-        }
-      }
-    },
-    "群聊设置保存失败": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Couldn’t save group settings"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Couldn’t save group settings"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "グループ設定を保存できませんでした"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "群聊设置保存失败"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "群聊設定儲存失敗"
           }
         }
       }
@@ -86215,40 +84107,6 @@
         }
       }
     },
-    "自动拆分为连发短气泡": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Split into Consecutive Short Bubbles"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Split into Consecutive Short Bubbles"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "連続した短い吹き出しに自動分割"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "自动拆分为连发短气泡"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "自動拆分為連發短氣泡"
-          }
-        }
-      }
-    },
     "自动提取仅对已开启自动提炼的好友生效。达到工具轮数上限后，模型会使用已有结果回答。": {
       "localizations": {
         "en": {
@@ -86619,40 +84477,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "自訂圓桌陣容"
-          }
-        }
-      }
-    },
-    "自定义新角色": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Add Custom Persona"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Add Custom Persona"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "カスタムペルソナを追加"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "自定义新角色"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "自訂新角色"
           }
         }
       }
@@ -87813,40 +85637,6 @@
         }
       }
     },
-    "表达语感": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Speaking Style"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Speaking Style"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "話し方のスタイル"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "表达语感"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "表達語感"
-          }
-        }
-      }
-    },
     "裁判汇总": {
       "localizations": {
         "en": {
@@ -88187,74 +85977,6 @@
         }
       }
     },
-    "角色立场与性格提示词": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Persona & Stance Prompt"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Persona & Stance Prompt"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ペルソナ・立場プロンプト"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "角色立场与性格提示词"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "角色立場與性格提示詞"
-          }
-        }
-      }
-    },
-    "角色色标": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Badge Color"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Badge Color"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "バッジカラー"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "角色色标"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "角色色標"
-          }
-        }
-      }
-    },
     "解密并预览": {
       "localizations": {
         "en": {
@@ -88493,40 +86215,6 @@
         }
       }
     },
-    "讨论嘉宾": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Panelist"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Panelist"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "パネリスト"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "讨论嘉宾"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "討論來賓"
-          }
-        }
-      }
-    },
     "讨论纪要": {
       "localizations": {
         "en": {
@@ -88557,40 +86245,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "討論紀要"
-          }
-        }
-      }
-    },
-    "讨论节奏与规则": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Discussion Pacing & Rules"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Discussion Pacing & Rules"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "議論の進行とルール"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "讨论节奏与规则"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "討論節奏與規則"
           }
         }
       }
@@ -90567,40 +88221,6 @@
         }
       }
     },
-    "该群暂无成员，请选择上方模板或手动添加成员。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This group has no members. Choose a template above or add members manually."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This group has no members. Choose a template above or add members manually."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "このグループにはまだメンバーがいません。上のテンプレートを選択するか、手動でメンバーを追加してください。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "该群暂无成员，请选择上方模板或手动添加成员。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "該群組尚無成員，請選擇上方範本或手動新增成員。"
-          }
-        }
-      }
-    },
     "该自定义技能已停用，请在快捷指令中重新选择内置技能。": {
       "localizations": {
         "en": {
@@ -91753,40 +89373,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "請先在「設定」頁面啟用服務商並新增模型。你輸入的內容已保留。"
-          }
-        }
-      }
-    },
-    "请先在「设置」页面启用至少一个模型后再配置群成员。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enable at least one model in Settings before configuring group members."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enable at least one model in Settings before configuring group members."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "グループメンバーを設定する前に、「設定」で少なくとも1つのモデルを有効にしてください。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请先在「设置」页面启用至少一个模型后再配置群成员。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "請先在「設定」頁面啟用至少一個模型，再設定群組成員。"
           }
         }
       }
@@ -94477,40 +92063,6 @@
         }
       }
     },
-    "请结合你的独立专业判断参与讨论，有不同意见直接指出。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Contribute your independent perspective and point out disagreements directly."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Contribute your independent perspective and point out disagreements directly."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "あなた自身の専門的な見解を踏まえて議論に参加し、異なる意見があれば率直に指摘してください。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请结合你的独立专业判断参与讨论，有不同意见直接指出。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "請結合你的獨立專業判斷參與討論，有不同意見請直接指出。"
-          }
-        }
-      }
-    },
     "请解锁设备。受保护的数据可用后，将自动重新打开本地数据库。": {
       "localizations": {
         "en": {
@@ -95527,40 +93079,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "調整程度、口音與目標"
-          }
-        }
-      }
-    },
-    "调整群成员与发言规则": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Edit Group Members & Rules"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Edit Group Members & Rules"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "メンバーと発言ルールを編集"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "调整群成员与发言规则"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "調整群組成員與發言規則"
           }
         }
       }
@@ -99101,40 +96619,6 @@
         }
       }
     },
-    "进入群聊": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open Group Chat"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open Group Chat"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "グループチャットを開く"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "进入群聊"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "進入群聊"
-          }
-        }
-      }
-    },
     "进度保存失败：%@": {
       "localizations": {
         "en": {
@@ -99335,40 +96819,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "連線參數、請求標頭與備註"
-          }
-        }
-      }
-    },
-    "连接后将继续选择群成员。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "After connecting, you’ll continue choosing group members."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "After connecting, you’ll continue choosing group members."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "接続後、グループメンバーの選択を続行します。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "连接后将继续选择群成员。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "連線後將繼續選擇群組成員。"
           }
         }
       }
@@ -100049,40 +97499,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "追問細節"
-          }
-        }
-      }
-    },
-    "退出群聊模式（切回普通单聊）": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Exit Group Mode (Switch to Single Chat)"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Exit Group Mode (Switch to Single Chat)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "グループモードを終了（通常の1対1チャットに切り替え）"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "退出群聊模式（切回普通单聊）"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "退出群聊模式（切回一般單聊）"
           }
         }
       }
@@ -101341,108 +98757,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "避坑：%@"
-          }
-        }
-      }
-    },
-    "邀请 %@ 进群": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Invite %@ to a group"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Invite %@ to a group"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@をグループに招待"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "邀请 %@ 进群"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "邀請 %@ 進群"
-          }
-        }
-      }
-    },
-    "邀请到已有群聊": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Invite to an existing group"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Invite to an existing group"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "既存のグループチャットに招待"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "邀请到已有群聊"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "邀請至現有群聊"
-          }
-        }
-      }
-    },
-    "邀请进群": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Invite to group"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Invite to group"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "グループに招待"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "邀请进群"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "邀請進群"
           }
         }
       }
@@ -106207,40 +103521,6 @@
         }
       }
     },
-    "颜色方案 %lld": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Color %lld"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Color %lld"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "カラー %lld"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "颜色方案 %lld"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "色彩方案 %lld"
-          }
-        }
-      }
-    },
     "首字时间取成功尝试的中位数。费用按预计输入和最多 1,000 个输出 Token 估算，填写预算后仅列出同币种且费用已知的候选。": {
       "localizations": {
         "en": {
@@ -107499,40 +104779,6 @@
         }
       }
     },
-    "📋 %@请帮大家梳理总结目前讨论的核心共识、关键分歧与下一步行动建议。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "📋 %@Please summarize the core consensus, key disagreements and next-step recommendations from the discussion so far."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "📋 %@Please summarize the core consensus, key disagreements and next-step recommendations from the discussion so far."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "📋 %@これまでの議論における主な合意点、重要な相違点、および次のアクション案を整理して要約してください。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "📋 %@请帮大家梳理总结目前讨论的核心共识、关键分歧与下一步行动建议。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "📋 %@請幫大家整理歸納目前討論的核心共識、關鍵分歧與下一步行動建議。"
-          }
-        }
-      }
-    },
     "📣 @所有人": {
       "localizations": {
         "en": {
@@ -107597,40 +104843,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "📣 所有人"
-          }
-        }
-      }
-    },
-    "🗳️ 发起圆桌表决：请各位明确亮牌（赞成 / 反对 / 中立），并用 1～3 句话说明核心理由。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "🗳️ Group Vote: Please state your stance (Approve / Reject / Neutral) and explain your core reasoning in 1–3 sentences."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "🗳️ Group Vote: Please state your stance (Approve / Reject / Neutral) and explain your core reasoning in 1–3 sentences."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "🗳️ ラウンドテーブル投票：各自の立場（賛成 / 反対 / 中立）を明確にし、主な理由を1〜3文で説明してください。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "🗳️ 发起圆桌表决：请各位明确亮牌（赞成 / 反对 / 中立），并用 1～3 句话说明核心理由。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "🗳️ 發起圓桌表決：請各位明確亮牌（贊成 / 反對 / 中立），並用 1～3 句話說明核心理由。"
           }
         }
       }

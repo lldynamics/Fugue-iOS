@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import FuguePersistence
 
 struct PersonalMemoryView: View {
     @Environment(\.modelContext) private var context
@@ -94,7 +95,7 @@ struct PersonalMemoryView: View {
                 CloudSyncRuntime.shared.markWorkspaceChanged(in: context)
                 context.processPendingChanges()
                 if context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
-                    try PresetKnowledgeStore.shared.removeFromMemoryCollections([id])
+                    try MemoryCollectionStore.shared.removeMemories([id])
                 } else {
                     do { try PendingSyncDeletions.flush(in: context.container, to: .shared) }
                     catch { self.error = String(localized: "记忆已删除。同步删除记录时会重试。") + "\n" + error.localizedDescription }

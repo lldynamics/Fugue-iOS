@@ -1,5 +1,7 @@
 import SwiftData
 import SwiftUI
+import FugueCore
+import FuguePersistence
 
 struct NewChatDefaultsView: View {
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]

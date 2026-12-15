@@ -1,5 +1,6 @@
 import BackgroundTasks
 import UIKit
+import FugueExtensionShared
 
 @MainActor
 final class QuickActionAppDelegate: NSObject, UIApplicationDelegate {

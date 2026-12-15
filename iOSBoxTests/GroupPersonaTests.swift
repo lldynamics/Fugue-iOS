@@ -2,6 +2,7 @@ import os
 import SwiftData
 import XCTest
 @testable import iOSBox
+import FugueCore
 
 private actor FeedFixture {
     private var replies: [String]
@@ -113,60 +114,6 @@ final class GroupPersonaTests: XCTestCase {
         XCTAssertTrue(block.contains("春雨中的新芽"))
         XCTAssertLessThan(block.count, 2_400)
         XCTAssertNil(PersonaMaterials.referenceBlock([], topic: "春雨"))
-    }
-
-    func testRoundRobinSendsOnlyBoundMaterialsAndMarksSplitBubblesAndRetry() async throws {
-        let store = try container(), context = store.mainContext
-        let (chat, provider) = try makeChat(context)
-        let capture = OSAllocatedUnfairLock(initialState: [LLMChatRequest]())
-        let engine = ChatRuntime(stream: { request in
-            capture.withLock { $0.append(request) }
-            return AsyncThrowingStream { stream in
-                stream.yield(.contentDelta("先去看看。\n\n晚点带一把小铲子。"))
-                stream.yield(.done)
-                stream.finish()
-            }
-        })
-        XCTAssertEqual(engine.turns.sendUserMessage(text: "春天了，聊聊花园。", attachments: [], in: chat, providers: [provider], context: context), .sent)
-        await waitForIdle(engine, id: chat.id)
-        let requests = capture.withLock { $0 }
-        XCTAssertEqual(requests.map(\.modelID), ["one", "two"])
-        for request in requests {
-            let content = request.messages.map(\.content).joined()
-            XCTAssertEqual(content.contains("雨后的苔藓像一封绿信"), request.modelID == "one")
-            XCTAssertFalse(request.systemPrompt.contains("雨后的苔藓像一封绿信"))
-        }
-        let replies = chat.sortedMessages.filter { $0.role == .assistant }
-        let marked = replies.filter { $0.modelID == "one" }
-        XCTAssertEqual(marked.count, 2)
-        XCTAssertTrue(marked.allSatisfy { $0.assistanceMetadata.isPersonaSimulation })
-        XCTAssertTrue(replies.filter { $0.modelID == "two" }.allSatisfy { !$0.assistanceMetadata.isPersonaSimulation })
-        let first = try XCTUnwrap(marked.first)
-        XCTAssertTrue(try XCTUnwrap(first.assistanceMetadata.groupSpeakerDisplayTitle).contains("AI"))
-        let samples = try XCTUnwrap(first.assistanceMetadata.personaExcerpts)
-        XCTAssertEqual(samples, [PersonaExcerpt(source: "园艺随笔", excerpt: "雨后的苔藓像一封绿信。")])
-        XCTAssertTrue(marked.allSatisfy { $0.assistanceMetadata.personaExcerpts == samples })
-        XCTAssertTrue(replies.filter { $0.modelID == "two" }.allSatisfy { $0.assistanceMetadata.personaExcerpts == nil })
-        let override = try XCTUnwrap(chat.groupMembers.last?.target)
-        engine.turns.regenerate(assistantMessage: first, overrideTarget: override, in: chat, providers: [provider], context: context)
-        await waitForIdle(engine, id: chat.id)
-        let last = try XCTUnwrap(capture.withLock { $0.last })
-        XCTAssertNil(first.assistanceMetadata.personaExcerpts)
-        XCTAssertEqual(first.assistanceMetadata.revisions.first?.personaExcerpts, samples)
-        XCTAssertEqual(last.modelID, "two")
-        XCTAssertTrue(last.systemPrompt.contains("AI 模拟"))
-        XCTAssertFalse(last.messages.map(\.content).joined().contains("雨后的苔藓像一封绿信"))
-        XCTAssertTrue(first.assistanceMetadata.isPersonaSimulation)
-        engine.mutations.selectRevision(index: 0, for: first, context: context)
-        XCTAssertTrue(first.assistanceMetadata.isPersonaSimulation)
-        engine.mutations.selectRevision(index: 1, for: first, context: context)
-        XCTAssertTrue(first.assistanceMetadata.isPersonaSimulation)
-    }
-
-    private func waitForIdle(_ engine: ChatRuntime, id: UUID) async {
-        let deadline = ContinuousClock.now + .seconds(5)
-        while engine.sessions.isGenerating(in: id), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(15)) }
-        XCTAssertFalse(engine.sessions.isGenerating(in: id))
     }
 
     func testMixedFeedDatesSortStablyWithoutLosingUndatedEntries() async throws {

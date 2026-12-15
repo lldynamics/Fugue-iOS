@@ -5,6 +5,7 @@ import PDFKit
 import PhotosUI
 import SwiftData
 import SwiftUI
+import FuguePersistence
 
 struct ConversationVoiceView<Timeline: View>: View {
     let chat: Conversation

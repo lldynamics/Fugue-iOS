@@ -1,5 +1,7 @@
 import SwiftUI
 import SwiftData
+import FugueCore
+import FuguePersistence
 
 struct BoundKnowledgeMenu: View {
     let ids: [UUID]

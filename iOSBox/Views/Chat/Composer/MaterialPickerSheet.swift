@@ -1,6 +1,8 @@
 import NaturalLanguage
 import SwiftUI
 import SwiftData
+import FugueCore
+import FuguePersistence
 
 /// Search local, visible text only. Suggestions are never automatically appended.
 enum RelatedMaterials {

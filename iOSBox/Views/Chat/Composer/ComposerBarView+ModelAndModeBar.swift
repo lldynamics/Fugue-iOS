@@ -2,6 +2,7 @@ import SwiftData
 import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
+import FugueCore
 
 struct ChatModelPickerButton: View {
     var conversationTitle: String? = nil
@@ -32,7 +33,6 @@ struct ChatModelPickerButton: View {
 }
 
 struct ChatStartModeMenu: View {
-    let onOpenGroup: (() -> Void)?
     let onOpenOptions: () -> Void
 
     @State private var preferences = AppPreferences.shared
@@ -40,9 +40,6 @@ struct ChatStartModeMenu: View {
     var body: some View {
         if !preferences.simpleDailyMode {
             Menu {
-                if preferences.showsGroupChat, let onOpenGroup {
-                    Button(action: onOpenGroup) { Label("圆桌群聊", systemImage: "person.3") }
-                }
                 Button(action: onOpenOptions) { Label("请求选项", systemImage: "slider.horizontal.3") }
             } label: {
                 HStack(spacing: DS.Spacing.xs) {

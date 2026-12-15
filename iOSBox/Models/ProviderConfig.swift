@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import SwiftData
 import Synchronization
+import FugueCore
 
 extension Notification.Name {
     static let iosBoxProviderAuthorizationChanged = Notification.Name("IOSBoxProviderAuthorizationChanged")

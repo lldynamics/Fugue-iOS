@@ -1,4 +1,5 @@
 import Foundation
+import FuguePersistence
 
 /// Extracts headings, paragraphs, tables, and footnotes from WordprocessingML (.docx) packages
 /// while ignoring tracked deletions and moved-from ranges.

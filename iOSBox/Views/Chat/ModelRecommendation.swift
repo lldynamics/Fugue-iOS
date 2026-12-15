@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+import FugueCore
 
 struct ModelRecommendation: View {
     let providers: [ProviderConfig]

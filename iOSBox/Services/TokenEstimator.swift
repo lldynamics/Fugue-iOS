@@ -1,6 +1,8 @@
 import Foundation
 import SwiftData
 import os
+import FugueCore
+import FugueLLM
 
 enum TokenEstimator {
     struct Estimate {
@@ -103,15 +105,8 @@ enum TokenEstimator {
             let draft = ChatMessage(role: .user, content: sampleText, attachments: sampleMedia)
             if let selection { draft.assistanceMetadata.historySelection = selection }
             let messages = TurnRetry.prior(in: conversation, replyID: retryReplyID) + [draft]
-            let history: [LLMPromptMessage]
-            if conversation.isGroupMode, let member = conversation.activeGroupMembers.first {
-                history = GroupPromptBuilder.buildPromptHistory(messages: messages, for: member,
-                                                                         limit: conversation.contextMessageLimit,
-                                                                         loadBinaryPayloads: false, draftCost: draftCost)
-            } else {
-                history = PromptAssembler.buildPromptHistory(messages: messages, limit: conversation.contextMessageLimit,
+            let history = PromptAssembler.buildPromptHistory(messages: messages, limit: conversation.contextMessageLimit,
                                                              conversation: conversation, loadBinaryPayloads: false, draftCost: draftCost)
-            }
             return history.reduce(0) { $0 + estimateTokens(for: $1.content, attachments: $1.attachments, api: api, role: $1.role) + 4 }
                 - estimateTokens(for: sampleText, attachments: sampleMedia, api: api)
         }

@@ -1,4 +1,5 @@
 import SwiftUI
+import FugueCore
 
 /// Inline warning for `http://` Base URLs that point at a public host. iOS App Transport
 /// Security blocks those loads (only local / LAN HTTP is allowed), and keys would be sent

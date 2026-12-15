@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+import FugueCore
 
 struct DocumentComparisonView: View {
     let first: BookVolume
