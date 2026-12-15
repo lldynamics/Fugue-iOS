@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
+import FuguePersistence
 
 struct BookshelfReadingSession {
     let book: BookVolume

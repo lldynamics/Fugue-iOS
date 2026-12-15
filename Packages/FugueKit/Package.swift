@@ -14,6 +14,9 @@ let package = Package(
         .library(name: "FugueLLM", targets: ["FugueLLM"]),
         .library(name: "FuguePersistence", targets: ["FuguePersistence"])
     ],
+    dependencies: [
+        .package(path: "../ZIPFoundation")
+    ],
     targets: [
         .target(
             name: "FugueExtensionShared",
@@ -37,14 +40,23 @@ let package = Package(
         ),
         .target(
             name: "FuguePersistence",
-            dependencies: ["FugueCore"],
+            dependencies: [
+                "FugueCore",
+                .product(name: "ZIPFoundation", package: "ZIPFoundation")
+            ],
             swiftSettings: [
                 .swiftLanguageMode(.v6)
             ]
         ),
         .testTarget(
             name: "FugueKitTests",
-            dependencies: ["FugueExtensionShared", "FugueCore", "FugueLLM", "FuguePersistence"],
+            dependencies: [
+                "FugueExtensionShared",
+                "FugueCore",
+                "FugueLLM",
+                "FuguePersistence",
+                .product(name: "ZIPFoundation", package: "ZIPFoundation")
+            ],
             swiftSettings: [
                 .swiftLanguageMode(.v6)
             ]

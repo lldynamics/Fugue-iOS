@@ -1,9 +1,8 @@
 import Foundation
-import FuguePersistence
 
 /// Extracts slide body text and speaker notes from PresentationML (.pptx) packages.
-enum PptxManuscriptExtractor {
-    static func extract(
+public enum PptxManuscriptExtractor {
+    public static func extract(
         from package: OOXMLPackageReader,
         title: String,
         requiresManifest: Bool
@@ -81,7 +80,7 @@ enum PptxManuscriptExtractor {
         return BookManuscript(title: title, chapters: chapters)
     }
 
-    static func parsePresentationSlideRelIds(_ data: Data) throws -> [String] {
+    public static func parsePresentationSlideRelIds(_ data: Data) throws -> [String] {
         var ids: [String] = []
         try OOXMLBoundedXMLParser.parse(data) { name, attrs in
             if name == "sldid", let id = attrs["r:id"] ?? attrs.first(where: { $0.key.hasSuffix(":id") })?.value {
@@ -91,7 +90,7 @@ enum PptxManuscriptExtractor {
         return ids
     }
 
-    static func parsePresentationTextXML(_ data: Data, ignoreSlideNumbers: Bool) throws -> String {
+    public static func parsePresentationTextXML(_ data: Data, ignoreSlideNumbers: Bool) throws -> String {
         var paragraphs: [String] = []
         var inPara = false
         var inText = false

@@ -1,9 +1,8 @@
 import Foundation
 import OSLog
 import FugueCore
-import FuguePersistence
 
-enum WebDAVSyncError: LocalizedError, Equatable {
+public enum WebDAVSyncError: LocalizedError, Equatable {
     case invalidURL
     case insecurePublicHTTP
     case invalidRemotePath
@@ -19,7 +18,7 @@ enum WebDAVSyncError: LocalizedError, Equatable {
     case notEncryptedBackup
     case httpError(Int)
 
-    var errorDescription: String? {
+    public var errorDescription: String? {
         switch self {
         case .invalidURL: return String(localized: "WebDAV 服务器地址无效，请输入完整 URL（如 https://dav.jianguoyun.com/dav/）。")
         case .insecurePublicHTTP: return String(localized: "请使用 HTTPS 连接 WebDAV。仅本机回环地址可使用 HTTP。")
@@ -39,50 +38,58 @@ enum WebDAVSyncError: LocalizedError, Equatable {
     }
 }
 
-struct WebDAVResolvedTarget: Equatable {
-    let serverURL: URL
-    let targetURL: URL
-    let parentDirectories: [URL]
+public struct WebDAVResolvedTarget: Equatable, Sendable {
+    public let serverURL: URL
+    public let targetURL: URL
+    public let parentDirectories: [URL]
+    public init(serverURL: URL, targetURL: URL, parentDirectories: [URL]) {
+        self.serverURL = serverURL; self.targetURL = targetURL; self.parentDirectories = parentDirectories
+    }
 }
 
-struct WebDAVRemoteMetadata: Equatable, Sendable {
-    let exists: Bool
-    let etag: String?
-    let lastModified: Date?
-    let contentLength: Int64?
-    var serverDate: Date? = nil
-    var wasRedirected = false
+public struct WebDAVRemoteMetadata: Equatable, Sendable {
+    public let exists: Bool
+    public let etag: String?
+    public let lastModified: Date?
+    public let contentLength: Int64?
+    public var serverDate: Date? = nil
+    public var wasRedirected = false
 
-    static let missing = WebDAVRemoteMetadata(exists: false, etag: nil, lastModified: nil, contentLength: nil)
+    public init(exists: Bool, etag: String?, lastModified: Date?, contentLength: Int64?, serverDate: Date? = nil, wasRedirected: Bool = false) {
+        self.exists = exists; self.etag = etag; self.lastModified = lastModified; self.contentLength = contentLength; self.serverDate = serverDate; self.wasRedirected = wasRedirected
+    }
 
-    var exactStrongETag: String? {
+    public static let missing = WebDAVRemoteMetadata(exists: false, etag: nil, lastModified: nil, contentLength: nil)
+
+    public var exactStrongETag: String? {
         exists && !wasRedirected && WebDAVSyncService.isStrongETag(etag) ? etag : nil
     }
 
-    var syncMetadata: SyncObjectMetadata {
+    public var syncMetadata: SyncObjectMetadata {
         SyncObjectMetadata(exists: exists, etag: etag, lastModified: lastModified, contentLength: contentLength)
     }
 }
 
 /// Counts HTTP body bytes reported by URLSession, including retries and partial transfers.
-final class WebDAVTransferMeter: @unchecked Sendable {
-    @TaskLocal static var current: WebDAVTransferMeter?
+public final class WebDAVTransferMeter: @unchecked Sendable {
+    @TaskLocal public static var current: WebDAVTransferMeter?
     private static let logger = FugueLog.sync
     private let lock = NSLock()
     private var sent: Int64 = 0
     private var received: Int64 = 0
+    public init() {}
 
-    func record(sent: Int64 = 0, received: Int64 = 0) {
+    public func record(sent: Int64 = 0, received: Int64 = 0) {
         lock.withLock {
             self.sent += sent
             self.received += received
         }
     }
 
-    var totals: (sent: Int64, received: Int64) { lock.withLock { (sent, received) } }
+    public var totals: (sent: Int64, received: Int64) { lock.withLock { (sent, received) } }
 
     @MainActor
-    static func measure<T>(_ operation: () async throws -> T) async rethrows -> T {
+    public static func measure<T>(_ operation: () async throws -> T) async rethrows -> T {
         let meter = WebDAVTransferMeter()
         defer {
             let bytes = meter.totals
@@ -92,9 +99,10 @@ final class WebDAVTransferMeter: @unchecked Sendable {
     }
 }
 
-enum WebDAVSyncService {
-    static let webDAVPasswordAccount = "webdav/password"
-    static let webDAVPassphraseAccount = "webdav/sync-passphrase"
+public enum WebDAVSyncService {
+    public static let maximumFileBytes = 256 * 1024 * 1024
+    public static let webDAVPasswordAccount = "webdav/password"
+    public static let webDAVPassphraseAccount = "webdav/sync-passphrase"
 
     private static let redirectGuard = BoundedHTTPRedirectDelegate.sameOrigin
     private static let defaultSession: URLSession = {
@@ -106,7 +114,7 @@ enum WebDAVSyncService {
         return URLSession(configuration: config, delegate: redirectGuard, delegateQueue: nil)
     }()
 
-    static func validatedServerURL(_ rawServerURL: String) throws -> URL {
+    public static func validatedServerURL(_ rawServerURL: String) throws -> URL {
         let trimmed = rawServerURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               let components = URLComponents(string: trimmed),
@@ -129,7 +137,7 @@ enum WebDAVSyncService {
         return url
     }
 
-    static func resolvedTarget(serverURL rawServerURL: String, remotePath rawPath: String) throws -> WebDAVResolvedTarget {
+    public static func resolvedTarget(serverURL rawServerURL: String, remotePath rawPath: String) throws -> WebDAVResolvedTarget {
         let serverURL = try validatedServerURL(rawServerURL)
         let cleanPath = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanPath.isEmpty,
@@ -161,7 +169,7 @@ enum WebDAVSyncService {
         return WebDAVResolvedTarget(serverURL: serverURL, targetURL: targetURL, parentDirectories: parentDirs)
     }
 
-    static func basicAuthHeader(username: String, password: String) -> String {
+    public static func basicAuthHeader(username: String, password: String) -> String {
         let credentials = "\(username):\(password)"
         let encoded = Data(credentials.utf8).base64EncodedString()
         return "Basic \(encoded)"
@@ -193,7 +201,7 @@ enum WebDAVSyncService {
         return request
     }
 
-    static func testConnection(
+    public static func testConnection(
         serverURL rawServerURL: String,
         username: String,
         password: String,
@@ -211,11 +219,11 @@ enum WebDAVSyncService {
         try validateStatusCode(http.statusCode, allow207: true)
     }
 
-    static func parseHTTPDate(_ raw: String) -> Date? {
+    public static func parseHTTPDate(_ raw: String) -> Date? {
         HTTPDateParser.parseHTTPDate(raw)
     }
 
-    static func isStrongETag(_ raw: String?) -> Bool {
+    public static func isStrongETag(_ raw: String?) -> Bool {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
             return false
         }
@@ -224,11 +232,11 @@ enum WebDAVSyncService {
             bytes.dropFirst().dropLast().allSatisfy { $0 == 33 || (35...126).contains($0) || $0 >= 128 }
     }
 
-    static func formatHTTPDate(_ date: Date) -> String {
+    public static func formatHTTPDate(_ date: Date) -> String {
         HTTPDateParser.formatRFC1123(date)
     }
 
-    static func metadata(from http: HTTPURLResponse, exists: Bool = true, requestedURL: URL? = nil) -> WebDAVRemoteMetadata {
+    public static func metadata(from http: HTTPURLResponse, exists: Bool = true, requestedURL: URL? = nil) -> WebDAVRemoteMetadata {
         let etag = http.value(forHTTPHeaderField: "ETag")?.trimmingCharacters(in: .whitespacesAndNewlines)
         let lastMod = http.value(forHTTPHeaderField: "Last-Modified").flatMap(parseHTTPDate)
         let length = http.value(forHTTPHeaderField: "Content-Length")
@@ -243,7 +251,7 @@ enum WebDAVSyncService {
         )
     }
 
-    static func fetchRemoteMetadata(
+    public static func fetchRemoteMetadata(
         serverURL rawServerURL: String,
         remotePath: String,
         username: String,
@@ -271,7 +279,7 @@ enum WebDAVSyncService {
     }
 
     /// Query the immediate children only. A missing, restricted or oversized listing falls back to HEAD.
-    static func listedBlobs(serverURL: String, directoryPath: String, wanted: Set<String>? = nil, username: String,
+    public static func listedBlobs(serverURL: String, directoryPath: String, wanted: Set<String>? = nil, username: String,
                             password: String, session: URLSession?) async throws -> [String: WebDAVBlobListing.File] {
         let target = try resolvedTarget(serverURL: serverURL, remotePath: directoryPath).targetURL
         let directory = target.appendingPathComponent("", isDirectory: true)
@@ -302,7 +310,7 @@ enum WebDAVSyncService {
         }
     }
 
-    static func deleteRetiredRevision(
+    public static func deleteRetiredRevision(
         _ revision: WebDAVRevisionRetention.Revision, serverURL: String, root: String,
         username: String, password: String, manifestETag: String, session: URLSession?
     ) async throws {
@@ -321,7 +329,7 @@ enum WebDAVSyncService {
         }
     }
 
-    static func verifiesRetirementPrecondition(
+    public static func verifiesRetirementPrecondition(
         _ revision: WebDAVRevisionRetention.Revision, serverURL: String, root: String,
         username: String, password: String, manifestETag: String, session: URLSession?
     ) async throws -> Bool {
@@ -357,12 +365,13 @@ enum WebDAVSyncService {
         return request
     }
 
-    struct WriteLock: Sendable {
-        let url: URL
-        let token: String
+    public struct WriteLock: Sendable {
+        public let url: URL
+        public let token: String
+        public init(url: URL, token: String) { self.url = url; self.token = token }
     }
 
-    static func acquireWriteLock(serverURL: String, remotePath: String, username: String, password: String,
+    public static func acquireWriteLock(serverURL: String, remotePath: String, username: String, password: String,
                                  session: URLSession?) async throws -> WriteLock {
         let url = try resolvedTarget(serverURL: serverURL, remotePath: remotePath).targetURL
         var request = try makeAuthorizedRequest(
@@ -395,7 +404,7 @@ enum WebDAVSyncService {
         return WriteLock(url: url, token: token)
     }
 
-    static func releaseWriteLock(_ lock: WriteLock, username: String, password: String, session: URLSession?) async throws {
+    public static func releaseWriteLock(_ lock: WriteLock, username: String, password: String, session: URLSession?) async throws {
         var request = try makeAuthorizedRequest(
             url: lock.url,
             method: "UNLOCK",
@@ -410,7 +419,7 @@ enum WebDAVSyncService {
     }
 
     @discardableResult
-    static func uploadEncryptedData(
+    public static func uploadEncryptedData(
         _ data: Data,
         serverURL rawServerURL: String,
         remotePath: String,
@@ -436,14 +445,15 @@ enum WebDAVSyncService {
     }
 
     /// Reuse parent collections confirmed by a manifest read or a completed PUT in this push.
-    actor UploadDirectories {
+    public actor UploadDirectories {
         private var confirmed = Set<URL>()
-        func unconfirmed(_ urls: [URL]) -> [URL] { urls.filter { !confirmed.contains($0) } }
-        func record(_ urls: [URL]) { confirmed.formUnion(urls) }
+        public init() {}
+        public func unconfirmed(_ urls: [URL]) -> [URL] { urls.filter { !confirmed.contains($0) } }
+        public func record(_ urls: [URL]) { confirmed.formUnion(urls) }
     }
 
     @discardableResult
-    static func uploadRawData(
+    public static func uploadRawData(
         _ data: Data,
         contentType: String,
         serverURL rawServerURL: String,
@@ -458,7 +468,7 @@ enum WebDAVSyncService {
         validateConfiguration: @MainActor @Sendable () throws -> Void = {},
         session: URLSession? = nil
     ) async throws -> WebDAVRemoteMetadata {
-        guard data.count <= BackupService.maximumFileBytes else {
+        guard data.count <= WebDAVSyncService.maximumFileBytes else {
             throw WebDAVSyncError.payloadTooLarge
         }
         let tempURL = FileManager.default.temporaryDirectory
@@ -484,7 +494,7 @@ enum WebDAVSyncService {
     }
 
     @discardableResult
-    static func uploadRawFile(
+    public static func uploadRawFile(
         _ fileURL: URL,
         contentType: String,
         serverURL rawServerURL: String,
@@ -504,7 +514,7 @@ enum WebDAVSyncService {
               let fileSize = resourceValues.fileSize else {
             throw WebDAVSyncError.httpError(0)
         }
-        guard fileSize <= BackupService.maximumFileBytes else {
+        guard fileSize <= WebDAVSyncService.maximumFileBytes else {
             throw WebDAVSyncError.payloadTooLarge
         }
         let resolved = try resolvedTarget(serverURL: rawServerURL, remotePath: remotePath)
@@ -571,12 +581,12 @@ enum WebDAVSyncService {
         }
     }
 
-    static func downloadRawData(
+    public static func downloadRawData(
         serverURL rawServerURL: String,
         remotePath: String,
         username: String,
         password: String,
-        maxBytes: Int = BackupService.maximumFileBytes,
+        maxBytes: Int = WebDAVSyncService.maximumFileBytes,
         session: URLSession? = nil
     ) async throws -> (Data, WebDAVRemoteMetadata) {
         let resolved = try resolvedTarget(serverURL: rawServerURL, remotePath: remotePath)
@@ -631,26 +641,6 @@ enum WebDAVSyncService {
         }
     }
 
-    static func downloadEncryptedBackup(
-        serverURL rawServerURL: String,
-        remotePath: String,
-        username: String,
-        password: String,
-        session: URLSession? = nil
-    ) async throws -> (Data, WebDAVRemoteMetadata) {
-        let (data, meta) = try await downloadRawData(
-            serverURL: rawServerURL,
-            remotePath: remotePath,
-            username: username,
-            password: password,
-            session: session
-        )
-        guard EncryptedBackupService.isEncryptedBackup(data) else {
-            throw WebDAVSyncError.notEncryptedBackup
-        }
-        return (data, meta)
-    }
-
     fileprivate static func validateStatusCode(_ code: Int, allow207: Bool) throws {
         if code == 401 || code == 403 {
             throw WebDAVSyncError.unauthorized
@@ -673,22 +663,40 @@ enum WebDAVSyncService {
 
 /// Scoped WebDAV object transport conforming to `SyncObjectTransport` while preserving rich
 /// `WebDAVRemoteMetadata`, `WriteLock`, redirect-check, and directory-cache semantics for WebDAV sync.
-struct WebDAVObjectTransport: SyncObjectTransport {
-    let serverURL: String
-    let root: String
-    let username: String
-    let password: String
-    var session: URLSession? = nil
-    var directories: WebDAVSyncService.UploadDirectories? = nil
-    var validateRequest: @MainActor @Sendable () throws -> Void = {}
+public struct WebDAVObjectTransport: SyncObjectTransport {
+    public let serverURL: String
+    public let root: String
+    public let username: String
+    public let password: String
+    public var session: URLSession? = nil
+    public var directories: WebDAVSyncService.UploadDirectories? = nil
+    public var validateRequest: @MainActor @Sendable () throws -> Void = {}
 
-    func fullPath(for relativePath: String) -> String {
+    public init(
+        serverURL: String,
+        root: String,
+        username: String,
+        password: String,
+        session: URLSession? = nil,
+        directories: WebDAVSyncService.UploadDirectories? = nil,
+        validateRequest: @escaping @MainActor @Sendable () throws -> Void = {}
+    ) {
+        self.serverURL = serverURL
+        self.root = root
+        self.username = username
+        self.password = password
+        self.session = session
+        self.directories = directories
+        self.validateRequest = validateRequest
+    }
+
+    public func fullPath(for relativePath: String) -> String {
         let trimmedRoot = root.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let trimmedRelative = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         return trimmedRoot.isEmpty ? trimmedRelative : "\(trimmedRoot)/\(trimmedRelative)"
     }
 
-    func fetchMetadata(relativePath: String, timeout: TimeInterval? = nil) async throws -> WebDAVRemoteMetadata {
+    public func fetchMetadata(relativePath: String, timeout: TimeInterval? = nil) async throws -> WebDAVRemoteMetadata {
         try await validateRequest()
         let value = try await WebDAVSyncService.fetchRemoteMetadata(
             serverURL: serverURL, remotePath: fullPath(for: relativePath),
@@ -698,7 +706,7 @@ struct WebDAVObjectTransport: SyncObjectTransport {
         return value
     }
 
-    func download(relativePath: String, maxBytes: Int = BackupService.maximumFileBytes) async throws -> (Data, WebDAVRemoteMetadata) {
+    public func download(relativePath: String, maxBytes: Int = WebDAVSyncService.maximumFileBytes) async throws -> (Data, WebDAVRemoteMetadata) {
         try await validateRequest()
         let value = try await WebDAVSyncService.downloadRawData(
             serverURL: serverURL, remotePath: fullPath(for: relativePath),
@@ -709,7 +717,7 @@ struct WebDAVObjectTransport: SyncObjectTransport {
     }
 
     @discardableResult
-    func upload(
+    public func upload(
         _ data: Data, contentType: String, relativePath: String,
         ifMatchETag: String? = nil, ifUnmodifiedSince: Date? = nil, ifNoneMatchStar: Bool = false,
         writeLock: WebDAVSyncService.WriteLock? = nil,
@@ -726,7 +734,7 @@ struct WebDAVObjectTransport: SyncObjectTransport {
         return value
     }
 
-    func listedBlobs(directory: String, wanted: Set<String>? = nil) async throws -> [String: WebDAVBlobListing.File] {
+    public func listedBlobs(directory: String, wanted: Set<String>? = nil) async throws -> [String: WebDAVBlobListing.File] {
         try await validateRequest()
         let value = try await WebDAVSyncService.listedBlobs(
             serverURL: serverURL, directoryPath: fullPath(for: directory), wanted: wanted,
@@ -736,7 +744,7 @@ struct WebDAVObjectTransport: SyncObjectTransport {
         return value
     }
 
-    func deleteRetiredRevision(_ revision: WebDAVRevisionRetention.Revision, manifestETag: String) async throws {
+    public func deleteRetiredRevision(_ revision: WebDAVRevisionRetention.Revision, manifestETag: String) async throws {
         try await validateRequest()
         try await WebDAVSyncService.deleteRetiredRevision(
             revision, serverURL: serverURL, root: root, username: username, password: password,
@@ -745,7 +753,7 @@ struct WebDAVObjectTransport: SyncObjectTransport {
         try await validateRequest()
     }
 
-    func verifiesRetirementPrecondition(_ revision: WebDAVRevisionRetention.Revision, manifestETag: String) async throws -> Bool {
+    public func verifiesRetirementPrecondition(_ revision: WebDAVRevisionRetention.Revision, manifestETag: String) async throws -> Bool {
         try await validateRequest()
         let value = try await WebDAVSyncService.verifiesRetirementPrecondition(
             revision, serverURL: serverURL, root: root, username: username, password: password,
@@ -757,16 +765,16 @@ struct WebDAVObjectTransport: SyncObjectTransport {
 
     // MARK: - SyncObjectTransport
 
-    func headObject(relativePath: String) async throws -> SyncObjectMetadata {
+    public func headObject(relativePath: String) async throws -> SyncObjectMetadata {
         try await fetchMetadata(relativePath: relativePath).syncMetadata
     }
 
-    func getObject(relativePath: String, maxBytes: Int) async throws -> (data: Data, metadata: SyncObjectMetadata) {
+    public func getObject(relativePath: String, maxBytes: Int) async throws -> (data: Data, metadata: SyncObjectMetadata) {
         let (data, meta) = try await download(relativePath: relativePath, maxBytes: maxBytes)
         return (data, meta.syncMetadata)
     }
 
-    func putObject(
+    public func putObject(
         relativePath: String, data: Data, contentType: String, ifMatch: String?, ifNoneMatch: String?
     ) async throws -> SyncObjectMetadata {
         try await upload(
@@ -775,7 +783,7 @@ struct WebDAVObjectTransport: SyncObjectTransport {
         ).syncMetadata
     }
 
-    func listObjects(prefix: String, maxKeys: Int) async throws -> [String] {
+    public func listObjects(prefix: String, maxKeys: Int) async throws -> [String] {
         guard maxKeys > 0 else { return [] }
         let trimmedPrefix = prefix.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let files = try await listedBlobs(directory: trimmedPrefix, wanted: nil)
@@ -783,7 +791,7 @@ struct WebDAVObjectTransport: SyncObjectTransport {
         return files.keys.sorted().prefix(maxKeys).map { "\(dirPrefix)\($0)" }
     }
 
-    func deleteObject(relativePath: String, ifMatch: String?) async throws {
+    public func deleteObject(relativePath: String, ifMatch: String?) async throws {
         try await validateRequest()
         let resolved = try WebDAVSyncService.resolvedTarget(serverURL: serverURL, remotePath: fullPath(for: relativePath))
         var request = try WebDAVSyncService.buildAuthorizedRequest(

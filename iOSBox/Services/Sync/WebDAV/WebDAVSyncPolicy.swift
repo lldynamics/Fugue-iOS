@@ -1,4 +1,5 @@
 import Foundation
+import FuguePersistence
 
 enum WebDAVSyncPolicy {
     static func isRemoteNewer(

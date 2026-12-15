@@ -3,6 +3,7 @@ import FugueCore
 import Testing
 import ZIPFoundation
 @testable import iOSBox
+import FuguePersistence
 
 @Suite("Bounded ZIP preflight")
 struct ZIPArchivePreflightTests {

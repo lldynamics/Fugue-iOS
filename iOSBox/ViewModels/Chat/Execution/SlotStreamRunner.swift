@@ -1,6 +1,7 @@
 import Foundation
 import FugueCore
 import SwiftData
+import FuguePersistence
 
 struct BookTurn {
     let friend: BookFriend

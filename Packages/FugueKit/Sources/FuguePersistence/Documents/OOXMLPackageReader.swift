@@ -2,36 +2,35 @@ import Foundation
 import FugueCore
 import Synchronization
 import ZIPFoundation
-import FugueLLM
 
-enum OOXMLPackageLimits {
-    static let maxExpandedBytes = 64 * 1_024 * 1_024
-    static let maxEntryCount = 40_000
-    static let xmlEntryLimit = 16 * 1_024 * 1_024
-    static let maxXMLDepth = 128
-    static let maxSheets = 200
-    static let maxRowsPerSheet = 5_000
-    static let maxColsPerRow = 64
-    static let maxSharedStrings = 250_000
-    static let maxSharedStringCacheEntries = 10_000
-    static let maxWordElements = 100_000
-    static let maxReferencePathBytes = 8_192
-    static let maxReferencePathSegments = 256
+public enum OOXMLPackageLimits {
+    public static let maxExpandedBytes = 64 * 1_024 * 1_024
+    public static let maxEntryCount = 40_000
+    public static let xmlEntryLimit = 16 * 1_024 * 1_024
+    public static let maxXMLDepth = 128
+    public static let maxSheets = 200
+    public static let maxRowsPerSheet = 5_000
+    public static let maxColsPerRow = 64
+    public static let maxSharedStrings = 250_000
+    public static let maxSharedStringCacheEntries = 10_000
+    public static let maxWordElements = 100_000
+    public static let maxReferencePathBytes = 8_192
+    public static let maxReferencePathSegments = 256
 }
 
 /// Bounded ZIP package reader for Office Open XML containers (.docx, .xlsx, .pptx).
 /// Guards against entry bombs, duplicate paths, encrypted Office packages, decompression bombs,
 /// CRC corruption, and zip-slip / external-scheme relationship paths.
-final class OOXMLPackageReader {
+public final class OOXMLPackageReader {
     private let archive: Archive
     private let entries: [String: Entry]
     private var expandedBytes = 0
 
-    var entryPaths: [String] {
+    public var entryPaths: [String] {
         Array(entries.keys)
     }
 
-    init(data: Data) throws {
+    public init(data: Data) throws {
         try Task.checkCancellation()
         guard !data.isEmpty else { throw BookImportError.invalidBook }
         let archive: Archive
@@ -68,11 +67,11 @@ final class OOXMLPackageReader {
         self.entries = map
     }
 
-    func contains(_ path: String) -> Bool {
+    public func contains(_ path: String) -> Bool {
         entries[path] != nil
     }
 
-    func readOptional(_ path: String, limit: Int = OOXMLPackageLimits.xmlEntryLimit) throws -> Data? {
+    public func readOptional(_ path: String, limit: Int = OOXMLPackageLimits.xmlEntryLimit) throws -> Data? {
         guard let entry = entries[path] else { return nil }
         guard entry.uncompressedSize <= UInt64(limit),
               entry.uncompressedSize <= UInt64(max(0, OOXMLPackageLimits.maxExpandedBytes - expandedBytes)) else {
@@ -94,14 +93,14 @@ final class OOXMLPackageReader {
         return result
     }
 
-    func readRequired(_ path: String, limit: Int = OOXMLPackageLimits.xmlEntryLimit) throws -> Data {
+    public func readRequired(_ path: String, limit: Int = OOXMLPackageLimits.xmlEntryLimit) throws -> Data {
         guard let bytes = try readOptional(path, limit: limit) else {
             throw BookImportError.invalidBook
         }
         return bytes
     }
 
-    static func resolvePackagePath(_ target: String, relativeTo basePart: String, allowAbsolute: Bool = true) -> String? {
+    public static func resolvePackagePath(_ target: String, relativeTo basePart: String, allowAbsolute: Bool = true) -> String? {
         guard target.utf8.count <= OOXMLPackageLimits.maxReferencePathBytes,
               basePart.utf8.count <= OOXMLPackageLimits.maxReferencePathBytes,
               basePart.utf8.lazy.filter({ $0 == 47 }).count <= OOXMLPackageLimits.maxReferencePathSegments,
@@ -136,7 +135,7 @@ final class OOXMLPackageReader {
 
     private static let trailingRegexCache = Mutex<[String: NSRegularExpression]>([:])
 
-    static func trailingNumber(matching pattern: String, in text: String) -> Int? {
+    public static func trailingNumber(matching pattern: String, in text: String) -> Int? {
         let regex: NSRegularExpression? = trailingRegexCache.withLock { cache in
             if let existing = cache[pattern] { return existing }
             guard let compiled = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { return nil }

@@ -2,6 +2,7 @@ import Foundation
 import XCTest
 import ZIPFoundation
 @testable import iOSBox
+import FuguePersistence
 
 final class OfficeAndPlainTextTests: XCTestCase {
     private func makeZip(_ entries: [(String, String)]) throws -> Data {

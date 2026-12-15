@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import FuguePersistence
 
 struct WebDAVDraftConfig: Equatable, Codable {
     static let defaultRemotePath = "Fugue/fugue-sync.enc.json"

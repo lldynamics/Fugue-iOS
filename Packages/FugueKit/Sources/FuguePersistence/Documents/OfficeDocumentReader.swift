@@ -1,13 +1,12 @@
 import Foundation
-import FuguePersistence
 
 /// Public facade for parsing Office Open XML documents (.docx, .xlsx, .pptx) securely inside
 /// an isolated ZIP + XMLParser pass without executing macros, external DTDs, or external entities.
-enum OfficeDocumentReader {
-    static let supportedExtensions: Set<String> = ["docx", "xlsx", "pptx"]
-    static let legacyBinaryExtensions: Set<String> = ["doc", "xls", "ppt"]
+public enum OfficeDocumentReader {
+    public static let supportedExtensions: Set<String> = ["docx", "xlsx", "pptx"]
+    public static let legacyBinaryExtensions: Set<String> = ["doc", "xls", "ppt"]
 
-    static func extractText(
+    public static func extractText(
         from data: Data,
         ext: String,
         fallbackTitle: String,
@@ -28,7 +27,7 @@ enum OfficeDocumentReader {
         return String(localized: "\(prefix)\n\n...[文档内容较长，已截取前 \(maxCharacters) 个字符]...")
     }
 
-    static func extractChapters(
+    public static func extractChapters(
         from data: Data,
         ext: String,
         fallbackTitle: String,
@@ -59,7 +58,7 @@ enum OfficeDocumentReader {
         }
     }
 
-    static func resolvePackagePath(_ target: String, relativeTo basePart: String) -> String? {
+    public static func resolvePackagePath(_ target: String, relativeTo basePart: String) -> String? {
         OOXMLPackageReader.resolvePackagePath(target, relativeTo: basePart)
     }
 }

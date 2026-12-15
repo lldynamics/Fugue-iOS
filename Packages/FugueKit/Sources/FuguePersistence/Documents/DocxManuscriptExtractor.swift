@@ -1,10 +1,9 @@
 import Foundation
-import FuguePersistence
 
 /// Extracts headings, paragraphs, tables, and footnotes from WordprocessingML (.docx) packages
 /// while ignoring tracked deletions and moved-from ranges.
-enum DocxManuscriptExtractor {
-    static func extract(from package: OOXMLPackageReader, title: String) throws -> BookManuscript {
+public enum DocxManuscriptExtractor {
+    public static func extract(from package: OOXMLPackageReader, title: String) throws -> BookManuscript {
         let mainPath: String
         if let rootRelsData = try package.readOptional("_rels/.rels") {
             let rootRels = try OOXMLBoundedXMLParser.parseRels(rootRelsData, basePart: "")
@@ -33,14 +32,14 @@ enum DocxManuscriptExtractor {
         guard combined.utf8.count <= BookManuscript.maximumTextBytes else { throw BookImportError.textLimit }
         let chapters: [BookChapter]
         do {
-            chapters = try BookImporter.splitChapters(combined)
+            chapters = try BookChapterSplitter.splitChapters(combined)
         } catch BookImportError.noText {
             chapters = [BookChapter(title: title, text: combined)]
         }
         return BookManuscript(title: title, chapters: chapters)
     }
 
-    static func parseWordXML(_ data: Data, maxOutputBytes: Int = BookManuscript.maximumTextBytes) throws -> String {
+    public static func parseWordXML(_ data: Data, maxOutputBytes: Int = BookManuscript.maximumTextBytes) throws -> String {
         var lines: [String] = []
         var tableDepth = 0
         var deletedDepth = 0
@@ -154,7 +153,7 @@ enum DocxManuscriptExtractor {
         return lines.joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    static func parseWordHeadingLevel(_ style: String) -> Int? {
+    public static func parseWordHeadingLevel(_ style: String) -> Int? {
         let lower = style.lowercased()
         if lower.hasPrefix("heading") {
             let suffix = lower.dropFirst("heading".count).trimmingCharacters(in: .whitespaces)

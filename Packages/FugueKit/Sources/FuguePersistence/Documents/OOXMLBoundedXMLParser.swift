@@ -1,27 +1,31 @@
 import Foundation
 
-struct OOXMLRelationshipEntry {
-    let id: String
-    let type: String
-    let target: String
+public struct OOXMLRelationshipEntry: Sendable {
+    public let id: String
+    public let type: String
+    public let target: String
+    public init(id: String, type: String, target: String) {
+        self.id = id; self.type = type; self.target = target
+    }
 }
 
-final class OOXMLParseControl {
+public final class OOXMLParseControl {
+    public init() {}
     private weak var parser: XMLParser?
-    private(set) var abortError: BookImportError?
-    private(set) var stoppedCleanly = false
+    public private(set) var abortError: BookImportError?
+    public private(set) var stoppedCleanly = false
 
-    func bind(_ parser: XMLParser) {
+    public func bind(_ parser: XMLParser) {
         self.parser = parser
     }
 
-    func abort(with error: BookImportError) {
+    public func abort(with error: BookImportError) {
         guard abortError == nil else { return }
         abortError = error
         parser?.abortParsing()
     }
 
-    func stopCleanly() {
+    public func stopCleanly() {
         guard abortError == nil else { return }
         stoppedCleanly = true
         parser?.abortParsing()
@@ -105,9 +109,9 @@ private final class OOXMLParserDelegate: NSObject, XMLParserDelegate {
 }
 
 /// Hardened SAX XML parser rejecting DTDs, entity declarations, external entities, and excessive nesting depth.
-enum OOXMLBoundedXMLParser {
+public enum OOXMLBoundedXMLParser {
     /// Collapse whitespace without allocating an array for every word.
-    static func collapseWhitespace(_ text: String) -> String {
+    public static func collapseWhitespace(_ text: String) -> String {
         var result = ""
         result.reserveCapacity(min(text.utf8.count, 1_024 * 1_024))
         var needsSpace = false
@@ -122,7 +126,7 @@ enum OOXMLBoundedXMLParser {
         return result
     }
 
-    static func attr(_ attrs: [String: String], _ name: String) -> String? {
+    public static func attr(_ attrs: [String: String], _ name: String) -> String? {
         if let exact = attrs[name] { return exact }
         let target = name.lowercased()
         for (key, value) in attrs {
@@ -132,7 +136,7 @@ enum OOXMLBoundedXMLParser {
         return nil
     }
 
-    static func parse(
+    public static func parse(
         _ data: Data,
         control: OOXMLParseControl = OOXMLParseControl(),
         onStart: @escaping (String, [String: String]) -> Void,
@@ -164,7 +168,7 @@ enum OOXMLBoundedXMLParser {
         }
     }
 
-    static func parseRels(_ data: Data, basePart: String) throws -> [OOXMLRelationshipEntry] {
+    public static func parseRels(_ data: Data, basePart: String) throws -> [OOXMLRelationshipEntry] {
         var list: [OOXMLRelationshipEntry] = []
         let control = OOXMLParseControl()
         try parse(data, control: control) { name, attrs in

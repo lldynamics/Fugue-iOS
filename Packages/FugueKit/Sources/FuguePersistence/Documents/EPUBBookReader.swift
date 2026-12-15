@@ -1,12 +1,10 @@
 import Foundation
 import FugueCore
 import ZIPFoundation
-import FugueLLM
-import FuguePersistence
 
 /// Reads only local publication documents in spine order. Book resources are never installed or rendered.
-enum EPUBBookReader {
-    static func read(_ data: Data, fallbackTitle: String) throws -> BookManuscript {
+public enum EPUBBookReader {
+    public static func read(_ data: Data, fallbackTitle: String) throws -> BookManuscript {
         let archive: Archive
         let expectedEntries: Int
         do {

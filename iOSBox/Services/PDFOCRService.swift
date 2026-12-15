@@ -2,6 +2,7 @@ import Foundation
 import PDFKit
 import CoreGraphics
 import Vision
+import FuguePersistence
 
 enum PDFOCRService {
     private static let targetMaxDimension: CGFloat = 2000.0

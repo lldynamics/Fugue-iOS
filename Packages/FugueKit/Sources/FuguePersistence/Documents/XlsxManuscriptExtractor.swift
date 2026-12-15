@@ -1,23 +1,22 @@
 import Foundation
-import FuguePersistence
 
 /// Extracts visible worksheets from SpreadsheetML (.xlsx) packages with strict shared-string
 /// amplification byte budgets, column/row ceilings, and cached whitespace normalization.
-enum XlsxManuscriptExtractor {
+public enum XlsxManuscriptExtractor {
     private struct WorkbookSheetSpec {
         let name: String
         let relId: String
     }
 
-    final class CleanedSharedStrings {
-        var values: [Int: String] = [:]
-        var remainingNormalizationBytes: Int
-        init(count _: Int, normalizationByteBudget: Int = 48 * 1024 * 1024) {
+    public final class CleanedSharedStrings {
+        public var values: [Int: String] = [:]
+        public var remainingNormalizationBytes: Int
+        public init(count _: Int, normalizationByteBudget: Int = 48 * 1024 * 1024) {
             remainingNormalizationBytes = max(0, normalizationByteBudget)
         }
     }
 
-    static func extract(
+    public static func extract(
         from package: OOXMLPackageReader,
         title: String,
         requiresManifest: Bool
@@ -79,7 +78,7 @@ enum XlsxManuscriptExtractor {
         return BookManuscript(title: title, chapters: chapters)
     }
 
-    static func parseSharedStrings(_ data: Data) throws -> [String] {
+    public static func parseSharedStrings(_ data: Data) throws -> [String] {
         var list: [String] = []
         var inSi = false
         var inPhonetic = false
@@ -131,7 +130,7 @@ enum XlsxManuscriptExtractor {
         return sheets
     }
 
-    static func parseWorksheetXML(
+    public static func parseWorksheetXML(
         _ data: Data,
         sharedStrings: [String],
         cleanedSharedStrings: CleanedSharedStrings,
@@ -283,7 +282,7 @@ enum XlsxManuscriptExtractor {
         OOXMLBoundedXMLParser.collapseWhitespace(text)
     }
 
-    static func parseColumnIndex(_ ref: String?) -> Int? {
+    public static func parseColumnIndex(_ ref: String?) -> Int? {
         guard let clean = ref?.trimmingCharacters(in: .whitespacesAndNewlines), !clean.isEmpty else { return nil }
         let maxColsPerRow = OOXMLPackageLimits.maxColsPerRow
         var acc = 0, hasLetter = false

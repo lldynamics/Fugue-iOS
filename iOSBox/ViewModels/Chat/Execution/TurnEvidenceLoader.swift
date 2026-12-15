@@ -1,6 +1,7 @@
 import Foundation
 import FugueCore
 import SwiftData
+import FuguePersistence
 
 /// Unified pre-flight knowledge retrieval and Tavily web search loader shared by
 /// single-chat/Arena turns and group relay sessions.
