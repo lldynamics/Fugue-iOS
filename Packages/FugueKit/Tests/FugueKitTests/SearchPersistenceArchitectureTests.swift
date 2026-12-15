@@ -164,6 +164,25 @@ struct SearchPersistenceArchitectureTests {
         #expect(bookHits.first?.chapterIndex == 1)
     }
 
+    @Test("Each chunk retains its own searchable document and section title")
+    func chunkTitleSearchAcrossRuns() throws {
+        let repo = RAGIndexRepository(database: SQLiteSearchDatabase(databaseURL: nil))
+        let volume = UUID()
+        let titles = [("Atlas", "North"), ("Atlas", "North"), ("Atlas", "South"),
+                      ("Manual", "South"), ("Atlas", "North")]
+        let chunks = titles.enumerated().map { index, title in
+            RAGStoredChunk(chunkID: "c\(index)", volumeID: volume, documentTitle: title.0,
+                           sectionIndex: 0, sectionTitle: title.1, utf16Offset: index, rawText: "sample")
+        }
+        try repo.storeRAGVolume(volumeID: volume, title: "fixture", contentHash: "h", chunks: chunks)
+        func matches(_ query: String) throws -> Set<String> {
+            Set(try repo.searchRAGLexical(volumeIDs: [volume], query: query).map(\.chunkID))
+        }
+        #expect(try matches("Atlas North") == ["c0", "c1", "c4"])
+        #expect(try matches("Atlas South") == ["c2"])
+        #expect(try matches("Manual South") == ["c3"])
+    }
+
     @Test("RAGIndexRepository persists chunks, enforces spoiler chapter limits, and guards Float32 vectors by textHash")
     func ragIndexRepositoryLexicalAndVectors() throws {
         let database = SQLiteSearchDatabase(databaseURL: nil)
@@ -251,6 +270,24 @@ struct SearchPersistenceArchitectureTests {
         #expect(batches.count == 1)
         #expect(batches.first?.removedConversations == [chat])
         #expect(batches.first?.removedBooks == [book])
+    }
+
+    @Test("Text limits count graphemes and snippets preserve localized UTF-16 positions")
+    func queryAndIndexBoundaries() throws {
+        let text = "👩🏽‍💻中e\u{301}文"
+        for limit in [Int.min, -1, 0, 1, 2, 3, 4, Int.max] {
+            let expected = String(text.prefix(max(0, limit)))
+            #expect(SearchTokenizer.indexText(text, maxCharacters: limit) == SearchTokenizer.indexText(expected))
+        }
+        let source = "起点🇨🇳 " + String(repeating: "甲", count: 40) + "Café 与 分区" + String(repeating: "乙", count: 120)
+        let query = SearchExcerpt.Query(" 分区 cafe CAFE ")
+        let hit = try #require(SearchExcerpt(in: source, query: query))
+        #expect(hit.match == "Café")
+        #expect(hit.highlightTerms == ["分区", "cafe"])
+        let span = try #require(hit.sourceRange)
+        #expect((source as NSString).substring(with: span) == String(hit.fullSnippet.dropFirst().dropLast()))
+        #expect(SearchExcerpt(in: source, query: SearchExcerpt.Query("  ")) == nil)
+        #expect(SearchExcerpt(in: source, query: SearchExcerpt.Query("cafe missing")) == nil)
     }
 
     @Test("SearchTokenizer, SearchExcerpt, and SearchIndexerCoalescer enforce query and batch invariants")

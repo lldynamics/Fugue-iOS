@@ -13,36 +13,47 @@ public struct SearchExcerpt: Sendable {
         before + match + after
     }
 
+    /// Parse once per search, including when none of the rows match.
+    public struct Query: Sendable {
+        public let text: String
+        public let terms: [String]
+
+        public init(_ raw: String) {
+            text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            terms = SearchTokenizer.queryHighlightTerms(for: text)
+        }
+    }
+
     public init?(in text: String, query: String) {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !text.isEmpty else { return nil }
+        self.init(in: text, query: Query(query))
+    }
 
-        if let range = text.localizedStandardRange(of: trimmed) {
-            let start = text.index(range.lowerBound, offsetBy: -24, limitedBy: text.startIndex) ?? text.startIndex
-            let end = text.index(range.upperBound, offsetBy: 64, limitedBy: text.endIndex) ?? text.endIndex
-            before = (start == text.startIndex ? "" : "…") + text[start..<range.lowerBound]
-            match = String(text[range])
-            after = text[range.upperBound..<end] + (end == text.endIndex ? "" : "…")
-            sourceRange = NSRange(start..<end, in: text)
-            highlightTerms = [trimmed]
-            return
+    public init?(in text: String, query: Query) {
+        guard !query.text.isEmpty, !text.isEmpty else { return nil }
+        let anchor: Range<String.Index>
+        let trailing: Int
+        if let exact = text.localizedStandardRange(of: query.text) {
+            anchor = exact
+            highlightTerms = [query.text]
+            trailing = 64
+        } else {
+            guard query.terms.count > 1 else { return nil }
+            var earliest: Range<String.Index>?
+            for term in query.terms {
+                guard let range = text.localizedStandardRange(of: term) else { return nil }
+                if range.lowerBound < (earliest?.lowerBound ?? text.endIndex) { earliest = range }
+            }
+            guard let earliest else { return nil }
+            anchor = earliest
+            highlightTerms = query.terms
+            trailing = 96
         }
-
-        let terms = SearchTokenizer.queryHighlightTerms(for: trimmed)
-        guard terms.count > 1 else { return nil }
-        var matchedRanges: [Range<String.Index>] = []
-        for term in terms {
-            guard let r = text.localizedStandardRange(of: term) else { return nil }
-            matchedRanges.append(r)
-        }
-        guard let anchor = matchedRanges.min(by: { $0.lowerBound < $1.lowerBound }) else { return nil }
         let start = text.index(anchor.lowerBound, offsetBy: -24, limitedBy: text.startIndex) ?? text.startIndex
-        let end = text.index(anchor.upperBound, offsetBy: 96, limitedBy: text.endIndex) ?? text.endIndex
+        let end = text.index(anchor.upperBound, offsetBy: trailing, limitedBy: text.endIndex) ?? text.endIndex
         before = (start == text.startIndex ? "" : "…") + text[start..<anchor.lowerBound]
         match = String(text[anchor])
         after = text[anchor.upperBound..<end] + (end == text.endIndex ? "" : "…")
         sourceRange = NSRange(start..<end, in: text)
-        highlightTerms = terms
     }
 
     public static func fallbackSnippet(in text: String, query: String) -> SearchExcerpt? {
@@ -63,7 +74,8 @@ public struct SearchExcerpt: Sendable {
         }
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return nil }
-        let preview = String(clean.prefix(96)) + (clean.count > 96 ? "…" : "")
+        let prefix = clean.prefix(96)
+        let preview = String(prefix) + (prefix.endIndex < clean.endIndex ? "…" : "")
         return SearchExcerpt(before: "", match: "", after: preview, highlightTerms: terms)
     }
 

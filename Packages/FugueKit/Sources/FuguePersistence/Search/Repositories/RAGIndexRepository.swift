@@ -56,6 +56,7 @@ struct RAGIndexRepository {
             """)
             defer { sqlite3_finalize(insFTS) }
 
+            var previousTitle: (document: String, section: String)?
             for chunk in chunks {
                 sqlite3_reset(insChunk)
                 database.bindText(insChunk, 1, chunk.chunkID)
@@ -71,7 +72,13 @@ struct RAGIndexRepository {
                 let rowid = sqlite3_last_insert_rowid(handle)
                 sqlite3_reset(insFTS)
                 sqlite3_bind_int64(insFTS, 1, rowid)
-                database.bindText(insFTS, 2, SearchTokenizer.indexText("\(chunk.documentTitle) \(chunk.sectionTitle)", maxCharacters: 2_000))
+                // sqlite3_reset retains bindings. Adjacent chunks normally share both titles.
+                if previousTitle?.document.utf8.elementsEqual(chunk.documentTitle.utf8) != true ||
+                    previousTitle?.section.utf8.elementsEqual(chunk.sectionTitle.utf8) != true {
+                    let titleTokens = SearchTokenizer.indexText("\(chunk.documentTitle) \(chunk.sectionTitle)", maxCharacters: 2_000)
+                    database.bindText(insFTS, 2, titleTokens)
+                    previousTitle = (chunk.documentTitle, chunk.sectionTitle)
+                }
                 database.bindText(insFTS, 3, SearchTokenizer.indexText(chunk.rawText, maxCharacters: 8_000))
                 try database.stepDone(handle, insFTS)
             }

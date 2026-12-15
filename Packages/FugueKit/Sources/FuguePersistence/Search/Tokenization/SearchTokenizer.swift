@@ -36,8 +36,8 @@ public enum SearchTokenizer {
 
     /// Converts raw text into space-separated tokens compatible with SQLite FTS5 `unicode61`.
     public static func indexText(_ raw: String, maxCharacters: Int = 120_000) -> String {
-        guard !raw.isEmpty else { return "" }
-        let bounded = raw.count > maxCharacters ? String(raw.prefix(maxCharacters)) : raw
+        guard !raw.isEmpty, maxCharacters > 0 else { return "" }
+        let bounded = raw.utf8.count > maxCharacters ? String(raw.prefix(maxCharacters)) : raw
         let lowered = bounded.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
 
         var output = ""
