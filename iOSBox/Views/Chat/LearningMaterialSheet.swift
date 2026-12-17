@@ -131,6 +131,7 @@ struct LearningMaterialSheet: View {
                 }
 
                 Section("学习目标") {
+                    CollectActions(text: cleaned)
                     if let createdGoal, !createdGoal.isDeleted {
                         Label("已保存「\(createdGoal.title)」，可从首页的“继续学习”打开。", systemImage: "checkmark.circle")
                             .accessibilityIdentifier("study.material.saved")

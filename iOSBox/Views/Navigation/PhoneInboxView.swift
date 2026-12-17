@@ -86,6 +86,9 @@ struct PhoneInboxView<Preview: View>: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.calendar) private var calendar
     @State private var layout = PhoneInboxLayoutMetrics.resolve(containerSize: .zero)
+    @AppStorage("home.showShortcuts") private var shortcuts = false
+    @AppStorage("home.hideLearning") private var hideLearning = false
+    @State private var homeOptions = false
     @State private var showsDrafts = false
     @State private var selectedDraftID: UUID?
     private let drafts = ChatDraftStore.shared
@@ -108,7 +111,8 @@ struct PhoneInboxView<Preview: View>: View {
             if conversations.isEmpty {
                 VStack(spacing: 0) {
                     searchButton.padding(.horizontal, DS.Spacing.xl)
-                    studyEntry.padding(.horizontal, DS.Spacing.xl).padding(.top, DS.Spacing.sm)
+                    if shortcuts { HomeShortcutRow().padding(.horizontal, DS.Spacing.xl) }
+                    if !hideLearning { studyEntry.padding(.horizontal, DS.Spacing.xl).padding(.top, DS.Spacing.sm) }
                     emptyState
                 }
                 .frame(maxWidth: 720)
@@ -142,7 +146,7 @@ struct PhoneInboxView<Preview: View>: View {
                         .accessibilityHidden(true)
 
                     ScrollView {
-                        recentSection(recent: recent, rowPadding: rowPadding)
+                        recentSection(resume, recent: recent, rowPadding: rowPadding)
                             .padding(.top, DS.Spacing.xs)
                             .padding(.bottom, DS.Spacing.xl)
                     }
@@ -156,7 +160,7 @@ struct PhoneInboxView<Preview: View>: View {
                     VStack(alignment: .leading, spacing: sectionSpacing) {
                         searchButton
                         entryCards(resume)
-                        recentSection(recent: recent, rowPadding: rowPadding)
+                        recentSection(resume, recent: recent, rowPadding: rowPadding)
                     }
                     .frame(maxWidth: 720, alignment: .leading)
                     .frame(maxWidth: .infinity)
@@ -200,6 +204,9 @@ struct PhoneInboxView<Preview: View>: View {
         .navigationTitle("对话")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { homeOptions = true } label: { Label("自定义首页", systemImage: "slider.horizontal.3") }
+            }
             if resume.needsDraftPicker {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -215,6 +222,7 @@ struct PhoneInboxView<Preview: View>: View {
                 }
             }
         }
+        .sheet(isPresented: $homeOptions) { HomeOptions() }
         .sheet(isPresented: $showsDrafts, onDismiss: {
             defer { selectedDraftID = nil }
             guard let id = selectedDraftID, drafts.draftDates[id] != nil,
@@ -228,10 +236,10 @@ struct PhoneInboxView<Preview: View>: View {
         }
     }
 
-    private func recentSection(recent: [Conversation], rowPadding: CGFloat) -> some View {
+    private func recentSection(_ resume: ConversationHomeResume, recent: [Conversation], rowPadding: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                if !recent.isEmpty {
+                if resume.standaloneRecent != nil || !recent.isEmpty {
                     Text("最近对话").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
                 }
                 Spacer()
@@ -246,8 +254,17 @@ struct PhoneInboxView<Preview: View>: View {
                 }
                 .accessibilityIdentifier("inbox.archive")
             }
-            ForEach(Array(recent)) { chat in
-                recentRow(chat, verticalPadding: rowPadding)
+            if let chat = resume.standaloneRecent {
+                recentRow(chat, verticalPadding: rowPadding, isLatest: true) {
+                    if resume.recentHasDraft { resumeDraft(chat) }
+                    else { openConversation(chat) }
+                }
+                .accessibilityIdentifier("inbox.resumeRecent")
+                Divider().accessibilityHidden(true)
+            }
+            ForEach(recent) { chat in
+                recentRow(chat, verticalPadding: rowPadding) { openConversation(chat) }
+                    .accessibilityIdentifier("inbox.recent.\(chat.id.uuidString)")
                 Divider().accessibilityHidden(true)
             }
         }
@@ -263,9 +280,12 @@ struct PhoneInboxView<Preview: View>: View {
                     showsDrafts = false
                 } label: {
                     VStack(alignment: .leading, spacing: DS.Spacing.xs) {
-                        Text(verbatim: chat.title).font(.headline).lineLimit(2)
-                        if let summary = drafts.previews[chat.id]?.summary {
-                            Text(verbatim: summary).font(.body).lineLimit(typeSize.isAccessibilitySize ? nil : 3)
+                        let summary = drafts.previews[chat.id]?.summary
+                        Text(verbatim: summary ?? chat.title).font(.headline)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
+                        if summary != nil, !Conversation.isDefaultTitle(chat.title), summary != chat.title {
+                            Text(verbatim: chat.title).font(.subheadline).foregroundStyle(DS.Surface.inkSecondary)
+                                .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                         }
                         if let date = drafts.draftDates[chat.id] {
                             Text(date, format: .dateTime.month().day().hour().minute())
@@ -326,7 +346,7 @@ struct PhoneInboxView<Preview: View>: View {
 
     private func entryCards(_ resume: ConversationHomeResume) -> some View {
         VStack(alignment: .leading, spacing: DS.Spacing.sm) {
-            if let draft = resume.standaloneDraft {
+            if let draft = resume.latestDraft {
                 ConversationHomeResumeButton(
                     conversation: draft, kind: .draft, summary: drafts.previews[draft.id]?.summary, theme: theme
                 ) { resumeDraft(draft) }
@@ -334,29 +354,14 @@ struct PhoneInboxView<Preview: View>: View {
             }
             // StudyHomeButton owns the learning sheet. Keep it mounted when completing
             // a lesson changes the home card's priority while the journal is visible.
-            let hasProgress = studyEntry.hasProgress
-            if !hasProgress { resumeCards(resume) }
-            studyEntry.homeEntryCard(emphasized: hasProgress)
-            if hasProgress { resumeCards(resume) }
+            if shortcuts { HomeShortcutRow() }
+            if !hideLearning { studyEntry.homeEntryCard(emphasized: resume.latestDraft == nil && studyEntry.hasProgress) }
         }
     }
 
-    @ViewBuilder
-    private func resumeCards(_ resume: ConversationHomeResume) -> some View {
-        if let recent = resume.recentConversation {
-            ConversationHomeResumeButton(
-                conversation: recent, kind: .recent(hasDraft: resume.recentHasDraft),
-                summary: drafts.previews[recent.id]?.summary, theme: theme
-            ) {
-                if resume.recentHasDraft { resumeDraft(recent) }
-                else { openConversation(recent) }
-            }
-            .accessibilityIdentifier("inbox.resumeRecent")
-        }
-    }
-
-    private func recentRow(_ chat: Conversation, verticalPadding: CGFloat) -> some View {
-        Button { openConversation(chat) } label: {
+    private func recentRow(_ chat: Conversation, verticalPadding: CGFloat, isLatest: Bool = false,
+                           action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
                 let layout = typeSize.isAccessibilitySize
                     ? AnyLayout(VStackLayout(alignment: .leading, spacing: DS.Spacing.xxs))
@@ -370,8 +375,14 @@ struct PhoneInboxView<Preview: View>: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    dateLabel(chat.updatedAt).font(.subheadline).foregroundStyle(DS.Surface.inkSecondary)
-                        .fixedSize(horizontal: true, vertical: false)
+                    if isLatest {
+                        Text("继续最近对话", tableName: "ConversationHome")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(theme.readableText)
+                    } else {
+                        dateLabel(chat.updatedAt).font(.subheadline).foregroundStyle(DS.Surface.inkSecondary)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
                 }
                 preview(chat)
             }
@@ -379,7 +390,6 @@ struct PhoneInboxView<Preview: View>: View {
             .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .accessibilityIdentifier("inbox.recent.\(chat.id.uuidString)")
     }
 
     private func dateLabel(_ date: Date) -> Text {

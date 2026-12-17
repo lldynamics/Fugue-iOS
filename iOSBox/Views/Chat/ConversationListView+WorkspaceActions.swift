@@ -296,10 +296,11 @@ extension ConversationListView {
     }
 
     private var hasActiveLocalSheet: Bool {
-        studySetupChat != nil || showQuickKeySetup || showBookmarksHub || batchExportItem != nil || selectedBookSearchHit != nil
+        showDailyReview || studySetupChat != nil || showQuickKeySetup || showBookmarksHub || batchExportItem != nil || selectedBookSearchHit != nil
     }
 
     private func dismissLocalSheets(keepingBookmarks: Bool = false) {
+        showDailyReview = false
         studySetupChat = nil
         showQuickKeySetup = false
         batchExportItem = nil
@@ -341,6 +342,11 @@ extension ConversationListView {
             launchQuickTool(.voiceNote)
         case .scanDocument:
             launchQuickTool(.scanDocument)
+        case .review:
+            dismissLocalSheets()
+            ModalPresentationGate.performWhenClear(extraCheck: { workspaceNavigation?.activeModal != nil || hasActiveLocalSheet }) {
+                showDailyReview = true
+            }
         case .bookmarks:
             if showBookmarksHub && workspaceNavigation?.activeModal == nil {
                 dismissLocalSheets(keepingBookmarks: true)

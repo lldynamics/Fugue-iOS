@@ -23,6 +23,9 @@ struct ConversationHomeResume {
 
     var standaloneDraft: Conversation? { latestDraft?.id == recentConversation?.id ? nil : latestDraft }
 
+    /// The phone features the draft first and keeps recent activity inside the list.
+    var standaloneRecent: Conversation? { recentConversation?.id == latestDraft?.id ? nil : recentConversation }
+
     var featuredIDs: Set<UUID> {
         Set([recentConversation?.id, latestDraft?.id].compactMap { $0 })
     }
@@ -91,6 +94,7 @@ struct ConversationHomeResumeButton: View {
     let summary: String?
     let theme: DS.AccentTheme
     let action: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         Button(action: action) {
@@ -100,8 +104,18 @@ struct ConversationHomeResumeButton: View {
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
                     if kind.isStandaloneDraft {
-                        Text("待续草稿").font(.headline)
-                        Text(verbatim: summary ?? conversation.title).font(.subheadline).lineLimit(2)
+                        Text("待续草稿")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(theme.readableText)
+                        Text(verbatim: summary ?? conversation.title)
+                            .font(.headline)
+                            .lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
+                        if summary != nil, !Conversation.isDefaultTitle(conversation.title), summary != conversation.title {
+                            Text(verbatim: conversation.title)
+                                .font(.subheadline)
+                                .foregroundStyle(DS.Surface.inkSecondary)
+                                .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                        }
                     } else {
                         Text("继续最近对话", tableName: "ConversationHome").font(.headline)
                         HStack(spacing: DS.Spacing.xs) {

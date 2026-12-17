@@ -37,6 +37,7 @@ final class ConversationHomeResumeTests: XCTestCase {
         XCTAssertEqual(result.orderedDrafts.map(\.id), [resume.id, previous.id])
         XCTAssertEqual(result.standaloneDraft?.id, resume.id)
         XCTAssertEqual(result.recentConversation?.id, sent.id)
+        XCTAssertEqual(result.standaloneRecent?.id, sent.id)
         XCTAssertEqual(result.featuredIDs, Set([sent.id, resume.id]))
     }
 
@@ -77,6 +78,8 @@ final class ConversationHomeResumeTests: XCTestCase {
         XCTAssertEqual(result.recentConversation?.id, chat.id)
         XCTAssertTrue(result.recentHasDraft)
         XCTAssertNil(result.standaloneDraft)
+        XCTAssertNil(result.standaloneRecent)
+        XCTAssertEqual(result.latestDraft?.id, chat.id)
         XCTAssertEqual(result.draftCount, 1)
         XCTAssertEqual(result.featuredIDs, Set([chat.id]))
     }

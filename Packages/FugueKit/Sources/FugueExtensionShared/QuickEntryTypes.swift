@@ -9,6 +9,7 @@ public enum QuickEntryAction: String, CaseIterable, Codable, Sendable, Identifia
     case newChat = "new-chat"
     case voiceNote = "voice-note"
     case scanDocument = "scan-document"
+    case review = "daily-review"
     case bookmarks = "bookmarks"
 
     public var id: String { rawValue }
@@ -18,6 +19,7 @@ public enum QuickEntryAction: String, CaseIterable, Codable, Sendable, Identifia
         case .newChat: return String(localized: "新建对话")
         case .voiceNote: return String(localized: "录音纪要")
         case .scanDocument: return String(localized: "扫描文档")
+        case .review: return String(localized: "今天复习")
         case .bookmarks: return String(localized: "收藏知识库")
         }
     }
@@ -27,6 +29,7 @@ public enum QuickEntryAction: String, CaseIterable, Codable, Sendable, Identifia
         case .newChat: return String(localized: "新对话")
         case .voiceNote: return String(localized: "录音")
         case .scanDocument: return String(localized: "扫文档")
+        case .review: return String(localized: "今天复习")
         case .bookmarks: return String(localized: "收藏")
         }
     }
@@ -36,6 +39,7 @@ public enum QuickEntryAction: String, CaseIterable, Codable, Sendable, Identifia
         case .newChat: return String(localized: "立即开始文字提问")
         case .voiceNote: return String(localized: "语音速记与会议纪要")
         case .scanDocument: return String(localized: "拍照扫描 + 本地 OCR")
+        case .review: return String(localized: "练习与复习")
         case .bookmarks: return String(localized: "查看已收藏问答片段")
         }
     }
@@ -45,6 +49,7 @@ public enum QuickEntryAction: String, CaseIterable, Codable, Sendable, Identifia
         case .newChat: return "square.and.pencil"
         case .voiceNote: return "waveform.and.mic"
         case .scanDocument: return "doc.viewfinder"
+        case .review: return "checklist"
         case .bookmarks: return "bookmark.fill"
         }
     }

@@ -99,7 +99,7 @@ struct StudyCheckpoint: Codable, Equatable, Identifiable {
     }
 
     mutating func record(_ result: StudyReview.Result, for question: String, key: String? = nil,
-                         at date: Date = .now, calendar: Calendar = .current) {
+                         at date: Date = .now, calendar: Calendar = .current, answer: String? = nil, explanation: String? = nil) {
         let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard activity == .active, !trimmed.isEmpty else { return }
         let targetKey = key?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -113,7 +113,7 @@ struct StudyCheckpoint: Codable, Equatable, Identifiable {
         } else if effectiveKey != trimmed, cards[index].stableKey == nil {
             cards[index].stableKey = effectiveKey
         }
-        cards[index].record(result, at: date, calendar: calendar)
+        cards[index].record(result, at: date, calendar: calendar, answer: answer, explanation: explanation)
         reviews = cards.sorted { $0.mergeKey < $1.mergeKey }
     }
 

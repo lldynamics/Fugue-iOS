@@ -7,6 +7,7 @@ enum QuickEntryActionChoice: String, AppEnum {
     case newChat = "new-chat"
     case voiceNote = "voice-note"
     case scanDocument = "scan-document"
+    case review = "daily-review"
     case bookmarks = "bookmarks"
 
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "快捷动作"
@@ -14,6 +15,7 @@ enum QuickEntryActionChoice: String, AppEnum {
         .newChat: DisplayRepresentation(title: "新建对话", image: .init(systemName: "square.and.pencil")),
         .voiceNote: DisplayRepresentation(title: "录音纪要", image: .init(systemName: "waveform.and.mic")),
         .scanDocument: DisplayRepresentation(title: "扫描文档", image: .init(systemName: "doc.viewfinder")),
+        .review: DisplayRepresentation(title: "今天复习", image: .init(systemName: "checklist")),
         .bookmarks: DisplayRepresentation(title: "收藏知识库", image: .init(systemName: "bookmark.fill"))
     ]
 
@@ -22,6 +24,7 @@ enum QuickEntryActionChoice: String, AppEnum {
         case .newChat: return .newChat
         case .voiceNote: return .voiceNote
         case .scanDocument: return .scanDocument
+        case .review: return .review
         case .bookmarks: return .bookmarks
         }
     }
@@ -132,6 +135,8 @@ private struct QuickLaunchWidgetEntryView: View {
         case .scanDocument:
             Button(intent: QuickScanDocumentIntent(), label: label)
                 .buttonStyle(.plain)
+        case .review:
+            Link(destination: action.deepLinkURL, label: label).buttonStyle(.plain)
         case .bookmarks:
             Button(intent: QuickBookmarksIntent(), label: label)
                 .buttonStyle(.plain)

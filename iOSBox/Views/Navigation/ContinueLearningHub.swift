@@ -39,6 +39,10 @@ struct ContinueLearningHub: View {
         NavigationStack(path: $path) {
             List {
                 goals
+                NavigationLink {
+                    DailyReview()
+                } label: { Label("今日复习与错题本", systemImage: "checklist") }
+                .accessibilityIdentifier("study.daily")
                 Section {
                     if preferences.showsEnglishCoach {
                         NavigationLink(value: Page.english(nil)) {

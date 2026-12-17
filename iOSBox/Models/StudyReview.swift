@@ -12,6 +12,8 @@ struct StudyReview: Codable, Equatable, Identifiable {
         let result: Result
         let recordedAt: TimeInterval
         let dueAt: TimeInterval
+        var answer: String?
+        var explanation: String?
     }
 
     let question: String
@@ -59,7 +61,7 @@ struct StudyReview: Codable, Equatable, Identifiable {
         attempts.count { $0.result == result }
     }
 
-    mutating func record(_ result: Result, at date: Date, calendar: Calendar) {
+    mutating func record(_ result: Result, at date: Date, calendar: Calendar, answer: String? = nil, explanation: String? = nil) {
         let intervals = CoachReviewCard.intervalDays
         let streak = attempts.reversed().prefix { $0.result == .independent }.count
         let days = result == .independent ? intervals[min(streak, intervals.count - 1)] : 1
@@ -70,7 +72,9 @@ struct StudyReview: Codable, Equatable, Identifiable {
         let time = candidate.isFinite ? candidate : date.timeIntervalSince1970
         let dueTime = due.timeIntervalSince1970
         guard time.isFinite, dueTime.isFinite else { return }
-        attempts.append(Attempt(result: result, recordedAt: time, dueAt: dueTime))
+        attempts.append(Attempt(result: result, recordedAt: time, dueAt: dueTime,
+                                answer: answer.map { String($0.prefix(2000)) },
+                                explanation: explanation.map { String($0.prefix(2000)) }))
     }
 
     var sanitized: Self? {

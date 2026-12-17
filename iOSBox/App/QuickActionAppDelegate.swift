@@ -5,15 +5,7 @@ import FugueExtensionShared
 @MainActor
 final class QuickActionAppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
-        application.shortcutItems = QuickEntryAction.allCases.map { action in
-            UIApplicationShortcutItem(
-                type: action.shortcutItemType,
-                localizedTitle: action.title,
-                localizedSubtitle: action.subtitle,
-                icon: UIApplicationShortcutIcon(systemImageName: action.systemImage),
-                userInfo: nil
-            )
-        }
+        HomeActions.install(in: application)
         if let item = launchOptions?[.shortcutItem] as? UIApplicationShortcutItem,
            let action = QuickEntryAction(shortcutType: item.type) {
             QuickEntryInbox.shared.enqueue(action)
@@ -23,6 +15,16 @@ final class QuickActionAppDelegate: NSObject, UIApplicationDelegate {
             BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: bundleID + ".persona-refresh")
         }
         return true
+    }
+
+    static func shortcut(_ action: QuickEntryAction) -> UIApplicationShortcutItem {
+        UIApplicationShortcutItem(
+            type: action.shortcutItemType,
+            localizedTitle: action.title,
+            localizedSubtitle: action.subtitle,
+            icon: UIApplicationShortcutIcon(systemImageName: action.systemImage),
+            userInfo: nil
+        )
     }
 
     func application(
