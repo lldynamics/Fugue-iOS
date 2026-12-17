@@ -22,6 +22,7 @@ struct MessageRowView: View {
         let text: String
         let version: ClaimCheckRecord.Version
     }
+    @State var workDocument: WorkDocument?
     @State var workshop: WorkshopLaunch?
     @State var practiceMaterial: LearningMaterial?
     @State var showsMeetingReminders = false

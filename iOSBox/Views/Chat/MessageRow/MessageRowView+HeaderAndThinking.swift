@@ -305,6 +305,7 @@ extension MessageRowView {
         }) {
             TextSelectionSheet(text: message.content, onQuote: actions.onQuote != nil ? { pendingSelectedQuote = $0 } : nil)
         }
+        .sheet(item: $workDocument) { WorkDocumentEditor(seed: $0, message: message) }
         .sheet(item: $workshop) { item in NavigationStack { ModelWorkshop(mode: .local, input: item.text) } }
         .sheet(isPresented: $showsMeetingReminders) { MeetingRemindersSheet(reply: message) }
         .sheet(item: $practiceMaterial) { LearningMaterialSheet(material: $0) }

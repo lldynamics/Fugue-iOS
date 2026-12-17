@@ -18,6 +18,43 @@ final class ProjectAndMaterialsFlowTests: XCTestCase {
         button.tap()
     }
 
+    func testDocumentSavedFromLibraryCanBeReopened() {
+        let app = openLibrary()
+        tap("library.documents", in: app)
+        tap("documents.new", in: app)
+        let title = app.textFields["documents.title"].firstMatch
+        let body = app.textViews["documents.body"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 8))
+        title.tap()
+        title.typeText("Report451")
+        let titleReady = NSPredicate(format: "value == %@", "Report451")
+        wait(for: [XCTNSPredicateExpectation(predicate: titleReady, object: title)], timeout: 5)
+        XCTAssertTrue(body.waitForExistence(timeout: 6))
+        waitForSettledKeyboard(in: app, nextTo: body)
+        // A floating iPad keyboard may cover the middle of the text editor.
+        let insertionPoint = body.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.08))
+        XCTAssertFalse(app.keyboards.firstMatch.frame.contains(insertionPoint.screenPoint))
+        insertionPoint.tap()
+        // Moving focus from the title to the editor can resize the sheet a second time.
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            waitForSettledKeyboard(in: app, nextTo: body)
+        }
+        body.typeText("Draft123")
+        let draftReady = NSPredicate(format: "value == %@", "Draft123")
+        wait(for: [XCTNSPredicateExpectation(predicate: draftReady, object: body)], timeout: 5)
+        XCTAssertEqual(body.value as? String, "Draft123")
+        let save = app.buttons["documents.save"].firstMatch
+        waitForSettledKeyboard(in: app, nextTo: save)
+        tap("documents.save", in: app)
+        XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: false, timeout: 5))
+        tap("documents.close", in: app)
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Report451")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 6), app.debugDescription)
+        row.tap()
+        XCTAssertTrue(body.waitForExistence(timeout: 6))
+        XCTAssertEqual(body.value as? String, "Draft123")
+    }
+
     func testLibraryOpensLearningWithoutStartingANewGoal() {
         let app = openLibrary()
         tap("library.learning", in: app)

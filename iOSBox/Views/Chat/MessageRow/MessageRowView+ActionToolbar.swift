@@ -198,6 +198,11 @@ extension MessageRowView {
                                                                 origin: origin)
                         }
                         .accessibilityIdentifier("reply.practiceMaterial")
+                        Button("成果文档") {
+                            workDocument = WorkDocument(title: message.conversation?.title ?? exportSpeaker,
+                                                        body: inlineSelection.text ?? message.content,
+                                                        projectID: message.conversation?.assistanceSettings.project?.id)
+                        }
                         Button("选择会议待办") { showsMeetingReminders = true }
                     }
                     Button("在本机处理选文") { workshop = .init(text: inlineSelection.text ?? message.content) }
