@@ -17,8 +17,18 @@ final class FriendMemoryFlowTests: XCTestCase {
         app.launch()
         if UIDevice.current.userInterfaceIdiom == .phone {
             XCTAssertTrue(app.buttons["inbox.resume"].waitForExistence(timeout: 8), app.debugDescription)
-            let friendsTab = app.buttons["workspace.tab.friends"]
+            // Native TabView can publish the localized buttons before their SwiftUI identifiers.
+            // Scope the name to the system tab bar so a content button cannot satisfy this step.
+            let nativeBar = app.tabBars.firstMatch
+            let friendsTab: XCUIElement
+            if nativeBar.exists {
+                friendsTab = nativeBar.buttons.matching(NSPredicate(format: "label == %@", "好友")).element
+            } else {
+                friendsTab = app.buttons["workspace.tab.friends"]
+            }
             XCTAssertTrue(friendsTab.waitForExistence(timeout: 5), app.debugDescription)
+            XCTAssertTrue(friendsTab.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
+            XCTAssertEqual(friendsTab.label, "好友")
             friendsTab.tap()
             if !app.navigationBars["好友"].waitForExistence(timeout: 3) {
                 friendsTab.tap()
@@ -180,8 +190,10 @@ final class FriendMemoryFlowTests: XCTestCase {
         entryInput.typeText("每周日清晨在东山步道观鸟")
 
         let confirmAdd = app.buttons["friendMemory.confirmAddEntry"]
+        waitForSettledKeyboard(in: app, nextTo: confirmAdd)
         XCTAssertTrue(confirmAdd.isEnabled)
         confirmAdd.tap()
+        XCTAssertTrue(entryInput.waitForNonExistence(timeout: 6), app.debugDescription)
 
         XCTAssertTrue(app.staticTexts["每周日清晨在东山步道观鸟"].waitForExistence(timeout: 5), app.debugDescription)
 
@@ -197,7 +209,10 @@ final class FriendMemoryFlowTests: XCTestCase {
         summaryField.tap()
         summaryField.typeText("常交流田野观察手记")
         XCTAssertTrue(clearSummary.wait(for: \.isEnabled, toEqual: true, timeout: 5))
-        app.navigationBars["编辑关系小结"].buttons["保存"].tap()
+        let save = app.navigationBars["编辑关系小结"].buttons["保存"]
+        waitForSettledKeyboard(in: app, nextTo: save)
+        save.tap()
+        XCTAssertTrue(summaryField.waitForNonExistence(timeout: 6), app.debugDescription)
 
         XCTAssertTrue(app.staticTexts["常交流田野观察手记"].waitForExistence(timeout: 5), app.debugDescription)
 

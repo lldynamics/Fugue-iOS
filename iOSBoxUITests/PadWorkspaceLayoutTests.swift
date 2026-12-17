@@ -43,6 +43,8 @@ final class PadWorkspaceLayoutTests: XCTestCase {
             "commandPalette.conversation.", title, "草稿"
         )).firstMatch
         XCTAssertTrue(paletteRow.waitForExistence(timeout: 5))
+        // On iPad the keyboard can move the entire sheet after the first result appears.
+        waitForSettledKeyboard(in: app, nextTo: paletteRow)
         paletteRow.tap()
         XCTAssertTrue(query.waitForNonExistence(timeout: 5))
         app.typeText(" A")
@@ -120,6 +122,49 @@ final class PadWorkspaceLayoutTests: XCTestCase {
         divider.doubleTap()
         XCTAssertEqual(timeline.frame.width, original, accuracy: 2)
         print("Reading split book=\(bookWidth), chat=\(original), dragged=\(adjusted), reset=\(timeline.frame.width)")
+    }
+
+    func testFocusReadingKeepsChapterAndRestoresSidebar() {
+        launch(["-ui-test-source-layout"])
+        openChat("山路手记")
+        let focus = app.buttons["reading.focus"]
+        let tools = app.buttons["reading.focus.tools"]
+        let location = app.staticTexts["reading.location"]
+        let history = app.collectionViews["chat.history.list"]
+        XCTAssertTrue(focus.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(location.waitForExistence(timeout: 5))
+        let chapter = location.label
+        let hadSidebar = history.isHittable
+        focus.tap()
+        XCTAssertTrue(tools.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(history.wait(for: \.isHittable, toEqual: false, timeout: 5))
+        XCTAssertEqual(location.label, chapter)
+        XCTAssertTrue(input.isHittable)
+        let snapshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        snapshot.name = "Focused reading"
+        snapshot.lifetime = .keepAlways
+        add(snapshot)
+        focus.tap()
+        XCTAssertTrue(app.buttons["reading.typography"].wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(history.wait(for: \.isHittable, toEqual: hadSidebar, timeout: 5))
+        XCTAssertEqual(location.label, chapter)
+    }
+
+    func testWideLibraryPreviewQuotesWithoutOpeningSavedList() {
+        launch(["-ui-test-source-layout", "-ui-test-saved-library"])
+        app.openWorkspaceLibrary()
+        let directory = app.buttons["library.saved.open"]
+        let preview = app.buttons["library.preview.quote"].firstMatch
+        XCTAssertTrue(directory.waitForExistence(timeout: 6))
+        XCTAssertTrue(preview.wait(for: \.isHittable, toEqual: true, timeout: 6), app.debugDescription)
+        XCTAssertGreaterThan(preview.frame.minX, directory.frame.maxX)
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "Wide library preview"
+        shot.lifetime = .keepAlways
+        add(shot)
+        preview.tap()
+        XCTAssertTrue(app.staticTexts["chatComposer.quote"].waitForExistence(timeout: 7), app.debugDescription)
+        XCTAssertTrue(input.isHittable)
     }
 
     func testReadingLayoutDescribesVisiblePanesAfterRotation() {
@@ -269,11 +314,24 @@ final class PadWorkspaceLayoutTests: XCTestCase {
         // Settings tab: inline system prompt + custom temperature toggle
         settingsTab.tap()
         XCTAssertTrue(panel.staticTexts["系统提示词 (System Prompt)"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 6))
         let tempSwitch = panel.switches["自定义温度 (Temperature)"].firstMatch
         XCTAssertTrue(tempSwitch.waitForExistence(timeout: 5), app.debugDescription)
         let initialValue = tempSwitch.value as? String
-        tempSwitch.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        XCTAssertTrue(initialValue == "0" || initialValue == "1")
+        let control = tempSwitch.switches.firstMatch
+        let toggle = control.exists ? control : tempSwitch
+        XCTAssertTrue(toggle.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        // Target the thumb in the visible switch, without scrolling the inspector list.
+        let frame = toggle.frame
+        let isOn = initialValue == "1"
+        let x = isOn ? frame.maxX - frame.height / 2 : frame.minX + frame.height / 2
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: x - app.frame.minX, dy: frame.midY - app.frame.minY)).tap()
+        let changed = NSPredicate(format: "value == %@", isOn ? "0" : "1")
+        wait(for: [XCTNSPredicateExpectation(predicate: changed, object: tempSwitch)], timeout: 5)
         XCTAssertNotEqual(tempSwitch.value as? String, initialValue)
+        XCTAssertTrue(panel.staticTexts["Temperature"].wait(for: \.exists, toEqual: !isOn, timeout: 5))
 
         // Close docked inspector
         panel.buttons["关闭"].tap()
@@ -445,6 +503,7 @@ final class PadWorkspaceLayoutTests: XCTestCase {
         query.typeText("WebDAV")
         let webDAVJump = app.buttons["WebDAV 加密云同步"]
         XCTAssertTrue(webDAVJump.waitForExistence(timeout: 5), app.debugDescription)
+        waitForSettledKeyboard(in: app, nextTo: webDAVJump)
         webDAVJump.tap()
         XCTAssertTrue(query.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.navigationBars["WebDAV 加密云同步"].waitForExistence(timeout: 6), app.debugDescription)

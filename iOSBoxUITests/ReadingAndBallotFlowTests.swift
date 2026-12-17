@@ -165,7 +165,12 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         let loaded = NSPredicate(format: "exists == true AND hittable == true AND value == %@", expected)
         wait(for: [XCTNSPredicateExpectation(predicate: loaded, object: input)], timeout: 10)
         input.tap()
-        input.typeText("x" + XCUIKeyboardKey.delete.rawValue)
+        // Wait for each edit to reach the accessibility tree before checking the restored draft.
+        input.typeText("x")
+        let edited = NSPredicate(format: "value CONTAINS %@", "x")
+        wait(for: [XCTNSPredicateExpectation(predicate: edited, object: input)], timeout: 5)
+        input.typeText(XCUIKeyboardKey.delete.rawValue)
+        wait(for: [XCTNSPredicateExpectation(predicate: loaded, object: input)], timeout: 5)
         XCTAssertEqual(input.value as? String, expected)
         tapAfterKeyboardLayout(control, beside: input, in: app, writingDraft: true)
         return input
@@ -241,6 +246,28 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["录音与音频转会议纪要"].waitForExistence(timeout: 8))
     }
 
+    private func pressReadingParagraph(_ paragraph: XCUIElement, in app: XCUIApplication) {
+        // The reader can finish restoring its scroll position after the paragraph first appears.
+        var previous: CGRect?
+        let settled = NSPredicate { _, _ in
+            guard paragraph.isHittable else {
+                previous = nil
+                return false
+            }
+            let frame = paragraph.frame
+            defer { previous = frame }
+            return !frame.isEmpty && frame == previous
+        }
+        wait(for: [XCTNSPredicateExpectation(predicate: settled, object: nil)], timeout: 8)
+        let frame = paragraph.frame
+        let window = app.frame
+        let point = CGPoint(x: frame.minX + frame.width * 0.13, y: frame.midY)
+        XCTAssertTrue(window.contains(point))
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: point.x - window.minX, dy: point.y - window.minY))
+            .press(forDuration: 1.0)
+    }
+
     func testSaveParagraphNoteAndReturnToItsOriginalPassage() throws {
         let app = launch()
         app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "山路手记")).firstMatch.tap()
@@ -253,7 +280,7 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         let paragraph = app.staticTexts["reading.paragraph.0"]
         XCTAssertTrue(paragraph.waitForExistence(timeout: 8))
         XCTAssertEqual(paragraph.label, "山路从村口开始。")
-        paragraph.coordinate(withNormalizedOffset: CGVector(dx: 0.13, dy: 0.50)).press(forDuration: 1.0)
+        pressReadingParagraph(paragraph, in: app)
         let savePassage = app.buttons["摘录与批注"]
         XCTAssertTrue(savePassage.waitForExistence(timeout: 5), app.debugDescription)
         savePassage.tap()
@@ -261,7 +288,12 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         XCTAssertTrue(note.waitForExistence(timeout: 6))
         note.tap()
         note.typeText("A walking route")
-        app.navigationBars.buttons["保存"].tap()
+        let editor = app.navigationBars["摘录与批注"]
+        let save = editor.buttons["保存"]
+        waitForSettledKeyboard(in: app, nextTo: save)
+        XCTAssertTrue(save.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        save.tap()
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 6), app.debugDescription)
         XCTAssertTrue(notes.waitForExistence(timeout: 6))
         notes.tap()
         let entry = app.staticTexts["A walking route"]
@@ -273,7 +305,7 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         XCTAssertTrue(highlight.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(highlight.label.contains("山路从村口开始。"))
 
-        highlight.coordinate(withNormalizedOffset: CGVector(dx: 0.13, dy: 0.50)).press(forDuration: 1.0)
+        pressReadingParagraph(highlight, in: app)
         app.buttons["选择文本"].tap()
         let selectedText = app.textViews["reading.selectText"]
         XCTAssertTrue(selectedText.waitForExistence(timeout: 6), app.debugDescription)
@@ -287,8 +319,11 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         XCTAssertFalse(selectedExcerpt.label.isEmpty)
         XCTAssertLessThan(selectedExcerpt.label.count, "山路从村口开始。".count)
         XCTAssertTrue("山路从村口开始。".contains(selectedExcerpt.label))
-        app.navigationBars.buttons["保存"].tap()
+        XCTAssertTrue(save.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        save.tap()
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 6), app.debugDescription)
         notes.tap()
+        XCTAssertTrue(app.buttons["回到原文"].firstMatch.waitForExistence(timeout: 6))
         XCTAssertEqual(app.buttons.matching(identifier: "回到原文").count, 2)
         capture("Reading notebook with a paragraph and a selected passage")
     }
@@ -956,6 +991,35 @@ final class ReadingAndBallotFlowTests: XCTestCase {
 
     func testStreamingReplyFollowsUntilReadingHistoryAndResumesAtLatest() throws {
         try verifyChangingTimeline(transcript: false)
+    }
+
+    func testLiveCallMuteTypingImmersiveAndReview() {
+        let app = openLongTimeline(extra: ["-ui-test-transcript-output", "-ui-test-live-controls"])
+        let start = app.buttons["fixture.simulateCall"]
+        expectVisible(start)
+        start.tap()
+        let takeTurn = app.buttons["practice.takeTurn"]
+        expectVisible(takeTurn)
+        XCTAssertTrue(takeTurn.isEnabled)
+        app.buttons["静音"].firstMatch.tap()
+        XCTAssertTrue(takeTurn.wait(for: \.isEnabled, toEqual: false, timeout: 3))
+        let options = app.buttons["chatLive.options"]
+        expectVisible(options)
+        options.tap()
+        app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "沉浸通话")).firstMatch.tap()
+        XCTAssertTrue(app.scrollViews["liveVoice.focus"].waitForExistence(timeout: 5))
+        capture("Immersive voice call")
+        let typeButton = app.buttons["liveVoice.type"]
+        typeButton.tap()
+        let send = app.buttons["发送文字"]
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        let draft = app.descendants(matching: .any)["liveVoice.draft"].firstMatch
+        tapAfterKeyboardLayout(typeButton, beside: draft, in: app)
+        XCTAssertTrue(send.waitForNonExistence(timeout: 5))
+        options.tap()
+        app.buttons["挂断并总结"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["通话总结"].waitForExistence(timeout: 8))
+        capture("On-device call review")
     }
 
     func testLiveTranscriptFollowsUntilReadingHistoryAndResumesAtLatest() throws {

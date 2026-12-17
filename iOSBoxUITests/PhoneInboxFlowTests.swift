@@ -2,6 +2,15 @@ import XCTest
 
 @MainActor
 final class PhoneInboxFlowTests: XCTestCase {
+    private func wideTab(_ label: String, id: String, in app: XCUIApplication) -> XCUIElement {
+        // On a native tab bar, the label remains available even when SwiftUI omits the ID.
+        let bar = app.tabBars.firstMatch
+        if bar.exists {
+            return bar.buttons.matching(NSPredicate(format: "label == %@", label)).element
+        }
+        return app.buttons[id]
+    }
+
     private func launch(_ arguments: [String] = []) throws -> XCUIApplication {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
         continueAfterFailure = false
@@ -10,8 +19,9 @@ final class PhoneInboxFlowTests: XCTestCase {
         app.launch()
         let window = app.windows.firstMatch
         let isWide = window.horizontalSizeClass == .regular && window.verticalSizeClass == .regular && window.frame.width >= 640
-        let entry = isWide ? app.buttons["workspace.tab.friends"] : app.buttons["inbox.resume"]
+        let entry = isWide ? wideTab("好友", id: "workspace.tab.friends", in: app) : app.buttons["inbox.resume"]
         XCTAssertTrue(entry.waitForExistence(timeout: 8), app.debugDescription)
+        if isWide { XCTAssertEqual(entry.label, "好友") }
         return app
     }
 
@@ -128,8 +138,8 @@ final class PhoneInboxFlowTests: XCTestCase {
         let history = app.collectionViews["chat.history.list"]
         let friends = app.collectionViews["friends.chatList"]
         let input = app.descendants(matching: .any).matching(identifier: "chatComposer.input").firstMatch
-        let conversationTab = app.buttons["workspace.tab.conversation"]
-        let friendsTab = app.buttons["workspace.tab.friends"]
+        let conversationTab = wideTab("对话", id: "workspace.tab.conversation", in: app)
+        let friendsTab = wideTab("好友", id: "workspace.tab.friends", in: app)
 
         func checkColumns(_ list: XCUIElement) {
             XCTAssertTrue(list.waitForExistence(timeout: 5), app.debugDescription)
@@ -184,6 +194,33 @@ final class PhoneInboxFlowTests: XCTestCase {
         XCTAssertEqual(input.value as? String, afterFold)
     }
 
+    func testWelcomeExamplesExpandAndFillAnUnsentQuestion() throws {
+        let app = try launch(["-iosbox.pref.simpleDailyMode", "NO"])
+        try XCTSkipUnless(app.windows.firstMatch.horizontalSizeClass == .compact)
+        app.buttons["inbox.newQuestion"].tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        let more = app.buttons["chat.welcome.more"]
+        let explain = app.buttons["用通俗的话解释这段文字"]
+        let polish = app.buttons["帮我润色这段文字，保留原意"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        XCTAssertTrue(explain.isHittable)
+        XCTAssertFalse(polish.exists)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "Compact welcome examples"
+        shot.lifetime = .keepAlways
+        add(shot)
+        more.tap()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(polish.waitForExistence(timeout: 5))
+        let example = polish.label
+        polish.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        let input = app.descendants(matching: .any).matching(identifier: "chatComposer.input").firstMatch
+        XCTAssertEqual(input.value as? String, example)
+        XCTAssertFalse(app.staticTexts[example].exists)
+    }
+
     func testResumeAndNewQuestionKeepIndependentDrafts() throws {
         let app = try launch()
         let resume = app.buttons["inbox.resume"]
@@ -214,6 +251,7 @@ final class PhoneInboxFlowTests: XCTestCase {
 
         resume.tap()
         XCTAssertTrue(input.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.navigationBars["继续草稿"].waitForExistence(timeout: 5))
         XCTAssertEqual(input.value as? String, original)
         goBack(in: app)
         newQuestion.tap()
@@ -385,9 +423,16 @@ final class PhoneInboxFlowTests: XCTestCase {
         let friendsTab = app.buttons["workspace.tab.friends"]
         let libraryTab = app.buttons["workspace.tab.library"]
 
-        XCTAssertTrue(conversationTab.isHittable)
-        XCTAssertTrue(friendsTab.isHittable)
-        XCTAssertTrue(libraryTab.isHittable)
+        // The inbox can be ready one accessibility snapshot before the native tab bar.
+        // Wait for all three controls together before checking their order and routing.
+        let tabs = [conversationTab, friendsTab, libraryTab]
+        let ready = NSPredicate { _, _ in
+            tabs.allSatisfy { $0.exists && $0.isHittable && !$0.frame.isEmpty }
+        }
+        wait(for: [XCTNSPredicateExpectation(predicate: ready, object: nil)], timeout: 8)
+        XCTAssertTrue(conversationTab.isHittable, app.debugDescription)
+        XCTAssertTrue(friendsTab.isHittable, app.debugDescription)
+        XCTAssertTrue(libraryTab.isHittable, app.debugDescription)
         XCTAssertEqual(friendsTab.label, "好友")
         if abs(conversationTab.frame.midY - libraryTab.frame.midY) > abs(conversationTab.frame.midX - libraryTab.frame.midX) {
             XCTAssertLessThan(conversationTab.frame.midY, friendsTab.frame.midY)

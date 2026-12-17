@@ -308,27 +308,4 @@ final class ModelPickerFlowTests: XCTestCase {
         key.typeText("\n")
     }
 
-    private func waitForSettledKeyboard(in app: XCUIApplication, nextTo element: XCUIElement) {
-        let keyboard = app.keyboards.firstMatch
-        if UIDevice.current.userInterfaceIdiom == .pad && !keyboard.waitForExistence(timeout: 2) {
-            // A previous sheet may have left only the hardware-keyboard accessory bar.
-            let accessory = app.buttons["键盘"].firstMatch
-            if accessory.isHittable {
-                accessory.tap()
-                let show = app.buttons.matching(NSPredicate(
-                    format: "label IN %@", ["显示键盘", "显示屏幕键盘", "Show Keyboard", "Show Onscreen Keyboard"]
-                )).firstMatch
-                if show.waitForExistence(timeout: 2) { show.tap() }
-            }
-        }
-        XCTAssertTrue(keyboard.waitForExistence(timeout: 5), app.debugDescription)
-        var previous: [CGRect]?
-        let settled = NSPredicate { _, _ in
-            guard keyboard.exists, element.isHittable else { return false }
-            let frames = [keyboard.frame, element.frame]
-            defer { previous = frames }
-            return previous == frames
-        }
-        wait(for: [XCTNSPredicateExpectation(predicate: settled, object: nil)], timeout: 8)
-    }
 }

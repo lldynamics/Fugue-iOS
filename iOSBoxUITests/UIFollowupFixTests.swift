@@ -65,6 +65,7 @@ final class UIFollowupFixTests: XCTestCase {
         let legacy = app.buttons["刷新 币种缺失测试 的模型列表"]
         XCTAssertTrue(local.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(legacy.exists, app.debugDescription)
+        XCTAssertEqual(app.staticTexts.matching(identifier: "modelPicker.missingPrices").count, 1)
         let info = app.buttons["modelPicker.info.sample-a"].firstMatch
         let star = app.buttons["modelPicker.favorite.sample-a"].firstMatch
         for control in [local, legacy, info, star] {
