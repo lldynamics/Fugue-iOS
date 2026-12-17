@@ -2,6 +2,7 @@ import SwiftData
 import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
+import FuguePersistence
 
 extension ComposerBarView {
     // MARK: - Main Single Input Row
@@ -415,11 +416,6 @@ extension ComposerBarView {
 
     private func quoteBanner(_ quoted: String, inline: Bool) -> some View {
         HStack(spacing: 0) {
-            Capsule()
-                .fill(theme.tintColor.opacity(0.7))
-                .frame(width: 2.5, height: 30)
-                .padding(.trailing, DS.Spacing.sm)
-                .accessibilityHidden(true)
             if let items = draft.quotedMaterials {
                 Button { presentComposerTool(.materials) } label: {
                     Label("组合引用（\(items.count)）", systemImage: "rectangle.stack")
@@ -427,7 +423,10 @@ extension ComposerBarView {
                 }
                 .accessibilityIdentifier("chatComposer.quotes")
             } else {
-                ComposerQuotePreview(quoted: quoted, origin: draft.quoteOrigin, inline: inline)
+                ComposerQuotePreview(
+                    quoted: quoted, origin: draft.quoteOrigin,
+                    match: draft.quotePreviewRange, collapsed: draft.hasText
+                )
             }
             if let origin = draft.quoteOrigin, let open = onOpenQuoteOrigin {
                 Button { open(origin) } label: {
@@ -453,9 +452,17 @@ extension ComposerBarView {
             .accessibilityLabel("移除引用")
         }
         .padding(.leading, DS.Spacing.md)
+        .padding(.vertical, DS.Spacing.xxs)
+        .overlay(alignment: .leading) {
+            Capsule()
+                .fill(theme.tintColor.opacity(0.7))
+                .frame(width: 3)
+                .padding(.vertical, DS.Spacing.xs)
+                .accessibilityHidden(true)
+        }
+        .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+        .padding(.horizontal, inline ? DS.Spacing.xs : DS.Spacing.md)
         .padding(.top, inline ? DS.Spacing.xxs : 0)
-        .background(inline ? Color.clear : DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
-        .padding(.horizontal, inline ? 0 : DS.Spacing.md)
     }
 
     var draftRecoveryBanner: some View {
@@ -605,12 +612,34 @@ struct ComposerQuoteSummary {
     }
 
     var spokenText: String { source.map { excerpt + "\n" + $0 } ?? excerpt }
+
+    /// Start near the search hit, even if preceding paragraphs contain hard line breaks.
+    /// A stale range must never produce text from outside the draft or split a grapheme.
+    func preview(match: NSRange?, compact: Bool) -> AttributedString {
+        func singleLine(_ text: Substring) -> String {
+            String(text.map { $0.isNewline ? " " : $0 })
+        }
+        guard source != nil, let match, match.location >= 0, match.length > 0,
+              match.location <= excerpt.utf16.count, match.length <= excerpt.utf16.count - match.location,
+              let range = Range(match, in: excerpt),
+              let lower = range.lowerBound.samePosition(in: excerpt),
+              let upper = range.upperBound.samePosition(in: excerpt)
+        else { return AttributedString(singleLine(excerpt[...])) }
+        let prefix = excerpt[..<lower].suffix(compact ? 2 : 6)
+        let lead = (prefix.startIndex == excerpt.startIndex ? "" : "…") + singleLine(prefix)
+        let keyword = singleLine(excerpt[lower..<upper])
+        return SearchExcerpt(
+            before: lead, match: keyword, after: singleLine(excerpt[upper...]),
+            highlightTerms: [keyword]
+        ).highlighted
+    }
 }
 
 private struct ComposerQuotePreview: View {
     let quoted: String
     let origin: QuoteOrigin?
-    let inline: Bool
+    let match: NSRange?
+    let collapsed: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var showingQuote = false
 
@@ -618,17 +647,18 @@ private struct ComposerQuotePreview: View {
         let summary = ComposerQuoteSummary(quoted: quoted, origin: origin)
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: summary.excerpt)
+                Text(summary.preview(match: match, compact: collapsed || typeSize.isAccessibilitySize))
                     .font(.footnote)
                     .foregroundStyle(.primary)
-                    .lineLimit(inline && !typeSize.isAccessibilitySize ? 1 : 2)
+                    .lineLimit(collapsed && !typeSize.isAccessibilitySize ? 1 : 2)
                     .accessibilityLabel(Text(verbatim: summary.spokenText))
                     .accessibilityIdentifier("chatComposer.quote")
-                if let source = summary.source, !typeSize.isAccessibilitySize {
+                if let source = summary.source {
                     Text(verbatim: source)
                         .font(.caption)
                         .foregroundStyle(DS.Surface.inkSecondary)
                         .lineLimit(1)
+                        .truncationMode(.middle)
                         .accessibilityHidden(true)
                 }
             }

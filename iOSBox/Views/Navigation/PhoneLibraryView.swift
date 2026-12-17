@@ -9,28 +9,37 @@ struct PhoneLibraryView: View {
     let onOpenConversation: (Conversation) -> Void
     let onOpenSavedMessage: (ConversationMessageRoute) -> Void
     let onOpenBookmarks: () -> Void
-    let onOpenSearch: () -> Void
+    let prepareBookQuote: (BookSearchHit, ReadingCitation, Conversation?) throws -> Conversation
     let onOpenSettings: () -> Void
     let onOpenUsage: () -> Void
     var usesDedicatedPadBookshelf = false
-    var showsSearchShortcut = true
 
+    @Environment(WorkspaceNavigation.self) private var navigation: WorkspaceNavigation?
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Query(sort: \ReadingAnnotation.updatedAt, order: .reverse) private var readingAnnotations: [ReadingAnnotation]
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
-    @Query(filter: #Predicate<ChatMessage> { $0.isBookmarked && !$0.isContextDivider && $0.conversation != nil }) private var bookmarkedMessages: [ChatMessage]
+    @Query(filter: #Predicate<ChatMessage> { $0.isBookmarked && !$0.isContextDivider && $0.conversation != nil },
+           sort: \ChatMessage.createdAt, order: .reverse) private var bookmarkedMessages: [ChatMessage]
 
     @State private var shelf = BookshelfPresentation()
     @State private var preferences = AppPreferences.shared
     @State private var ocrQueue = BackgroundPDFOCRQueue.shared
-    @State private var showsSaved = false
+    @State private var librarySheet: LibrarySheet?
+    @State private var wide = false
+    @State private var selectedHighlight: ReadingAnnotation?
+
+    private enum LibrarySheet: String, Identifiable {
+        case search, saved
+        var id: Self { self }
+    }
     @State private var showsProjects = false
+    @State private var finding = false
     @State private var showsLearning = false
     @State private var savedDestination: SavedDestination?
     private enum SavedDestination {
         case message(ConversationMessageRoute)
-        case draft(Conversation)
+        case conversation(Conversation)
     }
 
     private var theme: DS.AccentTheme { preferences.accentTheme }
@@ -71,73 +80,113 @@ struct PhoneLibraryView: View {
         .font(.subheadline.weight(.semibold))
     }
 
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: DS.Spacing.lg) {
-                VStack(alignment: .leading, spacing: DS.Spacing.xs) {
-                    if showsSearchShortcut {
-                        PhoneLibrarySearchButton(onOpenSearch: onOpenSearch)
-                    }
-                    shelfActions
+    private var directory: some View {
+        VStack(alignment: .leading, spacing: DS.Spacing.lg) {
+            VStack(alignment: .leading, spacing: DS.Spacing.xs) {
+                PhoneLibrarySearchButton { librarySheet = .search }
+                shelfActions
+            }
+
+            if !usesDedicatedPadBookshelf {
+                LibraryResumeReading(books: books, theme: theme) { book in
+                    shelf.start(book, newDiscussion: false, providers: providers, in: modelContext, navigation: navigation)
                 }
+            }
 
-                BookshelfOCRJobsSection(queue: ocrQueue, theme: theme)
+            BookshelfOCRJobsSection(queue: ocrQueue, theme: theme)
 
-                let shortcuts = dynamicTypeSize.isAccessibilitySize
-                    ? AnyLayout(VStackLayout(spacing: DS.Spacing.xs))
-                    : AnyLayout(HStackLayout(spacing: DS.Spacing.sm))
-                shortcuts {
-                    Button { showsProjects = true } label: {
-                        Label("我的项目", systemImage: "folder")
-                            .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
-                            .dsCard(fill: DS.Surface.card)
-                    }
-                    .accessibilityIdentifier("library.projects")
-                    Button { showsLearning = true } label: {
-                        Label {
-                            Text("继续学习", tableName: "ContinueLearning")
-                        } icon: { Image(systemName: "graduationcap") }
+            let shortcuts = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing: DS.Spacing.xs))
+                : AnyLayout(HStackLayout(spacing: DS.Spacing.sm))
+            shortcuts {
+                Button { showsProjects = true } label: {
+                    Label("我的项目", systemImage: "folder")
                         .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
                         .dsCard(fill: DS.Surface.card)
-                    }
-                    .accessibilityIdentifier("library.learning")
                 }
-                .buttonStyle(.plain)
-
-                PhoneLibrarySavedSection(
-                    readingAnnotationsCount: readingAnnotations.count,
-                    bookmarksCount: bookmarkedMessages.count,
-                    theme: theme,
-                    onOpenSaved: { showsSaved = true },
-                    onOpenNotes: { shelf.showingReadingNotes = true },
-                    onOpenBookmarks: onOpenBookmarks
-                )
-
-                if let highlight = dailyAnnotation {
-                    PhoneLibraryDailyHighlightCard(highlight: highlight, theme: theme) {
-                        shelf.showingReadingNotes = true
-                    }
-                }
-
-                NavigationLink { PersonalMemoryView() } label: {
-                    VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
-                        Label("个人记忆", systemImage: "brain.head.profile").font(.subheadline.weight(.semibold))
-                        Text("记忆独立管理，不会混入资料搜索或引用。", tableName: "SavedLibrary")
-                            .font(.footnote).foregroundStyle(DS.Surface.inkSecondary)
-                    }
+                .accessibilityIdentifier("library.projects")
+                Button { showsLearning = true } label: {
+                    Label {
+                        Text("继续学习", tableName: "ContinueLearning")
+                    } icon: { Image(systemName: "graduationcap") }
                     .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
                     .dsCard(fill: DS.Surface.card)
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("library.tile.memory")
+                .accessibilityIdentifier("library.learning")
             }
-            .frame(maxWidth: 720, alignment: .leading)
+            .buttonStyle(.plain)
+
+            HStack(spacing: DS.Spacing.lg) {
+                Button { finding = true } label: {
+                    Label("跨资料搜索", systemImage: "text.magnifyingglass")
+                }.accessibilityIdentifier("library.find")
+                NavigationLink { WorkDocumentShelf() } label: {
+                    Label("成果文档", systemImage: "doc.text")
+                }.accessibilityIdentifier("library.documents")
+            }
+            .font(.subheadline.weight(.semibold))
+            .frame(minHeight: DS.TouchTarget.minimum)
+            PhoneLibrarySavedSection(
+                readingAnnotationsCount: readingAnnotations.count,
+                bookmarksCount: bookmarkedMessages.count,
+                theme: theme,
+                onOpenSaved: { librarySheet = .saved },
+                onOpenNotes: { shelf.showingReadingNotes = true },
+                onOpenBookmarks: onOpenBookmarks
+            )
+
+            if let highlight = dailyAnnotation {
+                PhoneLibraryDailyHighlightCard(highlight: highlight, theme: theme) {
+                    selectedHighlight = highlight
+                }
+            }
+
+            NavigationLink { PersonalMemoryView() } label: {
+                VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
+                    Label("个人记忆", systemImage: "brain.head.profile").font(.subheadline.weight(.semibold))
+                    Text("记忆独立管理，不会混入资料搜索或引用。", tableName: "SavedLibrary")
+                        .font(.footnote).foregroundStyle(DS.Surface.inkSecondary)
+                }
+                .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
+                .dsCard(fill: DS.Surface.card)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("library.tile.memory")
+        }
+    }
+
+    private var previews: [SavedLibraryItem] {
+        guard wide, !dynamicTypeSize.isAccessibilitySize else { return [] }
+        let messages = bookmarkedMessages.compactMap(SavedLibraryItem.init(message:))
+        let notes = readingAnnotations.prefix(3).map { SavedLibraryItem(note: $0.snapshot) }
+        return SavedLibrarySnapshot(Array(messages) + notes).items.prefix(3).map { $0 }
+    }
+
+    var body: some View {
+        let recent = previews
+        ScrollView {
+            HStack(alignment: .top, spacing: DS.Spacing.xxl) {
+                directory.frame(maxWidth: .infinity, alignment: .leading)
+                if !recent.isEmpty {
+                    SavedLibraryContents(
+                        snapshot: SavedLibrarySnapshot(recent), bookIDs: Set(books.map(\.id)),
+                        onOpenMessage: onOpenSavedMessage,
+                        onQuote: { items in
+                            onOpenConversation(try SavedLibraryDraft.create(for: items, in: modelContext))
+                        },
+                        isPreview: true
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .frame(maxWidth: recent.isEmpty ? 720 : 1160, alignment: .leading)
             .frame(maxWidth: .infinity)
             .padding(.horizontal, DS.Spacing.lg)
             .padding(.top, DS.Spacing.xs)
             .padding(.bottom, DS.Spacing.xxl)
         }
         .background(DS.Surface.canvas.ignoresSafeArea())
+        .onGeometryChange(for: Bool.self) { $0.size.width >= 900 } action: { wide = $0 }
         .navigationTitle("资料库")
         .toolbar {
             if preferences.showsUsageTab && !usesDedicatedPadBookshelf {
@@ -191,6 +240,19 @@ struct PhoneLibraryView: View {
                 .accessibilityIdentifier("workspace.settings")
             }
         }
+        .sheet(isPresented: $finding, onDismiss: openSavedDestination) {
+            NavigationStack {
+                KnowledgeFinder(onMessage: { savedDestination = .message($0); finding = false },
+                                open: { savedDestination = .conversation($0); finding = false })
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { finding = false } } }
+            }
+        }
+        .sheet(item: $selectedHighlight) { note in
+            NavigationStack {
+                SourceReader(source: note.snapshot.citation)
+                    .toolbar { Button("完成") { selectedHighlight = nil } }
+            }
+        }
         .sheet(isPresented: $showsLearning, onDismiss: { shelf.finish(onOpenConversation) }) {
             ContinueLearningHub(onClose: { showsLearning = false }, onOpenConversation: { chat in
                 shelf.createdChat = chat
@@ -198,20 +260,29 @@ struct PhoneLibraryView: View {
             })
             .presentationSizing(.page)
         }
-        .sheet(isPresented: $showsProjects, onDismiss: { shelf.finish(onOpenConversation) }) {
-            ProjectWorkspace { chat in
+        .sheet(isPresented: $showsProjects, onDismiss: { shelf.finish(onOpenConversation); openSavedDestination() }) {
+            ProjectWorkspace(openMessage: { route in
+                savedDestination = .message(route)
+                showsProjects = false
+            }) { chat in
                 shelf.createdChat = chat
                 showsProjects = false
             }
         }
-        .sheet(isPresented: $showsSaved, onDismiss: openSavedDestination) {
+        .sheet(item: $librarySheet, onDismiss: openSavedDestination) { destination in
             SavedLibraryView(onOpenMessage: { route in
                 savedDestination = .message(route)
-                showsSaved = false
-            }, onQuote: { item in
-                savedDestination = .draft(try SavedLibraryDraft.create(for: item, in: modelContext))
-                showsSaved = false
-            })
+                librarySheet = nil
+            }, onQuote: { items in
+                savedDestination = .conversation(try SavedLibraryDraft.create(for: items, in: modelContext))
+                librarySheet = nil
+            }, search: destination == .search ? LibrarySearchActions(
+                prepareBookQuote: prepareBookQuote,
+                openConversation: { chat in
+                    savedDestination = .conversation(chat)
+                    librarySheet = nil
+                }
+            ) : nil)
             .presentationSizing(.page)
         }
         .modifier(BookshelfSharedModalsModifier(shelf: shelf, providers: providers, open: onOpenConversation))
@@ -222,7 +293,7 @@ struct PhoneLibraryView: View {
         savedDestination = nil
         switch destination {
         case .message(let route): onOpenSavedMessage(route)
-        case .draft(let chat): onOpenConversation(chat)
+        case .conversation(let chat): onOpenConversation(chat)
         case nil: break
         }
     }

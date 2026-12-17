@@ -63,6 +63,40 @@ final class ReadingWorkflowTests: XCTestCase {
 }
 
 extension ReadingWorkflowTests {
+    func testSearchQuoteKeepsItsMatchInThePreviewAfterReloadWithoutChangingTheDraftBody() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let id = UUID()
+        let body = "🌿第一段距离命中位置很远。\n\n桥下水位回落。\n老人挂起了晒茶的竹匾。"
+        let citation = ReadingCitation(KnowledgePassage(id: 1, volumeID: UUID(), documentTitle: "书",
+            sectionTitle: "第一章", excerpt: body, chapterIndex: 0, utf16Offset: 20))
+        let store = ChatDraftStore(directory: directory)
+        try store.state(for: id).addReadingCitation(citation, previewMatch: "晒茶的竹匾")
+        let restored = ChatDraftStore(directory: directory).state(for: id)
+        XCTAssertEqual(restored.quotedText, citation.quotedText)
+        XCTAssertEqual(restored.quoteOrigin, .book(citation))
+        let range = try XCTUnwrap(restored.quotePreviewRange)
+        let summary = ComposerQuoteSummary(quoted: try XCTUnwrap(restored.quotedText), origin: restored.quoteOrigin)
+        for compact in [true, false] {
+            let snippet = String(summary.preview(match: range, compact: compact).characters)
+            XCTAssertTrue(snippet.prefix(12).contains("晒茶的竹匾"))
+            XCTAssertFalse(snippet.contains("\n"))
+        }
+        XCTAssertEqual(summary.spokenText, body + "\n" + citation.quoteHeading)
+        restored.quotedText = nil
+        XCTAssertNil(restored.quotePreviewRange)
+    }
+
+    func testInvalidPreviewRangeNeverSuppliesMissingOrPartialCharacters() {
+        let citation = ReadingCitation(KnowledgePassage(id: 1, volumeID: UUID(), documentTitle: "书",
+            sectionTitle: "第一章", excerpt: "🌿雨停了。更多原文", chapterIndex: 0, utf16Offset: 0))
+        let summary = ComposerQuoteSummary(quoted: citation.quoteHeading + "\n🌿雨停了。", origin: .book(citation))
+        for span in [NSRange(location: 1, length: 1), NSRange(location: 2, length: Int.max),
+                     NSRange(location: NSNotFound, length: 2), NSRange(location: 6, length: 4)] {
+            XCTAssertEqual(String(summary.preview(match: span, compact: true).characters), "🌿雨停了。")
+        }
+    }
+
     func testSavedAnnotationSurvivesBookRemovalAndReturnsToRepeatedPassage() throws {
         let container = try makeContainer()
         let context = container.mainContext

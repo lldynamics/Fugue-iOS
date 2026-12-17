@@ -529,6 +529,7 @@ final class ConversationMutator {
         guard (try? beginMetadataMutation(context)) != nil else { return false }
         var meta = message.assistanceMetadata
         meta.isBookmarked.toggle()
+        meta.bookmarkedText = meta.isBookmarked && !message.isStreaming && !message.content.isEmpty ? message.content : nil
         meta.bookmarkUpdatedTimestamp = max(Date.now.timeIntervalSince1970, (meta.bookmarkUpdatedTimestamp ?? 0).nextUp)
         let isBookmarkedNow = meta.isBookmarked
         message.isBookmarked = isBookmarkedNow

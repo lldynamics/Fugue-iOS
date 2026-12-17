@@ -69,6 +69,8 @@ struct ConversationSearchResults: View {
                                 Text(hit.excerpt.highlighted).font(.subheadline).foregroundStyle(.primary).lineLimit(3)
                             }
                             .padding(.vertical, 2)
+                            .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
@@ -109,6 +111,8 @@ struct ConversationSearchResults: View {
                         .font(.subheadline)
                         .lineLimit(3)
                 }
+                .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
+                .contentShape(Rectangle())
                 if let onSelectRoute {
                     Button {
                         onSelectRoute(route)
@@ -153,7 +157,28 @@ extension SearchExcerpt {
     }
 }
 
-struct BookSearchHitReaderSheet: View {
+extension ConversationListView {
+    func prepareBookQuote(_ hit: BookSearchHit, citation: ReadingCitation, existing: Conversation?) throws -> Conversation {
+        let chat = existing ?? newDraft()
+        let draft = ChatDraftStore.shared.state(for: chat.id)
+        do {
+            try draft.addReadingCitation(citation, previewMatch: hit.citation == citation ? hit.excerpt.match : nil)
+            if existing == nil {
+                modelContext.insert(chat)
+                try modelContext.save()
+            }
+            return chat
+        } catch {
+            if existing == nil {
+                if chat.modelContext != nil { modelContext.delete(chat) }
+                try? ChatDraftStore.shared.remove(chat.id)
+            }
+            throw error
+        }
+    }
+}
+
+struct BookSearchHitReader: View {
     let hit: BookSearchHit
     let onQuote: (ReadingCitation, Conversation?) throws -> Void
     @Query(sort: \Conversation.updatedAt, order: .reverse) private var conversations: [Conversation]
@@ -165,40 +190,83 @@ struct BookSearchHitReaderSheet: View {
     @State private var readingPlace = BookReadingPlace()
 
     var body: some View {
-        NavigationStack {
-            BookOriginalView(
-                volumeID: hit.volumeID,
-                throughChapter: nil,
-                request: $readingRequest,
-                place: $readingPlace,
-                openShelf: nil,
-                quote: { citation in pendingQuote = citation; selectingConversation = true }
-            )
-            .navigationTitle(hit.bookTitle)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
-            .sheet(isPresented: $selectingConversation) {
-                NavigationStack {
-                    List {
-                        Button("在新对话中提问") { select(nil) }
-                        if !conversations.isEmpty {
-                            Section("选择已有对话") {
-                                ForEach(conversations) { chat in
-                                    Button { select(chat) } label: { Text(verbatim: chat.title) }
-                                }
+        BookOriginalView(
+            volumeID: hit.volumeID,
+            throughChapter: nil,
+            request: $readingRequest,
+            place: $readingPlace,
+            openShelf: nil,
+            quote: { citation in pendingQuote = citation; selectingConversation = true }
+        )
+        .navigationTitle(hit.bookTitle)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+        .sheet(isPresented: $selectingConversation) {
+            NavigationStack {
+                let writable = conversations.filter { !$0.isDeleted && !$0.isGroupMode }
+                List {
+                    if let pendingQuote {
+                        VStack(alignment: .leading, spacing: DS.Spacing.xs) {
+                            Text(verbatim: pendingQuote.quoteHeading)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(DS.Surface.inkSecondary)
+                            Text(verbatim: pendingQuote.excerpt).lineLimit(3)
+                        }
+                        .listRowBackground(DS.Surface.card)
+                    }
+                    Button { select(nil) } label: {
+                        Label("在新对话中提问", systemImage: "square.and.pencil")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: DS.Spacing.sm, leading: 0, bottom: 0, trailing: 0))
+                    if !writable.isEmpty {
+                        Section("选择已有对话") {
+                            ForEach(writable) { chat in
+                                Button { select(chat) } label: { destinationLabel(chat) }
+                                    .buttonStyle(.plain)
+                                    .listRowBackground(DS.Surface.card)
                             }
                         }
                     }
-                    .navigationTitle("将引文加入草稿")
-                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { selectingConversation = false } } }
-                    .alert("无法更新对话记录", isPresented: optionalErrorBinding($quoteError)) {
-                        Button("好") { }
-                    } message: { Text(quoteError ?? "") }
                 }
+                .scrollContentBackground(.hidden)
+                .background(DS.Surface.canvas)
+                .task { await ChatDraftStore.shared.loadInboxPreviews() }
+                .navigationTitle("将引文加入草稿")
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { selectingConversation = false } } }
+                .alert("无法更新对话记录", isPresented: optionalErrorBinding($quoteError)) {
+                    Button("好") { }
+                } message: { Text(quoteError ?? "") }
             }
-            .onAppear { readingRequest = ReadingRequest(chapter: hit.chapterIndex, citation: hit.citation) }
         }
+        .onAppear { readingRequest = ReadingRequest(chapter: hit.chapterIndex, citation: hit.citation) }
     }
+
+    private func destinationLabel(_ chat: Conversation) -> some View {
+        let store = ChatDraftStore.shared
+        let preview = store.previews[chat.id]
+        let title = preview?.heading(for: chat) ?? chat.title
+        let summary = preview?.summary ?? MarkdownPreviewText.strip(chat.lastMessagePreview)
+        let date = store.draftDates[chat.id] ?? chat.updatedAt
+        return VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
+            Text(verbatim: title).font(.headline).lineLimit(2)
+            if !summary.isEmpty && title != summary {
+                Text(verbatim: summary).lineLimit(2).font(.subheadline).foregroundStyle(DS.Surface.inkSecondary)
+            }
+            HStack {
+                if preview?.summary != nil { Text("待续草稿").foregroundStyle(AppPreferences.shared.accentTheme.readableText) }
+                Text(date, format: .dateTime.month().day().hour().minute())
+            }
+            .font(.caption)
+            .foregroundStyle(DS.Surface.inkSecondary)
+        }
+        .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
     private func select(_ chat: Conversation?) {
         guard let pendingQuote else { return }
         do { try onQuote(pendingQuote, chat) }

@@ -46,17 +46,20 @@ extension ChatDraftState {
         return quotedText.map { [.init(text: $0, origin: quoteOrigin)] } ?? []
     }
 
-    func replaceMaterials(_ items: [ChatMaterial]) throws {
+    func replaceMaterials(_ items: [ChatMaterial], previewRange: NSRange? = nil) throws {
         guard isLoaded, !isDeleted else { throw ChatMaterial.Failure.changed }
         let text = ChatMaterial.composed(items)
         guard items.isEmpty || text != nil else { throw ChatMaterial.Failure.limit }
-        let before = (quotedText, quoteOrigin, quotedMaterials)
+        let before = (quotedText, quoteOrigin, quotedMaterials, quotePreviewRange)
         quotedText = text
         quoteOrigin = items.count == 1 ? items.first?.origin : nil
+        if items.count == 1 {
+            quotePreviewRange = previewRange ?? (text == before.0 && quoteOrigin == before.1 ? before.3 : nil)
+        }
         quotedMaterials = items.count > 1 ? items : nil
         save()
         if let persistenceError {
-            (quotedText, quoteOrigin, quotedMaterials) = before
+            (quotedText, quoteOrigin, quotedMaterials, quotePreviewRange) = before
             throw NSError(domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError,
                           userInfo: [NSLocalizedDescriptionKey: persistenceError])
         }

@@ -6,6 +6,7 @@ import UIKit
 
 /// Persist restrictions and model choice, never prior consent or external tool activation.
 struct DraftTurnScope: Codable, Equatable {
+    let budget: TurnBudget?
     let history: TurnHistorySelection?
     let omitMemory: Bool
     let omitKnowledge: Bool
@@ -14,7 +15,8 @@ struct DraftTurnScope: Codable, Equatable {
     let memoryIDs: [UUID]?
 
     init?(_ options: ComposerRequestOptions) {
-        guard options.historySelection != nil || options.omitMemory || options.omitKnowledge ||
+        budget = options.budget
+        guard budget != nil || options.historySelection != nil || options.omitMemory || options.omitKnowledge ||
             options.temporaryTarget != nil || options.retryReplyID != nil || options.retryMemoryIDs != nil else { return nil }
         history = options.historySelection
         omitMemory = options.omitMemory
@@ -25,7 +27,7 @@ struct DraftTurnScope: Codable, Equatable {
     }
 
     var options: ComposerRequestOptions {
-        .init(retryReplyID: retryReplyID, retryMemoryIDs: memoryIDs, historySelection: history,
+        .init(budget: budget, retryReplyID: retryReplyID, retryMemoryIDs: memoryIDs, historySelection: history,
               omitMemory: omitMemory, omitKnowledge: omitKnowledge, temporaryTarget: target)
     }
 }
@@ -36,6 +38,8 @@ struct ChatDraft: Codable, Equatable {
     var attachments: [MessageAttachment] = []
     var quotedText: String?
     var quoteOrigin: QuoteOrigin?
+    // Display only. UTF-16 offsets in the trimmed, bounded body, never a copy of a search query.
+    var quotePreviewRange: NSRange?
     var quotedMaterials: [ChatMaterial]?
     var pickedMentions: [PickedGroupMention] = []
 
@@ -51,12 +55,13 @@ struct ChatDraft: Codable, Equatable {
 
     init(text: String = "", attachments: [MessageAttachment] = [], quotedText: String? = nil,
          quoteOrigin: QuoteOrigin? = nil, quotedMaterials: [ChatMaterial]? = nil, pickedMentions: [PickedGroupMention] = [],
-         scope: DraftTurnScope? = nil) {
+         scope: DraftTurnScope? = nil, quotePreviewRange: NSRange? = nil) {
         self.scope = scope
         self.text = text
         self.attachments = attachments
         self.quotedText = quotedText
         self.quoteOrigin = quotedText == nil ? nil : quoteOrigin
+        self.quotePreviewRange = self.quoteOrigin == nil ? nil : quotePreviewRange
         self.quotedMaterials = ChatMaterial.validated(quotedMaterials, text: quotedText)
         self.pickedMentions = pickedMentions
     }
@@ -67,6 +72,7 @@ struct ChatDraft: Codable, Equatable {
         attachments = try c.decodeIfPresent([MessageAttachment].self, forKey: .attachments) ?? []
         quotedText = try c.decodeIfPresent(String.self, forKey: .quotedText)
         quoteOrigin = quotedText == nil ? nil : try c.decodeIfPresent(QuoteOrigin.self, forKey: .quoteOrigin)
+        quotePreviewRange = quoteOrigin == nil ? nil : (try? c.decode(NSRange.self, forKey: .quotePreviewRange))
         quotedMaterials = ChatMaterial.validated(try c.decodeIfPresent([ChatMaterial].self, forKey: .quotedMaterials), text: quotedText)
         scope = try c.decodeIfPresent(DraftTurnScope.self, forKey: .scope)
         pickedMentions = try c.decodeIfPresent([PickedGroupMention].self, forKey: .pickedMentions) ?? []
@@ -456,9 +462,10 @@ final class ChatDraftState {
     private(set) var pickedMentions: [PickedGroupMention] = []
     var attachments: [MessageAttachment] = []
     var quotedText: String? {
-        didSet { quoteOrigin = nil; quotedMaterials = nil }
+        didSet { quoteOrigin = nil; quotedMaterials = nil; quotePreviewRange = nil }
     }
     var quoteOrigin: QuoteOrigin?
+    var quotePreviewRange: NSRange?
     var quotedMaterials: [ChatMaterial]?
     func setQuote(_ text: String) {
         let excerpt = ChatQuote.excerpt(text)
@@ -517,7 +524,7 @@ final class ChatDraftState {
     fileprivate var currentDraft: ChatDraft? {
         guard isLoaded, !isDeleted else { return nil }
         return ChatDraft(text: text, attachments: attachments, quotedText: quotedText, quoteOrigin: quoteOrigin, quotedMaterials: quotedMaterials, pickedMentions: pickedMentions,
-                         scope: hasContent ? DraftTurnScope(requestOptions) : nil)
+                         scope: hasContent ? DraftTurnScope(requestOptions) : nil, quotePreviewRange: quotePreviewRange)
     }
 
     func knowledgeFailureRecovery(in conversation: Conversation? = nil, sending options: GenerationOptions? = nil) -> @MainActor () -> Void {
@@ -538,6 +545,7 @@ final class ChatDraftState {
             attachments = submitted.attachments
             quotedText = submitted.quotedText
             quoteOrigin = submitted.quoteOrigin
+            quotePreviewRange = submitted.quotePreviewRange
             quotedMaterials = submitted.quotedMaterials
             pickedMentions = submitted.pickedMentions
             save()
@@ -562,6 +570,7 @@ final class ChatDraftState {
             attachments = draft.attachments
             quotedText = draft.quotedText
             quoteOrigin = draft.quoteOrigin
+            quotePreviewRange = draft.quotePreviewRange
             quotedMaterials = draft.quotedMaterials
             isLoaded = true
             persistenceError = nil
@@ -638,12 +647,21 @@ final class ChatDraftState {
         }
     }
 
-    func addReadingCitation(_ citation: ReadingCitation) throws {
+    func addReadingCitation(_ citation: ReadingCitation, previewMatch: String? = nil) throws {
         guard isLoaded, !isDeleted else {
             throw CocoaError(.fileReadUnknown)
         }
         let quote = String(citation.quotedText.prefix(1200))
-        try appendMaterial(.init(text: quote, origin: .book(citation)))
+        let item = ChatMaterial(text: quote, origin: .book(citation))
+        let heading = citation.quoteHeading + "\n"
+        if materials.isEmpty, let previewMatch, !previewMatch.isEmpty, item.text.hasPrefix(heading) {
+            let body = String(item.text.dropFirst(heading.count).drop(while: \.isWhitespace))
+            if let match = body.range(of: previewMatch) {
+                try replaceMaterials([item], previewRange: NSRange(match, in: body))
+                return
+            }
+        }
+        try appendMaterial(item)
     }
 
     func insertGroupMention(_ token: String, memberID: UUID? = nil) {

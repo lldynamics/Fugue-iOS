@@ -7,7 +7,7 @@ extension ChatDetailView {
     var chatWithToolbar: some View {
         let title = if !writingFirst {
             conversation.title
-        } else if !usesPhoneWorkspace && draft.hasSavedContent {
+        } else if draft.hasSavedContent {
             String(localized: "继续草稿")
         } else {
             String(localized: "新对话")

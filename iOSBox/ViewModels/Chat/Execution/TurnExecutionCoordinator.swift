@@ -183,6 +183,7 @@ final class TurnExecutionCoordinator {
         freshMeta.omittedKnowledge = prevMeta.omittedKnowledge
         freshMeta.memoryCount = memoryInfo.count
         freshMeta.isBookmarked = prevMeta.isBookmarked
+        freshMeta.bookmarkedText = prevMeta.bookmarkedText
         freshMeta.bookmarkUpdatedTimestamp = prevMeta.bookmarkUpdatedTimestamp
         freshMeta.isExcludedFromContext = prevMeta.isExcludedFromContext
         freshMeta.revisions = preservedRevisions

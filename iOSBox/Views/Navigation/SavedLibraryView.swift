@@ -20,19 +20,21 @@ struct SavedLibraryItem: Identifiable, Sendable {
         guard message.isBookmarked, !message.isContextDivider,
               message.role == .user || message.role == .assistant,
               let chat = message.conversation, !chat.isDeleted,
-              !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !message.attachments.isEmpty else { return nil }
+              message.assistanceMetadata.bookmarkedText?.isEmpty == false || !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !message.attachments.isEmpty else { return nil }
         id = "chat-\(message.id)"
         origin = .message(conversationID: chat.id, messageID: message.id)
         title = chat.title
         detail = chat.folderTag ?? ""
-        text = message.content
+        text = message.assistanceMetadata.bookmarkedText ?? message.content
         annotation = ""
         attachmentLabels = message.attachments.map { attachment in
             let name = attachment.fileName.trimmingCharacters(in: .whitespacesAndNewlines)
             let type = attachment.mimeType.isEmpty ? attachment.kind.rawValue : attachment.mimeType
             return name.isEmpty ? type : "\(name) · \(type)"
         }
-        date = message.createdAt
+        if let stamp = message.assistanceMetadata.bookmarkUpdatedTimestamp, stamp.isFinite, stamp > 0 {
+            date = Date(timeIntervalSince1970: stamp)
+        } else { date = message.createdAt }
     }
 
     init(note: ReadingAnnotation.Snapshot) {
@@ -161,7 +163,11 @@ enum SavedLibraryDraft {
     static func create(for items: [SavedLibraryItem], in context: ModelContext,
                        store: ChatDraftStore = .shared) throws -> Conversation {
         guard !items.isEmpty, items.allSatisfy(\.canQuote) else { throw QuoteError.noText }
-        let parts = items.map(\.material)
+        return try create(materials: items.map(\.material), in: context, store: store)
+    }
+
+    static func create(materials parts: [ChatMaterial], in context: ModelContext,
+                       store: ChatDraftStore = .shared) throws -> Conversation {
         guard let text = ChatMaterial.composed(parts) else { throw ChatMaterial.Failure.limit }
         guard PersistenceController.canCommitUserData(in: context) else { throw CocoaError(.fileWriteNoPermission) }
         let chat = Conversation()
@@ -185,6 +191,8 @@ struct SavedLibraryView: View {
     let onOpenMessage: (ConversationMessageRoute) -> Void
     let onQuote: ([SavedLibraryItem]) throws -> Void
 
+    var search: LibrarySearchActions?
+
     @Query(filter: #Predicate<ChatMessage> { $0.isBookmarked && !$0.isContextDivider }) private var bookmarks: [ChatMessage]
     @Query private var annotations: [ReadingAnnotation]
     @Query private var books: [BookVolume]
@@ -192,16 +200,21 @@ struct SavedLibraryView: View {
     var body: some View {
         let items = bookmarks.compactMap(SavedLibraryItem.init(message:))
             + annotations.map { SavedLibraryItem(note: $0.snapshot) }
-        SavedLibraryContents(snapshot: SavedLibrarySnapshot(items), bookIDs: Set(books.lazy.map(\.id)),
-                             onOpenMessage: onOpenMessage, onQuote: onQuote)
+        NavigationStack {
+            SavedLibraryContents(snapshot: SavedLibrarySnapshot(items), bookIDs: Set(books.lazy.map(\.id)),
+                                 onOpenMessage: onOpenMessage, onQuote: onQuote, search: search)
+        }
     }
 }
 
-private struct SavedLibraryContents: View {
+struct SavedLibraryContents: View {
     let snapshot: SavedLibrarySnapshot
     let bookIDs: Set<UUID>
     let onOpenMessage: (ConversationMessageRoute) -> Void
     let onQuote: ([SavedLibraryItem]) throws -> Void
+
+    var search: LibrarySearchActions? = nil
+    var isPreview = false
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
@@ -212,8 +225,14 @@ private struct SavedLibraryContents: View {
         let query: String
     }
 
+    private enum LibraryScope: Hashable { case books, saved, conversations }
+    @State private var scope: LibraryScope = .books
+    @State private var searchHit: BookSearchHit?
+    @FocusState private var searchFocused: Bool
     @State private var query = ""
     @State private var selection: [String] = []
+    @State private var collected: WorkDocument?
+    @State private var showCollect = false
     @State private var choosing = false
     @State private var result: (key: SearchKey, items: [SavedLibraryItem])?
     @State private var bookSource: SavedLibraryItem?
@@ -222,122 +241,102 @@ private struct SavedLibraryContents: View {
     @State private var error: String?
     @State private var export: ReadingNotesDocument?
 
+    private var showingSaved: Bool { search == nil || scope == .saved }
+
+    private var fieldPrompt: Text {
+        if showingSaved { return Text("搜索收藏、摘录或批注", tableName: "SavedLibrary") }
+        return scope == .books ? Text("搜索书名或章节") : Text("搜索对话")
+    }
+
+    private var searchSection: some View {
+        Section {
+            HStack(spacing: DS.Spacing.sm) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(DS.Surface.inkSecondary)
+                    .accessibilityHidden(true)
+                TextField(text: $query, prompt: fieldPrompt.foregroundColor(DS.Surface.inputHint)) {
+                    fieldPrompt
+                }
+                .focused($searchFocused)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .accessibilityIdentifier("library.saved.search")
+                if !query.isEmpty {
+                    Button { query = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(DS.Surface.inkSecondary)
+                            .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("清除搜索")
+                }
+            }
+            .frame(minHeight: DS.TouchTarget.minimum)
+            .listRowBackground(DS.Surface.card)
+            if search != nil {
+                Picker("搜索范围", selection: $scope) {
+                    Text("书架").tag(LibraryScope.books)
+                    Text("已保存").tag(LibraryScope.saved)
+                    Text("对话").tag(LibraryScope.conversations)
+                }
+                .pickerStyle(.segmented)
+                .disabled(choosing)
+                .accessibilityIdentifier("library.search.scope")
+                .listRowBackground(DS.Surface.card)
+            }
+        } footer: {
+            if showingSaved {
+                Text("这里只搜索你主动保存的资料，不搜索个人记忆。", tableName: "SavedLibrary")
+                    .foregroundStyle(DS.Surface.inkSecondary)
+            }
+        }
+    }
+
+    private var recentPreview: some View {
+        VStack(alignment: .leading, spacing: DS.Spacing.md) {
+            Text("最近保存")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("library.saved.preview")
+            ForEach(snapshot.items) { item in
+                itemRow(item)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .dsCard(fill: DS.Surface.card)
+            }
+        }
+    }
+
     var body: some View {
-        let key = SearchKey(snapshotID: snapshot.id, query: query.trimmingCharacters(in: .whitespacesAndNewlines))
+        let key = SearchKey(snapshotID: snapshot.id, query: showingSaved ? query.trimmingCharacters(in: .whitespacesAndNewlines) : "")
         let searching = !key.query.isEmpty && result?.key != key
         let items = key.query.isEmpty ? snapshot.items : (searching ? [] : result?.items ?? [])
-        NavigationStack {
-            List {
-                Section {
-                    HStack(spacing: DS.Spacing.sm) {
-                        Image(systemName: "magnifyingglass")
-                            .foregroundStyle(DS.Surface.inkSecondary)
-                            .accessibilityHidden(true)
-                        TextField(text: $query, prompt: Text("搜索收藏、摘录或批注", tableName: "SavedLibrary")
-                            .foregroundColor(DS.Surface.inputHint)) {
-                            Text("搜索收藏、摘录或批注", tableName: "SavedLibrary")
-                        }
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityIdentifier("library.saved.search")
-                        if !query.isEmpty {
-                            Button { query = "" } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .foregroundStyle(DS.Surface.inkSecondary)
-                                    .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.borderless)
-                            .accessibilityLabel("清除搜索")
-                        }
-                    }
-                    .frame(minHeight: DS.TouchTarget.minimum)
-                    .listRowBackground(DS.Surface.card)
-                } footer: {
-                    Text("这里只搜索你主动保存的资料，不搜索个人记忆。", tableName: "SavedLibrary")
-                        .foregroundStyle(DS.Surface.inkSecondary)
-                }
-                if searching {
-                    ProgressView().frame(maxWidth: .infinity).listRowBackground(DS.Surface.card)
-                } else if items.isEmpty {
-                    ContentUnavailableView {
-                        Label { Text("没有可显示的已保存资料", tableName: "SavedLibrary") } icon: { Image(systemName: "bookmark") }
-                    }
-                    .listRowBackground(Color.clear)
-                } else {
-                    ForEach(items) { item in
-                        if choosing && item.canQuote {
-                            Button {
-                                if let index = selection.firstIndex(of: item.id) { selection.remove(at: index) }
-                                else if selection.count < ChatMaterial.maximum { selection.append(item.id) }
-                                else { error = ChatMaterial.Failure.limit.localizedDescription }
-                            } label: {
-                                HStack {
-                                    if let index = selection.firstIndex(of: item.id) {
-                                        Image(systemName: "\(index + 1).circle.fill")
-                                    } else { Image(systemName: "circle") }
-                                    Text(verbatim: item.quoteText).lineLimit(4).foregroundStyle(.primary)
-                                }
-                            }.accessibilityIdentifier("library.saved.select")
-                            .accessibilityAddTraits(selection.contains(item.id) ? .isSelected : [])
-                        } else if choosing && !item.attachmentLabels.isEmpty {
-                            // Keep an attachment-only search match visible even when it cannot be quoted.
-                            VStack(alignment: .leading, spacing: DS.Spacing.xs) {
-                                attachmentLabels(for: item)
-                                Text("这条收藏只有附件，请查看出处。")
-                                    .font(.caption)
-                                    .foregroundStyle(DS.Surface.inkSecondary)
-                            }
-                            .listRowBackground(DS.Surface.card)
-                        } else if !choosing {
-                            itemRow(item).listRowBackground(DS.Surface.card)
-                        }
-                    }
-                }
+        Group {
+            if isPreview {
+                recentPreview
+            } else {
+                resultsList(items, searching: searching)
             }
-            .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
-            .background(DS.Surface.canvas.ignoresSafeArea())
-            .accessibilityIdentifier("library.saved.list")
-            .navigationTitle(Text("已保存资料", tableName: "SavedLibrary"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(choosing ? "取消" : "多选") { choosing.toggle(); selection = [] }
-                        .accessibilityIdentifier("library.saved.multiple")
+        }
+        // Keep the reader on the search stack. Lazy result rows can disappear as the keyboard closes.
+        .navigationDestination(item: $searchHit) { hit in
+            if let search {
+                BookSearchHitReader(hit: hit) { citation, existing in
+                    let chat = try search.prepareBookQuote(hit, citation, existing)
+                    search.openConversation(chat)
                 }
-                if choosing {
-                    ToolbarItem(placement: .bottomBar) {
-                        Button("组合提问（\(selection.count)）") {
-                            do {
-                                let current = selection.compactMap { id in snapshot.items.first(where: { $0.id == id }) }
-                                guard current.count == selection.count else { throw ChatMaterial.Failure.changed }
-                                try onQuote(current)
-                            } catch { self.error = error.localizedDescription }
-                        }.disabled(selection.isEmpty)
-                        .accessibilityIdentifier("library.saved.compose")
-                    }
-                } else {
-                ToolbarItem(placement: .primaryAction) {
-                    Button { export = ReadingNotesDocument(markdown: SavedLibraryItem.markdown(items)) } label: {
-                        Label { Text("导出这些资料", tableName: "SavedLibrary") } icon: { Image(systemName: "square.and.arrow.up") }
-                    }
-                    .disabled(items.isEmpty)
-                    .accessibilityIdentifier("library.saved.export")
-                }
-                }
+                .navigationBarBackButtonHidden()
             }
-            .navigationDestination(isPresented: Binding(
-                get: { bookSource != nil },
-                set: { if !$0 { bookSource = nil } }
-            )) {
-                if let item = bookSource, case .book(let citation) = item.origin {
-                    BookOriginalView(volumeID: citation.volumeID, throughChapter: nil, request: $request,
-                                     place: $place, openShelf: nil, quote: quoteFromOriginal)
-                        .navigationTitle(Text(verbatim: citation.documentTitle))
-                        .navigationBarTitleDisplayMode(.inline)
-                }
+        }
+        .navigationDestination(isPresented: Binding(
+            get: { bookSource != nil },
+            set: { if !$0 { bookSource = nil } }
+        )) {
+            if let item = bookSource, case .book(let citation) = item.origin {
+                BookOriginalView(volumeID: citation.volumeID, throughChapter: nil, request: $request,
+                                 place: $place, openShelf: nil, quote: quoteFromOriginal)
+                    .navigationTitle(Text(verbatim: citation.documentTitle))
+                    .navigationBarTitleDisplayMode(.inline)
             }
         }
         .task(id: key) {
@@ -350,6 +349,19 @@ private struct SavedLibraryContents: View {
             } catch is CancellationError { return }
             catch { self.error = error.localizedDescription }
         }
+        .sheet(isPresented: $showCollect) {
+            NavigationStack {
+                let current = selection.compactMap { id in snapshot.items.first(where: { $0.id == id }) }
+                let text = current.map(\.quoteText).joined(separator: "\n\n")
+                Form {
+                    if current.count == selection.count {
+                        CollectActions(text: text)
+                        Text(verbatim: text)
+                    } else { Text("内容已变更，请重新选择资料。") }
+                }.toolbar { Button("完成") { showCollect = false } }
+            }
+        }
+        .sheet(item: $collected) { WorkDocumentEditor(seed: $0) }
         .fileExporter(isPresented: Binding(get: { export != nil }, set: { if !$0 { export = nil } }),
                       document: export, contentType: ReadingNotesDocument.markdownType,
                       defaultFilename: String(localized: "已保存资料", table: "SavedLibrary") + ".md") { result in
@@ -358,6 +370,118 @@ private struct SavedLibraryContents: View {
         .alert(Text("无法打开资料", tableName: "SavedLibrary"), isPresented: Binding(
             get: { error != nil }, set: { if !$0 { error = nil } }
         )) { Button("好") { error = nil } } message: { Text(verbatim: error ?? "") }
+    }
+
+    private func resultsList(_ items: [SavedLibraryItem], searching: Bool) -> some View {
+        List {
+            searchSection
+            if let search, !showingSaved {
+                let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !keyword.isEmpty {
+                    LibraryIndexResults(
+                        query: HistorySearchQuery(text: keyword, scope: scope == .books ? .books : .conversations,
+                                                  includeReasoning: false),
+                        openConversation: search.openConversation, openMessage: onOpenMessage,
+                        openBookHit: { searchHit = $0 }
+                    )
+                }
+            } else if searching {
+                ProgressView().frame(maxWidth: .infinity).listRowBackground(DS.Surface.card)
+            } else if items.isEmpty {
+                ContentUnavailableView {
+                    Label { Text("没有可显示的已保存资料", tableName: "SavedLibrary") } icon: { Image(systemName: "bookmark") }
+                }
+                .listRowBackground(Color.clear)
+            } else {
+                ForEach(items) { item in
+                    if choosing && item.canQuote {
+                        Button {
+                            if let index = selection.firstIndex(of: item.id) { selection.remove(at: index) }
+                            else if selection.count < ChatMaterial.maximum { selection.append(item.id) }
+                            else { error = ChatMaterial.Failure.limit.localizedDescription }
+                        } label: {
+                            HStack {
+                                if let index = selection.firstIndex(of: item.id) {
+                                    Image(systemName: "\(index + 1).circle.fill")
+                                } else { Image(systemName: "circle") }
+                                Text(verbatim: item.quoteText).lineLimit(4).foregroundStyle(.primary)
+                            }
+                        }.accessibilityIdentifier("library.saved.select")
+                        .accessibilityAddTraits(selection.contains(item.id) ? .isSelected : [])
+                    } else if choosing && !item.attachmentLabels.isEmpty {
+                        // Keep an attachment-only search match visible even when it cannot be quoted.
+                        VStack(alignment: .leading, spacing: DS.Spacing.xs) {
+                            attachmentLabels(for: item)
+                            Text("这条收藏只有附件，请查看出处。")
+                                .font(.caption)
+                                .foregroundStyle(DS.Surface.inkSecondary)
+                        }
+                        .listRowBackground(DS.Surface.card)
+                    } else if !choosing {
+                        itemRow(item).listRowBackground(DS.Surface.card)
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(DS.Surface.canvas.ignoresSafeArea())
+        .accessibilityIdentifier("library.saved.list")
+        .navigationTitle(search == nil ? Text("已保存资料", tableName: "SavedLibrary") : Text("搜索资料库"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+            if showingSaved {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(choosing ? "取消" : "多选") { choosing.toggle(); selection = [] }
+                        .accessibilityIdentifier("library.saved.multiple")
+                }
+            }
+            if showingSaved && !choosing {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { export = ReadingNotesDocument(markdown: SavedLibraryItem.markdown(items)) } label: {
+                        Label { Text("导出这些资料", tableName: "SavedLibrary") } icon: { Image(systemName: "square.and.arrow.up") }
+                    }
+                    .disabled(items.isEmpty)
+                    .accessibilityIdentifier("library.saved.export")
+                }
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if choosing {
+                let selected = selection.compactMap { id in snapshot.items.first { $0.id == id } }
+                HStack {
+                    Menu {
+                        Button("导出 Markdown") { export = ReadingNotesDocument(markdown: SavedLibraryItem.markdown(selected)) }
+                        Button("成果文档") {
+                            collected = .init(title: selected.first?.title ?? "", body: SavedLibraryItem.markdown(selected))
+                        }
+                        Button("加入项目或学习目标") { showCollect = true }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                    }
+                    .accessibilityLabel("更多操作")
+                    .disabled(selected.isEmpty || selected.count != selection.count)
+                    Spacer()
+                    Button("组合提问（\(selection.count)）") {
+                        do {
+                            let current = selection.compactMap { id in snapshot.items.first(where: { $0.id == id }) }
+                            guard current.count == selection.count else { throw ChatMaterial.Failure.changed }
+                            try onQuote(current)
+                        } catch { self.error = error.localizedDescription }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .disabled(selection.isEmpty)
+                    .accessibilityIdentifier("library.saved.compose")
+                }
+                .padding(.horizontal)
+                .padding(.vertical, DS.Spacing.sm)
+                .background(.bar)
+            }
+        }
+        .onAppear { if search != nil { searchFocused = true } }
     }
 
     private func attachmentLabels(for item: SavedLibraryItem) -> some View {
@@ -373,7 +497,7 @@ private struct SavedLibraryContents: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: DS.Spacing.xxs))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: DS.Spacing.sm))
         VStack(alignment: .leading, spacing: DS.Spacing.sm) {
-            heading {
+            let title = heading {
                 Text(verbatim: item.sourceKind)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(AppPreferences.shared.accentTheme.readableText)
@@ -382,6 +506,24 @@ private struct SavedLibraryContents: View {
                     .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.xs))
                     .layoutPriority(1)
                 Text(verbatim: item.sourceLabel).font(.subheadline.weight(.semibold))
+            }
+            if sourceExists(item) {
+                Button { openSource(item) } label: {
+                    HStack(spacing: DS.Spacing.sm) {
+                        title
+                        Spacer(minLength: 0)
+                        Image(systemName: "arrow.up.right.square").accessibilityHidden(true)
+                    }
+                    .foregroundStyle(DS.Surface.inkSecondary)
+                    .frame(minHeight: DS.TouchTarget.minimum, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(Text(verbatim: item.actionLabel(String(localized: "查看出处", table: "SavedLibrary"))))
+                .accessibilityIdentifier(isPreview ? "library.preview.source" : "library.saved.source")
+            } else {
+                title
+                Text("原始资料不在这台设备", tableName: "SavedLibrary").font(.caption).foregroundStyle(DS.Surface.inkSecondary)
             }
             if item.canQuote { Text(verbatim: item.text).lineLimit(4) }
             attachmentLabels(for: item)
@@ -393,41 +535,33 @@ private struct SavedLibraryContents: View {
                     .font(.caption).foregroundStyle(DS.Surface.inkSecondary)
             }
             if item.canQuote {
-                LearningMaterialButton(text: item.text, sourceTitle: item.sourceLabel, origin: item.origin)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: DS.Spacing.lg) { itemActions(item) }
+                    VStack(alignment: .leading) { itemActions(item) }
+                }
+                .buttonStyle(.borderless)
             }
-            ViewThatFits(in: .horizontal) {
-                HStack { itemActions(item) }
-                VStack(alignment: .leading) { itemActions(item) }
-            }
-            .buttonStyle(.borderless)
-            .tint(AppPreferences.shared.accentTheme.readableText)
         }
         .padding(.vertical, DS.Spacing.xs)
     }
 
     @ViewBuilder
     private func itemActions(_ item: SavedLibraryItem) -> some View {
-        if sourceExists(item) {
-            Button { openSource(item) } label: {
-                Label { Text("查看出处", tableName: "SavedLibrary") } icon: { Image(systemName: "arrow.up.right.square") }
-                    .frame(minHeight: DS.TouchTarget.minimum)
-            }
-            .accessibilityLabel(Text(verbatim: item.actionLabel(String(localized: "查看出处", table: "SavedLibrary"))))
-            .accessibilityIdentifier("library.saved.source")
-        } else {
-            Text("原始资料不在这台设备", tableName: "SavedLibrary").font(.caption).foregroundStyle(DS.Surface.inkSecondary)
+        Button {
+            do { try onQuote([item]) }
+            catch { self.error = error.localizedDescription }
+        } label: {
+            Label { Text("引用到新对话", tableName: "SavedLibrary") } icon: { Image(systemName: "quote.bubble") }
+                .font(.subheadline.weight(.semibold))
+                .frame(minHeight: DS.TouchTarget.minimum)
         }
-        if item.canQuote {
-            Button {
-                do { try onQuote([item]) }
-                catch { self.error = error.localizedDescription }
-            } label: {
-                Label { Text("引用到新对话", tableName: "SavedLibrary") } icon: { Image(systemName: "quote.bubble") }
-                    .frame(minHeight: DS.TouchTarget.minimum)
-            }
-            .accessibilityLabel(Text(verbatim: item.actionLabel(String(localized: "引用到新对话", table: "SavedLibrary"))))
-            .accessibilityIdentifier("library.saved.quote")
-        }
+        .tint(AppPreferences.shared.accentTheme.readableText)
+        .accessibilityLabel(Text(verbatim: item.actionLabel(String(localized: "引用到新对话", table: "SavedLibrary"))))
+        .accessibilityIdentifier(isPreview ? "library.preview.quote" : "library.saved.quote")
+
+        LearningMaterialButton(text: item.text, sourceTitle: item.sourceLabel, origin: item.origin)
+            .font(.subheadline)
+            .tint(DS.Surface.inkSecondary)
     }
 
     private func quoteFromOriginal(_ citation: ReadingCitation) {
