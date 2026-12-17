@@ -2,8 +2,7 @@ import Darwin
 import Foundation
 import SQLite3
 
-/// BSD O_EXLOCK acquires the owner lock atomically with creation. A new index connection can
-/// reclaim interrupted runs without removing another process's live scratch database.
+/// Only create a scratch database once the owner holds a live, named lease.
 final class SearchRebuildScratchFile {
     private static var directory: URL { FileManager.default.temporaryDirectory.appendingPathComponent("fugue-search-rebuild", isDirectory: true) }
     let url: URL
@@ -14,15 +13,35 @@ final class SearchRebuildScratchFile {
         let files = FileManager.default
         try files.createDirectory(at: Self.directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         Self.removeAbandonedFiles()
-        url = Self.directory.appendingPathComponent(UUID().uuidString).appendingPathExtension("sqlite")
-        lease = url.deletingPathExtension().appendingPathExtension("lock")
-        descriptor = Darwin.open(lease.path, O_RDWR | O_CREAT | O_EXCL | O_EXLOCK | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        (lease, descriptor) = try Self.acquireLease()
+        url = lease.deletingPathExtension().appendingPathExtension("sqlite")
         try Data().write(to: url, options: .withoutOverwriting)
         try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         #if os(iOS)
         try files.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: url.path)
         #endif
+    }
+
+    private static func acquireLease() throws -> (URL, Int32) {
+        // A concurrent sweep can see the directory entry before open acquires O_EXLOCK.
+        // If it wins, it either still holds the lock or has already unlinked the file.
+        for _ in 0..<8 {
+            let path = directory.appendingPathComponent(UUID().uuidString).appendingPathExtension("lock")
+            let fd = Darwin.open(path.path, O_RDWR | O_CREAT | O_EXCL | O_EXLOCK | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            guard fd >= 0 else {
+                if errno == EWOULDBLOCK { continue }
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            var info = stat()
+            guard fstat(fd, &info) == 0 else {
+                let error = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                Darwin.close(fd)
+                throw error
+            }
+            if info.st_nlink > 0 { return (path, fd) }
+            Darwin.close(fd)
+        }
+        throw POSIXError(.EAGAIN)
     }
 
     deinit {

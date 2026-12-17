@@ -5,6 +5,25 @@ import Testing
 @testable import FuguePersistence
 
 struct GlobalSearchRebuildTests {
+    @Test func concurrentCleanupPreservesActiveScratchFiles() async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for _ in 0..<8 {
+                group.addTask {
+                    for _ in 0..<8 {
+                        let scratch = try SearchRebuildScratchFile()
+                        let lease = scratch.url.deletingPathExtension().appendingPathExtension("lock")
+                        SearchRebuildScratchFile.removeAbandonedFiles()
+                        withExtendedLifetime(scratch) {
+                            #expect(FileManager.default.fileExists(atPath: lease.path))
+                            #expect(FileManager.default.fileExists(atPath: scratch.url.path))
+                        }
+                    }
+                }
+            }
+            try await group.waitForAll()
+        }
+    }
+
     private func message(_ text: String, in chat: UUID, id: UUID = UUID()) -> FTSIndexedDocument {
         FTSIndexedDocument(docKey: "msg:\(id.uuidString)", entityType: .message, parentID: chat.uuidString, itemID: id.uuidString,
                            title: "", subtitle: "", rawBody: text, rawAux: "", folderTag: nil, isBookmarked: false,
