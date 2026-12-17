@@ -140,7 +140,18 @@ struct GenerationOptions: Equatable, Sendable {
     var automaticAIPlan: AutomaticAIRecipientPlan?
 }
 
+struct TurnBudget: Codable, Equatable, Sendable {
+    let currency: String
+    let amount: Double
+
+    func needsConfirmation(estimate: Double?, spent: Double = 0) -> Bool {
+        guard let estimate, estimate.isFinite, spent.isFinite, amount.isFinite else { return true }
+        return estimate + spent > amount
+    }
+}
+
 struct ComposerRequestOptions: Equatable, Sendable {
+    var budget: TurnBudget?
     var retryReplyID: UUID?
     var retryMemoryIDs: [UUID]?
     var historySelection: TurnHistorySelection?
@@ -326,6 +337,7 @@ struct AssistanceMetadata: Codable {
     var isExcludedFromContext = false
     var isBookmarked = false
     var bookmarkUpdatedTimestamp: Double?
+    var bookmarkedText: String?
     var quotedExcerpt: String?
     var quoteOrigin: QuoteOrigin?
     var quotedMaterials: [ChatMaterial]?
@@ -371,6 +383,7 @@ struct AssistanceMetadata: Codable {
         isContextDivider = (try? c.decodeIfPresent(Bool.self, forKey: .isContextDivider)) ?? false
         isExcludedFromContext = (try? c.decodeIfPresent(Bool.self, forKey: .isExcludedFromContext)) ?? false
         isBookmarked = (try? c.decodeIfPresent(Bool.self, forKey: .isBookmarked)) ?? false
+        bookmarkedText = try? c.decodeIfPresent(String.self, forKey: .bookmarkedText)
         bookmarkUpdatedTimestamp = try? c.decodeIfPresent(Double.self, forKey: .bookmarkUpdatedTimestamp)
         quotedExcerpt = try? c.decodeIfPresent(String.self, forKey: .quotedExcerpt)
         quotedMaterials = ChatMaterial.validated(c.decodeLossyArrayIfPresent(ChatMaterial.self, forKey: .quotedMaterials), text: quotedExcerpt)

@@ -49,6 +49,7 @@ struct ModelPickerSheet: View {
     @Bindable var conversation: Conversation
     var draft = ChatDraft()
     var requestOptions = ComposerRequestOptions()
+    var applyBudget: ((TurnBudget?) -> Void)?
     let selectSingle: (ResolvedModelTarget) throws -> Void
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
@@ -75,7 +76,7 @@ struct ModelPickerSheet: View {
 
     private var recommendations: some View {
         ModelRecommendation(providers: configuredProviders, conversation: conversation, draft: draft,
-                            requestOptions: requestOptions, choose: choose)
+                            requestOptions: requestOptions, applyBudget: applyBudget, choose: choose)
     }
 
     var body: some View {
@@ -84,6 +85,11 @@ struct ModelPickerSheet: View {
         let allEntries = isSearching ? [] : enabledEntries()
         let favorites = isSearching ? [] : allEntries.filter { $0.spec.isStarred }
         let recents = isSearching ? [] : recentEntries(from: allEntries, excluding: Set(favorites.map(\.target.id)))
+        // Count each provider/model pair once, even if it also appears in a quick list.
+        let unpricedCount = configuredProviders.reduce(0) { count, provider in
+            count + filterModels(provider.enabledModels, query: normalizedQuery)
+                .filter { !ModelPricingDisplay.hasPriceLabel($0) }.count
+        }
 
         NavigationStack {
             Group {
@@ -170,15 +176,18 @@ struct ModelPickerSheet: View {
                                         } else if directory.catalogs[provider.id]?.models != nil {
                                             Text("已刷新，显示已启用的模型。")
                                         }
-                                        let unpricedCount = filteredModels.filter { !ModelPricingDisplay.hasPriceLabel($0) }.count
-                                        if unpricedCount > 0 {
-                                            Text("\(unpricedCount) 个模型单价未完整设置，费用暂不计入统计。")
-                                        }
                                     }
                                     .foregroundStyle(DS.Surface.inkSecondary)
                                 }
                                 .listRowBackground(DS.Surface.card)
                             }
+                        }
+                        if unpricedCount > 0 {
+                            Text("\(unpricedCount) 个模型单价未完整设置，费用暂不计入统计。")
+                                .font(.footnote)
+                                .foregroundStyle(DS.Surface.inkSecondary)
+                                .listRowBackground(Color.clear)
+                                .accessibilityIdentifier("modelPicker.missingPrices")
                         }
                         if !isSearching {
                             pricingHelp.listRowBackground(DS.Surface.card)
@@ -337,6 +346,9 @@ struct ModelPickerSheet: View {
                         }
 
                         ModelMediaSummary(capabilities: media)
+                        if ContextWindowCatalog.contextLimit(for: spec.id) >= 200_000 {
+                            capabilityTag("长文本（估算）")
+                        }
                         // Raw IDs only help while searching; otherwise they are noise next to the display name.
                         if showProviderSubtitle {
                             Text(verbatim: isSearching ? "\(provider.name) · \(target.modelID)" : provider.name)
@@ -349,7 +361,7 @@ struct ModelPickerSheet: View {
                                 .foregroundStyle(DS.Surface.inkSecondary)
                         }
                         // Missing prices are summarized once in the section footer instead of on every row.
-                        if ModelPricingDisplay.hasPriceLabel(spec) {
+                        if ModelPricingDisplay.hasPriceLabel(spec) && !showProviderSubtitle {
                             Text(ModelPricingDisplay.label(for: spec))
                                 .font(.caption)
                                 .foregroundStyle(DS.Surface.inkSecondary)
@@ -400,6 +412,7 @@ struct ModelPickerSheet: View {
                 ? Text("取消置顶 \(provider.name) 的 \(target.modelDisplayName)")
                 : Text("置顶 \(provider.name) 的 \(target.modelDisplayName)"))
         }
+        .listRowBackground(isSelected ? preferences.accentTheme.softFill : DS.Surface.card)
         .contextMenu {
             Button {
                 if let live = validTargets([target]).first { preferences.defaultTargetID = live.id }

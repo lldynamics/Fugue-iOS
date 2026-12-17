@@ -11,6 +11,7 @@ struct ChatSendReview: Identifiable {
     let requestCount: String?
     var estimateSelection: ((Set<UUID>) -> Costs)?
     var adjustModels: (() -> Void)?
+    var spendingNotice: String?
     var memories: [MemoryItem] = []
     var automaticRecipients: [String] = []
     let send: (Set<UUID>?) -> Void
@@ -55,6 +56,12 @@ struct ChatSendReviewSheet: View {
                     ForEach(review.answerRecipients, id: \.self) { Text($0) }
                     if let recipient = review.titleRecipient {
                         LabeledContent("生成标题的模型", value: recipient)
+                    }
+                }
+                if let notice = review.spendingNotice {
+                    Section("预算提醒") {
+                        Text(notice).foregroundStyle(DS.StatusText.warning)
+                        if let adjust = review.adjustModels { Button("切换模型", action: adjust) }
                     }
                 }
                 if !review.automaticRecipients.isEmpty {

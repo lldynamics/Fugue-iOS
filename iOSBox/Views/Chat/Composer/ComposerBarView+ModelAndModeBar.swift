@@ -347,10 +347,15 @@ extension ComposerBarView {
         }
         Button { presentComposerTool(.context) } label: {
             HStack(spacing: 3) {
-                if requestOptions.historySelection != nil || requestOptions.omitMemory || requestOptions.omitKnowledge {
-                    Image(systemName: "line.3.horizontal.decrease.circle.fill")
+                let isFiltered = requestOptions.historySelection != nil || requestOptions.omitMemory || requestOptions.omitKnowledge
+                if needsModel || effectiveTarget == nil {
+                    Label("本次上下文", systemImage: isFiltered ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                        .labelStyle(.iconOnly)
+                        .foregroundStyle(isFiltered ? theme.readableText : DS.Surface.inkSecondary)
+                } else {
+                    if isFiltered { Image(systemName: "line.3.horizontal.decrease.circle.fill") }
+                    tokenMeterLabel
                 }
-                tokenMeterLabel
             }
             .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
             .contentShape(Rectangle())

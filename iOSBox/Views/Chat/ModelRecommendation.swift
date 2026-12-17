@@ -7,6 +7,7 @@ struct ModelRecommendation: View {
     let conversation: Conversation
     let draft: ChatDraft
     let requestOptions: ComposerRequestOptions
+    var applyBudget: ((TurnBudget?) -> Void)?
     let choose: (ResolvedModelTarget) -> Void
     @Environment(\.modelContext) private var context
     @State private var preference = "速度优先"
@@ -24,6 +25,9 @@ struct ModelRecommendation: View {
         let input: Int
         let window: Int
         let estimate: Double?
+        let historyTokens: Int
+        let saving: Double?
+        let unusualCost: Bool
         let verified: [String]
         let unverified: [String]
         let preferred: Bool
@@ -82,6 +86,7 @@ struct ModelRecommendation: View {
 
     var body: some View {
         DisclosureGroup("按任务推荐模型", isExpanded: $open) {
+            TaskModelPresets(providers: providers, choose: choose)
             Picker("用途", selection: $requirement) {
                 Text("当前草稿").tag("当前草稿")
                 Text("全部").tag("全部")
@@ -100,6 +105,14 @@ struct ModelRecommendation: View {
             }
             Picker("预算币种", selection: $currency) { ForEach(RequestRecord.currencies, id: \.self) { Text($0) } }
             TextField("本次预算（可选）", text: $budget).keyboardType(.decimalPad)
+            if let applyBudget {
+                let amount = Double(budget.replacingOccurrences(of: ",", with: "."))
+                Button("应用到本轮发送") {
+                    if let amount { applyBudget(TurnBudget(currency: currency, amount: amount)) }
+                }.disabled(amount?.isFinite != true || (amount ?? -1) < 0)
+                Button("取消本轮预算") { applyBudget(nil); budget = "" }
+                Text("超出预算或价格未知时确认。输出、重试和工具用量按实际计费。").font(.footnote)
+            }
             if open {
                 let ranked = candidates()
                 if ranked.isEmpty { Text("当前没有满足所选条件的模型") }
@@ -114,6 +127,8 @@ struct ModelRecommendation: View {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             }
+        }.onAppear {
+            if let saved = requestOptions.budget { currency = saved.currency; budget = String(saved.amount) }
         }.task(id: open) {
             guard open else { return }
             var descriptor = FetchDescriptor<RequestRecord>(sortBy: [SortDescriptor(\.startedAt, order: .reverse)])
@@ -137,6 +152,15 @@ struct ModelRecommendation: View {
                 } ?? String(localized: "速度样本不足")
                 Text(item.performance.label)
                 Text(price + " · " + speed)
+                if item.unusualCost {
+                    Text("预估费用超过近期同模型费用中位数的 3 倍").foregroundStyle(DS.StatusText.error)
+                }
+                if item.historyTokens > 0 {
+                    Text("去掉历史可少用约 \(item.historyTokens) 个输入 Token")
+                    if let value = item.saving, value > 0 {
+                        Text("预计节省") + Text(verbatim: " " + RequestLedger.costText(value, currency: currency))
+                    }
+                }
                 Text("预计输入 \(item.input) / 参考窗口 \(ContextWindowCatalog.formattedWindow(item.window))")
             }
             .font(.caption)
@@ -164,7 +188,7 @@ struct ModelRecommendation: View {
         // a long history for every enabled model if the system prompt is model-agnostic.
         let template = settings.studyCheckpoint?.tutoringPrompt(base: conversation.systemPrompt) ?? conversation.systemPrompt
         let personalized = ["{{model}}", "{{model_id}}", "{{provider}}"].contains(where: template.contains)
-        var inputs: [APIProtocolType: Int] = [:]
+        var inputs: [APIProtocolType: (Int, Int)] = [:]
         let output = conversation.maxOutputTokens > 0 ? min(conversation.maxOutputTokens, 1_000) : 1_000
         return rank(providers: providers, recent: recent, requirement: requirement, preference: preference,
                     currency: currency, budget: budget, attachments: draft.attachments, tools: settings.enableAgentTools,
@@ -176,21 +200,22 @@ struct ModelRecommendation: View {
                 omitKnowledge: options.omitKnowledge, selectedMemoryIDs: options.retryMemoryIDs.map { Set($0) },
                 quotedMaterials: draft.quotedMaterials, historySelection: options.historySelection, retryReplyID: options.retryReplyID
             )
-            inputs[target.protocolType] = estimate.inputTokens
-            return estimate.inputTokens
+            let result = (estimate.inputTokens, estimate.history)
+            inputs[target.protocolType] = result
+            return result
         }
     }
 
     static func rank(providers: [ProviderConfig], recent: [RequestRecord], requirement: String, preference: String,
                      currency: String, budget: String, estimate: Int) -> [Candidate] {
         rank(providers: providers, recent: recent, requirement: requirement, preference: preference, currency: currency,
-             budget: budget, attachments: [], tools: false, preferredID: nil, localOnly: false, output: 1_000) { _ in estimate }
+             budget: budget, attachments: [], tools: false, preferredID: nil, localOnly: false, output: 1_000) { _ in (estimate, 0) }
     }
 
     private static func rank(providers: [ProviderConfig], recent: [RequestRecord], requirement: String, preference: String,
                              currency: String, budget: String, attachments: [MessageAttachment], tools: Bool,
                              preferredID: String?, localOnly: Bool, output: Int,
-                             estimate: (ResolvedModelTarget) -> Int) -> [Candidate] {
+                             estimate: (ResolvedModelTarget) -> (Int, Int)) -> [Candidate] {
         let clean = budget.trimmingCharacters(in: .whitespacesAndNewlines)
         let maxCost = Double(clean.replacingOccurrences(of: ",", with: "."))
         guard clean.isEmpty || (maxCost?.isFinite == true && (maxCost ?? -1) >= 0) else { return [] }
@@ -209,12 +234,18 @@ struct ModelRecommendation: View {
                 else if requirement != "当前草稿" || result?.passed == false { return nil }
                 else { unverified.append(probe.title) }
             }
-            let input = estimate(target)
+            let (input, history) = estimate(target)
             let price = cost(model.spec, currency: currency, input: input, output: output)
             if let maxCost, price.map({ $0 <= maxCost }) != true { return nil }
             let rows = (groups[model.id] ?? []).filter { $0.protocolRaw == target.protocolType.rawValue }
+            let typical = rows.lazy.filter { $0.status == .succeeded && $0.chargeCurrency == currency }
+                .compactMap(\.estimatedCost).prefix(20)
+            let withoutHistory = cost(model.spec, currency: currency, input: max(0, input - history), output: output)
+            let saving = price.flatMap { full in withoutHistory.map { max(0, full - $0) } }
             return Candidate(model: model, performance: Performance(rows), input: input,
                              window: ContextWindowCatalog.contextLimit(for: model.spec.id), estimate: price,
+                             historyTokens: history, saving: saving,
+                             unusualCost: isUnusual(price, comparedTo: Array(typical)),
                              verified: verified, unverified: unverified, preferred: preferredID == target.id)
         }.sorted { lhs, rhs in
             if lhs.exceedsWindow != rhs.exceedsWindow { return !lhs.exceedsWindow }
@@ -232,6 +263,12 @@ struct ModelRecommendation: View {
             }
             return (lhs.model.recipient, lhs.id) < (rhs.model.recipient, rhs.id)
         }
+    }
+
+    static func isUnusual(_ estimate: Double?, comparedTo samples: [Double]) -> Bool {
+        let values = samples.filter { $0.isFinite && $0 > 0 }
+        guard let estimate, estimate.isFinite, values.count >= 5, let median = RequestLedger.median(values) else { return false }
+        return estimate > 3 * median
     }
 
     static func needs(_ requirement: String, attachments: [MessageAttachment], api: APIProtocolType, tools: Bool) -> [CapabilityProbe] {
@@ -254,5 +291,37 @@ struct ModelRecommendation: View {
         let outputPrice = long ? RequestRecord.validPrice(spec.longContextOutputPricePerMillion) ?? rates.output : rates.output
         let price = (inputPrice * Double(input) + outputPrice * Double(output)) / 1_000_000
         return price.isFinite ? price : nil
+    }
+}
+
+private struct TaskModelPresets: View {
+    let providers: [ProviderConfig]
+    let choose: (ResolvedModelTarget) -> Void
+    @AppStorage("model.task.presets") private var data = Data()
+    @State private var task = 0
+    var body: some View {
+        let options = TaskModel.options(providers)
+        let saved = (try? JSONDecoder().decode([Int: String].self, from: data)) ?? [:]
+        DisclosureGroup("任务模型预设") {
+            Picker("用途", selection: $task) {
+                Text("日常问答").tag(0)
+                Text("代码").tag(1)
+                Text("翻译").tag(2)
+                Text("长文分析").tag(3)
+                Text("图片识别").tag(4)
+                Text("深度推理").tag(5)
+            }
+            Picker("默认模型", selection: Binding(get: { saved[task] ?? "" }, set: { selected in
+                var next = saved
+                next[task] = selected.isEmpty ? nil : selected
+                if let encoded = try? JSONEncoder().encode(next) { data = encoded }
+            })) {
+                Text("无").tag("")
+                ForEach(options) { model in Text(verbatim: model.recipient).tag(model.id) }
+            }
+            if let model = options.first(where: { $0.id == saved[task] }) {
+                Button("切换模型") { choose(model.provider.makeTarget(for: model.spec)) }
+            }
+        }
     }
 }

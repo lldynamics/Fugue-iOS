@@ -85,6 +85,7 @@ final class ModelWorkbenchTests: XCTestCase {
                             let recognition = VNRecognizeTextRequest()
                             recognition.recognitionLevel = .accurate
                             recognition.recognitionLanguages = ["en-US"]
+                            recognition.usesLanguageCorrection = false
                             try VNImageRequestHandler(data: data).perform([recognition])
                             stream.yield(.contentDelta(recognition.results?.first?.topCandidates(1).first?.string ?? ""))
                         }
@@ -105,11 +106,20 @@ final class ModelWorkbenchTests: XCTestCase {
         let other = TaskModel(provider: ProviderConfig(name: "Other", protocolType: .openAICompatible, baseURL: provider.baseURL, models: [spec]), spec: spec)
         defer { for probe in CapabilityProbe.allCases { UserDefaults.standard.removeObject(forKey: probe.key(model)) } }
         for probe in CapabilityProbe.allCases {
-            try await probe.test(model)
+            // Keep Vision's input reproducible. The two real PNGs exercise every digit.
+            if probe == .image {
+                try await probe.test(model, challenge: 246813)
+            } else {
+                try await probe.test(model)
+            }
             XCTAssertEqual(probe.result(model)?.passed, true, probe.rawValue)
             XCTAssertNil(probe.result(other))
         }
         XCTAssertEqual(try db.mainContext.fetchCount(FetchDescriptor<RequestRecord>()), 4)
+        try await CapabilityProbe.image.test(model, challenge: 790512)
+        XCTAssertEqual(CapabilityProbe.image.result(model)?.passed, true)
+        XCTAssertNil(CapabilityProbe.image.result(other))
+        XCTAssertEqual(try db.mainContext.fetchCount(FetchDescriptor<RequestRecord>()), 5)
         provider.baseURL = "http://127.0.0.2/v1"
         do {
             _ = try await model.run("", input: "changed")

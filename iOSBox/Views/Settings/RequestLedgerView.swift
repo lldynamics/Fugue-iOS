@@ -361,6 +361,17 @@ struct RequestLedgerView: View {
                         if usage.cached > 0 {
                             LabeledContent("缓存命中 Token", value: formattedTokenCount(usage.cached))
                         }
+                        if !modelRows.isEmpty {
+                            DisclosureGroup("按任务查看费用") {
+                                let grouped = Dictionary(grouping: modelRows, by: \.kindRaw)
+                                ForEach(grouped.keys.sorted(), id: \.self) { key in
+                                    if let records = grouped[key], let first = records.first {
+                                        LabeledContent(first.kind.title, value: RequestLedger.costOverviewText(
+                                            totals: RequestLedger.costs(records), modelRecords: records, requestCount: records.count))
+                                    }
+                                }
+                            }
+                        }
                         let searchCount = rows.count - modelRows.count
                         if searchCount > 0 { Text("含联网搜索 \(searchCount) 次；搜索费用另计。").font(.caption).foregroundStyle(.secondary) }
                         let orderedTotals = RequestLedger.sortedCurrencies(totals)

@@ -73,7 +73,7 @@ extension ChatDetailView {
                 conversation: conversation,
                 draft: ChatDraft(text: draft.text, attachments: draft.attachments, quotedText: draft.quotedText,
                                  quoteOrigin: draft.quoteOrigin, quotedMaterials: draft.quotedMaterials),
-                requestOptions: requestOptions
+                requestOptions: requestOptions, applyBudget: { requestOptions.budget = $0; saveDraft() }
             ) { target in
                 try useModel(target, exitGroup: true)
             }

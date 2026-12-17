@@ -184,10 +184,11 @@ extension ChatDetailView {
             return memories.map { .init(id: $0.id, content: $0.content, included: selected.contains($0.id)) }
         }
         let memorySnapshot = reviewMemories()
+        let reviewedBudget = requestOptions.budget
         let isCurrent = {
             var latestOptions = requestOptions.forSend(in: conversation, quote: draft.quotedText, quoteOrigin: draft.quoteOrigin, materials: draft.quotedMaterials)
             latestOptions.pickedMentions = draft.pickedMentions
-            guard requestOptionsSnapshot == latestOptions,
+            guard requestOptionsSnapshot == latestOptions, reviewedBudget == requestOptions.budget,
                   text == draft.text, attachments == draft.attachments,
                   settingsSnapshot == conversation.assistanceSettingsData,
                   memorySnapshot == reviewMemories(),
@@ -241,7 +242,8 @@ extension ChatDetailView {
         let knowledgeCount = knowledgeIDs.count
         let nativeSearch = !conversation.isGroupMode && conversation.assistanceSettings.enableNativeGrounding
         let canSearchWithTools = searchConfigured && usesSingleChatTools
-        guard canSearchWithTools || memories.contains(where: \.included) || knowledgeCount > 0 ||
+        let spendingNotice = budgetWarning(for: plan.candidates.flatMap { $0 }, options: options)
+        guard spendingNotice != nil || canSearchWithTools || memories.contains(where: \.included) || knowledgeCount > 0 ||
                 !draft.attachments.isEmpty || options.searchQuery != nil || nativeSearch else { return nil }
 
         let title = titleDisclosureTarget(for: plan).map { recipients(for: [$0])[0] }
@@ -267,7 +269,52 @@ extension ChatDetailView {
                               adjustModels: {
                                   reviewedSend = { presentSheet(.model) }
                                   sendReview = nil
-                              }, memories: memories, automaticRecipients: automaticPlan.disclosures, send: proceed)
+                              }, spendingNotice: spendingNotice, memories: memories, automaticRecipients: automaticPlan.disclosures, send: proceed)
+    }
+
+    private func budgetWarning(for targets: [ResolvedModelTarget], options: GenerationOptions) -> String? {
+        let project = conversation.assistanceSettings.project
+        var limits: [(TurnBudget, Double, String)] = []
+        if let budget = requestOptions.budget {
+            limits.append((budget, 0, String(localized: "本次预算（可选）")))
+        }
+        if let project, let limit = project.spendingLimit, limit > 0 {
+            let currency = project.currency ?? "CNY"
+            do {
+                let members = try modelContext.fetch(FetchDescriptor<Conversation>()).filter {
+                    $0.assistanceSettings.project?.id == project.id
+                }.map(\.id)
+                let records = try modelContext.fetch(FetchDescriptor<RequestRecord>(predicate: #Predicate { members.contains($0.conversationID) }))
+                let known = RequestLedger.costs(records)[currency] ?? 0
+                let incomplete = records.contains { $0.estimatedCost == nil || $0.currency != currency }
+                limits.append((TurnBudget(currency: currency, amount: limit), incomplete ? .nan : known, String(localized: "项目预算")))
+            } catch { return String(localized: "费用未知") }
+        }
+        guard !limits.isEmpty else { return nil }
+        let models = TaskModel.options(providers)
+        let estimates = targets.map { target in
+            TokenEstimator.estimateUpcomingInput(conversation: conversation, providers: providers,
+                draftText: draft.text, attachments: draft.attachments, quotedText: draft.quotedText,
+                target: target, omitMemory: options.omitMemory, omitKnowledge: options.omitKnowledge,
+                selectedMemoryIDs: options.selectedMemoryIDs, quotedMaterials: draft.quotedMaterials,
+                historySelection: options.historySelection, retryReplyID: options.retryReplyID).inputTokens
+        }
+        var warnings = [String]()
+        for (budget, spent, name) in limits {
+            let costs = zip(targets, estimates).compactMap { target, count -> Double? in
+                guard let model = models.first(where: { $0.provider.id == target.providerID && $0.spec.id == target.modelID }) else { return nil }
+                return ModelRecommendation.cost(model.spec, currency: budget.currency, input: count,
+                                                output: conversation.maxOutputTokens > 0 ? conversation.maxOutputTokens : 1000)
+            }
+            let amount = costs.count == targets.count && !costs.isEmpty ? costs.reduce(0, +) : nil
+            if budget.needsConfirmation(estimate: amount, spent: spent) {
+                let estimate = amount.flatMap { spent.isFinite ? RequestLedger.costText($0 + spent, currency: budget.currency) : nil }
+                warnings.append(name + " · " + (estimate ?? String(localized: "费用未知")) + " / " +
+                                RequestLedger.costText(budget.amount, currency: budget.currency))
+            }
+        }
+        guard !warnings.isEmpty else { return nil }
+        return warnings.joined(separator: "\n") + "\n" + String(localized: "含备用模型估算。可减少历史或附件后重试，实际费用可能更高。")
     }
 
     func reviewBudgetNotice() -> ([TokenEstimator.Estimate]) -> String? {

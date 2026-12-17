@@ -236,8 +236,8 @@ enum CapabilityProbe: String, CaseIterable, Identifiable {
         return result
     }
 
-    @MainActor func test(_ model: TaskModel) async throws {
-        let code = String(Int.random(in: 100000...999999))
+    @MainActor func test(_ model: TaskModel, challenge: Int = Int.random(in: 100000...999999)) async throws {
+        let code = String(challenge)
         let value: String
         let storageKey = key(model)
         do {
